@@ -1067,7 +1067,7 @@ CREATE TABLE entity_actor_attribute (
 );
 CREATE UNIQUE INDEX authz_delegation_pair ON public.entity_actor_attribute (entity_id,actor_id)
   WHERE authz_delegation_mask IS DISTINCT FROM NULL;
-CREATE INDEX idx_eaa_actor ON entity_actor_attribute(actor_id, attribute_type_id);
+CREATE INDEX idx_eaa_actor ON entity_actor_attribute(actor_id, attribute_type_id, updated_at);
 -- Sweep explicit connection expiry or stock-device idle time.
 CREATE INDEX idx_eaa_kind_expiry_updated ON entity_actor_attribute(attribute_type_id, (value->'expires_at_unix'), updated_at);
 
@@ -4523,8 +4523,8 @@ ALTER TABLE attribute_type ADD CONSTRAINT ck_attribute_schema_target
 
 CREATE FUNCTION trg_message_wake() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- -- Scope hints reach listeners only on commit.
- PERFORM pg_notify('native_stream',NEW.scope_id::text);
+ -- Room hints, or the owner's for a private row (S17), reach listeners only on commit.
+ PERFORM pg_notify('native_stream',COALESCE(NEW.owner_actor_id,NEW.scope_id)::text);
  RETURN NULL;
 END $$;
 CREATE TRIGGER message_wake AFTER INSERT ON message FOR EACH ROW EXECUTE FUNCTION trg_message_wake();

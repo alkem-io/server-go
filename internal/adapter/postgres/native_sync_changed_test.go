@@ -1,0 +1,144 @@
+package postgres
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/testkit"
+)
+
+// An incremental sync reads timelines and markers only for the rooms with a row its position does not show (C1).
+// With nothing new it runs neither statement; after a message in one room it reads that room alone, and the page is
+// what a read of every room returns: the other room has no events and the same unread counts.
+func TestConversationSyncReadsHistoryOnlyForChangedRooms(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	viewer, peer, _ := creationTestActors(t, pool)
+	formation := &app.ConversationService{Rooms: registeredStore(t, pgscope.New(pool))}
+	create := func(invitee uuid.UUID) uuid.UUID {
+		t.Helper()
+		room, err := formation.CreateConversation(conversationCreateActor(ctx, peer),
+			app.CreateConversationInput{Invitees: []uuid.UUID{invitee}})
+		require.NoError(t, err)
+		return room
+	}
+	quiet, busy := create(viewer), create(viewer)
+	at := int64(0)
+	post := func(room uuid.UUID) {
+		t.Helper()
+		at++
+		payload, err := json.Marshal(map[string]any{"body": "Changed rooms", "refs": map[string][]uuid.UUID{"actors": {}, "subjects": {}}})
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,kind_id,sender_id,origin_server_ts,payload)
+ SELECT $1,t.id,$2,$3,$4 FROM attribute_type t WHERE t.namespace='native' AND t.name='text' AND t.kind='message'`,
+			room, peer, at, payload)
+		require.NoError(t, err)
+	}
+	post(quiet)
+	post(busy)
+
+	trace := &writeEntryTrace{}
+	config := pool.Config()
+	config.ConnConfig.Tracer = trace
+	traced, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	t.Cleanup(traced.Close)
+	store := registeredStore(t, pgscope.New(traced))
+	bound := conversationCreateActor(ctx, viewer)
+	read := func(since *app.ConversationSnapshot) (app.ConversationSyncPage, map[string]int) {
+		t.Helper()
+		trace.mu.Lock()
+		trace.queries = nil
+		trace.mu.Unlock()
+		page, err := store.ReadConversationSync(bound, app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}, Limit: 10,
+			Markers: true, Unread: true, Since: since})
+		require.NoError(t, err)
+		counts := make(map[string]int)
+		trace.mu.Lock()
+		defer trace.mu.Unlock()
+		for _, sql := range trace.queries {
+			if name, ok := strings.CutPrefix(sql, "-- name: "); ok {
+				counts[strings.Fields(name)[0]]++
+			}
+		}
+		return page, counts
+	}
+	rooms := func(page app.ConversationSyncPage) map[uuid.UUID]app.ConversationSyncRoom {
+		out := make(map[uuid.UUID]app.ConversationSyncRoom, len(page.Rooms))
+		for _, room := range page.Rooms {
+			out[room.ID] = room
+		}
+		return out
+	}
+
+	first, counts := read(nil)
+	require.Len(t, first.Rooms, 2)
+	require.Zero(t, counts["NativeSyncChangedRooms"], "a read without a position reads every room")
+	require.Equal(t, 1, counts["NativeSyncConversationTimeline"])
+	require.Equal(t, 1, counts["ReadMatrixRoomMarkers"])
+	unread := rooms(first)
+
+	idle, counts := read(&first.Next)
+	require.Equal(t, 1, counts["NativeSyncChangedRooms"])
+	require.Zero(t, counts["NativeSyncConversationTimeline"], "nothing new: no timeline statement")
+	require.Zero(t, counts["ReadMatrixRoomMarkers"], "nothing new: no marker statement")
+	for id, room := range rooms(idle) {
+		require.Empty(t, room.Timeline)
+		require.Empty(t, room.Markers)
+		require.Equal(t, unread[id].Unread, room.Unread, "unread counts stay exact for every room")
+	}
+
+	post(busy)
+	changed, counts := read(&first.Next)
+	require.Equal(t, 1, counts["NativeSyncConversationTimeline"])
+	require.Equal(t, 1, counts["ReadMatrixRoomMarkers"])
+	after := rooms(changed)
+	require.Len(t, after[busy].Timeline, 1, "the changed room delivers its new row")
+	require.Equal(t, 1, after[busy].NumLive)
+	require.Empty(t, after[quiet].Timeline, "the quiet room has no events")
+	require.Equal(t, unread[quiet].Unread, after[quiet].Unread)
+	require.Equal(t, unread[busy].Unread.Notifications+1, after[busy].Unread.Notifications)
+}
+
+// A sync reports the reader's leave only for a room this device was served (C3): the leave query starts from those
+// rooms, not from every conversation of the platform.
+func TestConversationSyncReportsLeavesOfServedRooms(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool))
+	viewer, peer, _ := creationTestActors(t, pool)
+	formation := &app.ConversationService{Rooms: store}
+	create := func() uuid.UUID {
+		t.Helper()
+		room, err := formation.CreateConversation(conversationCreateActor(ctx, peer),
+			app.CreateConversationInput{Invitees: []uuid.UUID{viewer}})
+		require.NoError(t, err)
+		return room
+	}
+	served, unserved := create(), create()
+	bound := conversationCreateActor(ctx, viewer)
+	before, err := store.ReadConversationSync(bound, app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}, Limit: 1})
+	require.NoError(t, err)
+	matrix := app.WithMessageIdentity(bound, app.MessageIdentity{DeviceID: "leaves-device", Transport: app.MessageTransportMatrix,
+		Authority: app.MessageAuthorityPlatformSession})
+	leave := &app.NativeConversationLeaveService{Repository: store}
+	require.NoError(t, leave.Leave(matrix, served))
+	require.NoError(t, leave.Leave(matrix, unserved))
+
+	page, err := store.ReadConversationSync(bound, app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}, Limit: 1,
+		Since: &before.Next, DeliveredMembers: map[uuid.UUID][]uuid.UUID{served: nil}})
+	require.NoError(t, err)
+	require.Empty(t, page.Rooms)
+	require.Len(t, page.Left, 1, "only the served room reports its leave")
+	require.Equal(t, served, page.Left[0].ScopeID)
+	require.Equal(t, viewer.String(), *page.Left[0].StateKey)
+}

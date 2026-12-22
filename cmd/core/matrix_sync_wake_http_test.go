@@ -369,6 +369,48 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	require.Equal(t, want, published.Load(), "an expiry publishes nothing")
 }
 
+// A private read marker wakes only its owner, on every Core (S17). Written through a second Core, it answers the owner's
+// sync waiting on the first and leaves another member's sync there waiting, until a message in the room answers that one.
+func TestMatrixSyncPrivateMarkerWakesOnlyItsOwnerAcrossCores(t *testing.T) {
+	f := newProducerFixture(t)
+	alice, aSubject := convOtherActor(t, f.pool, "marker-alice", "Marker Alice")
+	writer, wSubject := convOtherActor(t, f.pool, "marker-writer", "Marker Writer")
+	room := convRoom(t, f.pool, writer, alice, false)
+	cfg := f.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = matrixWakeTracer{}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"alice":    {Subject: aSubject, RequesterID: alice, EffectiveID: alice, DeviceID: "MARKER-ALICE"},
+		"uploader": {Subject: wSubject, RequesterID: writer, EffectiveID: writer, DeviceID: "MARKER-WRITER"},
+	})
+	other := stack
+	other.core = stack.replica(t)
+	require.Eventually(t, func() bool {
+		var n int
+		err := f.pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity
+ WHERE datname=current_database() AND query='LISTEN "native_stream"'`).Scan(&n)
+		return err == nil && n == 2
+	}, 5*time.Second, 10*time.Millisecond, "each Core listens on its own connection")
+	text := []byte(`{"msgtype":"m.text","body":"marker witness"}`)
+	event := other.send(t, room, "marker-original", text, http.StatusOK)
+
+	member := startMatrixWakePoll(t, stack, "alice")
+	owner := startMatrixWakePoll(t, stack, "uploader")
+	finish := time.Now()
+	marker := fmt.Appendf(nil, `{"m.fully_read":%q,"m.read.private":%q}`, event, event)
+	other.call(t, other.core, http.MethodPost, "/_matrix/client/v3/rooms/"+url.PathEscape(other.ids.Room(room))+"/read_markers",
+		"uploader", "application/json", marker, http.StatusOK)
+	owner.expectRoom(t, stack.ids.Room(room), finish)
+	require.Never(t, func() bool { return member.snapshots.Load() > 1 }, 200*time.Millisecond, 10*time.Millisecond,
+		"another member's private marker wakes no other sync")
+
+	finish = time.Now()
+	other.send(t, room, "marker-message", text, http.StatusOK)
+	member.expectRoom(t, stack.ids.Room(room), finish)
+}
+
 func inviteMatrixWakeHolder(t *testing.T, f *producerFixture, holder uuid.UUID, role string) uuid.UUID {
 	t.Helper()
 	answer := f.do(t, f.admin, `mutation($space:UUID!,$input:InviteInput!){invite(resource:$space,input:$input){outcome request{id}}}`,

@@ -20,13 +20,14 @@ WITH RECURSIVE root AS MATERIALIZED (
  AND EXISTS(SELECT FROM public.authz_evaluate(ARRAY[ROW(e.id,'READ')::public.authz_demand],false) v WHERE v.allowed)
 ), conversation_scope AS (
  -- Matrix sync asks for the reader's joined conversations plus the rooms it names. Take the same live credential
- -- used by the Joined test below, then authorize all candidates through the ordinary projection.
+ -- used by the Joined test below, then authorize all candidates through the ordinary projection. The reader's room
+ -- credentials drive; direct and group rooms exist only under the messaging umbrella.
  SELECT r.id
- FROM credential c JOIN room r ON r.id=c.resource_id AND r.kind IN ('direct','group')
- JOIN entity e ON e.id=r.id
- JOIN entity umbrella ON umbrella.id=e.parent_id AND umbrella.entity_type='messaging' AND umbrella.parent_id=platform_id()
+ FROM credential c
+ CROSS JOIN LATERAL (SELECT r.id FROM room r WHERE r.id=c.resource_id AND r.kind IN ('direct','group') OFFSET 0) r
  WHERE sqlc.narg(root_id)::uuid IS NULL AND sqlc.narg(conversation_rooms)::uuid[] IS NOT NULL
- AND c.actor_id=bound_actor() AND c.role::text IN ('member','admin') AND (c.expires_at IS NULL OR c.expires_at>now())
+ AND c.actor_id=bound_actor() AND c.resource_type='room' AND c.role::text IN ('member','admin')
+ AND (c.expires_at IS NULL OR c.expires_at>now())
  UNION
  SELECT id FROM unnest(sqlc.narg(conversation_rooms)::uuid[]) requested(id)
  WHERE sqlc.narg(root_id)::uuid IS NULL

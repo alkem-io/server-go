@@ -119,12 +119,12 @@ WITH live AS MATERIALIZED (
   ON CONFLICT (actor_id,role,resource_id) DO UPDATE
   SET expires_at=NULL,issued_by=EXCLUDED.issued_by
   WHERE credential.expires_at<=now()
-  RETURNING actor_id, actor_type, resource_id
+  RETURNING actor_id, resource_id
 ), changed AS (
   UPDATE entity SET updated_at=now() WHERE $1::boolean
     AND id=ANY(ARRAY(SELECT resource_id FROM granted))
 )
-SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
+SELECT pg_notify('native_stream', actor_id::text) FROM granted
 `
 
 type GrantConversationRoleParams struct {
@@ -134,6 +134,7 @@ type GrantConversationRoleParams struct {
 	Role            AuthzRelation
 }
 
+// A conversation joins a sync only through the reader's own credential, so only the grantee's syncs wake.
 func (q *Queries) GrantConversationRole(ctx context.Context, arg GrantConversationRoleParams) (int64, error) {
 	result, err := q.db.Exec(ctx, GrantConversationRole,
 		arg.RecheckImported,

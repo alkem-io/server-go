@@ -135,7 +135,8 @@ type ConversationSyncRead struct {
 	Before            *int64
 	After             *int64 // Explicit forward history boundary for Room.
 	Limit             int
-	DeliveredMembers  map[uuid.UUID][]uuid.UUID
+	// DeliveredMembers has every room the device was served, with the members delivered in it.
+	DeliveredMembers map[uuid.UUID][]uuid.UUID
 	// SelectRooms receives the current authorized list before timelines are read
 	// and selects only this request's windows and explicit subscriptions.
 	SelectRooms func([]ConversationSyncRoom) map[uuid.UUID]ConversationSyncWindow
