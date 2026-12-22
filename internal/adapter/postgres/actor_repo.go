@@ -122,7 +122,7 @@ func renameActor(ctx context.Context, tx *pgscope.View, id uuid.UUID, handle *st
 	if handle == nil {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE entity SET handle=$2 WHERE id=$1`, id, *handle)
+	_, err := tx.Exec(ctx, `UPDATE entity SET handle=$2,updated_at=now() WHERE id=$1`, id, *handle)
 	return err
 }
 
@@ -197,12 +197,13 @@ func (s *Store) WithLinks(ctx context.Context, apply func(context.Context, app.L
 	})
 }
 
-// HandleRenameRequires answers the rename privileges and whether the handle differs from the stored one.
-func (r *actorRepo) HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) ([]string, bool, error) {
+// HandleRenameRequires answers the rename privileges and whether the handle differs from the stored one, a subspace's
+// handle among them.
+func (r *actorRepo) HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) ([]string, bool, bool, error) {
 	row, err := readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (sqlc.SpaceHandleChangeRow, error) {
 		return bound.q.SpaceHandleChange(ctx, sqlc.SpaceHandleChangeParams{ID: id, Handle: handle})
 	})
-	return row.Privileges, row.Changing, err
+	return row.Privileges, row.ChangingSubspace, row.Changing, err
 }
 
 func (r *actorRepo) LinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {

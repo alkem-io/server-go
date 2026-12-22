@@ -7142,7 +7142,7 @@ INSERT INTO public.criterion_requirement (criterion,required) VALUES
  (39,7),
  (40,7);
 
--- grant_rule: rules/grant_rule.tsv (408 rows)
+-- grant_rule: rules/grant_rule.tsv (409 rows)
 INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,privilege,cascade,condition) VALUES
  (1,'user',DEFAULT,DEFAULT,1,'CREATE','true',DEFAULT),
  (2,'user',DEFAULT,DEFAULT,1,'READ','true',DEFAULT),
@@ -7551,7 +7551,8 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (410,'platform',DEFAULT,DEFAULT,7,'SELF_LEAVE','false',DEFAULT),
  (411,'platform',DEFAULT,DEFAULT,3,'SELF_LEAVE','false',DEFAULT),
  (412,'membership_request','membership_application',DEFAULT,34,'UPDATE','true',1),
- (413,'membership_request','membership_application',DEFAULT,34,'DELETE','true',1);
+ (413,'membership_request','membership_application',DEFAULT,34,'DELETE','true',1),
+ (414,'space',DEFAULT,DEFAULT,6,'UPDATE_NAMEID','false',3);
 
 -- inheritance: rules/inheritance.tsv (24 rows)
 INSERT INTO public.inheritance (id,target_type,target_kind,target_id,edge,excluded,condition) VALUES
