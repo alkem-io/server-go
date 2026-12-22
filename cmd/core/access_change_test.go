@@ -404,6 +404,7 @@ var accessWriteExclusions = map[string]string{
 	"SetCreatedPostComments":        "initial comments fact on a new post",
 	"InsertGraphReferences":         "initial references on a new graph",
 	"InsertOffer":                   "initial state on a new offer",
+	"SeedArchivedFacts":             "the seeded forum categories' initial archived facts, written at startup before serving; no rule reads the fact yet (#370)",
 	"FlipActorFromParked":           "restoring an actor adds access",
 	"DeleteParkedVCPersonas":        "personas have no credentials",
 	"ClearPostCarriers":             "item references order content, and the framing reset changes only kinds without document grants",
