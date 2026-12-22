@@ -220,8 +220,8 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	rdb := goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr()})
 	t.Cleanup(func() { require.NoError(t, rdb.Close()) })
 	var published atomic.Int32
-	go redisadapter.RunTypingWakes(t.Context(), rdb, func(room string) {
-		if room == roomB.String() {
+	go redisadapter.RunTypingWakes(t.Context(), rdb, func(room uuid.UUID) {
+		if room == roomB {
 			published.Add(1)
 		}
 	}, zap.NewNop())
@@ -312,6 +312,10 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	typing(stack.core, roomA, true)
 	waiting("typing in room A neither wakes nor reads for a waiter of room B", poll, sliding)
 	renewals := published.Load()
+	for settled := false; !settled; renewals = published.Load() { // every earlier publish is counted
+		time.Sleep(100 * time.Millisecond)
+		settled = published.Load() == renewals
+	}
 	require.Zero(t, typing(other.core, roomB, true), "a renewal reads no policy from the database")
 	waiting("a typist renewing its typing reads no statement and keeps every waiter waiting", poll, sliding)
 	require.Equal(t, renewals, published.Load(), "a renewal publishes nothing")
@@ -320,7 +324,8 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	require.Empty(t, typists(poll))
 	answered(sliding, "a typist leaving room B answers its sliding waiter")
 	require.Contains(t, sliding.recorder.Body.String(), `"user_ids":[]`)
-	require.Equal(t, renewals+1, published.Load(), "a typist leaving publishes once")
+	require.Eventually(t, func() bool { return published.Load() == renewals+1 }, time.Second, 10*time.Millisecond,
+		"a typist leaving publishes once")
 }
 
 func inviteMatrixWakeHolder(t *testing.T, f *producerFixture, holder uuid.UUID, role string) uuid.UUID {

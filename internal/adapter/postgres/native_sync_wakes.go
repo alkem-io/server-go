@@ -64,23 +64,27 @@ func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan bool, func([
 	}, func() { set(nil) }
 }
 
-func (w *NativeStreamWakes) broadcast(payload string) { w.wake(payload, true) }
-
-// WakeTyping wakes the syncs watching the room whose typists changed. Typing is not on the stream, so the wake
-// carries false and the waiter re-reads the typists only.
-func (w *NativeStreamWakes) WakeTyping(room string) { w.wake(room, false) }
-
-func (w *NativeStreamWakes) wake(payload string, stream bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+func (w *NativeStreamWakes) broadcast(payload string) {
 	if payload == "" {
-		wakeStreams(w.subs, stream)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		wakeStreams(w.subs, true)
 		return
 	}
 	if id, err := uuid.Parse(payload); err == nil && id != uuid.Nil {
-		wakeStreams(w.byID[id], stream)
-		wakeStreams(w.byID[uuid.Nil], stream)
+		w.wake(id, true)
 	}
+}
+
+// WakeTyping wakes the syncs watching the room whose typists changed. Typing is not on the stream, so the wake
+// carries false and the waiter re-reads the typists only.
+func (w *NativeStreamWakes) WakeTyping(room uuid.UUID) { w.wake(room, false) }
+
+func (w *NativeStreamWakes) wake(id uuid.UUID, stream bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wakeStreams(w.byID[id], stream)
+	wakeStreams(w.byID[uuid.Nil], stream)
 }
 
 func wakeStreams(subs map[chan bool]struct{}, stream bool) {

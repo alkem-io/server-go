@@ -44,31 +44,34 @@ func (t *Typing) Clear(ctx context.Context, room, actor uuid.UUID) error {
 	return t.write(ctx, room, actor, time.Time{})
 }
 
-// write records the actor typing until the given time, or stopped for the zero time, and reads its previous expiry in
-// the same transaction. Only a start by an actor who was not typing, or a stop by one who was, changes the typists a
-// sync shows; anything else, such as a client renewing its typing every few seconds, publishes nothing and wakes no one.
+// typingWrite sets one typist's expiry (ARGV[2], in ms) or, when it is empty, clears it, and publishes the room when
+// that starts or stops the actor's typing as judged at Redis's own time: one atomic step, so a change is never left
+// unpublished and a renewal or a stop by an actor who was not typing publishes nothing.
+var typingWrite = goredis.NewScript(`
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local prior = tonumber(redis.call('HGET', KEYS[1], ARGV[1]))
+local typing = prior ~= nil and prior > now
+if ARGV[2] == '' then
+  redis.call('HDEL', KEYS[1], ARGV[1])
+else
+  redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+  redis.call('PEXPIRE', KEYS[1], ARGV[3], 'NX')
+  redis.call('PEXPIRE', KEYS[1], ARGV[3], 'GT')
+end
+if typing == (ARGV[2] == '') then redis.call('PUBLISH', ARGV[4], ARGV[5]) end
+return 1
+`)
+
+// write records the actor typing until the given time, or stopped for the zero time. A new hash gets a lifetime of
+// the horizon past the expiry; an existing one only ever extends.
 func (t *Typing) write(ctx context.Context, room, actor uuid.UUID, until time.Time) error {
-	now, key := time.Now(), typingKey(room)
-	pipe := t.rdb.TxPipeline()
-	prior := pipe.HMGet(ctx, key, actor.String())
-	if until.IsZero() {
-		pipe.HDel(ctx, key, actor.String())
-	} else {
-		ttl := until.Sub(now) + t.horizon
-		pipe.HSet(ctx, key, actor.String(), until.UnixMilli())
-		pipe.ExpireNX(ctx, key, ttl) // a new hash gets a lifetime; an existing one only ever extends
-		pipe.ExpireGT(ctx, key, ttl)
+	expiry, ttl := "", int64(0)
+	if !until.IsZero() {
+		expiry, ttl = strconv.FormatInt(until.UnixMilli(), 10), (time.Until(until) + t.horizon).Milliseconds()
 	}
-	if _, err := pipe.Exec(ctx); err != nil {
+	if err := typingWrite.Run(ctx, t.rdb, []string{typingKey(room)}, actor.String(), expiry, ttl, typingChannel, room.String()).Err(); err != nil {
 		return fmt.Errorf("typing write: %w", err)
-	}
-	entry, _ := prior.Val()[0].(string) // nil when the actor had no entry
-	was, err := strconv.ParseInt(entry, 10, 64)
-	if (err == nil && was > now.UnixMilli()) == !until.IsZero() {
-		return nil
-	}
-	if err := t.rdb.Publish(ctx, typingChannel, room.String()).Err(); err != nil {
-		return fmt.Errorf("typing publish: %w", err)
 	}
 	return nil
 }
@@ -117,7 +120,7 @@ func (t *Typing) Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) 
 
 // RunTypingWakes passes each published typing change's room to wake until ctx ends; a lost subscription is
 // re-established by the client, and waiters time out anyway.
-func RunTypingWakes(ctx context.Context, rdb *goredis.Client, wake func(room string), logger *zap.Logger) {
+func RunTypingWakes(ctx context.Context, rdb *goredis.Client, wake func(room uuid.UUID), logger *zap.Logger) {
 	sub := rdb.Subscribe(ctx, typingChannel)
 	defer func() {
 		if err := sub.Close(); err != nil {
@@ -133,7 +136,12 @@ func RunTypingWakes(ctx context.Context, rdb *goredis.Client, wake func(room str
 			if !ok {
 				return
 			}
-			wake(msg.Payload)
+			room, err := uuid.Parse(msg.Payload)
+			if err != nil {
+				logger.Warn("typing wake: not a room id", zap.Error(err))
+				continue
+			}
+			wake(room)
 		}
 	}
 }

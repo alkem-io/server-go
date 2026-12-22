@@ -20,8 +20,8 @@ func TestTypingStoreSetsExpiresClearsAndWakes(t *testing.T) {
 	typing := NewTyping(rdb, time.Minute)
 	room, a, b := uuid.New(), uuid.New(), uuid.New()
 	wakes := make(chan struct{}, 16)
-	go RunTypingWakes(ctx, rdb, func(changed string) {
-		if changed == room.String() { // only the changed room is named; other tests may share the server
+	go RunTypingWakes(ctx, rdb, func(changed uuid.UUID) {
+		if changed == room { // only the changed room is named; other tests may share the server
 			wakes <- struct{}{}
 		}
 	}, zap.NewNop())
