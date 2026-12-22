@@ -714,6 +714,7 @@ const (
 	AuthzFactNamePromote                     AuthzFactName = "promote"
 	AuthzFactNameContact                     AuthzFactName = "contact"
 	AuthzFactNameEmailContact                AuthzFactName = "email_contact"
+	AuthzFactNameArchived                    AuthzFactName = "archived"
 )
 
 func (e *AuthzFactName) Scan(src interface{}) error {

@@ -37,6 +37,7 @@ func TestErrorPresenterSeparatesClientMessagesFromDiagnostics(t *testing.T) {
 		{"not found", "NOT_FOUND", "not found", errors.Join(domain.ErrNotFound, pgerr)},
 		{"forbidden", "FORBIDDEN", "forbidden", errors.Join(domain.ErrForbidden, pgerr)},
 		{"conflict", "CONFLICT", "conflict", errors.Join(domain.ErrConflict, pgerr)},
+		{"taken space handle", "HANDLE_TAKEN", "handle is taken", errors.Join(app.ErrSpaceHandleTaken, pgerr)},
 		{"unavailable", "UNAVAILABLE", "unavailable", errors.Join(domain.ErrUnavailable, pgerr)},
 		{"invalid", "VALIDATION", "invalid", errors.Join(domain.ErrInvalid, pgerr)},
 		{"bare validation", "VALIDATION", "invalid", errors.Join(app.ErrValidation, pgerr)},

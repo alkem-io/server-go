@@ -22,6 +22,18 @@ const adminEmail = "admin@alkem.io"
 var (
 	assistantID = uuid.MustParse("068b7478-0abd-4f19-906b-e1534f3b71b7")
 	aiServerID  = uuid.MustParse("00000000-0000-0000-0000-000000000003")
+	// each seeded forum category's archived fact: newsletter and the four categories the forum reorganisation retired
+	// are archived (alkem-io/client-web#10932)
+	forumCategoriesArchived = map[uuid.UUID]bool{
+		uuid.MustParse("00000000-0000-0000-0000-000000000030"): false, // releases
+		uuid.MustParse("00000000-0000-0000-0000-000000000031"): true,  // newsletter
+		uuid.MustParse("00000000-0000-0000-0000-000000000032"): false, // tips-and-tricks
+		uuid.MustParse("00000000-0000-0000-0000-000000000033"): false, // help
+		uuid.MustParse("00000000-0000-0000-0000-000000000034"): true,  // platform-functionalities
+		uuid.MustParse("00000000-0000-0000-0000-000000000035"): true,  // community-building
+		uuid.MustParse("00000000-0000-0000-0000-000000000036"): true,  // challenge-centric
+		uuid.MustParse("00000000-0000-0000-0000-000000000037"): true,  // other
+	}
 )
 
 type LicensePlan struct {
@@ -59,6 +71,7 @@ type Repository interface {
 	CreatePlan(context.Context, LicensePlan) error
 	EnsureApplicationForm(context.Context, uuid.UUID, uuid.UUID, json.RawMessage) error
 	LiveSpaceExists(context.Context) (bool, error)
+	EnsureArchivedFacts(context.Context, map[uuid.UUID]bool) error
 }
 
 func Run(ctx context.Context, repo Repository, cfg config.Bootstrap, author uuid.UUID, logger *zap.Logger) error {
@@ -84,7 +97,7 @@ func (b *seed) run(ctx context.Context, logger *zap.Logger) error {
 		{"classification pack", b.classifications}, {"Guidance virtual contributor", b.guidance},
 		{"bootstrap users", b.users}, {"host organization admin", b.hostAdmin},
 		{"license plans", b.plans}, {"platform application form", b.applicationForm},
-		{"default space", b.defaultSpace},
+		{"default space", b.defaultSpace}, {"forum category archived facts", b.archivedFacts},
 	}
 	for _, step := range steps {
 		if err := ctx.Err(); err != nil {
@@ -256,6 +269,10 @@ func (b *seed) plans(ctx context.Context) error {
 
 func (b *seed) applicationForm(ctx context.Context) error {
 	return b.repo.EnsureApplicationForm(ctx, entity.PlatformID, b.author, json.RawMessage(`{"description":"","questions":[]}`))
+}
+
+func (b *seed) archivedFacts(ctx context.Context) error {
+	return b.repo.EnsureArchivedFacts(ctx, forumCategoriesArchived)
 }
 
 func (b *seed) defaultSpace(ctx context.Context) error {
