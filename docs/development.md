@@ -395,6 +395,11 @@ The script starts neither Elasticsearch nor an object store. A package that requ
 ELASTICSEARCH_URL=http://127.0.0.1:<DEV_ELASTICSEARCH_PORT> scripts/dev-test.sh ./cmd/core/...
 ```
 
+Some tests start their own containers and, when they run in a container themselves, join its network. On a
+machine that is a container with its own Docker daemon inside (Docker in Docker), that daemon does not know the
+container and these tests fail with `no such object`. Export `TESTKIT_DOCKER_NETWORK=host` there, so they use the
+daemon's host network. Leave it unset everywhere else; CI never sets it.
+
 ### Coverage ratchet
 
 `scripts/coverage.sh` runs the suite with a coverage profile over `./internal/...`, `./cmd/...` and
