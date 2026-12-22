@@ -28,6 +28,11 @@ func DockerPlacement(t *testing.T) []string {
 	job := string(match[1])
 	output, err := exec.CommandContext(t.Context(), "docker", "inspect", "--format",
 		"{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}", job).CombinedOutput() // #nosec G204 -- fixed inspection of the current Docker job.
+	if err != nil && strings.Contains(strings.ToLower(string(output)), "no such object: "+job) {
+		// Docker in Docker: the daemon runs inside this container, so its host network is this container's network.
+		t.Logf("the Docker daemon does not know container %s; using its host network", job)
+		return []string{"--network", "host"}
+	}
 	require.NoError(t, err, "job network: %s", output)
 	require.NotEmpty(t, strings.TrimSpace(string(output)), "Docker job has no reported network")
 	return []string{"--network", "container:" + job, "--pid", "container:" + job}
