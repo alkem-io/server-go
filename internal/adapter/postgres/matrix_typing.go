@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -24,6 +23,6 @@ func (s *Store) TypingPolicy(ctx context.Context, room uuid.UUID) (app.NativeTyp
 			return app.NativeTypingPolicy{}, err
 		}
 		maximum := bound.deployment.Matrix.TypingTimeoutMax
-		return app.NativeTypingPolicy{Allowed: true, TimeoutDefault: min(30*time.Second, maximum), TimeoutMax: maximum}, nil
+		return app.NativeTypingPolicy{Allowed: true, TimeoutDefault: min(app.NativeTypingTimeoutDefault, maximum), TimeoutMax: maximum}, nil
 	})
 }

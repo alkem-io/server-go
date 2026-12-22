@@ -43,8 +43,16 @@ func TestTypingStoreSetsExpiresClearsAndWakes(t *testing.T) {
 	}
 
 	t.Cleanup(func() { _ = rdb.Del(context.Background(), typingKey(room)).Err() })
+	expiry := func(actor uuid.UUID) time.Time {
+		t.Helper()
+		at, err := typing.Expiry(ctx, room, actor)
+		require.NoError(t, err)
+		return at
+	}
+	require.True(t, expiry(a).IsZero(), "an actor with no entry has no expiry")
 	before := time.Now()
 	require.NoError(t, typing.Set(ctx, room, a, before.Add(time.Hour)))
+	require.Equal(t, before.Add(time.Hour).UnixMilli(), expiry(a).UnixMilli())
 	require.NoError(t, typing.Set(ctx, room, b, before.Add(time.Second)))
 	woke(2, "each actor starting to type wakes its room")
 	require.NoError(t, typing.Set(ctx, room, a, before.Add(2*time.Hour)))
@@ -66,6 +74,7 @@ func TestTypingStoreSetsExpiresClearsAndWakes(t *testing.T) {
 
 	require.NoError(t, typing.Clear(ctx, room, a))
 	woke(1, "a typist stopping wakes its room")
+	require.True(t, expiry(a).IsZero(), "a cleared typist has no expiry")
 	got, err = typing.Typists(ctx, []uuid.UUID{room}, time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, []uuid.UUID{b}, got[room], "a cleared typist is gone")
@@ -82,7 +91,10 @@ func TestTypingStoreRefusesCorruptEntries(t *testing.T) {
 	_, err := typing.Typists(ctx, []uuid.UUID{room}, time.Now())
 	assert.Error(t, err)
 	require.NoError(t, rdb.Del(ctx, typingKey(room)).Err())
-	require.NoError(t, rdb.HSet(ctx, typingKey(room), uuid.NewString(), "soon").Err())
+	corrupt := uuid.New()
+	require.NoError(t, rdb.HSet(ctx, typingKey(room), corrupt.String(), "soon").Err())
 	_, err = typing.Typists(ctx, []uuid.UUID{room}, time.Now())
+	assert.Error(t, err)
+	_, err = typing.Expiry(ctx, room, corrupt)
 	assert.Error(t, err)
 }

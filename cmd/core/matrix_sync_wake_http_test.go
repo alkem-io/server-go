@@ -28,6 +28,7 @@ type matrixWakePollKey struct{}
 type matrixWakePoll struct {
 	snapshots  atomic.Int32
 	statements atomic.Int32
+	policies   atomic.Int32 // typing and send policy reads
 	first      chan struct{}
 	done       chan struct{}
 	recorder   *httptest.ResponseRecorder
@@ -42,6 +43,8 @@ func (matrixWakeTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 		switch {
 		case strings.HasPrefix(data.SQL, "-- name: NativeSyncConversationSnapshot "):
 			poll.snapshots.Add(1)
+		case strings.HasPrefix(data.SQL, "-- name: NativeMessageSendAllowed "):
+			poll.policies.Add(1)
 		case data.SQL == "commit" && poll.snapshots.Load() == 1:
 			select {
 			case poll.first <- struct{}{}:
@@ -195,7 +198,8 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 
 // A typing change wakes only the syncs holding its room, on every Core, and a wake for typing alone reads no
 // snapshot: the waiter answers, classic and sliding, from the typists in the typing store. A typist renewing its
-// typing changes nothing and publishes nothing. The syncs wait on a second Core; typing goes through either.
+// typing reads nothing from the database and publishes nothing. The syncs wait on a second Core; typing goes through
+// either.
 func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	f := newProducerFixture(t)
 	alice, aSubject := convOtherActor(t, f.pool, "typing-alice", "Typing Alice")
@@ -221,9 +225,17 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 			published.Add(1)
 		}
 	}, zap.NewNop())
-	typing := func(core http.Handler, room uuid.UUID, on bool) {
+	typing := func(core http.Handler, room uuid.UUID, on bool) int32 { // answers the request's policy reads
+		counted := &matrixWakePoll{first: make(chan struct{}, 1)}
 		path := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(room)) + "/typing/" + url.PathEscape(stack.ids.User(writer))
-		stack.call(t, core, http.MethodPut, path, "uploader", "application/json", fmt.Appendf(nil, `{"typing":%t,"timeout":30000}`, on), http.StatusOK)
+		request := httptest.NewRequestWithContext(context.WithValue(t.Context(), matrixWakePollKey{}, counted), http.MethodPut, path,
+			strings.NewReader(fmt.Sprintf(`{"typing":%t,"timeout":30000}`, on)))
+		request.Header.Set("Authorization", "Bearer uploader")
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		core.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusOK, recorder.Code, "%s", recorder.Body)
+		return counted.policies.Load()
 	}
 	typists := func(p *matrixWakePoll) []string {
 		var result struct {
@@ -300,10 +312,10 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	typing(stack.core, roomA, true)
 	waiting("typing in room A neither wakes nor reads for a waiter of room B", poll, sliding)
 	renewals := published.Load()
-	typing(other.core, roomB, true)
+	require.Zero(t, typing(other.core, roomB, true), "a renewal reads no policy from the database")
 	waiting("a typist renewing its typing reads no statement and keeps every waiter waiting", poll, sliding)
 	require.Equal(t, renewals, published.Load(), "a renewal publishes nothing")
-	typing(stack.core, roomB, false)
+	require.EqualValues(t, 1, typing(stack.core, roomB, false), "a stop reads the room's typing policy")
 	answered(poll, "a typist leaving room B answers its classic waiter")
 	require.Empty(t, typists(poll))
 	answered(sliding, "a typist leaving room B answers its sliding waiter")

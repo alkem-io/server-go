@@ -20,9 +20,14 @@ type NativeTypingRepository interface {
 	TypingPolicy(context.Context, uuid.UUID) (NativeTypingPolicy, error)
 }
 
+// NativeTypingTimeoutDefault is the timeout of a typing request that names none, unless the deployment's maximum is lower.
+const NativeTypingTimeoutDefault = 30 * time.Second
+
 type NativeTypingWriter interface {
 	Set(ctx context.Context, room, actor uuid.UUID, until time.Time) error
 	Clear(ctx context.Context, room, actor uuid.UUID) error
+	// Expiry is the actor's stored typing expiry in the room, zero when it has none.
+	Expiry(ctx context.Context, room, actor uuid.UUID) (time.Time, error)
 }
 
 type NativeTypingService struct {
@@ -47,9 +52,19 @@ func (s *NativeTypingService) SetTyping(ctx context.Context, in SetTypingInput) 
 	if in.RoomID == uuid.Nil || (in.TimeoutMillis != nil && *in.TimeoutMillis <= 0) {
 		return domain.ErrInvalid
 	}
-	actor, policy, err := s.typingPolicy(ctx, in.RoomID)
+	actor, err := typingActor(ctx)
 	if err != nil {
 		return err
+	}
+	if unchanged, err := s.unchanged(ctx, actor, in); err != nil || unchanged {
+		return err
+	}
+	policy, err := s.Repository.TypingPolicy(ctx, in.RoomID)
+	if err != nil {
+		return fmt.Errorf("typing policy: %w", err)
+	}
+	if !policy.Allowed {
+		return domain.ErrForbidden
 	}
 	if !in.Typing {
 		if err := s.Store.Clear(ctx, in.RoomID, actor); err != nil {
@@ -79,17 +94,22 @@ func typingActor(ctx context.Context) (uuid.UUID, error) {
 	return actor.Effective, nil
 }
 
-func (s *NativeTypingService) typingPolicy(ctx context.Context, room uuid.UUID) (uuid.UUID, NativeTypingPolicy, error) {
-	actor, err := typingActor(ctx)
+// unchanged answers, from the typing store alone and before the authorization read, a request that leaves what a
+// sync shows as it is: a stop by an actor who is not typing, or a start by one whose entry still lasts half the
+// requested timeout, as a client renewing its typing every few seconds sends. It writes nothing, and the entry it
+// would have refreshed expires by itself.
+func (s *NativeTypingService) unchanged(ctx context.Context, actor uuid.UUID, in SetTypingInput) (bool, error) {
+	expiry, err := s.Store.Expiry(ctx, in.RoomID, actor)
 	if err != nil {
-		return uuid.Nil, NativeTypingPolicy{}, err
+		return false, fmt.Errorf("typing expiry: %w", err)
 	}
-	policy, err := s.Repository.TypingPolicy(ctx, room)
-	if err != nil {
-		return uuid.Nil, NativeTypingPolicy{}, fmt.Errorf("typing policy: %w", err)
+	remaining := time.Until(expiry).Milliseconds()
+	if !in.Typing {
+		return remaining <= 0, nil
 	}
-	if !policy.Allowed {
-		return uuid.Nil, NativeTypingPolicy{}, domain.ErrForbidden
+	requested := NativeTypingTimeoutDefault.Milliseconds()
+	if in.TimeoutMillis != nil {
+		requested = *in.TimeoutMillis
 	}
-	return actor, policy, nil
+	return remaining >= requested/2, nil
 }

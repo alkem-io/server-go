@@ -88,7 +88,12 @@ func (s *typingStore) Set(_ context.Context, _, _ uuid.UUID, until time.Time) er
 
 func (s *typingStore) Clear(context.Context, uuid.UUID, uuid.UUID) error {
 	s.clears++
+	s.until = time.Time{}
 	return nil
+}
+
+func (s *typingStore) Expiry(context.Context, uuid.UUID, uuid.UUID) (time.Time, error) {
+	return s.until, nil
 }
 
 func TestTypingHTTPChecksActorShapeAndVerdict(t *testing.T) {

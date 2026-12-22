@@ -31,24 +31,30 @@ func (r *typingPolicyRepo) TypingPolicy(ctx context.Context, room uuid.UUID) (Na
 }
 
 type typingWriter struct {
-	sets   int
-	clears int
-	room   uuid.UUID
-	actor  uuid.UUID
-	until  time.Time
-	err    error
+	sets      int
+	clears    int
+	room      uuid.UUID
+	actor     uuid.UUID
+	until     time.Time
+	stored    time.Time // the expiry the store holds, read by Expiry
+	err       error
+	expiryErr error
 }
 
 func (w *typingWriter) Set(_ context.Context, room, actor uuid.UUID, until time.Time) error {
 	w.sets++
-	w.room, w.actor, w.until = room, actor, until
+	w.room, w.actor, w.until, w.stored = room, actor, until, until
 	return w.err
 }
 
 func (w *typingWriter) Clear(_ context.Context, room, actor uuid.UUID) error {
 	w.clears++
-	w.room, w.actor = room, actor
+	w.room, w.actor, w.stored = room, actor, time.Time{}
 	return w.err
+}
+
+func (w *typingWriter) Expiry(context.Context, uuid.UUID, uuid.UUID) (time.Time, error) {
+	return w.stored, w.expiryErr
 }
 
 func typingFixture() (*NativeTypingService, *typingPolicyRepo, *typingWriter, context.Context) {
@@ -94,6 +100,43 @@ func TestNativeTypingClampsToTheDeclaredTimeoutAndClears(t *testing.T) {
 			assert.Equal(t, 2, repo.calls)
 		})
 	}
+}
+
+// A request that leaves the typists as they are is answered from the store before the policy read and writes
+// nothing: a stop by an actor who is not typing, and a start while the stored entry lasts half the requested timeout.
+func TestNativeTypingNoOpsReadOnlyTheStore(t *testing.T) {
+	s, repo, writer, ctx := typingFixture()
+	room := uuid.New()
+	set := func(typing bool, timeout *int64) {
+		t.Helper()
+		require.NoError(t, s.SetTyping(ctx, SetTypingInput{RoomID: room, Typing: typing, TimeoutMillis: timeout}))
+	}
+	set(false, nil)
+	assert.Zero(t, repo.calls, "a stop by an actor who is not typing reads no policy")
+	assert.Zero(t, writer.clears)
+	set(true, int64Pointer(30000))
+	assert.Equal(t, 1, repo.calls, "a start reads the policy")
+	assert.Equal(t, 1, writer.sets)
+	set(true, int64Pointer(30000))
+	set(true, nil)
+	assert.Equal(t, 1, repo.calls, "a renewal within half the timeout reads no policy")
+	assert.Equal(t, 1, writer.sets, "and writes nothing")
+	writer.stored = time.Now().Add(14 * time.Second)
+	set(true, int64Pointer(30000))
+	assert.Equal(t, 2, repo.calls, "an expiry moving by more than half the timeout is checked and written")
+	assert.Equal(t, 2, writer.sets)
+	writer.stored = time.Now().Add(-time.Millisecond)
+	set(false, nil)
+	assert.Equal(t, 2, repo.calls, "a stop after the entry expired reads no policy")
+	set(true, nil)
+	set(false, nil)
+	assert.Equal(t, 4, repo.calls, "a start after expiry and a stop while typing read the policy")
+	assert.Equal(t, 3, writer.sets)
+	assert.Equal(t, 1, writer.clears)
+
+	writer.expiryErr = errors.New("redis unavailable")
+	assert.Error(t, s.SetTyping(ctx, SetTypingInput{RoomID: room, Typing: true}))
+	assert.Equal(t, 4, repo.calls, "a failed store read fails the request before the policy read")
 }
 
 func TestNativeTypingDenialsDoNotReachTheEphemeralStore(t *testing.T) {

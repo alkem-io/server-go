@@ -3,6 +3,7 @@ package redis
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -70,6 +71,17 @@ func (t *Typing) write(ctx context.Context, room, actor uuid.UUID, until time.Ti
 		return fmt.Errorf("typing publish: %w", err)
 	}
 	return nil
+}
+
+func (t *Typing) Expiry(ctx context.Context, room, actor uuid.UUID) (time.Time, error) {
+	ms, err := t.rdb.HGet(ctx, typingKey(room), actor.String()).Int64()
+	if errors.Is(err, goredis.Nil) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("typing expiry: %w", err)
+	}
+	return time.UnixMilli(ms), nil
 }
 
 func (t *Typing) Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, error) {
