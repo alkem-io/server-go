@@ -47,6 +47,7 @@ type RoomMembership struct {
 	RoomID         uuid.UUID
 	IsSpace        bool
 	IsConversation bool
+	IsDirect       bool
 	Readable       bool
 	Joined         bool
 	ExplicitLeft   bool

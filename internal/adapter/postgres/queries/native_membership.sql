@@ -4,7 +4,8 @@
 WITH rooms AS MATERIALIZED (
   SELECT e.id, r.id IS NOT NULL AS has_timeline,
     (e.entity_type=ANY(sqlc.arg(space_types)::public.authz_entity_type[])) IS TRUE AS is_space,
-    COALESCE(parent.entity_type='messaging' AND r.kind IN ('direct','group'),false) AS is_conversation
+    COALESCE(parent.entity_type='messaging' AND r.kind IN ('direct','group'),false) AS is_conversation,
+    (r.kind='direct') IS TRUE AS is_direct
   FROM unnest(sqlc.arg(room_ids)::uuid[]) requested(id)
   CROSS JOIN LATERAL (SELECT id,parent_id,entity_type FROM entity WHERE id=requested.id OFFSET 0) e
   CROSS JOIN LATERAL (SELECT entity_type FROM entity WHERE id=e.parent_id OFFSET 0) parent
@@ -29,7 +30,7 @@ WITH rooms AS MATERIALIZED (
   FROM (SELECT ARRAY(SELECT r.id FROM rooms r) AS ids WHERE sqlc.arg(world_readable)::boolean) d
   CROSS JOIN LATERAL public.authz_public_read(d.ids) answer(target,allowed)
 )
-SELECT r.id,r.has_timeline::boolean,r.is_space::boolean,r.is_conversation::boolean,
+SELECT r.id,r.has_timeline::boolean,r.is_space::boolean,r.is_conversation::boolean,r.is_direct::boolean,
   (CASE WHEN sqlc.arg(read_checked)::boolean THEN ARRAY['READ']::text[] ELSE ARRAY[]::text[] END
    || COALESCE(g.privileges,ARRAY[]::text[]))::text[] AS privileges,
   COALESCE(p.allowed,false)::boolean AS world_readable

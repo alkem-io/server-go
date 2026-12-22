@@ -50,6 +50,43 @@ func (e matrixEditEvent) replacement(t *testing.T) *matrixEditEvent {
 	return &bundled
 }
 
+func TestMatrixDirectRoomPartyRemovesOnlyItsOwnMessages(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	author, authorSub := convOtherActor(t, pool, "direct-author", "Direct author")
+	peer, peerSub := convOtherActor(t, pool, "direct-peer", "Direct peer")
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"uploader": {Subject: authorSub, RequesterID: author, EffectiveID: author, DeviceID: "AUTHOR"},
+		"peer":     {Subject: peerSub, RequesterID: peer, EffectiveID: peer, DeviceID: "PEER"},
+	})
+	room := convRoom(t, pool, author, peer, true)
+	// As conversation creation leaves it: both parties administer a direct room.
+	_, err := pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role,actor_type,resource_type)
+ SELECT actor,$2,'admin','user','room' FROM unnest($1::uuid[]) actor`, []uuid.UUID{author, peer}, room)
+	require.NoError(t, err)
+	path := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(room))
+	put := func(token, route, body string, status int) string {
+		t.Helper()
+		response := stack.call(t, stack.core, http.MethodPut, path+route, token, "application/json", []byte(body), status)
+		var event struct {
+			EventID string `json:"event_id"`
+		}
+		require.NoError(t, json.Unmarshal(response, &event))
+		return event.EventID
+	}
+	message := put("uploader", "/send/m.room.message/message", `{"msgtype":"m.text","body":"mine"}`, http.StatusOK)
+	edit := put("uploader", "/send/m.room.message/edit", fmt.Sprintf(`{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, message), http.StatusOK)
+	reaction := put("uploader", "/send/m.reaction/reaction", fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":"👍"}}`, message), http.StatusOK)
+	for i, event := range []string{reaction, edit, message} {
+		route := "/redact/" + url.PathEscape(event) + fmt.Sprintf("/remove-%d", i)
+		put("peer", route, `{}`, http.StatusForbidden)
+		put("uploader", route, `{}`, http.StatusOK)
+	}
+	answer := put("peer", "/send/m.room.message/answer", `{"msgtype":"m.text","body":"theirs"}`, http.StatusOK)
+	put("uploader", "/redact/"+url.PathEscape(answer)+"/remove-answer", `{}`, http.StatusForbidden)
+	put("peer", "/redact/"+url.PathEscape(answer)+"/remove-answer", `{}`, http.StatusOK)
+}
+
 func TestMatrixChatMessageEditOverHTTP(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	author, authorSub := convOtherActor(t, pool, "edit-145-author", "Edit author")

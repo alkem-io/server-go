@@ -39,10 +39,11 @@ func TestNativeRosterHoldersFollowConversationCredentials(t *testing.T) {
 	for _, room := range rooms {
 		require.True(t, room.Joined)
 		require.Equal(t, 2, room.JoinedCount)
-		want := map[uuid.UUID]int{creator: 100}
+		want, redact := map[uuid.UUID]int{creator: 100}, 50
 		if room.RoomID == direct {
-			want[viewer] = 100
+			want[viewer], redact = 100, 101
 		}
+		require.Equal(t, redact, room.PowerLevels.Redact, "no party of a direct room removes what the other one sent")
 		require.Equal(t, want, room.PowerLevels.Users)
 		require.NotContains(t, room.PowerLevels.Users, outsider)
 	}
