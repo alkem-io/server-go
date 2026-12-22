@@ -87,9 +87,6 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		if err := readActorJoin(ctx, bound, listing.Headers, query.Selection.ActorFields); err != nil {
 			return nil, err
 		}
-		if err := s.markArchivedCategories(listing.Headers); err != nil {
-			return nil, err
-		}
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
 }
@@ -720,7 +717,7 @@ func spaceValues(header *app.NodeHeader, row sqlc.ReadSubtreePageRow) error {
 
 // subtreeHeader copies the allowed face values. A listed non-space row carries its identity only.
 func subtreeHeader(row sqlc.ReadSubtreePageRow, requested []string, schemas *kind.Schemas) (*app.NodeHeader, error) {
-	h := &app.NodeHeader{ID: *row.ID, Type: string(row.EntityType.AuthzEntityType), ParentID: row.Link, Privileges: row.Held}
+	h := &app.NodeHeader{ID: *row.ID, Type: string(row.EntityType.AuthzEntityType), ParentID: row.Link, Privileges: row.Held, Archived: row.Archived}
 	if row.Ref == nil {
 		return h, nil
 	}

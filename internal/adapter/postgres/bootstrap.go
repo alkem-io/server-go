@@ -137,6 +137,19 @@ func (s *Store) EnsureApplicationForm(ctx context.Context, owner, author uuid.UU
 	})
 }
 
+func (s *Store) EnsureArchivedFacts(ctx context.Context, categories map[uuid.UUID]bool) error {
+	ids, archived := make([]uuid.UUID, 0, len(categories)), []uuid.UUID{}
+	for id, value := range categories {
+		ids = append(ids, id)
+		if value {
+			archived = append(archived, id)
+		}
+	}
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		return bound.q.SeedArchivedFacts(ctx, sqlc.SeedArchivedFactsParams{Ids: ids, Archived: archived})
+	})
+}
+
 func (s *Store) LiveSpaceExists(ctx context.Context) (bool, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (bool, error) {
 		return bound.q.SeedLiveSpaceExists(ctx)

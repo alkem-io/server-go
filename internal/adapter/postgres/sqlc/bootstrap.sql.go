@@ -166,6 +166,24 @@ func (q *Queries) SeedApplicationFormExists(ctx context.Context, owner uuid.UUID
 	return column_1, err
 }
 
+const SeedArchivedFacts = `-- name: SeedArchivedFacts :exec
+INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+SELECT e.id,e.entity_type,'archived',ROW('boolean',e.id=ANY($1::uuid[]),NULL,NULL)::public.authz_scalar
+FROM entity e WHERE e.id=ANY($2::uuid[])
+ON CONFLICT (entity_id,fact_id) DO NOTHING
+`
+
+type SeedArchivedFactsParams struct {
+	Archived []uuid.UUID
+	Ids      []uuid.UUID
+}
+
+// The seeded forum categories' archived facts, each written only when absent: true for the archived ids.
+func (q *Queries) SeedArchivedFacts(ctx context.Context, arg SeedArchivedFactsParams) error {
+	_, err := q.db.Exec(ctx, SeedArchivedFacts, arg.Archived, arg.Ids)
+	return err
+}
+
 const SeedAssistantExists = `-- name: SeedAssistantExists :one
 SELECT EXISTS(SELECT FROM agent WHERE kind::public.authz_entity_kind='assistant')::boolean
 `

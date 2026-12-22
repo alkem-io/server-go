@@ -68,3 +68,10 @@ SELECT EXISTS(SELECT FROM entity_attribute v JOIN attribute_type a ON a.id=v.att
 
 -- name: SeedLiveSpaceExists :one
 SELECT EXISTS(SELECT FROM entity WHERE entity_type='space' AND authoring_scope_id IS NULL)::boolean;
+
+-- name: SeedArchivedFacts :exec
+-- The seeded forum categories' archived facts, each written only when absent: true for the archived ids.
+INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+SELECT e.id,e.entity_type,'archived',ROW('boolean',e.id=ANY(sqlc.arg(archived)::uuid[]),NULL,NULL)::public.authz_scalar
+FROM entity e WHERE e.id=ANY(sqlc.arg(ids)::uuid[])
+ON CONFLICT (entity_id,fact_id) DO NOTHING;
