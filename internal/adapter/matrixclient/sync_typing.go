@@ -15,29 +15,56 @@ import (
 
 const typingEventType = "m.typing"
 
-func (s *SyncRoutes) subscribeTyping() (<-chan struct{}, func()) {
-	if s.TypingWakes == nil {
-		return nil, func() {}
-	}
-	return s.TypingWakes.Subscribe()
-}
-
-func waitForSync(ctx context.Context, messages, typing <-chan struct{}, expiry <-chan time.Time) (bool, error) {
+// waitForSync reports whether the wait timed out and whether the snapshot must be read again: a wake for typing
+// alone, or the expiry of a typist the last read showed, leaves it current. A timeout leaves the last read as the
+// answer unless a wake is still pending when it fires; then one more read of the snapshot and the typists answers.
+func waitForSync(ctx context.Context, wake <-chan bool, timeout, typistExpiry <-chan time.Time) (timedOut, reread bool, err error) {
 	select {
 	case <-ctx.Done():
-		return false, ctx.Err()
-	case <-messages:
-	case <-typing:
-	case <-expiry:
-		return true, nil
+		return false, false, ctx.Err()
+	case reread = <-wake:
+		return false, reread, nil
+	case <-typistExpiry:
+		return false, false, nil
+	case <-timeout:
+		select {
+		case <-wake:
+			return true, true, nil
+		default:
+			return true, false, nil
+		}
 	}
-	return false, nil
 }
 
-func (c *conversationRoutes) readClassicPage(ctx context.Context, req app.ConversationSyncRead) (app.ConversationSyncPage, error) {
-	page, err := c.reader.ReadConversationSync(ctx, req)
-	if err != nil || c.Typing == nil {
-		return page, err
+// timerAnswers reports whether the last read answers the poll: the timer ended the wait and no wake raced it. A wake
+// that raced the timer sets wait to 0, so the one more read it asks for answers.
+func timerAnswers(timedOut, reread bool, wait *time.Duration) bool {
+	if timedOut && reread {
+		*wait = 0
+	}
+	return timedOut && !reread
+}
+
+// expiryOf fires when the earliest typist of a read expires, since nothing publishes an expiry; nil when nobody types.
+func expiryOf(until time.Time) <-chan time.Time {
+	if until.IsZero() {
+		return nil
+	}
+	return time.After(time.Until(until))
+}
+
+// readClassicPage reads the snapshot and the typists of its conversation rooms. After a wake for typing alone
+// (reread false) the snapshot in page stands and only the typists are read, from the typing store.
+func (c *conversationRoutes) readClassicPage(ctx context.Context, req app.ConversationSyncRead, page app.ConversationSyncPage,
+	reread bool,
+) (_ app.ConversationSyncPage, typistsUntil time.Time, err error) {
+	if reread {
+		if page, err = c.reader.ReadConversationSync(ctx, req); err != nil {
+			return page, time.Time{}, err
+		}
+	}
+	if c.Typing == nil {
+		return page, time.Time{}, nil
 	}
 	ids := make([]uuid.UUID, 0, len(page.Rooms))
 	for _, room := range page.Rooms {
@@ -45,17 +72,17 @@ func (c *conversationRoutes) readClassicPage(ctx context.Context, req app.Conver
 			ids = append(ids, room.ID)
 		}
 	}
-	page.Typing, err = currentTyping(ctx, c.Typing, c.IDs, ids)
-	return page, err
+	page.Typing, typistsUntil, err = currentTyping(ctx, c.Typing, c.IDs, ids)
+	return page, typistsUntil, err
 }
 
-func currentTyping(ctx context.Context, typing app.SyncTyping, ids MatrixIDs, rooms []uuid.UUID) (map[uuid.UUID]json.RawMessage, error) {
+func currentTyping(ctx context.Context, typing app.SyncTyping, ids MatrixIDs, rooms []uuid.UUID) (map[uuid.UUID]json.RawMessage, time.Time, error) {
 	if len(rooms) == 0 {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
-	selected, err := typing.Typists(ctx, rooms, time.Now())
+	selected, until, err := typing.Typists(ctx, rooms, time.Now())
 	if err != nil {
-		return nil, fmt.Errorf("read current typing: %w", err)
+		return nil, time.Time{}, fmt.Errorf("read current typing: %w", err)
 	}
 	out := make(map[uuid.UUID]json.RawMessage, len(rooms))
 	for _, room := range rooms {
@@ -65,11 +92,11 @@ func currentTyping(ctx context.Context, typing app.SyncTyping, ids MatrixIDs, ro
 		}
 		raw, err := json.Marshal(map[string][]string{"user_ids": users})
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		out[room] = raw
 	}
-	return out, nil
+	return out, until, nil
 }
 
 func (d *syncDelivery) hasTypingChange(current map[uuid.UUID]json.RawMessage) bool {

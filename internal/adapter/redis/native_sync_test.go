@@ -16,10 +16,8 @@ func TestTypingSurfacesOutages(t *testing.T) {
 	t.Cleanup(func() { _ = dead.Close() })
 	actor, room := uuid.New(), uuid.New()
 	typing := NewTyping(dead, time.Minute)
-	assert.Error(t, typing.Set(ctx, room, actor, time.Now().Add(time.Second)))
-	assert.Error(t, typing.Clear(ctx, room, actor))
-	_, _, err := typing.Changed(ctx, time.Now().Add(-time.Second), time.Now())
-	assert.Error(t, err)
-	_, err = typing.Typists(ctx, []uuid.UUID{room}, time.Now())
+	assert.Error(t, typing.Set(ctx, room, actor, "D", time.Now().Add(time.Second), true))
+	assert.Error(t, typing.Clear(ctx, room, actor, "D", true))
+	_, _, err := typing.Typists(ctx, []uuid.UUID{room}, time.Now())
 	assert.Error(t, err)
 }

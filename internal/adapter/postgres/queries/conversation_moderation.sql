@@ -43,12 +43,13 @@ WITH live AS MATERIALIZED (
   ON CONFLICT (actor_id,role,resource_id) DO UPDATE
   SET expires_at=NULL,issued_by=EXCLUDED.issued_by
   WHERE credential.expires_at<=now()
-  RETURNING actor_id, actor_type, resource_id
+  RETURNING actor_id, resource_id
 ), changed AS (
   UPDATE entity SET updated_at=now() WHERE sqlc.arg(recheck_imported)::boolean
     AND id=ANY(ARRAY(SELECT resource_id FROM granted))
 )
-SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted;
+-- A conversation joins a sync only through the reader's own credential, so only the grantee's syncs wake.
+SELECT pg_notify('native_stream', actor_id::text) FROM granted;
 
 -- name: ConversationMembershipChanged :exec
 UPDATE entity SET updated_at=now() WHERE id=sqlc.arg(room_id)::uuid;

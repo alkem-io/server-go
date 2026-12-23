@@ -245,18 +245,21 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 	wait time.Duration, delivery *syncDelivery, prior conversationCursor,
 ) (app.ConversationSyncPage, error) {
 	if req.Since == nil || wait <= 0 {
-		return c.readClassicPage(ctx, req)
+		page, _, err := c.readClassicPage(ctx, req, app.ConversationSyncPage{}, true)
+		return page, err
 	}
 	ready, watch, unsubscribe := c.wakes.SubscribeActor(sess.ActorID)
 	req.WatchRooms = watch
 	defer unsubscribe()
-	wakeTyping, unsubscribeTyping := c.subscribeTyping()
-	defer unsubscribeTyping()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 
+	var page app.ConversationSyncPage
+	reread := true
 	for {
-		page, err := c.readClassicPage(ctx, req)
+		var err error
+		var typistsUntil time.Time
+		page, typistsUntil, err = c.readClassicPage(ctx, req, page, reread)
 		if err != nil || wait == 0 || !page.Next.SameCluster(req.Since) || len(page.Left) != 0 || slices.ContainsFunc(page.Rooms, hasConversationEvents) {
 			return page, err
 		}
@@ -267,12 +270,12 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 		if err != nil || changed {
 			return page, err
 		}
-		timedOut, err := waitForSync(ctx, ready, wakeTyping, timer.C)
-		if err != nil {
+		var timedOut bool
+		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
 			return app.ConversationSyncPage{}, err
 		}
-		if timedOut {
-			wait = 0
+		if timerAnswers(timedOut, reread, &wait) { // its position is the next start
+			return page, nil
 		}
 	}
 }
@@ -480,9 +483,7 @@ func (c *conversationRoutes) joinedRoom(actor uuid.UUID, room app.ConversationSy
 	if err != nil {
 		return nil, err
 	}
-	if room.TagData != nil {
-		events = append(events, app.SyncStateEvent{Type: roomTagType, Content: room.TagData})
-	}
+	events = append(events, roomAccountEvents(room)...)
 	if typing != nil {
 		events = append(events, app.SyncStateEvent{Type: "m.typing", Content: typing})
 	}
@@ -493,14 +494,15 @@ func (c *conversationRoutes) joinedRoom(actor uuid.UUID, room app.ConversationSy
 		}
 	}
 	now := time.Now()
-	var tags, typists json.RawMessage
+	var account []any
+	var typists json.RawMessage
 	state := make([]any, 0, len(events))
 	for _, event := range events {
 		switch event.Type {
 		case classicRoomMetadataKey:
 			// The delivery digest tracks metadata rendered below.
-		case roomTagType:
-			tags = event.Content
+		case roomTagType, markedUnreadType:
+			account = append(account, roomAccountData(event))
 		case "m.typing":
 			typists = event.Content
 		default:
@@ -508,7 +510,7 @@ func (c *conversationRoutes) joinedRoom(actor uuid.UUID, room app.ConversationSy
 		}
 	}
 	body["timeline"], body["state"] = timeline, map[string]any{"events": state}
-	if err := c.addRoomMarkers(body, room.Markers, tags, typists); err != nil {
+	if err := c.addRoomMarkers(body, room.Markers, account, typists); err != nil {
 		return nil, err
 	}
 	return body, nil
@@ -545,13 +547,10 @@ func (c *conversationRoutes) classicRoomState(actor uuid.UUID, room app.Conversa
 	return append(events, app.SyncStateEvent{Type: classicRoomMetadataKey, Content: raw}), body, nil
 }
 
-func (c *conversationRoutes) addRoomMarkers(body map[string]any, marks []app.SyncStateRecord, tags, typing json.RawMessage) error {
-	var ephemeral, account []any
+func (c *conversationRoutes) addRoomMarkers(body map[string]any, marks []app.SyncStateRecord, account []any, typing json.RawMessage) error {
+	var ephemeral []any
 	if len(typing) != 0 {
 		ephemeral = append(ephemeral, map[string]any{"type": "m.typing", "content": typing})
-	}
-	if tags != nil {
-		account = append(account, roomTagAccountData(tags))
 	}
 	render := eventRender{Envelopes: c.Envelopes}
 	for _, mark := range marks {

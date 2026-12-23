@@ -84,13 +84,9 @@ type NativeSyncProfiles interface {
 // SyncTyping is the one shared ephemeral typing store (CS §5). The typing route writes it after actor equality and
 // the send verdict; sync delivers it to viewers with current READ. It is never durable, replayed or a message.
 type SyncTyping interface {
-	Set(ctx context.Context, room, actor uuid.UUID, until time.Time) error
-	Clear(ctx context.Context, room, actor uuid.UUID) error
-	// Changed lists the rooms whose typists changed in (since, now]: a write, or a typist's expiry. complete is false
-	// when since lies beyond the retained change log; the caller then re-reads every room it holds.
-	Changed(ctx context.Context, since, now time.Time) (rooms []uuid.UUID, complete bool, err error)
-	// Typists lists each room's current typists (expiry after now), in a stable order.
-	Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, error)
+	// Typists lists each room's current typists in a stable order, each once while any of their devices types (expiry
+	// after now), and the earliest expiry among those devices, zero when nobody is typing: a waiting sync wakes then.
+	Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, time.Time, error)
 }
 
 // SyncReaders hold the repositories bound to the request’s repeatable-read snapshot.
@@ -139,7 +135,8 @@ type ConversationSyncRead struct {
 	Before            *int64
 	After             *int64 // Explicit forward history boundary for Room.
 	Limit             int
-	DeliveredMembers  map[uuid.UUID][]uuid.UUID
+	// DeliveredMembers has every room the device was served, with the members delivered in it.
+	DeliveredMembers map[uuid.UUID][]uuid.UUID
 	// SelectRooms receives the current authorized list before timelines are read
 	// and selects only this request's windows and explicit subscriptions.
 	SelectRooms func([]ConversationSyncRoom) map[uuid.UUID]ConversationSyncWindow
@@ -170,6 +167,7 @@ type ConversationSyncRoom struct {
 	Activity       int64
 	Tags           map[string]bool
 	TagData        json.RawMessage
+	MarkedUnread   json.RawMessage // the reader's m.marked_unread content, nil when never set
 	Unread         *ConversationUnread
 	UnreadThreads  map[uuid.UUID]ConversationUnread
 	NumLive        int

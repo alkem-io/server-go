@@ -225,6 +225,7 @@ var AttributeTypes = []AttributeType{
 	{Namespace: "native", Name: "delayed_call_leave", Kind: "actor_state", Governs: "value"},
 	{Namespace: "native", Name: "device_notifications", Kind: "actor_state", Governs: "value"},
 	{Namespace: "native", Name: "fully_read", Kind: "message", Governs: "value"},
+	{Namespace: "native", Name: "marked_unread", Kind: "actor_state", Governs: "value"},
 	{Namespace: "native", Name: "matrix_public_keys", Kind: "actor_state", Governs: "value"},
 	{Namespace: "native", Name: "media", Kind: "message", Governs: "value"},
 	{Namespace: "native", Name: "member", Kind: "message", Governs: "value"},
