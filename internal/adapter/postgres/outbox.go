@@ -101,7 +101,7 @@ func (s *Store) SweepExpiredPublishedOutbox(ctx context.Context) error {
 			}
 		}
 		return q.DeleteFinishedAIInvocations(ctx, sqlc.DeleteFinishedAIInvocationsParams{
-			AgeSeconds: (2 * s.registry.deliveryAge).Seconds(), BatchSize: 1000})
+			AgeSeconds: 2 * s.registry.deliveryAge.Seconds(), BatchSize: 1000})
 	}))
 }
 

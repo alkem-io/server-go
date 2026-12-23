@@ -426,9 +426,11 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 	for _, order := range []struct {
 		name                string
 		deleteBeforeUpgrade bool
+		expireBeforeUpgrade bool
 	}{
-		{"consume_after_upgrade", false},
-		{"consume_before_upgrade", true},
+		{"consume_after_upgrade", false, false},
+		{"consume_before_upgrade", true, false},
+		{"expire_before_upgrade", false, true},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			f := newParkingDocumentFixture(t)
@@ -471,6 +473,12 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			if order.deleteBeforeUpgrade {
 				require.NoError(t, consumer.Handle(ctx, kept[0]))
 			}
+			if order.expireBeforeUpgrade { // nobody consumed it within its lifetime, so the sweep removes it
+				_, err := f.pool.Exec(ctx, `UPDATE outbox SET published_at=now()-interval '8 days' WHERE id=$1`, kept[0].ID)
+				require.NoError(t, err)
+				require.NoError(t, f.store.SweepExpiredPublishedOutbox(ctx))
+				require.Empty(t, readCommands())
+			}
 			park("SCRUB")
 			park("SCRUB")
 			commands := readCommands()
@@ -483,9 +491,12 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			require.Equal(t, int32(1), deletes.Load())
 			require.Equal(t, int32(1), revocations.Load())
 			require.Equal(t, int32(1), loginRevocations.Load())
-			if order.deleteBeforeUpgrade {
+			switch {
+			case order.deleteBeforeUpgrade:
 				require.Len(t, commands, 1, "completed provider deletion needs no replacement command")
-			} else {
+			case order.expireBeforeUpgrade:
+				require.Len(t, commands, 1, "the scrub intent carries the deletion from the retired binding")
+			default:
 				require.Len(t, commands, 2, "the scrub intent carries exactly one pending deletion")
 			}
 		})
