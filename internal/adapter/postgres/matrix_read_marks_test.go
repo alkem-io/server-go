@@ -275,9 +275,10 @@ func TestMatrixFullyReadReceiptSyncsAsReadMarkersDo(t *testing.T) {
 	require.Equal(t, viaReadMarkers, stored(), "the receipt stores the row read_markers stores")
 }
 
-// With a position, a marker read visits only the keys with a row the position does not show; the long histories of
-// unchanged keys stay unread. A key's current marker is still the one on its newest target, also when a concurrent
-// write left a newer row on an older target, and a fresh room still reads every key.
+// With a position, a marker read visits only the keys with a row the position does not show, and of each such key
+// only the rows from the target time of its newest row on: long marker histories stay unread. A key's current marker
+// is still the one on its newest target, also when a concurrent write left a newer row on an older target, and a fresh
+// room still reads every key.
 func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -290,7 +291,7 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	require.NoError(t, err)
 	const history = 300
 	rows, err := pool.Query(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
- SELECT $1,n,t.id,$2,'{"body":"message","refs":{"actors":[],"subjects":[]}}'
+ SELECT $1,n*10,t.id,$2,'{"body":"message","refs":{"actors":[],"subjects":[]}}'
  FROM generate_series(1,$3::int) n CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='text'
  RETURNING origin_server_ts,id`, room, author, history+2)
 	require.NoError(t, err)
@@ -300,12 +301,12 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	}
 	inserted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[text])
 	require.NoError(t, err)
-	texts := make([]uuid.UUID, history+3)
+	texts := make([]uuid.UUID, history+3) // text i is stamped 10*i: a room's rows have distinct times
 	for _, row := range inserted {
-		texts[row.At] = row.ID
+		texts[row.At/10] = row.ID
 	}
-	// mark stores one row per target, each offset after its target's time as the write path does, and returns the
-	// newest.
+	// mark stores one row per target, each offset after its target's time as the write path stamps it, and returns
+	// the newest. Each key's history takes its own offset below 10, so it interleaves with the texts.
 	mark := func(name string, sender uuid.UUID, owner *uuid.UUID, key string, offset int64, targets ...int64) uuid.UUID {
 		t.Helper()
 		ids := make([]uuid.UUID, len(targets))
@@ -331,10 +332,11 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 		all[i] = int64(i + 1)
 	}
 	authorRead := mark("receipt", author, nil, author.String()+"|m.read|unthreaded", 1, all...)
-	fullyRead := mark("fully_read", viewer, &viewer, "m.fully_read", 1, all...)
+	fullyRead := mark("fully_read", viewer, &viewer, "m.fully_read", 2, all...)
+	mark("private_receipt", viewer, &viewer, "m.read.private|unthreaded", 3, all...)
 	privateRead := mark("private_receipt", viewer, &viewer, "m.read.private|unthreaded", 1000, history+2)
 	publicKey := viewer.String() + "|m.read|unthreaded"
-	mark("receipt", viewer, nil, publicKey, 1000, history)
+	mark("receipt", viewer, nil, publicKey, 4, all...)
 	var since string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT pg_current_snapshot()::text`).Scan(&since))
 	publicRead := mark("receipt", viewer, nil, publicKey, 2000, history+2)
@@ -362,29 +364,33 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, full, fresh, "a room fresh to the client reads every key")
 
-	reads, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (float64, error) {
-		var raw []byte
-		if err := bound.db.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sqlc.ReadMatrixRoomMarkers,
-			&since, []uuid.UUID(nil), []uuid.UUID{room}, false, false).Scan(&raw); err != nil {
-			return 0, err
-		}
-		var plans []planNotice
-		if err := json.Unmarshal(raw, &plans); err != nil {
-			return 0, err
-		}
-		var rows float64
-		var visit func(planNode)
-		visit = func(n planNode) {
-			if n.Relation == "message" {
-				rows += n.Rows * n.loops()
-			}
-			for _, kid := range n.Children {
-				visit(kid)
-			}
-		}
-		visit(plans[0].Plan)
-		return rows, nil
+	_, err = pool.Exec(ctx, `ANALYZE message`)
+	require.NoError(t, err)
+	tx := activityViewerTx(t, pool, viewer, "force_custom_plan")
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	probe := &cardMessagePlan{Tx: tx}
+	explained, err := sqlc.New(probe).ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{
+		Rooms: []uuid.UUID{room}, SinceSnapshot: &since,
 	})
 	require.NoError(t, err)
-	require.Less(t, reads, float64(40), "the %d-row histories of the unchanged keys stay unread", 2*history)
+	require.Len(t, explained, 1)
+	var reads float64
+	var visit func(planNode)
+	visit = func(n planNode) {
+		if n.Relation == "message" {
+			// A row a scan rejects was still read. The changed-key scan is the exception: its range starts at the
+			// position's xmin, which any concurrent transaction in the cluster can hold back, so the rows it rejects
+			// as already visible depend on other sessions, not on this statement.
+			read := n.Rows
+			if n.Index != "idx_message_scope_tx" {
+				read += n.Discarded + n.Rechecked
+			}
+			reads += read * n.loops()
+		}
+		for _, kid := range n.Children {
+			visit(kid)
+		}
+	}
+	visit(probe.plan)
+	require.Less(t, reads, float64(40), "the four keys' %d-row histories stay unread", 4*history)
 }

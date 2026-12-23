@@ -77,8 +77,7 @@ WITH selected AS MATERIALIZED (
         (t.options->>'channel')::text AS channel, (t.options->>'state')::text AS state
  FROM readable r JOIN message m ON m.scope_id = r.room_id
  JOIN attribute_type t ON t.id = m.kind_id
- WHERE sqlc.narg(since_snapshot)::text IS NOT NULL
-  AND r.room_id <> ALL(COALESCE(sqlc.narg(fresh_rooms)::uuid[], '{}'::uuid[]))
+ WHERE r.room_id <> ALL(COALESCE(sqlc.narg(fresh_rooms)::uuid[], '{}'::uuid[]))
   AND m.tx >= pg_snapshot_xmin(sqlc.narg(since_snapshot)::text::pg_snapshot)
   AND NOT pg_visible_in_snapshot(m.tx, sqlc.narg(since_snapshot)::text::pg_snapshot)
   AND t.namespace = 'native' AND m.state_key IS NOT NULL
@@ -106,23 +105,46 @@ WITH selected AS MATERIALIZED (
  SELECT c.id, k.scope_id, k.kind_id, c.tx, k.kind, k.channel, k.state, c.sender_id, k.owner_actor_id, k.state_key,
         c.relation_id, c.payload, c.created_at
  FROM changed k
+ -- A marker is never older than its target: WriteMatrixReadMarker, the only writer, stamps greatest(now, room max + 1).
+ -- So a row stamped before the target of the key's newest row points at an older target and cannot be current: only
+ -- the key's rows from that target's time on are compared. Each branch reads one key through its state index: public
+ -- receipts, or the reader's own markers.
  CROSS JOIN LATERAL (
-  -- Each branch reads one key's rows through its state index: public receipts, or the reader's own markers.
+  SELECT target.origin_server_ts AS since_ts
+  FROM (
+   SELECT marks.relation_id FROM (
+    SELECT m.relation_id, m.origin_server_ts FROM message m
+    WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
+     AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+    UNION ALL
+    SELECT m.relation_id, m.origin_server_ts FROM message m
+    WHERE m.owner_actor_id = k.owner_actor_id
+     AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+   ) marks
+   WHERE marks.relation_id IS NOT NULL
+   ORDER BY marks.origin_server_ts DESC LIMIT 1
+  ) newest JOIN message target ON target.scope_id = k.scope_id AND target.id = newest.relation_id
+ ) n
+ CROSS JOIN LATERAL (
   SELECT * FROM (
    SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at,
           target.origin_server_ts AS target_ts, m.origin_server_ts AS ts
    FROM message m JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
    WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
     AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+    AND m.origin_server_ts >= n.since_ts
    UNION ALL
    SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at,
           target.origin_server_ts, m.origin_server_ts
    FROM message m JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
    WHERE m.owner_actor_id = k.owner_actor_id
     AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+    AND m.origin_server_ts >= n.since_ts
   ) key_rows
   ORDER BY target_ts DESC, ts DESC LIMIT 1
  ) c
+ -- Without a position the full arm answers, and the changed keys are never read.
+ WHERE sqlc.narg(since_snapshot)::text IS NOT NULL
 )
 SELECT current.id, scope_id, kind, channel, state, sender_id, owner_actor_id, state_key, relation_id, payload, created_at
 FROM current
