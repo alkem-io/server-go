@@ -101,12 +101,15 @@ WITH due AS MATERIALIZED (
            ($2::boolean[])[k.position::int] AS notification_intake
     FROM unnest($3::text[]) WITH ORDINALITY AS k(kind,position)
     JOIN unnest($4::bigint[]) WITH ORDINALITY AS a(seconds,position) USING(position)
-    JOIN outbox o ON o.kind=k.kind
-    WHERE o.published_at<=statement_timestamp()-make_interval(secs=>a.seconds)
+    CROSS JOIN LATERAL (
+        SELECT o.id,o.redelivery FROM outbox o
+        WHERE o.kind=k.kind AND o.published_at<=statement_timestamp()-make_interval(secs=>a.seconds)
+        ORDER BY o.id LIMIT 1000
+    ) o
     ORDER BY o.id LIMIT 1000
 ), deleted AS (
     DELETE FROM outbox o USING due d
-    WHERE o.id=d.id AND o.redelivery=d.redelivery AND o.published_at IS NOT NULL
+    WHERE o.id=ANY(ARRAY(SELECT id FROM due)) AND o.id=d.id AND o.redelivery=d.redelivery AND o.published_at IS NOT NULL
     RETURNING o.id,o.redelivery,o.kind,o.aggregate_id,o.payload,o.created_at,o.correlation_id,o.trace_parent,
               (d.notification_intake AND NOT o.notification_intake_complete) OR d.unverified AS abandoned
 )
@@ -132,6 +135,7 @@ type ExpirePublishedOutboxRow struct {
 	TraceParent   *string
 }
 
+// Each kind reads its due rows by (kind, published_at) (#413).
 func (q *Queries) ExpirePublishedOutbox(ctx context.Context, arg ExpirePublishedOutboxParams) ([]ExpirePublishedOutboxRow, error) {
 	rows, err := q.db.Query(ctx, ExpirePublishedOutbox,
 		arg.UnverifiedCapabilities,

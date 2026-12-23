@@ -43,15 +43,15 @@ func (s *Store) ReadMatrixDelivery(ctx context.Context, key uuid.UUID) ([]byte, 
 }
 
 // SaveMatrixDelivery refreshes the retention timestamp and retains the value if the replacement is nil.
-func (s *Store) SaveMatrixDelivery(ctx context.Context, key uuid.UUID, previous, value []byte) (bool, error) {
+func (s *Store) SaveMatrixDelivery(ctx context.Context, key, replaces uuid.UUID, previous, value []byte) (bool, error) {
 	return writeValue(ctx, s, func(ctx context.Context, bound *BoundStore) (bool, error) {
 		purpose, idle, err := matrixDeliveryPolicy(ctx, bound)
 		if err != nil {
 			return false, err
 		}
 		if previous == nil {
-			changed, err := bound.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{
-				Kind: purpose, Key: key, Value: value,
+			changed, err := bound.q.CreateMatrixDelivery(ctx, sqlc.CreateMatrixDeliveryParams{
+				Kind: purpose, Key: key, Replaces: replaces, Value: value,
 			})
 			return changed != 0, err
 		}

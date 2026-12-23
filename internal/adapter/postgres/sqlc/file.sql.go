@@ -1280,7 +1280,8 @@ WITH targets AS MATERIALIZED (
  SELECT ARRAY(SELECT t.name FROM storage_target t WHERE t.enabled ORDER BY t.priority,t.name)::text[] AS names
 ), prepared AS (
  INSERT INTO blob(content_hash,name,size) VALUES($1,$2,$3)
- ON CONFLICT(content_hash) DO UPDATE SET name=blob.name RETURNING content_hash,name
+ ON CONFLICT(content_hash) DO UPDATE SET name=blob.name,created_at=CASE WHEN blob.committed THEN blob.created_at ELSE now() END
+ RETURNING content_hash,name
 ), ledger AS (
  INSERT INTO blob_replica(content_hash,target)
  SELECT p.content_hash,t.name FROM prepared p,targets,unnest(targets.names) t(name)
@@ -1300,7 +1301,8 @@ type PrepareFileBlobRow struct {
 	Targets []string
 }
 
-// Keep the stored name when the same content is published again, including a concurrent insert.
+// Keep the stored name when the same content is published again, including a concurrent insert. A prepare restarts an
+// uncommitted blob's age, so the aborted-upload removal never takes a blob an upload in its staging grace may commit.
 func (q *Queries) PrepareFileBlob(ctx context.Context, arg PrepareFileBlobParams) (PrepareFileBlobRow, error) {
 	row := q.db.QueryRow(ctx, PrepareFileBlob, arg.Hash, arg.Name, arg.Size)
 	var i PrepareFileBlobRow

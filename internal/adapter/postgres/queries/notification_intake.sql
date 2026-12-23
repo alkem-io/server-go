@@ -140,6 +140,14 @@ WITH drafts AS MATERIALIZED (
     FROM drafts d WHERE d.channel='inapp'
     ON CONFLICT (created_at,recipient_id,outbox_id,type_id) DO NOTHING
     RETURNING recipient_id
+), capped AS (
+    -- Each recipient keeps the inbox cap: the new rows and the newest stored ones (#413).
+    DELETE FROM notification n USING (SELECT recipient_id,count(*)::int AS added FROM inbox GROUP BY recipient_id) i
+    CROSS JOIN LATERAL (
+        SELECT o.created_at,o.id FROM notification o WHERE o.recipient_id=i.recipient_id
+        ORDER BY o.created_at DESC,o.id DESC OFFSET greatest(sqlc.arg(inbox_cap)::int-i.added,0)
+    ) old
+    WHERE n.created_at=old.created_at AND n.id=old.id
 ), deliveries AS (
     INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,destination,payload)
     SELECT sqlc.arg(outbox_id)::bigint,d.purpose,d.recipient_id,

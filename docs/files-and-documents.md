@@ -205,7 +205,7 @@ The response body is `{id, mime, size, reused}`.
 | `detachFile` | The slot's privilege on the owner. |
 | `deleteFile` | The file's creator, or a holder of `FILE_DELETE` on the bucket's owner. A file the caller can neither read nor delete answers not found. A file carried by a document or an attestation answers not found; a chat attachment is refused. |
 
-The first attachment sets `file.attachment_state` to `attached`. A background pass in core removes file rows that were never attached once they are older than the platform's `file_staging_grace_seconds` (86400 in the seed). Their blobs stay.
+The first attachment sets `file.attachment_state` to `attached`. A background pass in core removes file rows that were never attached once they are older than the platform's `file_staging_grace_seconds` (86400 in the seed). Their blobs stay. The same pass removes the blob rows of aborted uploads: a blob row is prepared before the first put and committed with its file row, an upload commits within the staging grace of the blob's last prepare, and an uncommitted blob row older than that which no file names goes with its replica rows. Its bytes stay.
 
 When the last use of a file by its owner ends — its slot is cleared or replaced and nothing else of the owner points at it — the file row is deleted together with its WOPI tokens. The blob stays.
 

@@ -1068,8 +1068,10 @@ CREATE TABLE entity_actor_attribute (
 CREATE UNIQUE INDEX authz_delegation_pair ON public.entity_actor_attribute (entity_id,actor_id)
   WHERE authz_delegation_mask IS DISTINCT FROM NULL;
 CREATE INDEX idx_eaa_actor ON entity_actor_attribute(actor_id, attribute_type_id, updated_at);
--- Sweep explicit connection expiry or stock-device idle time.
+-- Sweep delayed call leaves by their due time.
 CREATE INDEX idx_eaa_kind_expiry_updated ON entity_actor_attribute(attribute_type_id, (value->'expires_at_unix'), updated_at);
+-- Sweep Matrix sync records idle past the device idle time (#410).
+CREATE INDEX idx_eaa_kind_updated ON entity_actor_attribute(attribute_type_id, updated_at);
 
 -- a choice set instance: platform-wide (owner NULL) or owned by a space/post
 -- core.stage settings defaults: space owner min=1/max=8;
@@ -1187,6 +1189,8 @@ CREATE TABLE blob_replica (
   PRIMARY KEY (content_hash, target)
 );
 CREATE INDEX idx_blob_replica_pending ON blob_replica(target, updated_at) WHERE state IN ('pending','failed');
+-- Aborted uploads: uncommitted blob rows past the staging grace that no file names are removed (#414).
+CREATE INDEX idx_blob_uncommitted ON blob(created_at) WHERE NOT committed;
 
 CREATE FUNCTION artifact_format_valid(p_metadata jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
   SELECT COALESCE(jsonb_typeof(p_metadata->'format')='string'
@@ -2220,6 +2224,9 @@ CREATE INDEX idx_membership_request_email ON public.membership_request(email)
   WHERE ((kind='membership_application' AND state IN ('new','approving')) OR (kind='membership_invitation' AND state IN ('invited','accepting'))) AND email IS NOT NULL;
 CREATE INDEX idx_open_platform_invitation_email ON public.membership_request(email)
   WHERE kind='platform_invitation' AND state='invited';
+-- The offer sweep: an offer is due once cancelled or past its expiry, one key for both (#413).
+CREATE INDEX idx_membership_offer_due ON public.membership_request
+  ((CASE WHEN state='cancelled' THEN '-infinity'::timestamptz ELSE expires_at END)) WHERE kind='membership_offer';
 CREATE INDEX idx_membership_request_parent ON public.membership_request(parent_request_id)
   WHERE parent_request_id IS NOT NULL;
 
@@ -2435,6 +2442,8 @@ CREATE TABLE notification_delivery (
 CREATE INDEX idx_notification_delivery_actors ON notification_delivery USING gin ((payload #> '{refs,actors}') jsonb_path_ops);
 CREATE INDEX idx_notification_delivery_recipient ON notification_delivery(recipient_id);
 CREATE INDEX idx_notification_delivery_pending ON notification_delivery(state,updated_at) WHERE state IN ('sending','sent_unknown');
+CREATE INDEX idx_notification_delivery_done ON notification_delivery(state, updated_at)
+  WHERE state IN ('sent','suppressed','dead_letter'); -- retention sweep (#413)
 
 -- notification_debounce is dropped; its state is the recipient's actor_state core.notification_debounce.
 
@@ -2520,6 +2529,7 @@ CREATE TABLE push_subscription (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_push_subscription_user ON push_subscription(user_id);
+CREATE INDEX idx_push_subscription_status ON push_subscription(status, last_active_at); -- retention sweep (#413)
 
 -- Transactional outbox → JetStream: subject alkemio.<kind>.<aggregate_id>, Nats-Msg-Id = id:redelivery.
 CREATE TABLE outbox (
@@ -2536,6 +2546,7 @@ CREATE TABLE outbox (
 );
 CREATE INDEX idx_outbox_actor_refs ON outbox USING gin ((payload #> '{refs,actors}') jsonb_path_ops);
 CREATE INDEX idx_outbox_pending ON outbox(id) WHERE published_at IS NULL;
+CREATE INDEX idx_outbox_published ON outbox(kind, published_at) WHERE published_at IS NOT NULL; -- retention sweep (#413)
 -- Find the immediate delivery decision by the unread message key.
 CREATE INDEX idx_outbox_chat_message ON outbox ((payload->>'message_id')) WHERE kind='chat.message.changed.v1';
 
@@ -4488,9 +4499,8 @@ CREATE TABLE message_budget_usage (
   window_start timestamptz NOT NULL,
   used bigint NOT NULL CHECK (used>=0),
   last_claim_at timestamptz, -- interval claims only; fixed epochs remain NULL
-  PRIMARY KEY(budget_id,scope_id,window_start)
+  PRIMARY KEY(budget_id,scope_id) -- one row per budget and scope; a new window restarts the count in place (#412)
 );
-CREATE INDEX message_budget_usage_expiry ON message_budget_usage(window_start);
 
 -- Stable across invitation replacement; no recipient address is persisted in usage.
 

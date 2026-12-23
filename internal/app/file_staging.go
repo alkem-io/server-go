@@ -19,10 +19,11 @@ type NeverAttachedFile struct {
 type NeverAttachedFileRepository interface {
 	NeverAttachedFiles(context.Context, *NeverAttachedFile) ([]NeverAttachedFile, error)
 	RemoveNeverAttachedFile(context.Context, NeverAttachedFile) (bool, error)
+	RemoveAbortedBlobs(context.Context) error
 }
 
 // NeverAttachedFileService is core's 24-hour removal of uploads that never became content:
-// it removes old files that were never attached and retains their blobs.
+// it removes old files that were never attached and the rows of uploads that never committed, and retains blob bytes.
 type NeverAttachedFileService struct {
 	Repository NeverAttachedFileRepository
 	Interval   time.Duration
@@ -43,11 +44,15 @@ func (s *NeverAttachedFileService) Run(ctx context.Context) {
 }
 
 func (s *NeverAttachedFileService) Reconcile(ctx context.Context) (int, error) {
-	return sweepPages(ctx, s.Repository.NeverAttachedFiles, func(ctx context.Context, file NeverAttachedFile) (bool, error) {
+	removed, err := sweepPages(ctx, s.Repository.NeverAttachedFiles, func(ctx context.Context, file NeverAttachedFile) (bool, error) {
 		removed, err := s.Repository.RemoveNeverAttachedFile(ctx, file)
 		if err != nil {
 			return false, fmt.Errorf("remove never-attached file %s: %w", file.ID, err)
 		}
 		return removed, nil
 	})
+	if err == nil {
+		err = s.Repository.RemoveAbortedBlobs(ctx)
+	}
+	return removed, err
 }

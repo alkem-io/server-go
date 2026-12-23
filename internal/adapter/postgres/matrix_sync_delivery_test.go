@@ -18,7 +18,7 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-func TestMatrixSyncDeliveryHonorsStoredBrowserExpiry(t *testing.T) {
+func TestMatrixSyncDeliveryLivesUntilIdleOrSessionEnd(t *testing.T) {
 	t.Parallel()
 	pool, store, purpose := matrixDeliveryFixture(t, config.DefaultCorePolicy())
 	owner, _ := modelUser(t, pool)
@@ -39,7 +39,7 @@ func TestMatrixSyncDeliveryHonorsStoredBrowserExpiry(t *testing.T) {
 	}{
 		{oldButLive, active}, {earlyExpiry, expired}, {stock, []byte(matrixDeliveryInitial)},
 	} {
-		saved, err := store.SaveMatrixDelivery(ownerCtx, entry.key, nil, entry.value)
+		saved, err := store.SaveMatrixDelivery(ownerCtx, entry.key, uuid.Nil, nil, entry.value)
 		require.NoError(t, err)
 		require.True(t, saved)
 	}
@@ -49,11 +49,11 @@ WHERE entity_id=$1 AND actor_id=$1 AND attribute_type_id=$2 AND state_key=ANY($3
 	require.NoError(t, err)
 	stored, _, err := store.ReadMatrixDelivery(ownerCtx, oldButLive)
 	require.NoError(t, err)
-	require.JSONEq(t, string(active), string(stored))
+	require.Nil(t, stored, "a later session end does not keep a record idle past the device idle time")
 	stored, _, err = store.ReadMatrixDelivery(ownerCtx, earlyExpiry)
 	require.NoError(t, err)
 	require.Nil(t, stored, "the browser deadline expires even a recently written row")
-	saved, err := store.SaveMatrixDelivery(ownerCtx, earlyExpiry, expired, active)
+	saved, err := store.SaveMatrixDelivery(ownerCtx, earlyExpiry, uuid.Nil, expired, active)
 	require.NoError(t, err)
 	require.False(t, saved, "a stale poll cannot extend an expired cursor")
 	deleted, err := store.SweepMatrixDelivery(coreCtx)
@@ -81,15 +81,15 @@ func TestMatrixSyncDeliveryCAS(t *testing.T) {
 	read, _, err := store.ReadMatrixDelivery(ownerCtx, key)
 	require.NoError(t, err)
 	require.Nil(t, read)
-	saved, err := store.SaveMatrixDelivery(ownerCtx, key, first, second)
+	saved, err := store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, first, second)
 	require.NoError(t, err)
 	require.False(t, saved, "an old cursor cannot recreate missing delivery state")
-	saved, err = store.SaveMatrixDelivery(ownerCtx, key, nil, first)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, nil, first)
 	require.NoError(t, err)
 	require.True(t, saved)
 	current, refreshAt, err := store.ReadMatrixDelivery(ownerCtx, key)
 	require.NoError(t, err)
-	saved, err = store.SaveMatrixDelivery(ownerCtx, key, current, nil)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, current, nil)
 	require.NoError(t, err)
 	require.True(t, saved)
 	retained, nextRefresh, err := store.ReadMatrixDelivery(ownerCtx, key)
@@ -99,10 +99,10 @@ func TestMatrixSyncDeliveryCAS(t *testing.T) {
 	read, _, err = store.ReadMatrixDelivery(otherCtx, key)
 	require.NoError(t, err)
 	require.Nil(t, read, "a delivery key is scoped to its actor")
-	saved, err = store.SaveMatrixDelivery(otherCtx, key, first, second)
+	saved, err = store.SaveMatrixDelivery(otherCtx, key, uuid.Nil, first, second)
 	require.NoError(t, err)
 	require.False(t, saved)
-	saved, err = store.SaveMatrixDelivery(ownerCtx, key, nil, second)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, nil, second)
 	require.NoError(t, err)
 	require.False(t, saved, "an initial sync cannot overwrite a live cursor")
 
@@ -115,7 +115,7 @@ func TestMatrixSyncDeliveryCAS(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			saved, err := store.SaveMatrixDelivery(ownerCtx, key, first, second)
+			saved, err := store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, first, second)
 			replies <- result{saved, err}
 		}()
 	}
@@ -134,10 +134,10 @@ WHERE entity_id=$1 AND actor_id=$1 AND attribute_type_id=$2 AND state_key=$3::uu
 	read, _, err = store.ReadMatrixDelivery(ownerCtx, key)
 	require.NoError(t, err)
 	require.Nil(t, read)
-	saved, err = store.SaveMatrixDelivery(ownerCtx, key, second, first)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, second, first)
 	require.NoError(t, err)
 	require.False(t, saved, "an expired cursor cannot be advanced")
-	saved, err = store.SaveMatrixDelivery(ownerCtx, key, nil, first)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, nil, first)
 	require.NoError(t, err)
 	require.False(t, saved, "an initial sync uses a fresh key after expiry")
 }
@@ -207,7 +207,7 @@ func TestMatrixSyncDeliveryRefusesMissingPurpose(t *testing.T) {
 	read, _, err := store.ReadMatrixDelivery(ownerCtx, key)
 	require.ErrorIs(t, err, domain.ErrKindUnbound)
 	require.Nil(t, read)
-	saved, err := store.SaveMatrixDelivery(ownerCtx, key, nil, []byte(matrixDeliveryInitial))
+	saved, err := store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, nil, []byte(matrixDeliveryInitial))
 	require.ErrorIs(t, err, domain.ErrKindUnbound)
 	require.False(t, saved)
 }
@@ -235,7 +235,7 @@ func TestMatrixSyncDeliveryIgnoresConcurrentPresenceMode(t *testing.T) {
 		app.MessageIdentity{DeviceID: "test-device", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
 	key := uuid.New()
 	online := []byte(`{"protocol":"classic","device":"test-device","client_conn_id":"","rooms":[],"presence":"online"}`)
-	saved, err := store.SaveMatrixDelivery(ownerCtx, key, nil, online)
+	saved, err := store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, nil, online)
 	require.NoError(t, err)
 	require.True(t, saved)
 
@@ -243,11 +243,11 @@ func TestMatrixSyncDeliveryIgnoresConcurrentPresenceMode(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.SetMatrixPresence(ownerCtx, "unavailable", "Away", time.Minute))
 	next := []byte(`{"protocol":"classic","device":"test-device","client_conn_id":"","rooms":[{"id":"` + uuid.New().String() + `","keys":[]}],"presence":"online"}`)
-	saved, err = store.SaveMatrixDelivery(ownerCtx, key, read, next)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, read, next)
 	require.NoError(t, err)
 	require.True(t, saved, "a presence PUT does not supersede the sync that was waiting")
 
-	saved, err = store.SaveMatrixDelivery(ownerCtx, key, read, online)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, read, online)
 	require.NoError(t, err)
 	require.False(t, saved, "a newer delivered response still supersedes an older sync")
 
@@ -258,7 +258,7 @@ func TestMatrixSyncDeliveryIgnoresConcurrentPresenceMode(t *testing.T) {
 	stored["presence"] = "unavailable"
 	idle, err := json.Marshal(stored)
 	require.NoError(t, err)
-	saved, err = store.SaveMatrixDelivery(ownerCtx, key, read, idle)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, read, idle)
 	require.NoError(t, err)
 	require.True(t, saved)
 	require.NoError(t, store.SetMatrixPresence(ownerCtx, "online", "Back", time.Minute),

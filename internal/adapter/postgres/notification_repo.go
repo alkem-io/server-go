@@ -546,7 +546,7 @@ func renderNotification(ctx context.Context, render kind.NotificationRenderer, i
 func (s *Store) SweepNotifications(ctx context.Context) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
 		const batchSize int32 = 1000
-		if _, err := bound.pruneNotificationInbox(ctx, new(batchSize)); err != nil {
+		if err := bound.q.PruneNotificationAge(ctx, sqlc.PruneNotificationAgeParams{InboxDays: bound.deployment.Inbox.Days, BatchSize: batchSize}); err != nil {
 			return err
 		}
 		return bound.q.SweepNotificationRows(ctx, sqlc.SweepNotificationRowsParams{BatchSize: batchSize, PushBadgeDays: app.IOSPushBadgeWindowDays})
@@ -554,12 +554,8 @@ func (s *Store) SweepNotifications(ctx context.Context) error {
 }
 
 func (t *transaction) PruneNotificationInbox(ctx context.Context) (app.InboxPruneResult, error) {
-	return t.pruneNotificationInbox(ctx, nil)
-}
-
-func (s *BoundStore) pruneNotificationInbox(ctx context.Context, limit *int32) (app.InboxPruneResult, error) {
-	row, err := s.q.PruneNotificationInbox(ctx, sqlc.PruneNotificationInboxParams{
-		InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, BatchSize: limit,
+	row, err := t.q.PruneNotificationInbox(ctx, sqlc.PruneNotificationInboxParams{
+		InboxDays: t.deployment.Inbox.Days, InboxCap: t.deployment.Inbox.Cap,
 	})
 	return app.InboxPruneResult{RemovedCountOutsideRetentionPeriod: row.BeyondAge, RemovedCountExceedingUserLimit: row.BeyondCap}, err
 }
@@ -755,7 +751,8 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 	if err != nil {
 		return err
 	}
-	recipients, err := s.q.InsertNotificationRows(ctx, sqlc.InsertNotificationRowsParams{OutboxID: outboxID, CreatedAt: createdAt, Rows: raw})
+	recipients, err := s.q.InsertNotificationRows(ctx, sqlc.InsertNotificationRowsParams{OutboxID: outboxID, CreatedAt: createdAt, Rows: raw,
+		InboxCap: s.deployment.Inbox.Cap})
 	s.SignalAfterCommit(app.LiveInbox, recipients, nil)
 	return err
 }

@@ -338,14 +338,17 @@ SELECT clock_timestamp()::timestamptz AS now;
 -- A minimum-interval claim: inserted, or renewed only once the interval has elapsed (used stays 0).
 INSERT INTO message_budget_usage(budget_id,scope_id,window_start,used,last_claim_at)
 VALUES (sqlc.arg(budget_id)::text,sqlc.arg(scope_id)::uuid,sqlc.arg(sentinel)::timestamptz,0,sqlc.arg(now)::timestamptz)
-ON CONFLICT (budget_id,scope_id,window_start) DO UPDATE SET last_claim_at=EXCLUDED.last_claim_at
+ON CONFLICT (budget_id,scope_id) DO UPDATE SET last_claim_at=EXCLUDED.last_claim_at
 WHERE message_budget_usage.last_claim_at<=EXCLUDED.last_claim_at-make_interval(secs=>sqlc.arg(seconds)::integer);
 
 -- name: ClaimMessageBudget :execrows
+-- One row per budget and scope: a claim in a new window restarts the count in place (#412).
 INSERT INTO message_budget_usage(budget_id,scope_id,window_start,used)
 VALUES (sqlc.arg(budget_id)::text,sqlc.arg(scope_id)::uuid,sqlc.arg(window_start)::timestamptz,sqlc.arg(units)::bigint)
-ON CONFLICT (budget_id,scope_id,window_start) DO UPDATE SET used=message_budget_usage.used+EXCLUDED.used
-WHERE message_budget_usage.used+EXCLUDED.used<=sqlc.arg(budget_limit)::bigint;
+ON CONFLICT (budget_id,scope_id) DO UPDATE SET window_start=EXCLUDED.window_start,
+ used=CASE WHEN message_budget_usage.window_start=EXCLUDED.window_start THEN message_budget_usage.used ELSE 0 END+EXCLUDED.used
+WHERE CASE WHEN message_budget_usage.window_start=EXCLUDED.window_start THEN message_budget_usage.used ELSE 0 END
+ +EXCLUDED.used<=sqlc.arg(budget_limit)::bigint;
 
 -- name: MembershipRequestsPage :many
 -- requests(resource | actor): the resource key keeps READ on the resource,

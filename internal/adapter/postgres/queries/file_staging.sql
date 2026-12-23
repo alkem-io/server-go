@@ -19,3 +19,11 @@ WITH removed AS (
  DELETE FROM link l USING removed r WHERE l.id=r.id AND l.file_id=r.id
 )
 SELECT EXISTS(SELECT 1 FROM removed)::boolean AS removed;
+
+-- name: RemoveAbortedBlobs :exec
+-- An upload commits its blob within the staging grace of its last prepare. An older uncommitted blob that no file
+-- names is an aborted upload: its row and replica rows go, its bytes stay (#414).
+DELETE FROM blob b USING entity_type_config c
+WHERE c.entity_type='platform' AND NOT b.committed
+ AND b.created_at < now()-make_interval(secs=>c.file_staging_grace_seconds)
+ AND NOT EXISTS (SELECT FROM file f WHERE f.content_hash=b.content_hash);

@@ -9,6 +9,26 @@ import (
 	"context"
 )
 
+const PruneNotificationAge = `-- name: PruneNotificationAge :exec
+DELETE FROM notification n USING (
+    SELECT created_at,id FROM notification
+    WHERE created_at<transaction_timestamp()-make_interval(days=>$1::int)
+    ORDER BY created_at,id LIMIT $2::int
+) old
+WHERE n.created_at=old.created_at AND n.id=old.id
+`
+
+type PruneNotificationAgeParams struct {
+	InboxDays int32
+	BatchSize int32
+}
+
+// The sweep removes rows past the inbox age, oldest first by key; intake keeps the cap (#413).
+func (q *Queries) PruneNotificationAge(ctx context.Context, arg PruneNotificationAgeParams) error {
+	_, err := q.db.Exec(ctx, PruneNotificationAge, arg.InboxDays, arg.BatchSize)
+	return err
+}
+
 const PruneNotificationInbox = `-- name: PruneNotificationInbox :one
 WITH ranked AS (
     SELECT id,created_at,row_number() OVER (PARTITION BY recipient_id ORDER BY created_at DESC,id DESC) AS position
@@ -48,16 +68,23 @@ WITH limits AS MATERIALIZED (
     SELECT (options#>>'{notifications,retention,dead_letter_days}')::integer AS dead_letter_days,
            (options#>>'{notifications,push,inactive_cleanup_days}')::integer AS device_days
     FROM entity_type_config WHERE entity_type='platform'
-), old_delivery AS (
-    SELECT d.outbox_id,d.purpose,d.destination_key,d.channel
+), done AS MATERIALIZED (
+    -- Finished deliveries past their own age, read by (state, updated_at) (#413).
+    SELECT d.outbox_id,d.purpose,d.destination_key,d.channel,d.state,d.updated_at
     FROM notification_delivery d CROSS JOIN limits
     WHERE (d.state='dead_letter' AND d.updated_at<transaction_timestamp()-make_interval(days=>dead_letter_days))
-       OR (d.state IN ('sent','suppressed') AND NOT EXISTS (SELECT FROM outbox o WHERE o.id=d.outbox_id)
-           AND (d.state<>'sent' OR d.channel<>'push'
-                OR d.updated_at<=transaction_timestamp()-make_interval(days=>$1::int))
-           AND NOT EXISTS (SELECT FROM notification_delivery pending WHERE pending.outbox_id=d.outbox_id
-                           AND pending.state IN ('sending','sent_unknown')))
-    ORDER BY d.updated_at,d.outbox_id,d.purpose,d.destination_key,d.channel LIMIT $2::int
+       OR (d.state IN ('sent','suppressed') AND (d.state<>'sent' OR d.channel<>'push'
+           OR d.updated_at<=transaction_timestamp()-make_interval(days=>$1::int)))
+), held AS MATERIALIZED (
+    -- A sent or suppressed row waits for its event's outbox row and pending deliveries, read once by key.
+    SELECT o.id AS outbox_id FROM outbox o WHERE o.id=ANY(ARRAY(SELECT outbox_id FROM done WHERE state<>'dead_letter'))
+    UNION
+    SELECT p.outbox_id FROM notification_delivery p
+    WHERE p.outbox_id=ANY(ARRAY(SELECT outbox_id FROM done WHERE state<>'dead_letter')) AND p.state IN ('sending','sent_unknown')
+), old_delivery AS (
+    SELECT outbox_id,purpose,destination_key,channel FROM done
+    WHERE state='dead_letter' OR outbox_id<>ALL(ARRAY(SELECT outbox_id FROM held))
+    ORDER BY updated_at,outbox_id,purpose,destination_key,channel LIMIT $2::int
 ), deliveries AS (
     DELETE FROM notification_delivery d USING old_delivery o
     WHERE (d.outbox_id,d.purpose,d.destination_key,d.channel)=(o.outbox_id,o.purpose,o.destination_key,o.channel)
