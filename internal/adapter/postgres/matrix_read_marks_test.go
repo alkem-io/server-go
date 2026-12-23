@@ -284,10 +284,22 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
-	author, viewer, _ := creationTestActors(t, pool)
+	author, viewer, outsider := creationTestActors(t, pool)
 	conversations := app.ConversationService{Rooms: store}
-	room, err := conversations.CreateConversation(conversationCreateActor(ctx, author),
-		app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{viewer}})
+	create := func(peer uuid.UUID) uuid.UUID {
+		t.Helper()
+		room, err := conversations.CreateConversation(conversationCreateActor(ctx, author),
+			app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{peer}})
+		require.NoError(t, err)
+		return room
+	}
+	room, other := create(viewer), create(outsider)
+	// Other rooms hold most messages, as in production: one room's rows are a small share of the table, so the
+	// planner reads them through the room's indexes.
+	_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,n,t.id,$2,'{"body":"message","refs":{"actors":[],"subjects":[]}}'
+ FROM generate_series(1,30000) n CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='text'`,
+		other, author)
 	require.NoError(t, err)
 	const history = 300
 	rows, err := pool.Query(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
@@ -341,6 +353,8 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT pg_current_snapshot()::text`).Scan(&since))
 	publicRead := mark("receipt", viewer, nil, publicKey, 2000, history+2)
 	mark("private_receipt", viewer, &viewer, "m.read.private|unthreaded", 2000, history+1) // newer row, older target
+	_, err = pool.Exec(ctx, `ANALYZE message`)
+	require.NoError(t, err)
 
 	viewerCtx := conversationCreateActor(ctx, viewer)
 	delta, err := store.ReadMatrixRoomMarkers(viewerCtx, []uuid.UUID{room}, &since, false)
@@ -364,8 +378,6 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, full, fresh, "a room fresh to the client reads every key")
 
-	_, err = pool.Exec(ctx, `ANALYZE message`)
-	require.NoError(t, err)
 	tx := activityViewerTx(t, pool, viewer, "force_custom_plan")
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	probe := &cardMessagePlan{Tx: tx}
