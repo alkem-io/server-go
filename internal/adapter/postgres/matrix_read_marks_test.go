@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
@@ -271,4 +273,118 @@ func TestMatrixFullyReadReceiptSyncsAsReadMarkersDo(t *testing.T) {
 	request(http.MethodPost, receipt, `{}`, http.StatusOK)
 	require.JSONEq(t, marker(second), pull(), "the next sync carries the marker the receipt set")
 	require.Equal(t, viaReadMarkers, stored(), "the receipt stores the row read_markers stores")
+}
+
+// With a position, a marker read visits only the keys with a row the position does not show; the long histories of
+// unchanged keys stay unread. A key's current marker is still the one on its newest target, also when a concurrent
+// write left a newer row on an older target, and a fresh room still reads every key.
+func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool))
+	author, viewer, _ := creationTestActors(t, pool)
+	conversations := app.ConversationService{Rooms: store}
+	room, err := conversations.CreateConversation(conversationCreateActor(ctx, author),
+		app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{viewer}})
+	require.NoError(t, err)
+	const history = 300
+	rows, err := pool.Query(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,n,t.id,$2,'{"body":"message","refs":{"actors":[],"subjects":[]}}'
+ FROM generate_series(1,$3::int) n CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='text'
+ RETURNING origin_server_ts,id`, room, author, history+2)
+	require.NoError(t, err)
+	type text struct {
+		At int64
+		ID uuid.UUID
+	}
+	inserted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[text])
+	require.NoError(t, err)
+	texts := make([]uuid.UUID, history+3)
+	for _, row := range inserted {
+		texts[row.At] = row.ID
+	}
+	// mark stores one row per target, each offset after its target's time as the write path does, and returns the
+	// newest.
+	mark := func(name string, sender uuid.UUID, owner *uuid.UUID, key string, offset int64, targets ...int64) uuid.UUID {
+		t.Helper()
+		ids := make([]uuid.UUID, len(targets))
+		for i, at := range targets {
+			ids[i] = texts[at]
+		}
+		relation := "receipt"
+		if name == "fully_read" {
+			relation = name
+		}
+		var newest uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `WITH added AS (
+ INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,owner_actor_id,state_key,relation_id,relation_kind,payload)
+ SELECT target.scope_id,target.origin_server_ts+$1,t.id,$2,$3,$4,target.id,$5,'{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}'
+ FROM message target CROSS JOIN attribute_type t
+ WHERE target.id=ANY($6::uuid[]) AND t.namespace='native' AND t.kind='message' AND t.name=$7
+ RETURNING id,origin_server_ts
+) SELECT id FROM added ORDER BY origin_server_ts DESC LIMIT 1`, offset, sender, owner, key, relation, ids, name).Scan(&newest))
+		return newest
+	}
+	all := make([]int64, history)
+	for i := range all {
+		all[i] = int64(i + 1)
+	}
+	authorRead := mark("receipt", author, nil, author.String()+"|m.read|unthreaded", 1, all...)
+	fullyRead := mark("fully_read", viewer, &viewer, "m.fully_read", 1, all...)
+	privateRead := mark("private_receipt", viewer, &viewer, "m.read.private|unthreaded", 1000, history+2)
+	publicKey := viewer.String() + "|m.read|unthreaded"
+	mark("receipt", viewer, nil, publicKey, 1000, history)
+	var since string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT pg_current_snapshot()::text`).Scan(&since))
+	publicRead := mark("receipt", viewer, nil, publicKey, 2000, history+2)
+	mark("private_receipt", viewer, &viewer, "m.read.private|unthreaded", 2000, history+1) // newer row, older target
+
+	viewerCtx := conversationCreateActor(ctx, viewer)
+	delta, err := store.ReadMatrixRoomMarkers(viewerCtx, []uuid.UUID{room}, &since, false)
+	require.NoError(t, err)
+	require.Len(t, delta[room], 1, "only the moved public receipt is new; the private one still points at its newest target")
+	require.Equal(t, publicRead, delta[room][0].ID)
+	require.Equal(t, "m.read", delta[room][0].WireType)
+	require.Equal(t, &texts[history+2], delta[room][0].RelationID)
+
+	full, err := store.ReadMatrixRoomMarkers(viewerCtx, []uuid.UUID{room}, nil, false)
+	require.NoError(t, err)
+	current := map[uuid.UUID]uuid.UUID{}
+	for _, rec := range full[room] {
+		current[rec.ID] = *rec.RelationID
+	}
+	require.Equal(t, map[uuid.UUID]uuid.UUID{authorRead: texts[history], fullyRead: texts[history],
+		privateRead: texts[history+2], publicRead: texts[history+2]}, current)
+	fresh, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[uuid.UUID][]app.SyncStateRecord, error) {
+		return bound.readMatrixRoomMarkers(ctx, []uuid.UUID{room}, &since, []uuid.UUID{room}, false, false)
+	})
+	require.NoError(t, err)
+	require.Equal(t, full, fresh, "a room fresh to the client reads every key")
+
+	reads, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (float64, error) {
+		var raw []byte
+		if err := bound.db.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sqlc.ReadMatrixRoomMarkers,
+			&since, []uuid.UUID(nil), []uuid.UUID{room}, false, false).Scan(&raw); err != nil {
+			return 0, err
+		}
+		var plans []planNotice
+		if err := json.Unmarshal(raw, &plans); err != nil {
+			return 0, err
+		}
+		var rows float64
+		var visit func(planNode)
+		visit = func(n planNode) {
+			if n.Relation == "message" {
+				rows += n.Rows * n.loops()
+			}
+			for _, kid := range n.Children {
+				visit(kid)
+			}
+		}
+		visit(plans[0].Plan)
+		return rows, nil
+	})
+	require.NoError(t, err)
+	require.Less(t, reads, float64(40), "the %d-row histories of the unchanged keys stay unread", 2*history)
 }

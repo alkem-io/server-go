@@ -489,7 +489,7 @@ func (c *conversationRoutes) joinedRoom(actor uuid.UUID, room app.ConversationSy
 	}
 	if delivery != nil {
 		events = delivery.changes(room.ID, events, refresh)
-		if !refresh && len(events) == 0 && len(room.Timeline) == 0 && !room.Limited {
+		if !refresh && len(events) == 0 && len(room.Timeline) == 0 && len(room.Markers) == 0 && !room.Limited {
 			return nil, nil
 		}
 	}
@@ -516,7 +516,9 @@ func (c *conversationRoutes) joinedRoom(actor uuid.UUID, room app.ConversationSy
 	return body, nil
 }
 
-// Unread, receipts and room summaries can change without a new timeline or state event.
+// Unread counts and room summaries can change without a new timeline or state event, so the room's digest holds them.
+// Markers stay out of it: they are only those new since the position, so a digest holding them would differ again on
+// the next read, which finds none, and answer that poll at once with nothing new.
 func (c *conversationRoutes) classicRoomState(actor uuid.UUID, room app.ConversationSyncRoom, facts *app.SyncRoomFacts) ([]app.SyncStateEvent, map[string]any, error) {
 	events, err := c.joinedState(actor, room, facts)
 	if err != nil {
@@ -540,7 +542,7 @@ func (c *conversationRoutes) classicRoomState(actor uuid.UUID, room app.Conversa
 		}
 		body["summary"] = map[string]any{"m.heroes": heroes, "m.joined_member_count": room.Others + 1}
 	}
-	raw, err := json.Marshal([]any{body, room.Markers})
+	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, nil, err
 	}

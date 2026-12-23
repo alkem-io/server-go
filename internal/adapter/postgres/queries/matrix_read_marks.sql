@@ -70,20 +70,59 @@ WITH selected AS MATERIALIZED (
  ) demands
  CROSS JOIN LATERAL public.authz_evaluate(demands.requests,false) verdict(target,privilege,allowed,proofs)
  WHERE verdict.allowed
-), current AS (
- SELECT DISTINCT ON (m.scope_id, m.kind_id, m.owner_actor_id, m.state_key)
-        m.id, m.scope_id, m.kind_id, m.tx, t.name AS kind, (t.options->>'channel')::text AS channel,
-        (t.options->>'state')::text AS state, m.sender_id, m.owner_actor_id, m.state_key,
-        m.relation_id, m.payload, m.created_at
+), changed AS MATERIALIZED (
+ -- With a position, only a marker key (room, kind, owner, state key) with a row the position does not show can have a
+ -- new current marker; those keys come from the (scope_id, tx) index. A room fresh to the client reads every key.
+ SELECT DISTINCT m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, t.name AS kind,
+        (t.options->>'channel')::text AS channel, (t.options->>'state')::text AS state
  FROM readable r JOIN message m ON m.scope_id = r.room_id
  JOIN attribute_type t ON t.id = m.kind_id
- JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
- WHERE t.namespace = 'native' AND m.state_key IS NOT NULL
+ WHERE sqlc.narg(since_snapshot)::text IS NOT NULL
+  AND r.room_id <> ALL(COALESCE(sqlc.narg(fresh_rooms)::uuid[], '{}'::uuid[]))
+  AND m.tx >= pg_snapshot_xmin(sqlc.narg(since_snapshot)::text::pg_snapshot)
+  AND NOT pg_visible_in_snapshot(m.tx, sqlc.narg(since_snapshot)::text::pg_snapshot)
+  AND t.namespace = 'native' AND m.state_key IS NOT NULL
   AND (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
        OR NOT sqlc.arg(fully_read_only)::boolean
         AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
              OR t.name = 'private_receipt' AND m.owner_actor_id = bound_actor()))
- ORDER BY m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, target.origin_server_ts DESC, m.origin_server_ts DESC
+), current AS (
+ -- A key's current marker is the one on its newest target: concurrent writes can leave a newer row on an older target.
+ (SELECT DISTINCT ON (m.scope_id, m.kind_id, m.owner_actor_id, m.state_key)
+         m.id, m.scope_id, m.kind_id, m.tx, t.name AS kind, (t.options->>'channel')::text AS channel,
+         (t.options->>'state')::text AS state, m.sender_id, m.owner_actor_id, m.state_key,
+         m.relation_id, m.payload, m.created_at
+  FROM readable r JOIN message m ON m.scope_id = r.room_id
+  JOIN attribute_type t ON t.id = m.kind_id
+  JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
+  WHERE (sqlc.narg(since_snapshot)::text IS NULL OR r.room_id = ANY(sqlc.narg(fresh_rooms)::uuid[]))
+   AND t.namespace = 'native' AND m.state_key IS NOT NULL
+   AND (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
+        OR NOT sqlc.arg(fully_read_only)::boolean
+         AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
+              OR t.name = 'private_receipt' AND m.owner_actor_id = bound_actor()))
+  ORDER BY m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, target.origin_server_ts DESC, m.origin_server_ts DESC)
+ UNION ALL
+ SELECT c.id, k.scope_id, k.kind_id, c.tx, k.kind, k.channel, k.state, c.sender_id, k.owner_actor_id, k.state_key,
+        c.relation_id, c.payload, c.created_at
+ FROM changed k
+ CROSS JOIN LATERAL (
+  -- Each branch reads one key's rows through its state index: public receipts, or the reader's own markers.
+  SELECT * FROM (
+   SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at,
+          target.origin_server_ts AS target_ts, m.origin_server_ts AS ts
+   FROM message m JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
+   WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
+    AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+   UNION ALL
+   SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at,
+          target.origin_server_ts, m.origin_server_ts
+   FROM message m JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
+   WHERE m.owner_actor_id = k.owner_actor_id
+    AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+  ) key_rows
+  ORDER BY target_ts DESC, ts DESC LIMIT 1
+ ) c
 )
 SELECT current.id, scope_id, kind, channel, state, sender_id, owner_actor_id, state_key, relation_id, payload, created_at
 FROM current
