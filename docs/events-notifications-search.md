@@ -56,7 +56,8 @@ A kind is a dot-separated lower-case name ending in `.v<n>` (`ValidOutboxKind` i
 |---|---|
 | `class` | `fact`, `command` or `reconcile`. |
 | `bindings.<capability>` | A consumer for this kind: `owner`, `handler`, `class`, `replay`, `deliver_new`, optional `missing_source`. |
-| `retention.published_max_age_seconds` | Required: the kind's lifetime. An unpublished row older than this is abandoned instead of published, a published row older than this is deleted by the sweep, and it is the per-message broker TTL. `null` declares a kind that never expires (the security commands). A kind without it fails startup. |
+| `retention.published_max_age_seconds` | Required: the kind's lifetime. A published row and its broker message live this long from publication; an unpublished row older than this is abandoned instead of published. A kind without it fails startup. |
+| `retention.retry_unpublished` | The security commands (identity deletion, deactivation and reactivation): an unpublished row is never abandoned and keeps retrying. |
 | `replay.enabled` | Whether an operator may replay the kind. |
 | `producer.fact_fields` | The payload fields `outbox_event_facts` stamps. |
 
@@ -85,7 +86,7 @@ Each core process runs one relay loop (`runOutboxRelay` in `cmd/core/outbox.go`)
 
 A batch stops at the first publish or write-back error and resumes on the next tick. Because the write-back follows the publish, a crash between the two republishes the row: delivery is at least once. Several core replicas may relay the same row; they send the same message id, which the broker deduplicates within its window.
 
-A row older than its kind's lifetime is not published. It is deleted and an `audit_entry` with category `outbox`, action `abandoned` is written in the same transaction, recording the outbox id, kind, subject ids and age.
+A row older than its kind's lifetime is not published, unless the kind retries until published. It is deleted and an `audit_entry` with category `outbox`, action `abandoned` is written in the same transaction, recording the outbox id, kind, subject ids and age.
 
 ## Stream, subjects and envelope
 
@@ -96,7 +97,7 @@ A row older than its kind's lifetime is not published. It is deleted and an `aud
 | Storage | File |
 | Retention | Limits policy |
 | Duplicate window | 2 minutes |
-| Per-message TTL | Enabled; the kind's lifetime from the row's creation, none for a kind that never expires |
+| Per-message TTL | Enabled; the kind's lifetime, counted from publication |
 | Subject of a message | `alkemio.<kind>.<aggregate_id>` |
 
 The message body is a JSON envelope:
@@ -172,7 +173,7 @@ The `search` consumer runs in coalescing mode. After the first message it keeps 
 
 ### Retention of published rows
 
-A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older than the kind's lifetime, 1,000 at a time, oldest first per kind. The seed gives every ordinary kind seven days; the security commands (identity deletion, deactivation and reactivation) never expire. When completion cannot be established for a deleted row — notification intake never completed, or the kind has an active consumer other than notification intake, or a pending one — the sweep also writes an `outbox`/`abandoned` audit entry in the same transaction.
+A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older than the kind's lifetime since publication, 1,000 at a time, oldest first per kind. The seed gives every kind seven days. The normal expiry of a published event writes no audit entry; only a row whose notification intake never completed is an abandonment, and the sweep writes its `outbox`/`abandoned` audit entry in the same transaction. The same sweep deletes finished AI invocations twice the longest lifetime after they finish, when their result can no longer be delivered.
 
 ## Activity
 

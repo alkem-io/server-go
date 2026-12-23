@@ -157,3 +157,15 @@ WHERE sqlc.narg(chain)::uuid IS NOT NULL AND b.room_id=sqlc.arg(room)::uuid AND 
    WHERE (room_id,reply_root_id)>=(sqlc.arg(room)::uuid,sqlc.narg(chain)::uuid) ORDER BY room_id,reply_root_id LIMIT 1
   ) p WHERE p.room_id=sqlc.arg(room)::uuid AND p.reply_root_id=sqlc.narg(chain)::uuid
  );
+
+-- name: DeleteFinishedAIInvocations :exec
+-- A finished invocation serves its reply and the dedupe of its triggering event. Its ai.result is written as it finishes,
+-- published within one lifetime and delivered for one more, so past twice the longest lifetime nothing reads it. One
+-- batch per run, oldest first (#413).
+DELETE FROM ai_invocation i
+WHERE i.id=ANY(ARRAY(
+    SELECT f.id FROM ai_invocation f
+    WHERE f.status IN ('done','failed')
+      AND f.finished_at<statement_timestamp()-make_interval(secs=>sqlc.arg(age_seconds)::float8)
+    ORDER BY f.finished_at LIMIT sqlc.arg(batch_size)::int))
+  AND i.status IN ('done','failed');

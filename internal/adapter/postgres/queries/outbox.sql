@@ -15,10 +15,10 @@ UPDATE outbox SET published_at = clock_timestamp()
 WHERE id = $1 AND redelivery = $2 AND published_at IS NULL;
 
 -- name: ExpirePublishedOutbox :many
--- Each kind reads at most 1000 due rows, oldest first, by (kind, published_at) (#413).
+-- Each kind reads at most 1000 due rows, oldest first, by (kind, published_at). A row whose notification intake never
+-- completed was given up and returns for its abandonment audit; the normal expiry of a delivered event writes none (#413).
 WITH due AS MATERIALIZED (
-    SELECT o.id,o.redelivery,(sqlc.arg(unverified_capabilities)::boolean[])[k.position::int] AS unverified,
-           (sqlc.arg(notification_intake)::boolean[])[k.position::int] AS notification_intake
+    SELECT o.id,o.redelivery,(sqlc.arg(notification_intake)::boolean[])[k.position::int] AS notification_intake
     FROM unnest(sqlc.arg(kinds)::text[]) WITH ORDINALITY AS k(kind,position)
     JOIN unnest(sqlc.arg(age_seconds)::bigint[]) WITH ORDINALITY AS a(seconds,position) USING(position)
     CROSS JOIN LATERAL (
@@ -31,7 +31,7 @@ WITH due AS MATERIALIZED (
     DELETE FROM outbox o USING due d
     WHERE o.id=ANY(ARRAY(SELECT id FROM due)) AND o.id=d.id AND o.redelivery=d.redelivery AND o.published_at IS NOT NULL
     RETURNING o.id,o.redelivery,o.kind,o.aggregate_id,o.payload,o.created_at,o.correlation_id,o.trace_parent,
-              (d.notification_intake AND NOT o.notification_intake_complete) OR d.unverified AS abandoned
+              d.notification_intake AND NOT o.notification_intake_complete AS abandoned
 )
 SELECT id,redelivery,kind,aggregate_id,payload,created_at,correlation_id,trace_parent FROM deleted
 WHERE abandoned;

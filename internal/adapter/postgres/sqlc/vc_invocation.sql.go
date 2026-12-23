@@ -107,6 +107,29 @@ func (q *Queries) CreateVCInvocations(ctx context.Context, arg CreateVCInvocatio
 	return items, nil
 }
 
+const DeleteFinishedAIInvocations = `-- name: DeleteFinishedAIInvocations :exec
+DELETE FROM ai_invocation i
+WHERE i.id=ANY(ARRAY(
+    SELECT f.id FROM ai_invocation f
+    WHERE f.status IN ('done','failed')
+      AND f.finished_at<statement_timestamp()-make_interval(secs=>$1::float8)
+    ORDER BY f.finished_at LIMIT $2::int))
+  AND i.status IN ('done','failed')
+`
+
+type DeleteFinishedAIInvocationsParams struct {
+	AgeSeconds float64
+	BatchSize  int32
+}
+
+// A finished invocation serves its reply and the dedupe of its triggering event. Its ai.result is written as it finishes,
+// published within one lifetime and delivered for one more, so past twice the longest lifetime nothing reads it. One
+// batch per run, oldest first (#413).
+func (q *Queries) DeleteFinishedAIInvocations(ctx context.Context, arg DeleteFinishedAIInvocationsParams) error {
+	_, err := q.db.Exec(ctx, DeleteFinishedAIInvocations, arg.AgeSeconds, arg.BatchSize)
+	return err
+}
+
 const EnabledVCSubjects = `-- name: EnabledVCSubjects :many
 SELECT name,COALESCE(subject,'')::text AS subject FROM ai_engine WHERE enabled AND subject IS NOT NULL ORDER BY name
 `

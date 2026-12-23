@@ -19,9 +19,12 @@ CREATE INDEX idx_notification_delivery_done ON public.notification_delivery(stat
 CREATE INDEX idx_notification_delivery_finished ON public.notification_delivery(created_at)
   WHERE state='suppressed' OR (state='sent' AND channel<>'push');
 CREATE INDEX idx_push_subscription_status ON public.push_subscription(transport_id, status, last_active_at);
+-- Finished AI invocations go once their result can no longer be delivered, oldest first.
+CREATE INDEX idx_ai_invocation_finished ON public.ai_invocation(finished_at) WHERE status IN ('done','failed');
 
--- Every outbox kind declares one lifetime, retention.published_max_age_seconds: its publish deadline, broker TTL and
--- published-row age. Ordinary kinds take seven days; the security commands declare null, never (outbox-contract).
+-- Every outbox kind declares one lifetime, retention.published_max_age_seconds, seven days: a published row and its
+-- broker copy live that long from publication, and an unpublished row is abandoned that long after creation, except
+-- the security commands, which keep retrying until published (outbox-contract, user 2026-10-23).
 UPDATE public.attribute_type t
 SET options=jsonb_set(t.options,'{retention}',COALESCE(t.options->'retention','{}'::jsonb)||'{"published_max_age_seconds":604800}')
 FROM (VALUES ('activity','callout.link.added.v1'),('activity','discussion.comment.v1'),('activity','memo.created.v1'),
@@ -32,7 +35,8 @@ FROM (VALUES ('activity','callout.link.added.v1'),('activity','discussion.commen
   ('document','viewed.v1'),('document','opened.v1'),('entity','changed.v1'),('ai','result.v1'),('search','reindex.v1')
 ) k(namespace,name)
 WHERE t.kind='outbox' AND t.namespace=k.namespace AND t.name=k.name;
-UPDATE public.attribute_type SET options=jsonb_set(options,'{retention,published_max_age_seconds}','null')
+UPDATE public.attribute_type
+SET options=jsonb_set(options,'{retention}',options->'retention'||'{"published_max_age_seconds":604800,"retry_unpublished":true}')
 WHERE kind='outbox' AND namespace='identity' AND name IN ('delete.v1','deactivate.v1','reactivate.v1');
 UPDATE public.attribute_type SET options=options-'publish_max_age_seconds' WHERE kind='outbox';
 

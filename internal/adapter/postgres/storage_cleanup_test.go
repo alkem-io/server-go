@@ -346,9 +346,10 @@ WHERE recipient_id=$1`, recipient).Scan(&outboxes))
 	require.Equal(t, []int64{200, 1, 300}, inbox(other), "a delayed row takes its place by time")
 }
 
-// Every ordinary outbox kind's published rows go after its seven days, including the kinds the seed left without an
-// age; the security commands never expire (#413).
-func TestOrdinaryOutboxKindsExpireAndSecurityCommandsStay(t *testing.T) {
+// Every outbox kind's published row goes seven days after publication, the security commands included. Only a row
+// whose notification intake never completed is audited as abandoned. Finished AI invocations go once their result can
+// no longer be delivered (#413).
+func TestEveryOutboxKindExpiresAfterPublication(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
@@ -359,20 +360,41 @@ func TestOrdinaryOutboxKindsExpireAndSecurityCommandsStay(t *testing.T) {
 	registry, err := LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
 	require.NoError(t, err)
 	store.SetRegistry(registry)
+	aggregate := uuid.New()
 	ids := map[string]int64{}
-	for _, wire := range []string{"entity.changed.v1", "activity.post.comment.v1", "ai.result.v1", "collab.seed.v1", "identity.delete.v1"} {
+	for _, wire := range []string{"entity.changed.v1", "activity.post.comment.v1", "ai.result.v1", "collab.seed.v1",
+		"identity.delete.v1", "document.office_created.v1", "contact.message.v1"} {
 		var id int64
 		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at,published_at)
-VALUES($1,gen_random_uuid(),'{}',now()-interval '9 days',now()-interval '8 days') RETURNING id`, wire).Scan(&id))
+VALUES($1,$2,'{}',now()-interval '9 days',now()-interval '8 days') RETURNING id`, wire, aggregate).Scan(&id))
 		ids[wire] = id
 	}
+	user, _ := modelUser(t, pool)
+	invocations := map[string]uuid.UUID{"old": uuid.New(), "failed": uuid.New(), "recent": uuid.New(), "pending": uuid.New()}
+	_, err = pool.Exec(ctx, `INSERT INTO ai_invocation(id,agent_id,on_behalf_of,operation,target_id,account_id,status,created_at,finished_at)
+VALUES ($1,$5,$5,'query',$5,$5,'done',now()-interval '16 days',now()-interval '15 days'),
+       ($2,$5,$5,'query',$5,$5,'failed',now()-interval '21 days',now()-interval '20 days'),
+       ($3,$5,$5,'query',$5,$5,'done',now()-interval '14 days',now()-interval '13 days'),
+       ($4,$5,$5,'query',$5,$5,'pending',now()-interval '30 days',NULL)`,
+		invocations["old"], invocations["failed"], invocations["recent"], invocations["pending"], user)
+	require.NoError(t, err)
 	require.NoError(t, store.SweepExpiredPublishedOutbox(ctx))
-	require.Equal(t, []int64{ids["identity.delete.v1"]}, outboxIDs(t, pool, ids["entity.changed.v1"], ids["activity.post.comment.v1"],
-		ids["ai.result.v1"], ids["collab.seed.v1"], ids["identity.delete.v1"]))
+	var left int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1`, aggregate).Scan(&left))
+	require.Zero(t, left, "every kind's published row goes after its lifetime")
+	var abandoned []int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(array_agg((payload->>'outbox_id')::bigint),'{}') FROM audit_entry
+WHERE subject_id=$1 AND category='outbox' AND action='abandoned'`, aggregate).Scan(&abandoned))
+	require.Equal(t, []int64{ids["contact.message.v1"]}, abandoned, "only the row whose notification intake never completed")
+	var kept []uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(id ORDER BY created_at) FROM ai_invocation WHERE id=ANY($1)`,
+		[]uuid.UUID{invocations["old"], invocations["failed"], invocations["recent"], invocations["pending"]}).Scan(&kept))
+	require.Equal(t, []uuid.UUID{invocations["pending"], invocations["recent"]}, kept,
+		"finished invocations go past twice the lifetime; a pending one stays")
 }
 
-// Every ordinary kind publishes with its lifetime as the broker TTL and is abandoned unpublished past it; a security
-// command publishes without one (#413).
+// An ordinary kind is abandoned unpublished past its lifetime; a security command keeps retrying. Every published
+// message carries the lifetime as its broker TTL, counted from publication (#413).
 func TestOutboxKindsPublishWithTheirLifetime(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -386,22 +408,24 @@ func TestOutboxKindsPublishWithTheirLifetime(t *testing.T) {
 	store.SetRegistry(registry)
 	_, err = pool.Exec(ctx, `UPDATE outbox SET published_at=now() WHERE published_at IS NULL`)
 	require.NoError(t, err)
-	created := map[string]time.Time{}
 	for wire, age := range map[string]string{"entity.changed.v1": "1 hour", "identity.delete.v1": "8 days", "ai.result.v1": "8 days"} {
-		var at time.Time
-		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at)
-VALUES($1,gen_random_uuid(),'{}',now()-$2::interval) RETURNING created_at`, wire, age).Scan(&at))
-		created[wire] = at
+		_, err := pool.Exec(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at) VALUES($1,gen_random_uuid(),'{}',now()-$2::interval)`,
+			wire, age)
+		require.NoError(t, err)
 	}
 	expires := map[string]time.Time{}
+	var published []string
 	_, err = store.PublishBatch(ctx, 10, func(_ context.Context, message app.OutboxMessage) error {
 		expires[message.Kind] = message.ExpiresAt
+		published = append(published, message.Kind)
 		return nil
 	})
 	require.NoError(t, err)
-	require.Len(t, expires, 2, "the ai.result row past its lifetime is abandoned, not published")
-	require.WithinDuration(t, created["entity.changed.v1"].Add(7*24*time.Hour), expires["entity.changed.v1"], time.Millisecond)
-	require.True(t, expires["identity.delete.v1"].IsZero(), "a security command never expires")
+	require.ElementsMatch(t, []string{"entity.changed.v1", "identity.delete.v1"}, published,
+		"the ai.result row past its lifetime is abandoned; the security command keeps retrying")
+	for _, wire := range published {
+		require.WithinDuration(t, time.Now().Add(7*24*time.Hour), expires[wire], time.Minute, "%s lives seven days from publication", wire)
+	}
 }
 
 // Each sweep run reads one batch, whatever the backlog. The delivery sweep does not read recent finished rows, the push

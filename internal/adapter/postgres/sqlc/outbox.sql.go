@@ -97,10 +97,9 @@ func (q *Queries) CurrentOutboxAttempts(ctx context.Context, ids []int64) ([]Cur
 
 const ExpirePublishedOutbox = `-- name: ExpirePublishedOutbox :many
 WITH due AS MATERIALIZED (
-    SELECT o.id,o.redelivery,($1::boolean[])[k.position::int] AS unverified,
-           ($2::boolean[])[k.position::int] AS notification_intake
-    FROM unnest($3::text[]) WITH ORDINALITY AS k(kind,position)
-    JOIN unnest($4::bigint[]) WITH ORDINALITY AS a(seconds,position) USING(position)
+    SELECT o.id,o.redelivery,($1::boolean[])[k.position::int] AS notification_intake
+    FROM unnest($2::text[]) WITH ORDINALITY AS k(kind,position)
+    JOIN unnest($3::bigint[]) WITH ORDINALITY AS a(seconds,position) USING(position)
     CROSS JOIN LATERAL (
         SELECT o.id,o.redelivery FROM outbox o
         WHERE o.kind=k.kind AND o.published_at<=statement_timestamp()-make_interval(secs=>a.seconds)
@@ -111,17 +110,16 @@ WITH due AS MATERIALIZED (
     DELETE FROM outbox o USING due d
     WHERE o.id=ANY(ARRAY(SELECT id FROM due)) AND o.id=d.id AND o.redelivery=d.redelivery AND o.published_at IS NOT NULL
     RETURNING o.id,o.redelivery,o.kind,o.aggregate_id,o.payload,o.created_at,o.correlation_id,o.trace_parent,
-              (d.notification_intake AND NOT o.notification_intake_complete) OR d.unverified AS abandoned
+              d.notification_intake AND NOT o.notification_intake_complete AS abandoned
 )
 SELECT id,redelivery,kind,aggregate_id,payload,created_at,correlation_id,trace_parent FROM deleted
 WHERE abandoned
 `
 
 type ExpirePublishedOutboxParams struct {
-	UnverifiedCapabilities []bool
-	NotificationIntake     []bool
-	Kinds                  []string
-	AgeSeconds             []int64
+	NotificationIntake []bool
+	Kinds              []string
+	AgeSeconds         []int64
 }
 
 type ExpirePublishedOutboxRow struct {
@@ -135,14 +133,10 @@ type ExpirePublishedOutboxRow struct {
 	TraceParent   *string
 }
 
-// Each kind reads at most 1000 due rows, oldest first, by (kind, published_at) (#413).
+// Each kind reads at most 1000 due rows, oldest first, by (kind, published_at). A row whose notification intake never
+// completed was given up and returns for its abandonment audit; the normal expiry of a delivered event writes none (#413).
 func (q *Queries) ExpirePublishedOutbox(ctx context.Context, arg ExpirePublishedOutboxParams) ([]ExpirePublishedOutboxRow, error) {
-	rows, err := q.db.Query(ctx, ExpirePublishedOutbox,
-		arg.UnverifiedCapabilities,
-		arg.NotificationIntake,
-		arg.Kinds,
-		arg.AgeSeconds,
-	)
+	rows, err := q.db.Query(ctx, ExpirePublishedOutbox, arg.NotificationIntake, arg.Kinds, arg.AgeSeconds)
 	if err != nil {
 		return nil, err
 	}

@@ -30,9 +30,11 @@ func (s *Store) PublishBatch(ctx context.Context, limit int32, publish func(cont
 	}
 	marked := 0
 	for _, row := range rows {
-		// The kind's lifetime is its publish deadline and the message's broker TTL; a kind without one never expires.
-		lifetime := s.registry.outboxRetention[row.Kind].maxAge
-		if age := time.Since(row.CreatedAt); lifetime > 0 && age >= lifetime {
+		// An unpublished row is abandoned one lifetime after creation, unless its kind retries (the security commands);
+		// a published message lives one lifetime from publication.
+		retention := s.registry.outboxRetention[row.Kind]
+		lifetime := retention.maxAge
+		if age := time.Since(row.CreatedAt); lifetime > 0 && !retention.retryUnpublished && age >= lifetime {
 			if err := s.abandonOutbox(ctx, row, age); err != nil {
 				return marked, err
 			}
@@ -44,7 +46,7 @@ func (s *Store) PublishBatch(ctx context.Context, limit int32, publish func(cont
 			message.TraceParent = *row.TraceParent
 		}
 		if lifetime > 0 {
-			message.ExpiresAt = row.CreatedAt.Add(lifetime)
+			message.ExpiresAt = time.Now().Add(lifetime)
 		}
 		if err := publish(ctx, message); err != nil {
 			return marked, fmt.Errorf("publish outbox %d: %w", row.ID, err)
@@ -77,7 +79,6 @@ func (s *Store) SweepExpiredPublishedOutbox(ctx context.Context) error {
 	for kind, retention := range s.registry.outboxRetention {
 		policy.Kinds = append(policy.Kinds, kind)
 		policy.AgeSeconds = append(policy.AgeSeconds, int64(retention.maxAge/time.Second))
-		policy.UnverifiedCapabilities = append(policy.UnverifiedCapabilities, retention.unverified)
 		policy.NotificationIntake = append(policy.NotificationIntake, retention.notificationIntake)
 	}
 	if len(policy.Kinds) == 0 {
@@ -99,7 +100,8 @@ func (s *Store) SweepExpiredPublishedOutbox(ctx context.Context) error {
 				return err
 			}
 		}
-		return nil
+		return q.DeleteFinishedAIInvocations(ctx, sqlc.DeleteFinishedAIInvocationsParams{
+			AgeSeconds: (2 * s.registry.deliveryAge).Seconds(), BatchSize: 1000})
 	}))
 }
 

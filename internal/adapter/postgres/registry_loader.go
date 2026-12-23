@@ -30,7 +30,7 @@ type RegistryData struct {
 	reportingKinds   map[string]bool // producers freeze facts even when the subscription is disabled
 	roomActivity     map[[3]string]kind.RoomActivitySource
 	vcSubjects       map[string]string
-	outboxRetention  map[string]outboxPublishedRetention // each expiring kind's lifetime, from retention.published_max_age_seconds
+	outboxRetention  map[string]outboxPublishedRetention // each kind's lifetime, from retention.published_max_age_seconds
 	outboxReplay     map[string]map[string]bool
 	Bindings         []kind.Binding // from attribute_type rows with kind='outbox'
 	Schemas          *kind.Schemas  // every attribute_type.value_schema, compiled
@@ -48,7 +48,8 @@ type RegistryData struct {
 	referenceSources map[string][]selfReferenceSource
 
 	notificationPurposes []app.NotificationPurpose
-	// deliveryAge is the longest event lifetime: past it, no event can still be delivered, so no delivery is needed.
+	// deliveryAge is the longest event lifetime: a delivery is written after its event is published, and the event
+	// can be delivered for one lifetime from publication, so a delivery older than this is no longer needed.
 	deliveryAge time.Duration
 }
 
@@ -226,8 +227,7 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 // outboxOptions matches the attribute_type.options schema for kind='outbox'.
 type outboxPublishedRetention struct {
 	maxAge             time.Duration
-	pending            bool
-	unverified         bool
+	retryUnpublished   bool // a security command keeps retrying until published (outbox-contract, user 2026-10-23)
 	notificationIntake bool
 }
 
@@ -237,6 +237,7 @@ type outboxOptions struct {
 	Replay              struct{ Enabled bool }    `json:"replay"`
 	Retention           struct {
 		PublishedMaxAgeSeconds json.RawMessage `json:"published_max_age_seconds"`
+		RetryUnpublished       bool            `json:"retry_unpublished"`
 	} `json:"retention"`
 	Producer struct {
 		RoomSend *kind.RoomActivitySource `json:"room_send"`
@@ -293,18 +294,14 @@ func parseOutboxRegistry(rows []sqlc.LoadRegistryOutboxKindsRow, coreHandlers ma
 	return out, nil
 }
 
-// addOutboxRetention records a kind's lifetime: its publish deadline, broker TTL and published-row age. Every kind
-// declares it; null declares a kind that never expires (the security commands).
+// addOutboxRetention records a kind's lifetime, which every kind declares: a published row and its broker copy live
+// that long from publication, and an unpublished row is abandoned that long after creation unless the kind retries.
 func (r *RegistryData) addOutboxRetention(wire string, opts *outboxOptions) error {
-	raw := bytes.TrimSpace(opts.Retention.PublishedMaxAgeSeconds)
-	if bytes.Equal(raw, []byte("null")) {
-		return nil
-	}
-	lifetime, err := parseLifetime(raw)
+	lifetime, err := parseLifetime(bytes.TrimSpace(opts.Retention.PublishedMaxAgeSeconds))
 	if err != nil {
 		return fmt.Errorf("registry: outbox kind %s: retention.published_max_age_seconds: %w", wire, err)
 	}
-	r.outboxRetention[wire] = outboxPublishedRetention{maxAge: lifetime, pending: len(opts.PendingCapabilities) > 0}
+	r.outboxRetention[wire] = outboxPublishedRetention{maxAge: lifetime, retryUnpublished: opts.Retention.RetryUnpublished}
 	r.deliveryAge = max(r.deliveryAge, lifetime)
 	return nil
 }
@@ -358,30 +355,24 @@ func (r *RegistryData) DisableOutboxBindings(disabled ...string) {
 	r.classifyOutboxRetention()
 }
 
+// classifyOutboxRetention marks the kinds notification intake consumes: an expired row whose intake never completed
+// was given up, and its expiry is audited as an abandonment.
 func (r *RegistryData) classifyOutboxRetention() {
 	for wire, retention := range r.outboxRetention {
 		retention.notificationIntake = false
-		retention.unverified = retention.pending
 		r.outboxRetention[wire] = retention
 	}
-	// Notification intake can prove only its own binding complete.
 	for _, binding := range r.Bindings {
-		retention, ok := r.outboxRetention[binding.Kind]
-		if !ok {
-			continue
-		}
-		if binding.Capability == "notifications" {
+		if retention, ok := r.outboxRetention[binding.Kind]; ok && binding.Capability == "notifications" {
 			retention.notificationIntake = true
-		} else {
-			retention.unverified = true
+			r.outboxRetention[binding.Kind] = retention
 		}
-		r.outboxRetention[binding.Kind] = retention
 	}
 }
 
 func parseLifetime(raw []byte) (time.Duration, error) {
 	if len(raw) == 0 {
-		return 0, fmt.Errorf("required: the kind's lifetime in seconds, or null for a kind that never expires")
+		return 0, fmt.Errorf("required: the kind's lifetime in seconds")
 	}
 	seconds, err := strconv.ParseInt(string(raw), 10, 64)
 	if err != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {

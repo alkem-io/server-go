@@ -275,27 +275,37 @@ func TestOutboxDeclaredExpiry(t *testing.T) {
     count(*) FILTER (WHERE initiator_id=$2 AND effective_actor_id=$2)
 FROM audit_entry WHERE subject_id=$1 AND category='outbox' AND action='abandoned'`, aggregate, core).Scan(&abandoned, &attributed))
 	require.Equal(t, len(abandoned), attributed)
-	require.Equal(t, []int64{unpublished, unresolved, pending, mixed, geo, report}, abandoned)
+	// Abandoned: unpublished past its lifetime, or published with notification intake never completed. The normal
+	// expiry of the other published rows writes no audit, whatever their other consumers (#413).
+	require.Equal(t, []int64{unpublished, unresolved}, abandoned)
 	require.NotContains(t, remaining, resolved)
+	require.NotContains(t, remaining, pending)
+	require.NotContains(t, remaining, mixed)
+	require.NotContains(t, remaining, geo)
+	require.NotContains(t, remaining, report)
 
 	stream, err := js.Stream(ctx, natsadapter.StreamName)
 	require.NoError(t, err)
 	timedSubject := "alkemio." + ordinary + "." + aggregate.String()
-	timed, err := stream.GetLastMsgForSubject(ctx, timedSubject)
+	// Each message lives its kind's lifetime from publication: twenty seconds for the fresh row, though it was created
+	// seventeen seconds earlier, and seven days for the security command that kept retrying.
+	ttl := func(subject string) time.Duration {
+		message, err := stream.GetLastMsgForSubject(ctx, subject)
+		require.NoError(t, err)
+		lifetime, err := time.ParseDuration(message.Header.Get(natsgo.MsgTTLHdr))
+		require.NoError(t, err)
+		return lifetime
+	}
+	require.InDelta(t, (20 * time.Second).Seconds(), ttl(timedSubject).Seconds(), 2)
+	require.InDelta(t, (7 * 24 * time.Hour).Seconds(), ttl("alkemio."+security+"."+aggregate.String()).Seconds(), 60)
+	before, err := stream.GetLastMsgForSubject(ctx, timedSubject)
 	require.NoError(t, err)
-	require.NotEmpty(t, timed.Header.Get(natsgo.MsgTTLHdr))
-	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		_, expired := stream.GetLastMsgForSubject(ctx, timedSubject)
-		require.ErrorIs(collect, expired, jetstream.ErrMsgNotFound)
-	}, 5*time.Second, 50*time.Millisecond)
-	untimed, err := stream.GetLastMsgForSubject(ctx, "alkemio."+security+"."+aggregate.String())
-	require.NoError(t, err)
-	require.Empty(t, untimed.Header.Get(natsgo.MsgTTLHdr))
 
 	late := app.OutboxMessage{ID: unpublished, Kind: ordinary, AggregateID: aggregate, Payload: json.RawMessage(`{}`), ExpiresAt: time.Now().Add(-time.Second)}
 	require.ErrorContains(t, broker.Publish(ctx, late), "crossed its broker deadline")
-	_, err = stream.GetLastMsgForSubject(ctx, timedSubject)
-	require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
+	after, err := stream.GetLastMsgForSubject(ctx, timedSubject)
+	require.NoError(t, err)
+	require.Equal(t, before.Sequence, after.Sequence, "a refused publish adds no message")
 
 	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{retention,published_max_age_seconds}','-1')
 	WHERE kind='outbox' AND namespace='space' AND name='created.v1'`)
