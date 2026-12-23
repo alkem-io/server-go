@@ -93,7 +93,18 @@ WITH selected AS MATERIALIZED (
          m.id, m.scope_id, m.kind_id, m.tx, t.name AS kind, (t.options->>'channel')::text AS channel,
          (t.options->>'state')::text AS state, m.sender_id, m.owner_actor_id, m.state_key,
          m.relation_id, m.payload, m.created_at
-  FROM readable r JOIN message m ON m.scope_id = r.room_id
+  FROM readable r
+  CROSS JOIN LATERAL (
+   -- One probe per room through the state indexes, and one per marker for its target: the fences keep the planner from
+   -- walking message rows and probing the rooms per row. The owner condition is the kind filter's, weakened to message.
+   SELECT m.id, m.scope_id, m.kind_id, m.tx, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload,
+          m.created_at, m.origin_server_ts
+   FROM message m
+   WHERE m.scope_id = r.room_id AND m.state_key IS NOT NULL
+    AND (m.owner_actor_id = bound_actor()
+         OR NOT $5::boolean AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL)
+   OFFSET 0
+  ) m
   JOIN attribute_type t ON t.id = m.kind_id
   CROSS JOIN LATERAL (
    SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
@@ -130,14 +141,22 @@ WITH selected AS MATERIALIZED (
  ) n
  CROSS JOIN LATERAL (
   (SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at
-   FROM message m JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
+   FROM message m
+   CROSS JOIN LATERAL (
+    SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
+    OFFSET 0
+   ) target
    WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
     AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
     AND m.origin_server_ts >= n.since_ts
    ORDER BY target.origin_server_ts DESC, m.origin_server_ts DESC LIMIT 1)
   UNION ALL
   (SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at
-   FROM message m JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
+   FROM message m
+   CROSS JOIN LATERAL (
+    SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
+    OFFSET 0
+   ) target
    WHERE k.owner_actor_id IS NOT NULL AND m.owner_actor_id = k.owner_actor_id
     AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
     AND m.origin_server_ts >= n.since_ts
