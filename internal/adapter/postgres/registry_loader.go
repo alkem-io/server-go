@@ -48,8 +48,8 @@ type RegistryData struct {
 	referenceSources map[string][]selfReferenceSource
 
 	notificationPurposes []app.NotificationPurpose
-	// deliveryAge is the longest event lifetime: a delivery is written after its event is published, and the event
-	// can be delivered for one lifetime from publication, so a delivery older than this is no longer needed.
+	// deliveryAge is the longest event lifetime: an event's message expires one lifetime after the event was written,
+	// before any delivery written for it is that old, so a delivery older than this is no longer needed.
 	deliveryAge time.Duration
 }
 
@@ -292,8 +292,9 @@ func parseOutboxRegistry(rows []sqlc.LoadRegistryOutboxKindsRow, coreHandlers ma
 	return out, nil
 }
 
-// addOutboxRetention records a kind's lifetime, which every kind declares: a published row and its broker copy live
-// that long from publication, and an unpublished row is abandoned that long after creation. null declares a kind that
+// addOutboxRetention records a kind's lifetime, which every kind declares: a published row lives that long from
+// publication, its broker copy expires that long after the row's creation, and an unpublished row is abandoned then, so
+// no copy outlives its row. null declares a kind that
 // never expires, the security commands (outbox-contract, user 2026-10-23): it retries until published, its broker
 // message waits for its consumer, and its row stays for the consumer's source check.
 func (r *RegistryData) addOutboxRetention(wire string, opts *outboxOptions) error {

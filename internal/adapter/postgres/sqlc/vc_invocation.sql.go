@@ -122,9 +122,9 @@ type DeleteFinishedAIInvocationsParams struct {
 	BatchSize  int32
 }
 
-// A finished invocation serves its reply and the dedupe of its triggering event. Its ai.result is written as it finishes,
-// published within one lifetime and delivered for one more, so past twice the longest lifetime nothing reads it. One
-// batch per run, oldest first (#413).
+// A finished invocation serves its reply and the dedupe of its triggering event. Its ai.result is written in the same
+// transaction and its message expires one lifetime later, after its earlier trigger's, so past the longest lifetime
+// nothing reads it. One batch per run, oldest first (#413).
 func (q *Queries) DeleteFinishedAIInvocations(ctx context.Context, arg DeleteFinishedAIInvocationsParams) error {
 	_, err := q.db.Exec(ctx, DeleteFinishedAIInvocations, arg.AgeSeconds, arg.BatchSize)
 	return err

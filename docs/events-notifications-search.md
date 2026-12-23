@@ -56,7 +56,7 @@ A kind is a dot-separated lower-case name ending in `.v<n>` (`ValidOutboxKind` i
 |---|---|
 | `class` | `fact`, `command` or `reconcile`. |
 | `bindings.<capability>` | A consumer for this kind: `owner`, `handler`, `class`, `replay`, `deliver_new`, optional `missing_source`. |
-| `retention.published_max_age_seconds` | Required: the kind's lifetime. A published row and its broker message live this long from publication; an unpublished row older than this is abandoned instead of published. A kind without it fails startup. `null` declares a kind that never expires, only the security commands (identity deletion, deactivation and reactivation): an unpublished row keeps retrying, the broker message has no TTL and waits for its consumer, and the row stays for the consumer's source check. Their acked messages and rows stay too, one per account lifecycle action. |
+| `retention.published_max_age_seconds` | Required: the kind's lifetime. A published row lives this long from publication, and its broker message expires this long after the row's creation; an unpublished row older than this is abandoned instead of published. So no message outlives its row. A kind without it fails startup. `null` declares a kind that never expires, only the security commands (identity deletion, deactivation and reactivation): an unpublished row keeps retrying, the broker message has no TTL and waits for its consumer, and the row stays for the consumer's source check. Their acked messages and rows stay too, one per account lifecycle action. |
 | `replay.enabled` | Whether an operator may replay the kind. |
 | `producer.fact_fields` | The payload fields `outbox_event_facts` stamps. |
 
@@ -96,7 +96,7 @@ A row older than its kind's lifetime is not published; a kind that never expires
 | Storage | File |
 | Retention | Limits policy |
 | Duplicate window | 2 minutes |
-| Per-message TTL | Enabled; the kind's lifetime, counted from publication; none for a kind that never expires |
+| Per-message TTL | Enabled; ends the kind's lifetime after the row's creation; none for a kind that never expires |
 | Subject of a message | `alkemio.<kind>.<aggregate_id>` |
 
 The message body is a JSON envelope:
@@ -172,7 +172,7 @@ The `search` consumer runs in coalescing mode. After the first message it keeps 
 
 ### Retention of published rows
 
-A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older than the kind's lifetime since publication, 1,000 at a time, oldest first per kind. The seed gives every kind seven days, except the security commands, which never expire. The normal expiry of a published event writes no audit entry; only a row whose notification intake never completed is an abandonment, and the sweep writes its `outbox`/`abandoned` audit entry in the same transaction. The same sweep deletes finished AI invocations twice the longest lifetime after they finish, when their result can no longer be delivered.
+A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older than the kind's lifetime since publication, 1,000 at a time, oldest first per kind. The seed gives every kind seven days, except the security commands, which never expire. The normal expiry of a published event writes no audit entry; only a row whose notification intake never completed is an abandonment, and the sweep writes its `outbox`/`abandoned` audit entry in the same transaction. The same sweep deletes finished AI invocations once the longest lifetime has passed since they finished: their result's message has expired by then.
 
 ## Activity
 

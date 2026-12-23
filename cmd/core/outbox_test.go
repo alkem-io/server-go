@@ -254,7 +254,7 @@ func TestOutboxDeclaredExpiry(t *testing.T) {
 	require.Equal(t, 8, retained)
 	_, err = pool.Exec(ctx, "ALTER TABLE unavailable_audit RENAME TO audit_entry")
 	require.NoError(t, err)
-	fresh := insert(ordinary, 17, false, false)
+	fresh := insert(ordinary, 5, false, false)
 	result, err := store.PublishBatch(ctx, 100, broker.Publish)
 	require.NoError(t, err)
 	require.Equal(t, 2, result)
@@ -287,8 +287,9 @@ FROM audit_entry WHERE subject_id=$1 AND category='outbox' AND action='abandoned
 	stream, err := js.Stream(ctx, natsadapter.StreamName)
 	require.NoError(t, err)
 	timedSubject := "alkemio." + ordinary + "." + aggregate.String()
-	// Each message lives its kind's lifetime from publication: twenty seconds for the fresh row, though it was created
-	// seventeen seconds earlier. The security command that kept retrying has no TTL.
+	// A message expires one lifetime after its row's creation, when an unpublished row would be abandoned, so no copy
+	// outlives its row: fifteen seconds for the fresh row, written five seconds before publication with a twenty-second
+	// lifetime. The security command that kept retrying has no TTL.
 	ttl := func(subject string) time.Duration {
 		message, err := stream.GetLastMsgForSubject(ctx, subject)
 		require.NoError(t, err)
@@ -296,7 +297,7 @@ FROM audit_entry WHERE subject_id=$1 AND category='outbox' AND action='abandoned
 		require.NoError(t, err)
 		return lifetime
 	}
-	require.InDelta(t, (20 * time.Second).Seconds(), ttl(timedSubject).Seconds(), 2)
+	require.InDelta(t, (15 * time.Second).Seconds(), ttl(timedSubject).Seconds(), 1.5)
 	persisted, err := stream.GetLastMsgForSubject(ctx, "alkemio."+security+"."+aggregate.String())
 	require.NoError(t, err)
 	require.Empty(t, persisted.Header.Get(natsgo.MsgTTLHdr))

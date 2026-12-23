@@ -22,8 +22,9 @@ CREATE INDEX idx_push_subscription_status ON public.push_subscription(transport_
 -- Finished AI invocations go once their result can no longer be delivered, oldest first.
 CREATE INDEX idx_ai_invocation_finished ON public.ai_invocation(finished_at) WHERE status IN ('done','failed');
 
--- Every outbox kind declares one lifetime, retention.published_max_age_seconds: a published row and its broker copy
--- live that long from publication, and an unpublished row is abandoned that long after creation. Ordinary kinds take
+-- Every outbox kind declares one lifetime, retention.published_max_age_seconds: a published row lives that long from
+-- publication, its broker copy expires that long after the row's creation, and an unpublished row is abandoned then.
+-- Ordinary kinds take
 -- seven days. The security commands declare null and never expire (outbox-contract, user 2026-10-23): they retry until
 -- published, their broker message waits for its consumer, and their row stays for the consumer's source check.
 UPDATE public.attribute_type t

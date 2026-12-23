@@ -30,8 +30,9 @@ func (s *Store) PublishBatch(ctx context.Context, limit int32, publish func(cont
 	}
 	marked := 0
 	for _, row := range rows {
-		// An unpublished row is abandoned one lifetime after creation; a published message lives one lifetime from
-		// publication. A kind that never expires has no lifetime: it retries, and its message waits for its consumer.
+		// An unpublished row is abandoned one lifetime after creation, and a published message expires then too, so no
+		// copy outlives its row. A kind that never expires has no lifetime: it retries, and its message waits for its
+		// consumer.
 		lifetime := s.registry.outboxRetention[row.Kind].maxAge
 		if age := time.Since(row.CreatedAt); lifetime > 0 && age >= lifetime {
 			if err := s.abandonOutbox(ctx, row, age); err != nil {
@@ -45,7 +46,7 @@ func (s *Store) PublishBatch(ctx context.Context, limit int32, publish func(cont
 			message.TraceParent = *row.TraceParent
 		}
 		if lifetime > 0 {
-			message.ExpiresAt = time.Now().Add(lifetime)
+			message.ExpiresAt = row.CreatedAt.Add(lifetime)
 		}
 		if err := publish(ctx, message); err != nil {
 			return marked, fmt.Errorf("publish outbox %d: %w", row.ID, err)
@@ -100,7 +101,7 @@ func (s *Store) SweepExpiredPublishedOutbox(ctx context.Context) error {
 			}
 		}
 		return q.DeleteFinishedAIInvocations(ctx, sqlc.DeleteFinishedAIInvocationsParams{
-			AgeSeconds: 2 * s.registry.deliveryAge.Seconds(), BatchSize: 1000})
+			AgeSeconds: s.registry.deliveryAge.Seconds(), BatchSize: 1000})
 	}))
 }
 

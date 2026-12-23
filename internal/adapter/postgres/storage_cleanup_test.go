@@ -346,9 +346,9 @@ WHERE recipient_id=$1`, recipient).Scan(&outboxes))
 	require.Equal(t, []int64{200, 1, 300}, inbox(other), "a delayed row takes its place by time")
 }
 
-// Every outbox kind's published row goes seven days after publication, the security commands included. Only a row
-// whose notification intake never completed is audited as abandoned. Finished AI invocations go once their result can
-// no longer be delivered (#413).
+// Every outbox kind's published row goes seven days after publication, except the security commands, which never
+// expire. Only a row whose notification intake never completed is audited as abandoned. Finished AI invocations go once
+// their result's message has expired (#413).
 func TestOutboxKindsExpireAfterPublication(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -372,9 +372,9 @@ VALUES($1,$2,'{}',now()-interval '9 days',now()-interval '8 days') RETURNING id`
 	user, _ := modelUser(t, pool)
 	invocations := map[string]uuid.UUID{"old": uuid.New(), "failed": uuid.New(), "recent": uuid.New(), "pending": uuid.New()}
 	_, err = pool.Exec(ctx, `INSERT INTO ai_invocation(id,agent_id,on_behalf_of,operation,target_id,account_id,status,created_at,finished_at)
-VALUES ($1,$5,$5,'query',$5,$5,'done',now()-interval '16 days',now()-interval '15 days'),
+VALUES ($1,$5,$5,'query',$5,$5,'done',now()-interval '9 days',now()-interval '8 days'),
        ($2,$5,$5,'query',$5,$5,'failed',now()-interval '21 days',now()-interval '20 days'),
-       ($3,$5,$5,'query',$5,$5,'done',now()-interval '14 days',now()-interval '13 days'),
+       ($3,$5,$5,'query',$5,$5,'done',now()-interval '7 days',now()-interval '6 days'),
        ($4,$5,$5,'query',$5,$5,'pending',now()-interval '30 days',NULL)`,
 		invocations["old"], invocations["failed"], invocations["recent"], invocations["pending"], user)
 	require.NoError(t, err)
@@ -391,11 +391,12 @@ WHERE subject_id=$1 AND category='outbox' AND action='abandoned'`, aggregate).Sc
 	require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(id ORDER BY created_at) FROM ai_invocation WHERE id=ANY($1)`,
 		[]uuid.UUID{invocations["old"], invocations["failed"], invocations["recent"], invocations["pending"]}).Scan(&kept))
 	require.Equal(t, []uuid.UUID{invocations["pending"], invocations["recent"]}, kept,
-		"finished invocations go past twice the lifetime; a pending one stays")
+		"finished invocations go past the lifetime; a pending one stays")
 }
 
 // An ordinary kind is abandoned unpublished past its lifetime; a security command keeps retrying. An ordinary message
-// carries its lifetime as its broker TTL, counted from publication; a security command's carries none (#413).
+// expires one lifetime after its row's creation, when the row would be abandoned, so no copy outlives its row; a
+// security command's carries no TTL (#413).
 func TestOutboxKindsPublishWithTheirLifetime(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -414,17 +415,18 @@ func TestOutboxKindsPublishWithTheirLifetime(t *testing.T) {
 			wire, age)
 		require.NoError(t, err)
 	}
-	expires := map[string]time.Time{}
+	expires, created := map[string]time.Time{}, map[string]time.Time{}
 	var published []string
 	_, err = store.PublishBatch(ctx, 10, func(_ context.Context, message app.OutboxMessage) error {
-		expires[message.Kind] = message.ExpiresAt
+		expires[message.Kind], created[message.Kind] = message.ExpiresAt, message.CreatedAt
 		published = append(published, message.Kind)
 		return nil
 	})
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"entity.changed.v1", "identity.delete.v1"}, published,
 		"the ai.result row past its lifetime is abandoned; the security command keeps retrying")
-	require.WithinDuration(t, time.Now().Add(7*24*time.Hour), expires["entity.changed.v1"], time.Minute, "lives seven days from publication")
+	require.True(t, expires["entity.changed.v1"].Equal(created["entity.changed.v1"].Add(7*24*time.Hour)),
+		"expires seven days after its row's creation, not its publication an hour later")
 	require.True(t, expires["identity.delete.v1"].IsZero(), "the security command waits at the broker for its consumer")
 }
 
