@@ -77,7 +77,7 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 			root = &parsed
 		}
 		_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,state_key,relation_id,relation_kind,reply_root_id,payload)
- SELECT target.scope_id,target.origin_server_ts+$1,t.id,$2,$2::text||'|m.read|'||$3,target.id,'receipt',$4,
+ SELECT target.scope_id,target.origin_server_ts+$1,t.id,$2::uuid,$2::uuid::text||'|m.read|'||$3::text,target.id,'receipt',$4::uuid,
   jsonb_build_object('category',$3::text,'refs',jsonb_build_object('actors','[]'::jsonb,'subjects','[]'::jsonb))
  FROM message target CROSS JOIN attribute_type t
  WHERE target.id=ANY($5::uuid[]) AND t.namespace='native' AND t.kind='message' AND t.name='receipt'`,
@@ -90,7 +90,7 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 	receipt(viewer, "root:"+root.String(), 1, replies[1])
 	// A concurrent write can leave a newer row on an older target; the room-wide receipt stays on text 300.
 	_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,state_key,relation_id,relation_kind,payload)
- SELECT $1,5000,t.id,$2,$2::text||'|m.read|unthreaded',$3,'receipt',
+ SELECT $1,5000,t.id,$2::uuid,$2::uuid::text||'|m.read|unthreaded',$3,'receipt',
   '{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}'
  FROM attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='receipt'`, room, viewer, texts[299])
 	require.NoError(t, err)

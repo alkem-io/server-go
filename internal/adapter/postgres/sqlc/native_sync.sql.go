@@ -780,7 +780,7 @@ WITH whole AS MATERIALIZED (
     CROSS JOIN LATERAL (
       SELECT anchor.origin_server_ts AS since_ts FROM (
         (SELECT relation_id FROM message
-         WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL AND sender_id=$2::uuid
+         WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL
            AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key
          ORDER BY origin_server_ts DESC LIMIT 1)
         UNION ALL
@@ -792,7 +792,7 @@ WITH whole AS MATERIALIZED (
     ) n
     CROSS JOIN LATERAL (
       (SELECT relation_id FROM message
-       WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL AND sender_id=$2::uuid
+       WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL
          AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
        OFFSET 0)
       UNION ALL
@@ -838,7 +838,7 @@ WITH whole AS MATERIALIZED (
     CROSS JOIN LATERAL (
       SELECT anchor.origin_server_ts AS since_ts FROM (
         (SELECT relation_id FROM message
-         WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL AND sender_id=$2::uuid
+         WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL
            AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key
          ORDER BY origin_server_ts DESC LIMIT 1)
         UNION ALL
@@ -850,7 +850,7 @@ WITH whole AS MATERIALIZED (
     ) n
     CROSS JOIN LATERAL (
       (SELECT relation_id FROM message
-       WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL AND sender_id=$2::uuid
+       WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL
          AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
        OFFSET 0)
       UNION ALL
@@ -913,7 +913,8 @@ type NativeSyncUnreadRow struct {
 // its rows after it. The caller supplies rooms admitted in this snapshot, without the reader's muted rooms. Thread
 // replies count in every room total. Fully-read markers do not change notifications.
 // A receipt is read by its key, the reader's own for a category (public or private), never by walking the room's
-// receipts: the room-wide keys for every room, a lane's keys only for a lane with rows after the room-wide receipt.
+// receipts: the room-wide keys for every room, a lane's keys only for a lane with rows after the room-wide receipt. A
+// public key names its reader, the receipt's sender.
 // A receipt always points at its target and is never older than it: WriteMatrixReadMarker stamps greatest(now, room
 // max + 1), the importer stamps after the room's last message. So a key's newest target is the newest among its rows
 // from the target time of its newest row on.
