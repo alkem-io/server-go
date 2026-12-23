@@ -12,12 +12,27 @@ import (
 	"github.com/google/uuid"
 )
 
-const MatrixReadMarkerDuplicate = `-- name: MatrixReadMarkerDuplicate :one
-SELECT id FROM message WHERE dedupe_key = $1::bytea
+const MatrixReadMarkerCurrent = `-- name: MatrixReadMarkerCurrent :one
+SELECT id FROM message
+WHERE scope_id = $1::uuid AND kind_id = $2::uuid AND state_key = $3::text
+  AND owner_actor_id IS NOT DISTINCT FROM $4::uuid AND relation_kind IN ('receipt','fully_read')
 `
 
-func (q *Queries) MatrixReadMarkerDuplicate(ctx context.Context, dedupe []byte) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, MatrixReadMarkerDuplicate, dedupe)
+type MatrixReadMarkerCurrentParams struct {
+	Room     uuid.UUID
+	Kind     uuid.UUID
+	StateKey string
+	Owner    *uuid.UUID
+}
+
+// The key's row, inserted by a concurrent write the writer's snapshot did not show.
+func (q *Queries) MatrixReadMarkerCurrent(ctx context.Context, arg MatrixReadMarkerCurrentParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, MatrixReadMarkerCurrent,
+		arg.Room,
+		arg.Kind,
+		arg.StateKey,
+		arg.Owner,
+	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -68,35 +83,30 @@ WITH selected AS MATERIALIZED (
  CROSS JOIN LATERAL public.authz_evaluate(demands.requests,false) verdict(target,privilege,allowed,proofs)
  WHERE verdict.allowed
 ), kinds AS MATERIALIZED (
- SELECT t.id, t.name, (t.options->>'channel')::text AS channel, (t.options->>'state')::text AS state
+ SELECT array_agg(t.id) AS ids, array_agg(t.name) AS names, array_agg(t.options->>'channel') AS channels,
+        array_agg(t.options->>'state') AS states
  FROM attribute_type t WHERE t.namespace = 'native' AND t.name IN ('fully_read', 'receipt', 'private_receipt')
 )
-SELECT DISTINCT ON (m.scope_id, m.kind_id, m.owner_actor_id, m.state_key)
-       m.id, m.scope_id, t.name AS kind, t.channel, t.state,
+SELECT m.id, m.scope_id, k.names[m.at]::text AS kind, k.channels[m.at]::text AS channel, k.states[m.at]::text AS state,
        m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload, m.created_at
-FROM (
- SELECT m.id, m.scope_id, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload, m.created_at, m.origin_server_ts FROM readable r
+FROM kinds k CROSS JOIN LATERAL (
+ SELECT m.id, m.scope_id, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload, m.created_at, array_position(k.ids, m.kind_id) AS at FROM readable r
  CROSS JOIN LATERAL (
   SELECT m.id, m.scope_id, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload,
-         m.created_at, m.origin_server_ts
+         m.created_at
   FROM message m
-  WHERE m.scope_id = r.room_id AND m.kind_id = ANY(ARRAY(SELECT id FROM kinds)) AND m.state_key IS NOT NULL
+  WHERE m.scope_id = r.room_id AND m.kind_id = ANY(k.ids) AND m.state_key IS NOT NULL
    AND (m.owner_actor_id = bound_actor()
         OR NOT $1::boolean AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL)
   OFFSET 0
  ) m
  OFFSET 0
 ) m
-JOIN kinds t ON t.id = m.kind_id
-CROSS JOIN LATERAL (
- SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
- OFFSET 0
-) target
-WHERE (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
+WHERE (k.names[m.at] = 'fully_read' AND m.owner_actor_id = bound_actor()
        OR NOT $1::boolean
-        AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
-             OR t.name = 'private_receipt' AND m.owner_actor_id = bound_actor()))
-ORDER BY m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, target.origin_server_ts DESC, m.origin_server_ts DESC
+        AND (k.names[m.at] = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
+             OR k.names[m.at] = 'private_receipt' AND m.owner_actor_id = bound_actor()))
+ORDER BY m.scope_id, m.kind_id, m.owner_actor_id, m.state_key
 `
 
 type ReadMatrixRoomMarkersParams struct {
@@ -119,11 +129,10 @@ type ReadMatrixRoomMarkersRow struct {
 	CreatedAt    time.Time
 }
 
-// Each readable room's current markers: per key (room, kind, owner, state key) the one on its newest target, since
-// concurrent writes can leave a newer row on an older target. The marker kinds are read once, by attribute_type's key,
-// and joined to the rows by id. One probe per room through the state indexes, then one per marker for its target: the
-// fences keep the planner from walking message rows and probing the rooms per row. The owner condition is the kind
-// filter's, weakened to message.
+// Each readable room's current markers: a marker key (room, kind, owner, state key) has one row. The marker kinds are
+// read once, by attribute_type's key, into one row that drives the probes, so they never run once per kind. One probe
+// per room through the state indexes: the fence keeps the planner from walking message rows and probing the rooms per
+// row. The owner condition is the kind filter's, weakened to message.
 func (q *Queries) ReadMatrixRoomMarkers(ctx context.Context, arg ReadMatrixRoomMarkersParams) ([]ReadMatrixRoomMarkersRow, error) {
 	rows, err := q.db.Query(ctx, ReadMatrixRoomMarkers, arg.FullyReadOnly, arg.Rooms, arg.ReadChecked)
 	if err != nil {
@@ -158,86 +167,47 @@ func (q *Queries) ReadMatrixRoomMarkers(ctx context.Context, arg ReadMatrixRoomM
 
 const ReadMatrixRoomMarkersSince = `-- name: ReadMatrixRoomMarkersSince :many
 WITH selected AS MATERIALIZED (
- SELECT id FROM room WHERE id = ANY($2::uuid[])
+ SELECT id FROM room WHERE id = ANY($3::uuid[])
 ), readable AS MATERIALIZED (
- SELECT id AS room_id FROM selected WHERE $3::boolean
+ SELECT id AS room_id FROM selected WHERE $4::boolean
  UNION ALL
  SELECT verdict.target FROM (
   SELECT ARRAY(SELECT ROW(id,'READ'::public.authz_privilege)::public.authz_demand FROM selected) AS requests
-  WHERE NOT $3::boolean
+  WHERE NOT $4::boolean
  ) demands
  CROSS JOIN LATERAL public.authz_evaluate(demands.requests,false) verdict(target,privilege,allowed,proofs)
  WHERE verdict.allowed
 ), kinds AS MATERIALIZED (
- SELECT t.id, t.name, (t.options->>'channel')::text AS channel, (t.options->>'state')::text AS state
+ SELECT array_agg(t.id) AS ids, array_agg(t.name) AS names, array_agg(t.options->>'channel') AS channels,
+        array_agg(t.options->>'state') AS states
  FROM attribute_type t WHERE t.namespace = 'native' AND t.name IN ('fully_read', 'receipt', 'private_receipt')
-), changed AS MATERIALIZED (
- SELECT DISTINCT m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, t.name AS kind, t.channel, t.state
- FROM (
-  SELECT m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, m.sender_id FROM readable r
-  CROSS JOIN LATERAL (
-   SELECT m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, m.sender_id FROM message m
-   WHERE m.scope_id = r.room_id AND m.tx >= pg_snapshot_xmin($1::text::pg_snapshot)
-    AND NOT pg_visible_in_snapshot(m.tx, $1::text::pg_snapshot) AND m.state_key IS NOT NULL
-   OFFSET 0
-  ) m
+)
+SELECT m.id, m.scope_id, k.names[m.at]::text AS kind, k.channels[m.at]::text AS channel, k.states[m.at]::text AS state,
+       m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload, m.created_at
+FROM kinds k CROSS JOIN LATERAL (
+ SELECT m.id, m.scope_id, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload, m.created_at, array_position(k.ids, m.kind_id) AS at FROM readable r
+ CROSS JOIN LATERAL (
+  SELECT m.id, m.scope_id, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload,
+         m.created_at
+  FROM message m
+  WHERE m.scope_id = r.room_id AND m.tx >= pg_snapshot_xmin($1::text::pg_snapshot)
+   AND NOT pg_visible_in_snapshot(m.tx, $1::text::pg_snapshot) AND m.state_key IS NOT NULL
   OFFSET 0
  ) m
- JOIN kinds t ON t.id = m.kind_id
- WHERE (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
-       OR NOT $4::boolean
-        AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
-             OR t.name = 'private_receipt' AND m.owner_actor_id = bound_actor()))
-)
-SELECT c.id, k.scope_id, k.kind, k.channel, k.state, c.sender_id, k.owner_actor_id, k.state_key, c.relation_id,
-       c.payload, c.created_at
-FROM changed k
-CROSS JOIN LATERAL (
- SELECT target.origin_server_ts AS since_ts
- FROM (
-  (SELECT m.relation_id FROM message m
-   WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
-    AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
-   ORDER BY m.origin_server_ts DESC LIMIT 1)
-  UNION ALL
-  (SELECT m.relation_id FROM message m
-   WHERE k.owner_actor_id IS NOT NULL AND m.owner_actor_id = k.owner_actor_id
-    AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
-   ORDER BY m.origin_server_ts DESC LIMIT 1)
- ) newest JOIN message target ON target.scope_id = k.scope_id AND target.id = newest.relation_id
-) n
-CROSS JOIN LATERAL (
- (SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at
-  FROM message m
-  CROSS JOIN LATERAL (
-   SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
-   OFFSET 0
-  ) target
-  WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
-   AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
-   AND m.origin_server_ts >= n.since_ts
-  ORDER BY target.origin_server_ts DESC, m.origin_server_ts DESC LIMIT 1)
- UNION ALL
- (SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at
-  FROM message m
-  CROSS JOIN LATERAL (
-   SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
-   OFFSET 0
-  ) target
-  WHERE k.owner_actor_id IS NOT NULL AND m.owner_actor_id = k.owner_actor_id
-   AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
-   AND m.origin_server_ts >= n.since_ts
-  ORDER BY target.origin_server_ts DESC, m.origin_server_ts DESC LIMIT 1)
-) c
-WHERE NOT pg_visible_in_snapshot(c.tx, $1::text::pg_snapshot)
-ORDER BY k.scope_id, k.kind_id, k.owner_actor_id, k.state_key
+ OFFSET 0
+) m
+WHERE (k.names[m.at] = 'fully_read' AND m.owner_actor_id = bound_actor()
+       OR NOT $2::boolean
+        AND (k.names[m.at] = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
+             OR k.names[m.at] = 'private_receipt' AND m.owner_actor_id = bound_actor()))
+ORDER BY m.scope_id, m.kind_id, m.owner_actor_id, m.state_key
 `
 
 type ReadMatrixRoomMarkersSinceParams struct {
 	SinceSnapshot string
+	FullyReadOnly bool
 	Rooms         []uuid.UUID
 	ReadChecked   bool
-	FullyReadOnly bool
 }
 
 type ReadMatrixRoomMarkersSinceRow struct {
@@ -254,20 +224,15 @@ type ReadMatrixRoomMarkersSinceRow struct {
 	CreatedAt    time.Time
 }
 
-// Each readable room's markers changed after the position. Only a key with a row the position does not show can have
-// a new current marker; those keys come from one (scope_id, tx) probe per room. A marker always points at its target
-// and is never older than it: WriteMatrixReadMarker, the only writer, stamps greatest(now, room max + 1). So a row
-// stamped before the target of the key's newest row points at an older target and cannot be current: only the key's
-// rows from that target's time on are compared, newest target first. One branch runs per key, a top-1 read through
-// its state index: public receipts, or the reader's own markers. The current marker is new when the position does not
-// show it. The marker kinds are read once and joined to the changed rows by id. The caller reads a room fresh to the
-// client in full.
+// Each readable room's markers moved after the position: a key's one row is written again on every move, so the rows
+// the position does not show are exactly the moved markers. One (scope_id, tx) probe per room; the marker kinds are
+// read once into one row that drives the probes. The caller reads a room fresh to the client in full.
 func (q *Queries) ReadMatrixRoomMarkersSince(ctx context.Context, arg ReadMatrixRoomMarkersSinceParams) ([]ReadMatrixRoomMarkersSinceRow, error) {
 	rows, err := q.db.Query(ctx, ReadMatrixRoomMarkersSince,
 		arg.SinceSnapshot,
+		arg.FullyReadOnly,
 		arg.Rooms,
 		arg.ReadChecked,
-		arg.FullyReadOnly,
 	)
 	if err != nil {
 		return nil, err
@@ -309,79 +274,80 @@ WITH readable AS MATERIALIZED (
  SELECT m.id, m.origin_server_ts
  FROM readable r JOIN message m ON m.scope_id = r.id
  JOIN attribute_type t ON t.id = m.kind_id
- WHERE m.id = $2::uuid AND m.owner_actor_id IS NULL
+ WHERE m.id = $5::uuid AND m.owner_actor_id IS NULL
   AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
   AND CASE
-   WHEN $3::text = 'fully_read' OR $4::jsonb->>'category' = 'unthreaded' THEN true
-   WHEN $4::jsonb->>'category' = 'main' THEN m.reply_root_id IS NULL
-   ELSE (m.id = $5::uuid OR m.reply_root_id = $5::uuid)
+   WHEN $6::text = 'fully_read' OR $7::jsonb->>'category' = 'unthreaded' THEN true
+   WHEN $7::jsonb->>'category' = 'main' THEN m.reply_root_id IS NULL
+   ELSE (m.id = $8::uuid OR m.reply_root_id = $8::uuid)
     AND EXISTS (
      SELECT FROM message root JOIN attribute_type rt ON rt.id = root.kind_id
-     WHERE root.id = $5::uuid AND root.scope_id = r.id
+     WHERE root.id = $8::uuid AND root.scope_id = r.id
       AND root.owner_actor_id IS NULL AND root.reply_root_id IS NULL
       AND COALESCE(root.relation_kind,'reply') = 'reply'
       AND rt.namespace = 'native' AND rt.name IN ('text','media')
     )
   END
-), previous AS MATERIALIZED (
- SELECT current.id
- FROM target
- CROSS JOIN LATERAL (
-  SELECT mark.id
-  FROM message mark JOIN message anchor ON anchor.scope_id = mark.scope_id AND anchor.id = mark.relation_id
-  WHERE mark.scope_id = $1::uuid AND mark.kind_id = $6::uuid AND mark.state_key = $7::text
-   AND mark.owner_actor_id IS NOT DISTINCT FROM $8::uuid
-   AND anchor.origin_server_ts >= target.origin_server_ts
-  ORDER BY anchor.origin_server_ts DESC LIMIT 1
- ) current
-), inserted AS (
- INSERT INTO message(id,scope_id,kind_id,sender_id,owner_actor_id,state_key,relation_id,relation_kind,reply_root_id,
-                     payload,dedupe_key,request_hash,origin_server_ts)
- SELECT $9::uuid, $1::uuid, $6::uuid, bound_actor(), $8::uuid,
-        $7::text, target.id, $3::text, $5::uuid, $4::jsonb,
+), written AS (
+ INSERT INTO message AS mark(id,scope_id,kind_id,sender_id,owner_actor_id,state_key,relation_id,relation_kind,
+                             reply_root_id,payload,dedupe_key,request_hash,origin_server_ts)
+ SELECT $9::uuid, $1::uuid, $2::uuid, bound_actor(), $4::uuid,
+        $3::text, target.id, $6::text, $8::uuid, $7::jsonb,
         $10::bytea, $10::bytea,
         greatest(floor(extract(epoch FROM now())*1000)::bigint,
                  (SELECT max(m.origin_server_ts)+1 FROM message m WHERE m.scope_id=$1::uuid))
  FROM target
- WHERE NOT EXISTS(SELECT FROM previous)
- ON CONFLICT(dedupe_key) DO NOTHING
- RETURNING id
+ ON CONFLICT (scope_id,kind_id,owner_actor_id,state_key) WHERE relation_kind IN ('receipt','fully_read') DO UPDATE
+ SET relation_id = excluded.relation_id, origin_server_ts = excluded.origin_server_ts, payload = excluded.payload,
+     dedupe_key = excluded.dedupe_key, request_hash = excluded.request_hash, created_at = excluded.created_at,
+     tx = pg_current_xact_id()
+ WHERE NOT EXISTS (SELECT FROM message current
+                   WHERE current.id = mark.relation_id AND current.origin_server_ts >= (SELECT origin_server_ts FROM target))
+ RETURNING mark.id
 )
 SELECT EXISTS(SELECT FROM readable)::boolean AS allowed, EXISTS(SELECT FROM target)::boolean AS valid,
-       EXISTS(SELECT FROM inserted)::boolean AS inserted,
-       COALESCE((SELECT id FROM inserted),(SELECT id FROM previous),'00000000-0000-0000-0000-000000000000')::uuid AS id
+       EXISTS(SELECT FROM written)::boolean AS written,
+       COALESCE((SELECT id FROM written),
+                (SELECT cur.id FROM message cur
+                 WHERE cur.scope_id = $1::uuid AND cur.kind_id = $2::uuid
+                  AND cur.state_key = $3::text AND cur.owner_actor_id IS NOT DISTINCT FROM $4::uuid
+                  AND cur.relation_kind IN ('receipt','fully_read')),
+                '00000000-0000-0000-0000-000000000000')::uuid AS id
 `
 
 type WriteMatrixReadMarkerParams struct {
 	Room     uuid.UUID
+	Kind     uuid.UUID
+	StateKey string
+	Owner    *uuid.UUID
 	Event    uuid.UUID
 	Relation string
 	Payload  []byte
 	Root     *uuid.UUID
-	Kind     uuid.UUID
-	StateKey string
-	Owner    *uuid.UUID
 	ID       uuid.UUID
 	Dedupe   []byte
 }
 
 type WriteMatrixReadMarkerRow struct {
-	Allowed  bool
-	Valid    bool
-	Inserted bool
-	ID       uuid.UUID
+	Allowed bool
+	Valid   bool
+	Written bool
+	ID      uuid.UUID
 }
 
+// A marker key (room, kind, owner, state key) has one row, which only moves forward. A write on a newer target updates
+// it in place, and sets tx again so a sync token sees the move (S21). A write on the same or an older target leaves it.
+// The key's unique index turns a concurrent first write into that update.
 func (q *Queries) WriteMatrixReadMarker(ctx context.Context, arg WriteMatrixReadMarkerParams) (WriteMatrixReadMarkerRow, error) {
 	row := q.db.QueryRow(ctx, WriteMatrixReadMarker,
 		arg.Room,
+		arg.Kind,
+		arg.StateKey,
+		arg.Owner,
 		arg.Event,
 		arg.Relation,
 		arg.Payload,
 		arg.Root,
-		arg.Kind,
-		arg.StateKey,
-		arg.Owner,
 		arg.ID,
 		arg.Dedupe,
 	)
@@ -389,7 +355,7 @@ func (q *Queries) WriteMatrixReadMarker(ctx context.Context, arg WriteMatrixRead
 	err := row.Scan(
 		&i.Allowed,
 		&i.Valid,
-		&i.Inserted,
+		&i.Written,
 		&i.ID,
 	)
 	return i, err

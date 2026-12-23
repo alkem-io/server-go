@@ -325,10 +325,7 @@ ORDER BY root.id, reactions.key;
 -- replies count in every room total. Fully-read markers do not change notifications.
 -- A receipt is read by its key, the reader's own for a category (public or private), never by walking the room's
 -- receipts: the room-wide keys for every room, a lane's keys only for a lane with rows after the room-wide receipt. A
--- public key names its reader, the receipt's sender.
--- A receipt always points at its target and is never older than it: WriteMatrixReadMarker stamps greatest(now, room
--- max + 1), the importer stamps after the room's last message. So a key's newest target is the newest among its rows
--- from the target time of its newest row on.
+-- public key names its reader, the receipt's sender. A key has one row (WriteMatrixReadMarker moves it in place).
 WITH whole AS MATERIALIZED (
   -- Each requested room once, with the reader's room-wide receipt.
   SELECT requested.id,COALESCE(receipt.ts,0) AS ts
@@ -342,33 +339,15 @@ WITH whole AS MATERIALIZED (
        sqlc.arg(recipient)::uuid, 'm.read.private|'||'unthreaded')
     ) k(kind_id,owner_actor_id,state_key)
     CROSS JOIN LATERAL (
-      SELECT anchor.origin_server_ts AS since_ts FROM (
-        (SELECT relation_id FROM message
-         WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL
-           AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key
-         ORDER BY origin_server_ts DESC LIMIT 1)
-        UNION ALL
-        (SELECT relation_id FROM message
-         WHERE k.owner_actor_id IS NOT NULL AND owner_actor_id=k.owner_actor_id
-           AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key
-         ORDER BY origin_server_ts DESC LIMIT 1)
-      ) newest JOIN message anchor ON anchor.scope_id=requested.id AND anchor.id=newest.relation_id
-    ) n
-    CROSS JOIN LATERAL (
       (SELECT relation_id FROM message
        WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL
-         AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
-       OFFSET 0)
+         AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key)
       UNION ALL
       (SELECT relation_id FROM message
        WHERE k.owner_actor_id IS NOT NULL AND owner_actor_id=k.owner_actor_id
-         AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
-       OFFSET 0)
+         AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key)
     ) mark
-    CROSS JOIN LATERAL (
-      SELECT target.origin_server_ts FROM message target WHERE target.scope_id=requested.id AND target.id=mark.relation_id
-      OFFSET 0
-    ) target
+    JOIN message target ON target.scope_id=requested.id AND target.id=mark.relation_id
   ) receipt
 ), activity AS (
   -- Each requested room's rows after the reader's room-wide receipt.
@@ -400,33 +379,15 @@ WITH whole AS MATERIALIZED (
        sqlc.arg(recipient)::uuid, 'm.read.private|'||CASE WHEN lanes.lane='00000000-0000-0000-0000-000000000000'::uuid THEN 'main' ELSE 'root:'||lanes.lane::text END)
     ) k(kind_id,owner_actor_id,state_key)
     CROSS JOIN LATERAL (
-      SELECT anchor.origin_server_ts AS since_ts FROM (
-        (SELECT relation_id FROM message
-         WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL
-           AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key
-         ORDER BY origin_server_ts DESC LIMIT 1)
-        UNION ALL
-        (SELECT relation_id FROM message
-         WHERE k.owner_actor_id IS NOT NULL AND owner_actor_id=k.owner_actor_id
-           AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key
-         ORDER BY origin_server_ts DESC LIMIT 1)
-      ) newest JOIN message anchor ON anchor.scope_id=lanes.scope_id AND anchor.id=newest.relation_id
-    ) n
-    CROSS JOIN LATERAL (
       (SELECT relation_id FROM message
        WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL
-         AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
-       OFFSET 0)
+         AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key)
       UNION ALL
       (SELECT relation_id FROM message
        WHERE k.owner_actor_id IS NOT NULL AND owner_actor_id=k.owner_actor_id
-         AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
-       OFFSET 0)
+         AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key)
     ) mark
-    CROSS JOIN LATERAL (
-      SELECT target.origin_server_ts FROM message target WHERE target.scope_id=lanes.scope_id AND target.id=mark.relation_id
-      OFFSET 0
-    ) target
+    JOIN message target ON target.scope_id=lanes.scope_id AND target.id=mark.relation_id
   ) receipt
 ), unread AS MATERIALIZED (
   SELECT a.* FROM activity a

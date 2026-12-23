@@ -16,9 +16,8 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// An unread count reads the reader's own receipts by key, never the room's whole receipt history: not the other
-// members' receipts, nor the reader's older ones. A key's current receipt is still the one on its newest target, also
-// when a concurrent write left a newer row on an older target.
+// An unread count reads the reader's own receipts by key, never the room's other receipts: in a busy room every other
+// member's receipt is a key of its own.
 func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -49,11 +48,11 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 		other, author)
 	require.NoError(t, err)
 	// Text i is stamped 10*i, so a room's rows keep distinct times and each receipt lands just after its target.
-	const history = 320
-	texts := make([]uuid.UUID, history+1)
-	for i := 1; i <= history; i++ {
+	const last = 320
+	texts := make([]uuid.UUID, last+1)
+	for i := 1; i <= last; i++ {
 		body := `{"body":"message"}`
-		if i == history {
+		if i == last {
 			body = fmt.Sprintf(`{"body":"message","mentions":{"actors":[%q]}}`, viewer)
 		}
 		texts[i] = text(room, author, int64(10*i), nil, body)
@@ -68,8 +67,8 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 	for i := 1; i <= 5; i++ {
 		text(quiet, outsider, int64(10*i), nil, `{"body":"message"}`)
 	}
-	// receipt stores one public receipt per target, offset after the target's time as the write path stamps it.
-	receipt := func(sender uuid.UUID, category string, offset int64, targets ...uuid.UUID) {
+	// receipt stores a key's one public receipt, offset after its target's time as the write path stamps it.
+	receipt := func(sender uuid.UUID, category string, offset int64, target uuid.UUID) {
 		t.Helper()
 		var root *uuid.UUID
 		if id, ok := strings.CutPrefix(category, "root:"); ok {
@@ -80,20 +79,21 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
  SELECT target.scope_id,target.origin_server_ts+$1,t.id,$2::uuid,$2::uuid::text||'|m.read|'||$3::text,target.id,'receipt',$4::uuid,
   jsonb_build_object('category',$3::text,'refs',jsonb_build_object('actors','[]'::jsonb,'subjects','[]'::jsonb))
  FROM message target CROSS JOIN attribute_type t
- WHERE target.id=ANY($5::uuid[]) AND t.namespace='native' AND t.kind='message' AND t.name='receipt'`,
-			offset, sender, category, root, targets)
+ WHERE target.id=$5 AND t.namespace='native' AND t.kind='message' AND t.name='receipt'`,
+			offset, sender, category, root, target)
 		require.NoError(t, err)
 	}
-	receipt(viewer, "unthreaded", 1, texts[1:301]...)
-	receipt(author, "unthreaded", 2, texts[1:301]...)
-	receipt(viewer, "main", 3, texts[1:311]...)
+	receipt(viewer, "unthreaded", 1, texts[300])
+	receipt(author, "unthreaded", 2, texts[300])
+	receipt(viewer, "main", 3, texts[310])
 	receipt(viewer, "root:"+root.String(), 1, replies[1])
-	// A concurrent write can leave a newer row on an older target: the main receipt stays on text 310, where a read of
-	// the key's newest row alone would count text 310 as unread.
+	// Every other member's receipt is a key of its own, one row each.
+	const members = 300
 	_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,state_key,relation_id,relation_kind,payload)
- SELECT $1,5000,t.id,$2::uuid,$2::uuid::text||'|m.read|main',$3,'receipt',
-  '{"category":"main","refs":{"actors":[],"subjects":[]}}'
- FROM attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='receipt'`, room, viewer, texts[309])
+ SELECT $1,target.origin_server_ts+4,t.id,$2,gen_random_uuid()::text||'|m.read|unthreaded',target.id,'receipt',
+  '{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}'
+ FROM generate_series(1,$3::int) n JOIN message target ON target.scope_id=$1 AND target.origin_server_ts=10*n
+ CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='receipt'`, room, author, members)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `ANALYZE message`)
 	require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 		})
 		require.NoError(t, err)
 		t.Logf("unread plan (by thread %v):%s", byThread, tree(probe.plan))
-		require.Less(t, readRows(probe.plan), float64(150), "by thread %v: the room's 912 receipt rows stay unread", byThread)
+		require.Less(t, readRows(probe.plan), float64(150), "by thread %v: the room's %d receipt keys stay unread", byThread, members+4)
 		counts := make([]count, len(rows))
 		for i, row := range rows {
 			counts[i] = count{row.RoomID, row.ThreadRoot, row.Notifications, row.Highlights}
@@ -156,5 +156,5 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT count(*) FROM message WHERE scope_id=$1 AND relation_kind='receipt'`, room).Scan(&receipts)
 	}))
-	require.Equal(t, 912, receipts)
+	require.Equal(t, members+4, receipts)
 }

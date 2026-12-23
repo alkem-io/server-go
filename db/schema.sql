@@ -2503,6 +2503,9 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
   WHERE owner_actor_id IS NOT NULL AND state_key IS NOT NULL;
 CREATE INDEX idx_message_room_state ON message(scope_id,kind_id,state_key,origin_server_ts DESC)
   WHERE owner_actor_id IS NULL AND state_key IS NOT NULL;
+-- A read marker or receipt key has one row, moved forward in place (WriteMatrixReadMarker).
+CREATE UNIQUE INDEX idx_message_marker_key ON message(scope_id,kind_id,owner_actor_id,state_key) NULLS NOT DISTINCT
+  WHERE relation_kind IN ('receipt','fully_read');
 -- A message's newest edit, reactions and redactions are read by (relation, kind), newest first.
 CREATE INDEX idx_message_relation ON message(relation_id,relation_kind,origin_server_ts) WHERE relation_id IS NOT NULL;
 CREATE INDEX idx_message_root ON message(reply_root_id,origin_server_ts) WHERE reply_root_id IS NOT NULL;
@@ -4529,15 +4532,17 @@ BEGIN
  PERFORM pg_notify('native_stream',COALESCE(NEW.owner_actor_id,NEW.scope_id)::text);
  RETURN NULL;
 END $$;
-CREATE TRIGGER message_wake AFTER INSERT ON message FOR EACH ROW EXECUTE FUNCTION trg_message_wake();
+CREATE TRIGGER message_wake AFTER INSERT OR UPDATE OF tx ON message FOR EACH ROW EXECUTE FUNCTION trg_message_wake();
 
+-- Message headers never change, except that a read marker or receipt (relation_kind receipt or fully_read) moves forward
+-- in place: its target, time, writing transaction, retry key and creation time change, never its key.
 CREATE FUNCTION trg_message_identity() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE scrub_ uuid; redaction_ uuid; permitted_ boolean;
+DECLARE scrub_ uuid; redaction_ uuid; permitted_ boolean; moved_ text[]:=CASE WHEN OLD.relation_kind IN ('receipt','fully_read') THEN '{relation_id,origin_server_ts,tx,dedupe_key,request_hash,created_at}' ELSE '{}' END;
 BEGIN
- IF (to_jsonb(NEW)-ARRAY['payload','media_file_id','media_locator_id'])
-    IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['payload','media_file_id','media_locator_id']) THEN
+ IF (to_jsonb(NEW)-ARRAY['payload','media_file_id','media_locator_id']-moved_)
+    IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['payload','media_file_id','media_locator_id']-moved_) THEN
   RAISE EXCEPTION 'message headers are immutable' USING ERRCODE='AKX02'; END IF;
- IF NEW.payload IS DISTINCT FROM OLD.payload THEN
+ IF NEW.payload IS DISTINCT FROM OLD.payload AND cardinality(moved_)=0 THEN
   scrub_:=nullif(current_setting('app.message_scrub_actor',true),'')::uuid;
   redaction_:=nullif(current_setting('app.message_scrub_redaction',true),'')::uuid;
   permitted_:=NEW.payload=jsonb_build_object('refs',OLD.payload->'refs') AND (

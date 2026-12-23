@@ -180,11 +180,13 @@ func (s *BoundStore) writeMatrixReadMarker(ctx context.Context, mark sqlc.WriteM
 		return app.MessageWriteResult{}, domain.ErrInvalid
 	}
 	outcome := app.MessageUnchanged
-	if row.Inserted {
+	if row.Written {
 		outcome = app.MessageInserted
 	}
 	if row.ID == uuid.Nil {
-		row.ID, err = s.q.MatrixReadMarkerDuplicate(ctx, mark.Dedupe)
+		row.ID, err = s.q.MatrixReadMarkerCurrent(ctx, sqlc.MatrixReadMarkerCurrentParams{
+			Room: mark.Room, Kind: mark.Kind, StateKey: mark.StateKey, Owner: mark.Owner,
+		})
 		if err != nil {
 			return app.MessageWriteResult{}, err
 		}
