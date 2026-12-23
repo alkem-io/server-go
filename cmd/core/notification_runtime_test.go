@@ -810,7 +810,8 @@ VALUES ($2,'retained',$1,'actor','email','sent',1,now()-interval '30 days',NULL)
   ARRAY(SELECT endpoint FROM push_subscription ORDER BY endpoint),
   ARRAY(SELECT purpose FROM notification_delivery ORDER BY purpose),
   EXISTS(SELECT FROM outbox WHERE id=$1 AND NOT notification_intake_complete)`, fact).Scan(&inbox, &devices, &deliveries, &source))
-			assert.Equal(check, 5, inbox)
+			// The sweep removes rows past the inbox age; intake keeps the cap (#413), and these rows bypassed intake.
+			assert.Equal(check, 101, inbox)
 			assert.Equal(check, []string{"fixture-active-1", "fixture-disabled-31"}, devices)
 			assert.Equal(check, []string{"retained"}, deliveries)
 			assert.True(check, source)
