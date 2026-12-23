@@ -3656,6 +3656,17 @@ type PushSubscription struct {
 	CreatedAt    time.Time
 }
 
+type ReadMarker struct {
+	RoomID   uuid.UUID
+	ReaderID uuid.UUID
+	Kind     string
+	Category string
+	TargetID uuid.UUID
+	TargetTs int64
+	ReadAt   time.Time
+	Tx       pgtype.Uint64
+}
+
 type ReservedHandle struct {
 	Scope             HandleReservationScope
 	Handle            string

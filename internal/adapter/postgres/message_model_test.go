@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -213,9 +214,6 @@ func TestMessageTerminalRedactionPreservesStructuralIntegrity(t *testing.T) {
 	var retained int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE (id=$1 OR relation_id=$1) AND payload ? 'body'`, original).Scan(&retained))
 	require.Zero(t, retained)
-	receipt := "receipt"
-	_, err = writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "receipt", target: &original, relation: &receipt, key: author.String() + "|m.read|unthreaded", body: `{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}`})
-	require.NoError(t, err, "read progress may target a redacted timeline position")
 }
 
 func TestMessageBodiesRefuseDirectOverwriteAndScrub(t *testing.T) {
@@ -242,17 +240,20 @@ func TestReadProgressTargetsTimelineOnly(t *testing.T) {
 	room, author, other := modelRoom(t, pool)
 	original, err := writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "text", body: `{"body":"original","refs":{"actors":[],"subjects":[]}}`, txn: "original"})
 	require.NoError(t, err)
-	redaction, receipt, fullyRead := "redaction", "receipt", "fully_read"
+	redaction := "redaction"
 	_, err = writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "redaction", target: &original, relation: &redaction, body: `{"refs":{"actors":[],"subjects":[]}}`, txn: "redaction"})
 	require.NoError(t, err)
-	for _, progress := range []modelMessageWrite{
-		{actor: other, scope: room, kind: "receipt", relation: &receipt, key: other.String() + "|m.read|unthreaded", body: `{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}`},
-		{actor: other, owner: &other, scope: room, kind: "private_receipt", relation: &receipt, key: "m.read.private|unthreaded", body: `{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}`},
-		{actor: other, owner: &other, scope: room, kind: "fully_read", relation: &fullyRead, key: "m.fully_read", body: `{"refs":{"actors":[],"subjects":[]}}`},
+	reader := conversationCreateActor(t.Context(), other)
+	controls, kinds, err := registeredStore(t, pgscope.New(pool)).MatrixReadMarks(reader)
+	require.NoError(t, err)
+	for wire, payload := range map[string]string{
+		"m.read":         `{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}`,
+		"m.read.private": `{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}`,
+		"m.fully_read":   `{"refs":{"actors":[],"subjects":[]}}`,
 	} {
-		progress.target = &original
-		_, e := writeModelMessage(pool, progress)
-		require.NoError(t, e, "redacted timeline positions remain valid read progress")
+		_, err := (&app.NativeMessageService{Controls: controls}).QueueState(reader, []app.MessageWrite{{ScopeID: room,
+			KindID: kinds[wire], RelationID: &original, Payload: json.RawMessage(payload)}})
+		require.NoError(t, err, "a redacted timeline position remains valid read progress: %s", wire)
 	}
 }
 
@@ -260,8 +261,8 @@ func TestMessageThreadRootAndRichTargetAreIndependent(t *testing.T) {
 	t.Parallel()
 	// relation_id+reply is the optional rich target, reply_root_id the explicit m.thread root.
 	pool := testkit.RegistryDatabase(t)
-	room, author, other := modelRoom(t, pool)
-	reply, receipt := "reply", "receipt"
+	room, author, _ := modelRoom(t, pool)
+	reply := "reply"
 	write := func(in modelMessageWrite) (uuid.UUID, error) {
 		if in.kind == "" {
 			in.kind, in.txn = "text", uuid.NewString()
@@ -296,8 +297,6 @@ func TestMessageThreadRootAndRichTargetAreIndependent(t *testing.T) {
 	var stored [2]*uuid.UUID
 	require.NoError(t, pool.QueryRow(context.Background(), `SELECT relation_id,reply_root_id FROM message WHERE id=$1`, plain).Scan(&stored[0], &stored[1]))
 	require.Equal(t, [2]*uuid.UUID{&root, nil}, stored, "a plain rich reply keeps its target and gains no root")
-	category := "root:" + root.String()
-	ok(modelMessageWrite{actor: other, scope: room, kind: "receipt", target: &bare, relation: &receipt, root: &root, key: other.String() + "|m.read|" + category, body: `{"category":"` + category + `","refs":{"actors":[],"subjects":[]}}`})
 	reaction := "reaction"
 	ok(modelMessageWrite{actor: author, scope: room, kind: "reaction", txn: "reaction", target: &bare, relation: &reaction, body: `{"key":"like","refs":{"actors":[],"subjects":[]}}`})
 }

@@ -64,10 +64,13 @@ func TestMatrixReadMarkerWriteRollsBackWhenTheSecondStatementIsCanceled(t *testi
 	conversations := app.ConversationService{Rooms: store}
 	room, err := conversations.CreateConversation(authorCtx, app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{viewer}})
 	require.NoError(t, err)
-	var target uuid.UUID
-	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
- SELECT $1,1,id,$2,'{"body":"target","refs":{"actors":[],"subjects":[]}}' FROM attribute_type
- WHERE namespace='native' AND kind='message' AND name='text' RETURNING id`, room, author).Scan(&target))
+	texts := make([]uuid.UUID, 3)
+	for i := range texts {
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,$2,id,$3,'{"body":"target","refs":{"actors":[],"subjects":[]}}' FROM attribute_type
+ WHERE namespace='native' AND kind='message' AND name='text' RETURNING id`, room, i+1, author).Scan(&texts[i]))
+	}
+	target := texts[0]
 	controls, kinds, err := store.MatrixReadMarks(viewerCtx)
 	require.NoError(t, err)
 	service := app.NativeMessageService{Controls: controls}
@@ -100,9 +103,14 @@ func TestMatrixReadMarkerWriteRollsBackWhenTheSecondStatementIsCanceled(t *testi
 	require.Equal(t, app.MessageInserted, results[0].Outcome)
 	require.Equal(t, app.MessageInserted, results[1].Outcome)
 
+	receipt.KindID = kinds["m.read.private"]
 	t.Run("concurrent tabs replay one private receipt", func(t *testing.T) {
-		receipt.KindID = kinds["m.read.private"]
-		assertConcurrentMatrixReceiptReplay(t, pool, viewer, receipt)
+		assertConcurrentMatrixReceipts(t, pool, viewer, receipt, receipt, app.MessageUnchanged)
+	})
+	t.Run("a second tab on a newer target waits, then moves the receipt", func(t *testing.T) {
+		first, second := receipt, receipt
+		first.RelationID, second.RelationID = &texts[1], &texts[2]
+		assertConcurrentMatrixReceipts(t, pool, viewer, first, second, app.MessageInserted)
 	})
 }
 
@@ -119,7 +127,11 @@ func (tr *matrixSecondMarkerCancel) TraceQueryStart(ctx context.Context, conn *p
 	return tr.SQLTracer.TraceQueryStart(ctx, conn, data)
 }
 
-func assertConcurrentMatrixReceiptReplay(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, receipt app.MessageWrite) {
+// The second tab writes the same private receipt key while the first holds it uncommitted. It waits for the first, then
+// moves the row only when its target is newer.
+func assertConcurrentMatrixReceipts(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, first, second app.MessageWrite,
+	outcome app.MessageWriteOutcome,
+) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
@@ -138,19 +150,19 @@ func assertConcurrentMatrixReceiptReplay(t *testing.T, pool *pgxpool.Pool, viewe
 		writes []app.MessageWriteResult
 		err    error
 	}
-	first, second := make(chan result, 1), make(chan result, 1)
-	write := func(dst chan<- result) {
+	firstDone, secondDone := make(chan result, 1), make(chan result, 1)
+	write := func(receipt app.MessageWrite, dst chan<- result) {
 		writes, err := service.QueueState(conversationCreateActor(ctx, viewer), []app.MessageWrite{receipt})
 		dst <- result{writes: writes, err: err}
 	}
-	go write(first)
+	go write(first, firstDone)
 	var owner, contender uint32
 	select {
 	case owner = <-trace.committing:
 	case <-ctx.Done():
 		t.Fatal("first tab never reached commit")
 	}
-	go write(second)
+	go write(second, secondDone)
 	select {
 	case contender = <-trace.checking:
 	case <-ctx.Done():
@@ -163,20 +175,24 @@ func assertConcurrentMatrixReceiptReplay(t *testing.T, pool *pgxpool.Pool, viewe
 	}, 4*time.Second, 10*time.Millisecond, "the second insert must see the first writer's uncommitted key")
 	close(trace.release)
 
-	committed, replay := <-first, <-second
+	committed, contended := <-firstDone, <-secondDone
 	require.NoError(t, committed.err)
-	require.NoError(t, replay.err)
+	require.NoError(t, contended.err)
 	require.Len(t, committed.writes, 1)
-	require.Len(t, replay.writes, 1)
+	require.Len(t, contended.writes, 1)
 	require.Equal(t, app.MessageInserted, committed.writes[0].Outcome)
-	require.Equal(t, app.MessageUnchanged, replay.writes[0].Outcome)
-	require.NotNil(t, committed.writes[0].RecordID)
-	require.Equal(t, committed.writes[0].RecordID, replay.writes[0].RecordID)
+	require.Equal(t, outcome, contended.writes[0].Outcome)
 
+	want := *first.RelationID
+	if outcome == app.MessageInserted {
+		want = *second.RelationID
+	}
 	var rows int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message
- WHERE scope_id=$1 AND kind_id=$2 AND owner_actor_id=$3`, receipt.ScopeID, receipt.KindID, viewer).Scan(&rows))
-	require.Equal(t, 1, rows)
+	var current uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)::int, (array_agg(target_id))[1] FROM read_marker
+ WHERE room_id=$1 AND reader_id=$2 AND kind='private_receipt'`, first.ScopeID, viewer).Scan(&rows, &current))
+	require.Equal(t, 1, rows, "the key keeps one row")
+	require.Equal(t, want, current)
 }
 
 type matrixReceiptRaceTrace struct {

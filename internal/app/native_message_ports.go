@@ -61,7 +61,8 @@ const (
 )
 
 // MessageWriteResult is an identity receipt, not permission to read content.
-// RecordID is absent only when an unchanged intent has no existing record.
+// RecordID is absent when an unchanged intent has no existing record, and for a read marker, which is keyed by its
+// reader, room, kind and category rather than by a record of its own.
 type MessageWriteResult struct {
 	RecordID *uuid.UUID
 	ScopeID  uuid.UUID

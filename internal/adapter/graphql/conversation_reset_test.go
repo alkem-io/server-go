@@ -46,6 +46,10 @@ func TestResetGuidanceConversationInPlace(t *testing.T) {
 	SELECT $1,id,$2,1000,'{"body":"old history"}' FROM attribute_type WHERE namespace='native' AND name='text' RETURNING id`, room, user).Scan(&message))
 	_, err = pool.Exec(ctx, `INSERT INTO room_agent_reply(room_id,reply_root_id,agent_id) VALUES($1,$2,$3)`, room, message, agent)
 	require.NoError(t, err)
+	// The user's read receipt on the history: a reset clears it with the timeline it points into (#409).
+	_, err = pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts)
+	 VALUES($1,$2,'receipt','unthreaded',$3,1000)`, room, user, message)
+	require.NoError(t, err)
 	file, locator := addResetConversationMedia(t, pool, room, user, 2000)
 	secondFile, secondLocator := addResetConversationMedia(t, pool, room, user, 2001)
 	sharedFile, sharedLocator := addResetConversationMedia(t, pool, room, user, 2002)
@@ -92,6 +96,7 @@ func TestResetGuidanceConversationInPlace(t *testing.T) {
 			require.NoError(t, pool.QueryRow(t.Context(), `SELECT b.external_ref='previous-context' AND b.reset_at IS NULL
 			 AND i.status='running' AND r.message_count=4 AND EXISTS(SELECT FROM link WHERE id=$3)
 			 AND EXISTS(SELECT FROM message WHERE id=$4) AND EXISTS(SELECT FROM room_agent_reply WHERE room_id=b.room_id)
+			 AND EXISTS(SELECT FROM read_marker WHERE room_id=b.room_id)
 			 FROM room_agent b JOIN room r ON r.id=b.room_id JOIN ai_invocation i ON i.id=$2 WHERE b.room_id=$1`,
 				room, original, locator, message).Scan(&rolledBack))
 			require.True(t, rolledBack)
@@ -154,6 +159,7 @@ func assertGuidanceHistoryWasReset(t *testing.T, pool *pgxpool.Pool, room, user,
 	require.NoError(t, pool.QueryRow(ctx, `SELECT b.external_ref IS NULL AND b.reset_at IS NOT NULL AND i.status='failed'
 	 AND i.created_at<=b.reset_at AND NOT EXISTS(SELECT FROM message WHERE scope_id=b.room_id)
 	 AND NOT EXISTS(SELECT FROM room_agent_reply WHERE room_id=b.room_id)
+	 AND NOT EXISTS(SELECT FROM read_marker WHERE room_id=b.room_id)
 	 FROM room_agent b JOIN ai_invocation i ON i.id=$2 WHERE b.room_id=$1`, room, original).Scan(&cleared))
 	require.True(t, cleared)
 	var lateInvocation, newInvocation uuid.UUID

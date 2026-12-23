@@ -25,7 +25,9 @@ func (q *Queries) CancelConversationInvocations(ctx context.Context, room uuid.U
 }
 
 const ClearConversationTimeline = `-- name: ClearConversationTimeline :one
-WITH removed AS (
+WITH markers AS (
+  DELETE FROM read_marker WHERE room_id=$1::uuid
+), removed AS (
   DELETE FROM message m WHERE m.scope_id=$1::uuid
     AND m.owner_actor_id IS NULL AND m.state_key IS NULL
   RETURNING m.id,m.origin_server_ts,m.kind_id,m.media_file_id,m.media_locator_id
@@ -44,6 +46,7 @@ type ClearConversationTimelineRow struct {
 	Locators     []uuid.UUID
 }
 
+// The room's read markers point into the timeline and go with it (#409).
 func (q *Queries) ClearConversationTimeline(ctx context.Context, room uuid.UUID) (ClearConversationTimelineRow, error) {
 	row := q.db.QueryRow(ctx, ClearConversationTimeline, room)
 	var i ClearConversationTimelineRow

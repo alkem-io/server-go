@@ -2499,17 +2499,32 @@ CREATE INDEX idx_message_media_locator ON message(media_locator_id) WHERE media_
 CREATE INDEX idx_message_media_scope ON message(scope_id) WHERE media_locator_id IS NOT NULL;
 -- Sync snapshot token: read an individual room or owner scope by writer transaction.
 CREATE INDEX idx_message_scope_tx ON message(scope_id,tx);
-CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_id,state_key,origin_server_ts DESC)
-  WHERE owner_actor_id IS NOT NULL AND state_key IS NOT NULL;
 CREATE INDEX idx_message_room_state ON message(scope_id,kind_id,state_key,origin_server_ts DESC)
   WHERE owner_actor_id IS NULL AND state_key IS NOT NULL;
--- A read marker or receipt key has one row, moved forward in place (WriteMatrixReadMarker).
-CREATE UNIQUE INDEX idx_message_marker_key ON message(scope_id,kind_id,owner_actor_id,state_key) NULLS NOT DISTINCT
-  WHERE relation_kind IN ('receipt','fully_read');
 -- A message's newest edit, reactions and redactions are read by (relation, kind), newest first.
 CREATE INDEX idx_message_relation ON message(relation_id,relation_kind,origin_server_ts) WHERE relation_id IS NOT NULL;
 CREATE INDEX idx_message_root ON message(reply_root_id,origin_server_ts) WHERE reply_root_id IS NOT NULL;
 CREATE INDEX idx_message_sender ON message(sender_id) WHERE sender_id IS NOT NULL;
+
+-- A Matrix read marker or receipt (#404): one row per room, reader, kind and category, moved forward in place by
+-- WriteMatrixReadMarker. A receipt is public; a private_receipt and the fully_read marker reach only their reader.
+-- The category is unthreaded, main or root:<thread root id> (fully_read is unthreaded). target_ts is the target's
+-- origin_server_ts: a move goes only to a newer target, and unread counts compare it without reading the target.
+-- tx is set again on every move, so a sync position sees the move. A conversation reset deletes the room's markers
+-- with the timeline they point into.
+CREATE TABLE read_marker (
+  room_id uuid NOT NULL REFERENCES entity(id) ON DELETE CASCADE,
+  reader_id uuid NOT NULL,
+  kind text NOT NULL CHECK(kind IN ('receipt','private_receipt','fully_read')),
+  category text NOT NULL,
+  target_id uuid NOT NULL,
+  target_ts bigint NOT NULL,
+  read_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  tx xid8 NOT NULL DEFAULT pg_current_xact_id(),
+  PRIMARY KEY(room_id,reader_id,kind,category)
+);
+-- A sync position reads the room's markers moved after it.
+CREATE INDEX idx_read_marker_room_tx ON read_marker(room_id,tx);
 CREATE INDEX idx_message_actor_refs ON message USING gin ((payload#>'{refs,actors}') jsonb_path_ops);
 
 
@@ -4532,17 +4547,15 @@ BEGIN
  PERFORM pg_notify('native_stream',COALESCE(NEW.owner_actor_id,NEW.scope_id)::text);
  RETURN NULL;
 END $$;
-CREATE TRIGGER message_wake AFTER INSERT OR UPDATE OF tx ON message FOR EACH ROW EXECUTE FUNCTION trg_message_wake();
+CREATE TRIGGER message_wake AFTER INSERT ON message FOR EACH ROW EXECUTE FUNCTION trg_message_wake();
 
--- Message headers never change, except that a read marker or receipt (relation_kind receipt or fully_read) moves forward
--- in place: its target, time, writing transaction, retry key and creation time change, never its key.
 CREATE FUNCTION trg_message_identity() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE scrub_ uuid; redaction_ uuid; permitted_ boolean; moved_ text[]:=CASE WHEN OLD.relation_kind IN ('receipt','fully_read') THEN '{relation_id,origin_server_ts,tx,dedupe_key,request_hash,created_at}' ELSE '{}' END;
+DECLARE scrub_ uuid; redaction_ uuid; permitted_ boolean;
 BEGIN
- IF (to_jsonb(NEW)-ARRAY['payload','media_file_id','media_locator_id']-moved_)
-    IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['payload','media_file_id','media_locator_id']-moved_) THEN
+ IF (to_jsonb(NEW)-ARRAY['payload','media_file_id','media_locator_id'])
+    IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['payload','media_file_id','media_locator_id']) THEN
   RAISE EXCEPTION 'message headers are immutable' USING ERRCODE='AKX02'; END IF;
- IF NEW.payload IS DISTINCT FROM OLD.payload AND cardinality(moved_)=0 THEN
+ IF NEW.payload IS DISTINCT FROM OLD.payload THEN
   scrub_:=nullif(current_setting('app.message_scrub_actor',true),'')::uuid;
   redaction_:=nullif(current_setting('app.message_scrub_redaction',true),'')::uuid;
   permitted_:=NEW.payload=jsonb_build_object('refs',OLD.payload->'refs') AND (

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -73,15 +74,16 @@ func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 	require.Empty(t, b, "a cancelled waiter must not be woken")
 }
 
-// A private row (a read marker or a private receipt) wakes only its owner's syncs (S17); a public receipt or a
-// message wakes every sync watching its room.
-func TestMessageRowsWakeTheirRoomOrTheirOwner(t *testing.T) {
+// A message wakes every sync watching its room. A private read marker write (fully_read or a private receipt) wakes
+// only its reader's syncs (S17); a public receipt wakes the room's.
+func TestMessageAndReadMarkerWritesWakeTheirRoomOrTheirReader(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	owner, peer, _ := creationTestActors(t, pool)
-	conversations := app.ConversationService{Rooms: registeredStore(t, pgscope.New(pool))}
+	store := registeredStore(t, pgscope.New(pool))
+	conversations := app.ConversationService{Rooms: store}
 	room, err := conversations.CreateConversation(conversationCreateActor(ctx, peer), app.CreateConversationInput{Invitees: []uuid.UUID{owner}})
 	require.NoError(t, err)
 	wakes := NewNativeStreamWakes(pgscope.New(pool), zap.NewNop())
@@ -99,33 +101,33 @@ func TestMessageRowsWakeTheirRoomOrTheirOwner(t *testing.T) {
 	for _, wake := range []<-chan bool{own, other, fence} {
 		awaitWake(t, wake, "connect broadcast")
 	}
-	at := int64(0)
-	write := func(kind, relation string, owned bool, anchor *uuid.UUID, payload string) uuid.UUID {
-		t.Helper()
-		at++
-		var id uuid.UUID
-		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,owner_actor_id,
- state_key,relation_id,relation_kind,payload)
- SELECT $1,$2,id,$3,CASE WHEN $4 THEN $3::uuid END,CASE WHEN $5::uuid IS NULL THEN NULL ELSE $6 END,$5,NULLIF($7,''),
- $8::jsonb || '{"refs":{"actors":[],"subjects":[]}}'
- FROM attribute_type WHERE namespace='native' AND kind='message' AND name=$6 RETURNING id`,
-			room, at, owner, owned, anchor, kind, relation, payload).Scan(&id))
-		return id
-	}
-	anchor := write("text", "", false, nil, `{"body":"Message"}`)
+	var anchor uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,1,id,$2,'{"body":"Message","refs":{"actors":[],"subjects":[]}}'
+ FROM attribute_type WHERE namespace='native' AND kind='message' AND name='text' RETURNING id`, room, peer).Scan(&anchor))
 	awaitWake(t, own, "a message wakes its room")
 	awaitWake(t, other, "a message wakes its room")
-	for _, mark := range []struct{ kind, relation, payload string }{
-		{"fully_read", "fully_read", `{}`}, {"private_receipt", "receipt", `{"category":"unthreaded"}`},
+	reader := conversationCreateActor(ctx, owner)
+	controls, kinds, err := store.MatrixReadMarks(reader)
+	require.NoError(t, err)
+	mark := func(wire, payload string) {
+		t.Helper()
+		_, err := (&app.NativeMessageService{Controls: controls}).QueueState(reader, []app.MessageWrite{{ScopeID: room,
+			KindID: kinds[wire], RelationID: &anchor, Payload: json.RawMessage(payload)}})
+		require.NoError(t, err)
+	}
+	for _, private := range []struct{ wire, payload string }{
+		{"m.fully_read", `{"refs":{"actors":[],"subjects":[]}}`},
+		{"m.read.private", `{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}`},
 	} {
-		write(mark.kind, mark.relation, true, &anchor, mark.payload)
+		mark(private.wire, private.payload)
 		_, err := pool.Exec(ctx, "SELECT pg_notify('native_stream',$1)", fenceRoom.String())
 		require.NoError(t, err)
 		awaitWake(t, fence, "hints arrive in commit order")
-		awaitWake(t, own, mark.kind+" wakes its owner")
-		require.Empty(t, other, mark.kind+" does not wake another member")
+		awaitWake(t, own, private.wire+" wakes its reader")
+		require.Empty(t, other, private.wire+" does not wake another member")
 	}
-	write("receipt", "receipt", false, &anchor, `{"category":"unthreaded"}`)
+	mark("m.read", `{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}`)
 	awaitWake(t, own, "a public receipt wakes its room")
 	awaitWake(t, other, "a public receipt wakes its room")
 }

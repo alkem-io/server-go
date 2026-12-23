@@ -1,50 +1,36 @@
--- A read marker or receipt key (room, kind, owner, state key) keeps one row, which WriteMatrixReadMarker moves forward in
--- place (issue #404). Every reader wants only a key's current marker, and a sync token sees the move through tx, set
--- again on the update (S21-SYNC-SNAPSHOT-TOKEN, api-second-pass.md §9: "set again on client-visible updates").
+-- Matrix read markers and receipts move from message to their own table, one row per room, reader, kind and category,
+-- moved forward in place (issue #404). A sync position sees a move through read_marker.tx, set again on every move
+-- (S21-SYNC-SNAPSHOT-TOKEN). No trigger: the writer sends its own wake.
+CREATE TABLE public.read_marker (
+  room_id uuid NOT NULL REFERENCES public.entity(id) ON DELETE CASCADE,
+  reader_id uuid NOT NULL,
+  kind text NOT NULL CHECK(kind IN ('receipt','private_receipt','fully_read')),
+  category text NOT NULL,
+  target_id uuid NOT NULL,
+  target_ts bigint NOT NULL,
+  read_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  tx xid8 NOT NULL DEFAULT pg_current_xact_id(),
+  PRIMARY KEY(room_id,reader_id,kind,category)
+);
+CREATE INDEX idx_read_marker_room_tx ON public.read_marker(room_id,tx);
 
--- A marker row may move: its target, time, writing transaction, retry key and creation time change, never its key or
--- its other headers. Only the declaration and the header comparison of the existing trigger function change.
-CREATE OR REPLACE FUNCTION public.trg_message_identity() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE scrub_ uuid; redaction_ uuid; permitted_ boolean; moved_ text[]:=CASE WHEN OLD.relation_kind IN ('receipt','fully_read') THEN '{relation_id,origin_server_ts,tx,dedupe_key,request_hash,created_at}' ELSE '{}' END;
-BEGIN
- IF (to_jsonb(NEW)-ARRAY['payload','media_file_id','media_locator_id']-moved_)
-    IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['payload','media_file_id','media_locator_id']-moved_) THEN
-  RAISE EXCEPTION 'message headers are immutable' USING ERRCODE='AKX02'; END IF;
- IF NEW.payload IS DISTINCT FROM OLD.payload AND cardinality(moved_)=0 THEN
-  scrub_:=nullif(current_setting('app.message_scrub_actor',true),'')::uuid;
-  redaction_:=nullif(current_setting('app.message_scrub_redaction',true),'')::uuid;
-  permitted_:=NEW.payload=jsonb_build_object('refs',OLD.payload->'refs') AND (
-   (scrub_ IS NOT NULL AND OLD.sender_id=scrub_ AND EXISTS(SELECT 1 FROM attribute_type
-     WHERE id=OLD.kind_id AND options->>'channel'='timeline'))
-   OR EXISTS(SELECT 1 FROM message r CROSS JOIN LATERAL message_redaction_targets(r.relation_id) target
-     WHERE r.id=redaction_ AND r.relation_kind='redaction' AND r.tx=pg_current_xact_id_if_assigned()
-      AND target.id=OLD.id));
-  IF NOT permitted_ THEN
-   RAISE EXCEPTION 'message payload changes require the declared scrub path' USING ERRCODE='AKX02';
-  END IF;
- END IF;
- RETURN NEW;
-END $$;
+-- Each key keeps exactly the row the reads before this migration returned as its current marker: the same rows and
+-- the same order as their DISTINCT ON (the newest target, then the newest row). A public receipt's reader is its
+-- sender, a private one's its owner. A row keeps its time and its writing transaction, so a sync position that
+-- already showed it does not send it again.
+INSERT INTO public.read_marker(room_id,reader_id,kind,category,target_id,target_ts,read_at,tx)
+SELECT DISTINCT ON (mark.scope_id,mark.kind_id,mark.owner_actor_id,mark.state_key)
+       mark.scope_id, COALESCE(mark.owner_actor_id,mark.sender_id), t.name,
+       CASE WHEN t.name='fully_read' THEN 'unthreaded' ELSE mark.payload->>'category' END,
+       mark.relation_id, target.origin_server_ts, mark.created_at, mark.tx
+FROM public.message mark
+JOIN public.attribute_type t ON t.id=mark.kind_id
+JOIN public.message target ON target.scope_id=mark.scope_id AND target.id=mark.relation_id
+WHERE mark.relation_kind IN ('receipt','fully_read') AND (mark.owner_actor_id IS NOT NULL OR mark.sender_id IS NOT NULL)
+ORDER BY mark.scope_id,mark.kind_id,mark.owner_actor_id,mark.state_key,target.origin_server_ts DESC,
+         mark.origin_server_ts DESC;
 
--- Each key keeps exactly the row today's readers return as its current marker: a row a reader can return first (a
--- public receipt has a sender), then the newest target, then the newest row. The other rows of the key are deleted.
--- Every marker has its target (message_scope_id_relation_id_fkey).
-DELETE FROM public.message stale
-USING (
- SELECT mark.id, row_number() OVER (
-   PARTITION BY mark.scope_id, mark.kind_id, mark.owner_actor_id, mark.state_key
-   ORDER BY mark.owner_actor_id IS NULL AND mark.sender_id IS NULL, target.origin_server_ts DESC,
-            mark.origin_server_ts DESC) AS rank
- FROM public.message mark
- JOIN public.message target ON target.scope_id = mark.scope_id AND target.id = mark.relation_id
- WHERE mark.relation_kind IN ('receipt','fully_read')
-) ranked
-WHERE stale.id = ranked.id AND ranked.rank > 1;
+DELETE FROM public.message WHERE relation_kind IN ('receipt','fully_read');
 
--- From now on a key has one row.
-CREATE UNIQUE INDEX idx_message_marker_key ON public.message(scope_id,kind_id,owner_actor_id,state_key) NULLS NOT DISTINCT
-  WHERE relation_kind IN ('receipt','fully_read');
-
--- Moving a marker wakes its room, or its owner for a private row, as inserting one does. A scrub leaves tx as it is.
-DROP TRIGGER message_wake ON public.message;
-CREATE TRIGGER message_wake AFTER INSERT OR UPDATE OF tx ON public.message FOR EACH ROW EXECUTE FUNCTION public.trg_message_wake();
+-- The read markers were the only private message rows; their index has nothing left to serve.
+DROP INDEX public.idx_message_private_state;

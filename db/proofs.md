@@ -554,7 +554,7 @@ removes those values from its audit payloads in the same transaction as the scru
 `TestActorLifecycleSelfParksThenSignsUpAgain` covers the keep path over GraphQL, the refused restore and the erase path in the service.
 ## message
 
-One relation holds every message record of a room: content events, receipts, account data and participation.
+One relation holds every message record of a room: content events, account data and participation.
 Attributes store one value per key and cannot hold repeated, independently addressable events or foreign keys
 between them. A JSON array per room would rewrite the room on every write and could not be paginated,
 deduplicated or written concurrently. `outbox` and `activity` are effects with other retention; neither is the
@@ -565,6 +565,16 @@ sender, `state_key`, relation and reply-root references, the dedupe key and requ
 `origin_server_ts` and the writing transaction `tx`. Bodies stay in a schema-validated `payload`. Order inside
 a room is `origin_server_ts`, unique per room. See
 [docs/messaging-and-matrix.md](../docs/messaging-and-matrix.md).
+
+## read_marker
+
+A Matrix read marker or receipt is the reader's current position in a room: one value per room, reader, kind
+(`receipt`, `private_receipt`, `fully_read`) and category (unthreaded, main or a thread root), moved forward in
+place. As `message` rows every move added a row, so each read had to find the current one among a room's history
+(#404). It is filtered and joined by room, reader and kind, compared by its target's `origin_server_ts` in unread
+counts, and read by a sync position through its own `tx`: typed columns, keyed by those four. An attribute holds one
+value per entity, actor, type and key, has no room-scoped `tx` for a sync position and no target time to compare.
+It is not an entity: it follows its room's READ and needs no grant of its own, and it has no lifecycle.
 
 
 ## Native projection declarations

@@ -41,11 +41,14 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
  WHERE namespace='native' AND kind='message' AND name='text' RETURNING id`, room, at, sender, root, body).Scan(&id))
 		return id
 	}
-	// Other rooms hold most messages, as in production: one room's rows are a small share of the table.
+	// Other rooms hold most messages and markers, as in production: one room's rows are a small share of each table.
 	_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
  SELECT $1,n,t.id,$2,'{"body":"message","refs":{"actors":[],"subjects":[]}}'
  FROM generate_series(1,30000) n CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='text'`,
 		other, author)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts)
+ SELECT $1,gen_random_uuid(),'receipt','unthreaded',gen_random_uuid(),n FROM generate_series(1,30000) n`, other)
 	require.NoError(t, err)
 	// Text i is stamped 10*i, so a room's rows keep distinct times and each receipt lands just after its target.
 	const last = 320
@@ -67,35 +70,25 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 	for i := 1; i <= 5; i++ {
 		text(quiet, outsider, int64(10*i), nil, `{"body":"message"}`)
 	}
-	// receipt stores a key's one public receipt, offset after its target's time as the write path stamps it.
-	receipt := func(sender uuid.UUID, category string, offset int64, target uuid.UUID) {
+	// receipt stores a key's one public receipt with its target's time.
+	receipt := func(reader uuid.UUID, category string, target uuid.UUID) {
 		t.Helper()
-		var root *uuid.UUID
-		if id, ok := strings.CutPrefix(category, "root:"); ok {
-			parsed := uuid.MustParse(id)
-			root = &parsed
-		}
-		_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,state_key,relation_id,relation_kind,reply_root_id,payload)
- SELECT target.scope_id,target.origin_server_ts+$1,t.id,$2::uuid,$2::uuid::text||'|m.read|'||$3::text,target.id,'receipt',$4::uuid,
-  jsonb_build_object('category',$3::text,'refs',jsonb_build_object('actors','[]'::jsonb,'subjects','[]'::jsonb))
- FROM message target CROSS JOIN attribute_type t
- WHERE target.id=$5 AND t.namespace='native' AND t.kind='message' AND t.name='receipt'`,
-			offset, sender, category, root, target)
+		_, err := pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts)
+ SELECT target.scope_id,$1,'receipt',$2,target.id,target.origin_server_ts FROM message target WHERE target.id=$3`,
+			reader, category, target)
 		require.NoError(t, err)
 	}
-	receipt(viewer, "unthreaded", 1, texts[300])
-	receipt(author, "unthreaded", 2, texts[300])
-	receipt(viewer, "main", 3, texts[310])
-	receipt(viewer, "root:"+root.String(), 1, replies[1])
-	// Every other member's receipt is a key of its own, one row each.
+	receipt(viewer, "unthreaded", texts[300])
+	receipt(author, "unthreaded", texts[300])
+	receipt(viewer, "main", texts[310])
+	receipt(viewer, "root:"+root.String(), replies[1])
+	// Every other member's receipt is a key of its own.
 	const members = 300
-	_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,state_key,relation_id,relation_kind,payload)
- SELECT $1,target.origin_server_ts+4,t.id,$2,gen_random_uuid()::text||'|m.read|unthreaded',target.id,'receipt',
-  '{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}'
- FROM generate_series(1,$3::int) n JOIN message target ON target.scope_id=$1 AND target.origin_server_ts=10*n
- CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='receipt'`, room, author, members)
+	_, err = pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts)
+ SELECT $1,gen_random_uuid(),'receipt','unthreaded',target.id,target.origin_server_ts
+ FROM generate_series(1,$2::int) n JOIN message target ON target.scope_id=$1 AND target.origin_server_ts=10*n`, room, members)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `ANALYZE message`)
+	_, err = pool.Exec(ctx, `ANALYZE message, read_marker`)
 	require.NoError(t, err)
 
 	tx := activityViewerTx(t, pool, viewer, "force_custom_plan")
@@ -116,11 +109,11 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 		walk(plan, 0)
 		return out.String()
 	}
-	// readRows counts the message rows a plan read, the rows its scans rejected included.
+	// readRows counts the message and read_marker rows a plan read, the rows its scans rejected included.
 	var readRows func(planNode) float64
 	readRows = func(n planNode) float64 {
 		var reads float64
-		if n.Relation == "message" {
+		if n.Relation == "message" || n.Relation == "read_marker" {
 			reads = (n.Rows + n.Discarded + n.Rechecked) * n.loops()
 		}
 		for _, kid := range n.Children {
@@ -154,7 +147,7 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 
 	var receipts int
 	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT count(*) FROM message WHERE scope_id=$1 AND relation_kind='receipt'`, room).Scan(&receipts)
+		return tx.QueryRow(ctx, `SELECT count(*) FROM read_marker WHERE room_id=$1 AND kind='receipt'`, room).Scan(&receipts)
 	}))
 	require.Equal(t, members+4, receipts)
 }
