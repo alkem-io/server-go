@@ -102,11 +102,14 @@ WHERE EXISTS (
 );
 
 -- name: NativeSyncConversationTimeline :many
--- The caller supplies only rooms authorized in this same read transaction.
+-- The caller supplies only rooms authorized in this same read transaction. A write's transaction ID and retry key
+-- leave only for the reader's own rows.
 SELECT event.id, event.scope_id, event.origin_server_ts, event.kind, event.sender_id, event.state_key,
        event.relation_id, event.relation_kind, event.reply_root_id,
        event.redacted, event.payload, event.file_id, event.locator_id,
        event.mime, event.size, event.content_metadata, event.name,
+       COALESCE(CASE WHEN event.sender_id = (SELECT bound_actor()) THEN event.transaction_id END, '')::text AS transaction_id,
+       (CASE WHEN event.sender_id = (SELECT bound_actor()) THEN event.dedupe_key END)::bytea AS retry_key,
        (sqlc.narg(live_snapshot)::text IS NOT NULL
          AND NOT pg_visible_in_snapshot(event.tx, sqlc.narg(live_snapshot)::text::pg_snapshot))::boolean AS live
 FROM ROWS FROM(unnest(sqlc.arg(rooms)::uuid[]),unnest(sqlc.narg(room_limits)::bigint[]),unnest(sqlc.narg(fresh_windows)::boolean[]))
@@ -121,7 +124,8 @@ CROSS JOIN LATERAL (
          COALESCE(media.mime, '')::text AS mime,
          COALESCE(media.size, 0)::bigint AS size,
          media.content_metadata,
-         COALESCE(media.name, '')::text AS name
+         COALESCE(media.name, '')::text AS name,
+         m.transaction_id, m.dedupe_key
   FROM (
     -- After a position, only rows its snapshot does not show: a tx range, not a walk back through the history.
     SELECT * FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL

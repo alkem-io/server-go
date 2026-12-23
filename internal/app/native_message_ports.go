@@ -114,6 +114,8 @@ type MessageRecord struct {
 	Annotations    []MessageReactionSummary
 	// MemberFace is a join's member as the reader may see them now, read with the record; nil names nobody.
 	MemberFace *SyncProfile
+	// TransactionID is the client transaction ID of the reader's own write, set only when the reading device made it.
+	TransactionID string
 }
 
 type MessageReactionSummary struct {

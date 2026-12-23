@@ -59,6 +59,8 @@ internal/app/oidc_provider.go:OIDCProvider.registeredRow.clientID
 internal/app/native_message_ports.go:MessageIdentity.DeviceID
 # Reason: Matrix C-S transaction ID is a client-chosen opaque retry key.
 internal/app/native_message_ports.go:MessageWrite.ClientTxnID
+# Reason: Matrix C-S transaction ID is a client-chosen opaque string, returned only to its own device in unsigned.transaction_id.
+internal/app/native_message_ports.go:MessageRecord.TransactionID
 # Reason: Room title text comes from profile.display_name, not an identity value.
 internal/app/native_message_ports.go:NativeRoom.Subject
 # Reason: Projected room title text comes from the declared own/owner profile.display_name.

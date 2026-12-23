@@ -545,7 +545,7 @@ func readConversationTimelines(ctx context.Context, bound *BoundStore, params sq
 			room.Limited = true
 			continue
 		}
-		room.Timeline = append(room.Timeline, conversationRecord(row))
+		room.Timeline = append(room.Timeline, conversationRecord(ctx, row))
 		if row.Live {
 			room.NumLive++
 		}
@@ -580,12 +580,13 @@ func readConversationLeaves(ctx context.Context, bound *BoundStore, req app.Conv
 	return leaves, nil
 }
 
-func conversationRecord(row sqlc.NativeSyncConversationTimelineRow) app.MessageRecord {
+func conversationRecord(ctx context.Context, row sqlc.NativeSyncConversationTimelineRow) app.MessageRecord {
 	record := app.MessageRecord{
 		ID: row.ID, ScopeID: row.ScopeID, OriginServerTS: time.UnixMilli(row.OriginServerTs),
 		Kind: row.Kind, SenderID: row.SenderID, StateKey: row.StateKey, RelationID: row.RelationID, ReplyRootID: row.ReplyRootID,
 		Payload: row.Payload, Redacted: row.Redacted,
 	}
+	record.TransactionID = ownTransaction(ctx, record, row.TransactionID, row.RetryKey)
 	if row.RelationKind != nil {
 		record.RelationKind = *row.RelationKind
 	}

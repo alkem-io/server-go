@@ -157,7 +157,7 @@ SELECT DISTINCT ON (m.scope_id) m.id, m.scope_id, m.origin_server_ts, m.sender_i
 FROM (SELECT DISTINCT unnest($1::uuid[]) AS id) served
 CROSS JOIN LATERAL (SELECT r.id FROM room r WHERE r.id = served.id AND r.kind IN ('direct', 'group') OFFSET 0) r
 CROSS JOIN LATERAL (
-  SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m JOIN attribute_type t ON t.id = m.kind_id
+  SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at, m.transaction_id FROM message m JOIN attribute_type t ON t.id = m.kind_id
   WHERE m.scope_id = r.id AND t.namespace = 'native' AND t.name = 'member' AND t.kind = 'message'
     AND m.owner_actor_id IS NULL AND m.state_key = bound_actor()::text
     AND m.tx >= pg_snapshot_xmin($2::text::pg_snapshot)
@@ -416,6 +416,8 @@ SELECT event.id, event.scope_id, event.origin_server_ts, event.kind, event.sende
        event.relation_id, event.relation_kind, event.reply_root_id,
        event.redacted, event.payload, event.file_id, event.locator_id,
        event.mime, event.size, event.content_metadata, event.name,
+       COALESCE(CASE WHEN event.sender_id = (SELECT bound_actor()) THEN event.transaction_id END, '')::text AS transaction_id,
+       (CASE WHEN event.sender_id = (SELECT bound_actor()) THEN event.dedupe_key END)::bytea AS retry_key,
        ($1::text IS NOT NULL
          AND NOT pg_visible_in_snapshot(event.tx, $1::text::pg_snapshot))::boolean AS live
 FROM ROWS FROM(unnest($2::uuid[]),unnest($3::bigint[]),unnest($4::boolean[]))
@@ -430,14 +432,15 @@ CROSS JOIN LATERAL (
          COALESCE(media.mime, '')::text AS mime,
          COALESCE(media.size, 0)::bigint AS size,
          media.content_metadata,
-         COALESCE(media.name, '')::text AS name
+         COALESCE(media.name, '')::text AS name,
+         m.transaction_id, m.dedupe_key
   FROM (
     -- After a position, only rows its snapshot does not show: a tx range, not a walk back through the history.
-    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
+    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at, transaction_id FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
       AND $5::text IS NOT NULL AND room.fresh IS NOT TRUE
       AND m.tx >= pg_snapshot_xmin($5::text::pg_snapshot)
     UNION ALL
-    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
+    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at, transaction_id FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
       AND ($5::text IS NULL OR room.fresh IS TRUE)
   ) m
   JOIN attribute_type t ON t.id = m.kind_id
@@ -496,10 +499,13 @@ type NativeSyncConversationTimelineRow struct {
 	Size            int64
 	ContentMetadata []byte
 	Name            string
+	TransactionID   string
+	RetryKey        []byte
 	Live            bool
 }
 
-// The caller supplies only rooms authorized in this same read transaction.
+// The caller supplies only rooms authorized in this same read transaction. A write's transaction ID and retry key
+// leave only for the reader's own rows.
 func (q *Queries) NativeSyncConversationTimeline(ctx context.Context, arg NativeSyncConversationTimelineParams) ([]NativeSyncConversationTimelineRow, error) {
 	rows, err := q.db.Query(ctx, NativeSyncConversationTimeline,
 		arg.LiveSnapshot,
@@ -536,6 +542,8 @@ func (q *Queries) NativeSyncConversationTimeline(ctx context.Context, arg Native
 			&i.Size,
 			&i.ContentMetadata,
 			&i.Name,
+			&i.TransactionID,
+			&i.RetryKey,
 			&i.Live,
 		); err != nil {
 			return nil, err

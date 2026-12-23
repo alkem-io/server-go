@@ -24,11 +24,12 @@ WITH candidate AS MATERIALIZED (
  FROM attribute_type t WHERE t.namespace='native' AND t.name=$3::text AND t.kind='message'
 ), inserted AS (
 INSERT INTO message(scope_id, kind_id, sender_id, state_key, relation_id, relation_kind, reply_root_id, payload, dedupe_key, request_hash,
-                    media_file_id, media_locator_id, origin_server_ts)
+                    transaction_id, media_file_id, media_locator_id, origin_server_ts)
 SELECT $2::uuid, t.id, bound_actor(), $4::text,
        $5::uuid, $6::text, $7::uuid,
        $8::jsonb,
-       $9::bytea, $10::bytea, $11::uuid, $12::uuid,
+       $9::bytea, $10::bytea, $11::text,
+       $12::uuid, $13::uuid,
        greatest(floor(extract(epoch FROM now())*1000)::bigint,
                 (SELECT max(m.origin_server_ts)+1 FROM message m WHERE m.scope_id=$2::uuid))
 FROM candidate t WHERE t.invocation_allowed
@@ -51,6 +52,7 @@ type InsertNativeMessageParams struct {
 	Payload        []byte
 	RetryKey       []byte
 	RequestHash    []byte
+	TransactionID  *string
 	MediaFile      *uuid.UUID
 	MediaLocator   *uuid.UUID
 }
@@ -73,6 +75,7 @@ func (q *Queries) InsertNativeMessage(ctx context.Context, arg InsertNativeMessa
 		arg.Payload,
 		arg.RetryKey,
 		arg.RequestHash,
+		arg.TransactionID,
 		arg.MediaFile,
 		arg.MediaLocator,
 	)
