@@ -53,6 +53,30 @@ WHEN $2 THEN interval '6 days' WHEN $3 THEN interval '8 days' ELSE interval '4 d
 	require.EqualValues(t, 2, deleted, "the stale browser record and the idle stock record")
 }
 
+// With a device idle time above seven days, the sweep keeps a record without a session for the whole idle time (#410).
+func TestMatrixSyncDeliverySweepKeepsTheDeviceIdleTime(t *testing.T) {
+	t.Parallel()
+	deployment := config.DefaultCorePolicy()
+	deployment.Matrix.Session.DeviceIdle = 10 * 24 * time.Hour
+	pool, store, purpose := matrixDeliveryFixture(t, deployment)
+	owner, _ := modelUser(t, pool)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
+	core, err := store.ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	key := uuid.New()
+	saved, err := store.SaveMatrixDelivery(ctx, key, uuid.Nil, nil, []byte(matrixDeliveryInitial))
+	require.NoError(t, err)
+	require.True(t, saved)
+	_, err = pool.Exec(t.Context(), `UPDATE entity_actor_attribute SET updated_at=now()-interval '8 days' WHERE attribute_type_id=$1`, purpose)
+	require.NoError(t, err)
+	deleted, err := store.SweepMatrixDelivery(app.WithActor(t.Context(), app.ActorContext{Requester: core, Effective: core}))
+	require.NoError(t, err)
+	require.Zero(t, deleted)
+	read, _, err := store.ReadMatrixDelivery(ctx, key)
+	require.NoError(t, err)
+	require.JSONEq(t, matrixDeliveryInitial, string(read))
+}
+
 // A sync whose position no longer matches its record gets a new one, which replaces the record the position named.
 // Another tab of the same device, with the same connection id, keeps its record (#411).
 func TestMatrixSyncDeliveryNewRecordReplacesTheOneItCameFrom(t *testing.T) {
@@ -76,7 +100,8 @@ WHERE attribute_type_id=$1`, purpose).Scan(&keys))
 	require.ElementsMatch(t, []uuid.UUID{tab, fresh}, keys)
 }
 
-// A claim in a new window restarts the budget's count in its one row; the old window leaves no row behind (#412).
+// A claim in a new window restarts the budget's count in its one row; the old window leaves no row behind. A claim
+// that read the clock before the window moved counts against the stored window (#412).
 func TestMessageBudgetKeepsOneRowPerScope(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -94,11 +119,24 @@ VALUES('invitation-email-actor',$1,now()-interval '2 hours',200)`, actor)
 	}
 	require.NoError(t, admit(5), "the spent window is over")
 	require.ErrorIs(t, admit(196), app.ErrMessageBudget, "the new window counts from its first claim")
+	var window time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT window_start FROM message_budget_usage
+WHERE budget_id='invitation-email-actor' AND scope_id=$1`, actor).Scan(&window))
+	late := func(units int64) int64 {
+		claimed, err := sqlc.New(pool).ClaimMessageBudget(ctx, sqlc.ClaimMessageBudgetParams{BudgetID: "invitation-email-actor",
+			ScopeID: actor, WindowStart: window.Add(-time.Hour), Units: units, BudgetLimit: 200})
+		require.NoError(t, err)
+		return claimed
+	}
+	require.EqualValues(t, 1, late(3), "a claim from the previous window counts in the current one")
+	require.Zero(t, late(193), "and is refused past the current window's limit")
 	var rows, used int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*),max(used) FROM message_budget_usage
-WHERE budget_id='invitation-email-actor' AND scope_id=$1`, actor).Scan(&rows, &used))
+	var start time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*),max(used),max(window_start) FROM message_budget_usage
+WHERE budget_id='invitation-email-actor' AND scope_id=$1`, actor).Scan(&rows, &used, &start))
 	require.Equal(t, 1, rows)
-	require.Equal(t, 5, used)
+	require.Equal(t, 8, used)
+	require.True(t, start.Equal(window), "the window does not move back")
 }
 
 // The retention sweeps remove what is due and read it by key: the plan guard audits each statement (#413).
@@ -186,8 +224,8 @@ func outboxIDs(t *testing.T, pool *pgxpool.Pool, ids ...int64) []int64 {
 	return kept
 }
 
-// An upload commits within the staging grace of its last prepare. Older uncommitted blob rows go with their replica
-// rows; a prepare restarts the age, and committed or recent rows stay (#414).
+// Uncommitted blob rows older than twice the staging grace go with their replica rows. A prepare restarts the age;
+// committed rows stay, and so do rows within twice the grace, which an upload admitted at its deadline may still name (#414).
 func TestAbortedUploadRowsAreRemoved(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -206,20 +244,23 @@ func TestAbortedUploadRowsAreRemoved(t *testing.T) {
 		return hash[:]
 	}
 	aborted, retried, recent, committed := prepare("aborted"), prepare("retried"), prepare("recent"), prepare("committed")
+	admitted := prepare("admitted")
 	_, err = pool.Exec(ctx, `UPDATE blob SET created_at=now()-interval '30 days',committed=(content_hash=$1)
 WHERE content_hash=ANY($2::bytea[])`, committed, [][]byte{aborted, retried, committed})
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE blob SET created_at=now()-interval '36 hours' WHERE content_hash=$1`, admitted)
 	require.NoError(t, err)
 	prepare("retried")
 	require.NoError(t, store.RemoveAbortedBlobs(ctx))
 	var blobs, replicas [][]byte
 	require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(content_hash ORDER BY content_hash) FROM blob`).Scan(&blobs))
-	require.ElementsMatch(t, [][]byte{retried, recent, committed}, blobs)
+	require.ElementsMatch(t, [][]byte{retried, recent, committed, admitted}, blobs)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(content_hash ORDER BY content_hash) FROM blob_replica`).Scan(&replicas))
-	require.ElementsMatch(t, [][]byte{retried, recent, committed}, replicas)
+	require.ElementsMatch(t, [][]byte{retried, recent, committed, admitted}, replicas)
 }
 
-// Intake keeps each recipient's inbox at the cap: the new rows and the newest stored ones stay, older rows go,
-// and a recipient without a new row is untouched (#413).
+// Intake keeps each recipient's inbox at the cap: the newest rows stay, new ones ranked by their own time, older rows
+// go, and a recipient without a new row is untouched (#413).
 func TestNotificationIntakeKeepsTheInboxCap(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -249,15 +290,18 @@ WHERE recipient_id=$1`, recipient).Scan(&outboxes))
 		return notificationDraft{ID: uuid.New(), TypeID: typ, NotificationDelivery: app.NotificationDelivery{
 			Recipient: &recipient, Purpose: "fixture", Channel: "inapp", Payload: []byte(`{}`)}}
 	}
-	insert := func(outbox int64, drafts ...notificationDraft) {
+	insert := func(outbox int64, at time.Time, drafts ...notificationDraft) {
 		require.NoError(t, writeOnly(ctx, store, func(ctx context.Context, bound *BoundStore) error {
-			return bound.insertNotificationRows(ctx, outbox, time.Now(), drafts)
+			return bound.insertNotificationRows(ctx, outbox, at, drafts)
 		}))
 	}
-	insert(100, draft(full, types[0]))
+	insert(100, time.Now(), draft(full, types[0]))
 	require.Equal(t, []int64{100, 1, 2}, inbox(full))
 	require.Equal(t, []int64{1, 2}, inbox(other), "below the cap")
-	insert(200, draft(full, types[0]), draft(full, types[1]), draft(other, types[0]))
+	insert(200, time.Now(), draft(full, types[0]), draft(full, types[1]), draft(other, types[0]))
 	require.ElementsMatch(t, []int64{200, 200, 100}, inbox(full), "a fan-out with two rows for one recipient")
 	require.Equal(t, []int64{200, 1, 2}, inbox(other))
+	insert(300, time.Now().Add(-90*time.Minute), draft(full, types[0]), draft(other, types[0]))
+	require.ElementsMatch(t, []int64{200, 200, 100}, inbox(full), "a delayed row older than the newest stays out")
+	require.Equal(t, []int64{200, 1, 300}, inbox(other), "a delayed row takes its place by time")
 }

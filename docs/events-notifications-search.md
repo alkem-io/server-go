@@ -248,7 +248,7 @@ A notice is listed only while its reader still holds the purpose's source privil
 
 Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page.
 
-The sweep keeps an inbox to the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient) and creates partitions ahead of time.
+An inbox keeps the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient). Intake keeps the size: after adding rows, it keeps each of those recipients' newest rows up to the cap. The sweep removes rows past the age and creates partitions ahead of time. The operator command `prune-notifications` applies both limits to every inbox.
 
 ### Preferences
 

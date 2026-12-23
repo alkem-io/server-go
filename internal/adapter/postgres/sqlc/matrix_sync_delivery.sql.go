@@ -289,7 +289,7 @@ WITH expired AS (
     (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
      WHERE attribute_type_id = $1::uuid
        AND updated_at <= statement_timestamp() - make_interval(secs => $3::double precision)
-       AND entity_id = actor_id
+       AND entity_id = actor_id AND (value->'expires_at_unix') IS NOT NULL
      ORDER BY updated_at LIMIT 256)
 )
 DELETE FROM entity_actor_attribute AS stored

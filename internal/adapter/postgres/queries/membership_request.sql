@@ -342,12 +342,13 @@ ON CONFLICT (budget_id,scope_id) DO UPDATE SET last_claim_at=EXCLUDED.last_claim
 WHERE message_budget_usage.last_claim_at<=EXCLUDED.last_claim_at-make_interval(secs=>sqlc.arg(seconds)::integer);
 
 -- name: ClaimMessageBudget :execrows
--- One row per budget and scope: a claim in a new window restarts the count in place (#412).
+-- One row per budget and scope: a claim in a newer window restarts the count in place (#412). A claim that read the
+-- clock before a concurrent claim moved the window counts against the stored window, so no window passes its limit.
 INSERT INTO message_budget_usage(budget_id,scope_id,window_start,used)
 VALUES (sqlc.arg(budget_id)::text,sqlc.arg(scope_id)::uuid,sqlc.arg(window_start)::timestamptz,sqlc.arg(units)::bigint)
-ON CONFLICT (budget_id,scope_id) DO UPDATE SET window_start=EXCLUDED.window_start,
- used=CASE WHEN message_budget_usage.window_start=EXCLUDED.window_start THEN message_budget_usage.used ELSE 0 END+EXCLUDED.used
-WHERE CASE WHEN message_budget_usage.window_start=EXCLUDED.window_start THEN message_budget_usage.used ELSE 0 END
+ON CONFLICT (budget_id,scope_id) DO UPDATE SET window_start=GREATEST(message_budget_usage.window_start,EXCLUDED.window_start),
+ used=CASE WHEN message_budget_usage.window_start<EXCLUDED.window_start THEN 0 ELSE message_budget_usage.used END+EXCLUDED.used
+WHERE CASE WHEN message_budget_usage.window_start<EXCLUDED.window_start THEN 0 ELSE message_budget_usage.used END
  +EXCLUDED.used<=sqlc.arg(budget_limit)::bigint;
 
 -- name: MembershipRequestsPage :many

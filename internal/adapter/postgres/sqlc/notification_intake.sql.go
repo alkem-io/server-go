@@ -45,6 +45,27 @@ func (q *Queries) BeginNotificationIntake(ctx context.Context, outboxID int64) (
 	return i, err
 }
 
+const CapNotificationInbox = `-- name: CapNotificationInbox :exec
+DELETE FROM notification n USING unnest($1::uuid[]) r(id)
+CROSS JOIN LATERAL (
+    SELECT o.created_at,o.id FROM notification o WHERE o.recipient_id=r.id
+    ORDER BY o.created_at DESC,o.id DESC OFFSET $2::int
+) old
+WHERE n.created_at=old.created_at AND n.id=old.id
+`
+
+type CapNotificationInboxParams struct {
+	Recipients []uuid.UUID
+	InboxCap   int32
+}
+
+// After intake, in its transaction, each recipient that received rows keeps its newest inbox_cap rows, the new ones
+// ranked among them by their own time (#413).
+func (q *Queries) CapNotificationInbox(ctx context.Context, arg CapNotificationInboxParams) error {
+	_, err := q.db.Exec(ctx, CapNotificationInbox, arg.Recipients, arg.InboxCap)
+	return err
+}
+
 const InsertNotificationRows = `-- name: InsertNotificationRows :many
 WITH drafts AS MATERIALIZED (
     SELECT (v->>'id')::uuid AS id,(v->>'recipient_id')::uuid AS recipient_id,(v->>'type_id')::uuid AS type_id,
@@ -57,14 +78,6 @@ WITH drafts AS MATERIALIZED (
     FROM drafts d WHERE d.channel='inapp'
     ON CONFLICT (created_at,recipient_id,outbox_id,type_id) DO NOTHING
     RETURNING recipient_id
-), capped AS (
-    -- Each recipient keeps the inbox cap: the new rows and the newest stored ones (#413).
-    DELETE FROM notification n USING (SELECT recipient_id,count(*)::int AS added FROM inbox GROUP BY recipient_id) i
-    CROSS JOIN LATERAL (
-        SELECT o.created_at,o.id FROM notification o WHERE o.recipient_id=i.recipient_id
-        ORDER BY o.created_at DESC,o.id DESC OFFSET greatest($4::int-i.added,0)
-    ) old
-    WHERE n.created_at=old.created_at AND n.id=old.id
 ), deliveries AS (
     INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,destination,payload)
     SELECT $2::bigint,d.purpose,d.recipient_id,
@@ -80,16 +93,10 @@ type InsertNotificationRowsParams struct {
 	Rows      []byte
 	OutboxID  int64
 	CreatedAt time.Time
-	InboxCap  int32
 }
 
 func (q *Queries) InsertNotificationRows(ctx context.Context, arg InsertNotificationRowsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, InsertNotificationRows,
-		arg.Rows,
-		arg.OutboxID,
-		arg.CreatedAt,
-		arg.InboxCap,
-	)
+	rows, err := q.db.Query(ctx, InsertNotificationRows, arg.Rows, arg.OutboxID, arg.CreatedAt)
 	if err != nil {
 		return nil, err
 	}

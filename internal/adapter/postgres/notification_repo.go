@@ -751,8 +751,10 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 	if err != nil {
 		return err
 	}
-	recipients, err := s.q.InsertNotificationRows(ctx, sqlc.InsertNotificationRowsParams{OutboxID: outboxID, CreatedAt: createdAt, Rows: raw,
-		InboxCap: s.deployment.Inbox.Cap})
+	recipients, err := s.q.InsertNotificationRows(ctx, sqlc.InsertNotificationRowsParams{OutboxID: outboxID, CreatedAt: createdAt, Rows: raw})
+	if err == nil && len(recipients) != 0 {
+		err = s.q.CapNotificationInbox(ctx, sqlc.CapNotificationInboxParams{Recipients: recipients, InboxCap: s.deployment.Inbox.Cap})
+	}
 	s.SignalAfterCommit(app.LiveInbox, recipients, nil)
 	return err
 }

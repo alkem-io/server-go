@@ -17,9 +17,10 @@ WITH limits AS MATERIALIZED (
     SELECT p.outbox_id FROM notification_delivery p
     WHERE p.outbox_id=ANY(ARRAY(SELECT outbox_id FROM done WHERE state<>'dead_letter')) AND p.state IN ('sending','sent_unknown')
 ), old_delivery AS (
-    SELECT outbox_id,purpose,destination_key,channel FROM done
-    WHERE state='dead_letter' OR outbox_id<>ALL(ARRAY(SELECT outbox_id FROM held))
-    ORDER BY updated_at,outbox_id,purpose,destination_key,channel LIMIT sqlc.arg(batch_size)::int
+    -- The held keys are joined once, not compared with each finished row.
+    SELECT d.outbox_id,d.purpose,d.destination_key,d.channel FROM done d LEFT JOIN held h ON h.outbox_id=d.outbox_id
+    WHERE d.state='dead_letter' OR h.outbox_id IS NULL
+    ORDER BY d.updated_at,d.outbox_id,d.purpose,d.destination_key,d.channel LIMIT sqlc.arg(batch_size)::int
 ), deliveries AS (
     DELETE FROM notification_delivery d USING old_delivery o
     WHERE (d.outbox_id,d.purpose,d.destination_key,d.channel)=(o.outbox_id,o.purpose,o.destination_key,o.channel)
