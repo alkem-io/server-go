@@ -554,6 +554,9 @@ func readConversationTimelines(ctx context.Context, bound *BoundStore, params sq
 	for _, room := range rooms {
 		batches = append(batches, room.Timeline)
 	}
+	if err := attachJoinFaces(ctx, bound, batches...); err != nil {
+		return err
+	}
 	return bundleConversationRecords(ctx, bound, params.Rooms, batches...)
 }
 

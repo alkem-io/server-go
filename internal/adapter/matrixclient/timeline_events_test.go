@@ -69,6 +69,25 @@ func TestTimelineEventsRenderRelationsAndRedaction(t *testing.T) {
 	assert.Equal(t, r.IDs.User(target), ev["state_key"])
 	assert.Equal(t, map[string]any{"membership": "leave"}, ev["content"])
 
+	join := rec("member", `{"membership":"join","refs":{"actors":[],"subjects":[]}}`)
+	join.StateKey = &kicked
+	ev, err = r.record(room, join)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"membership": "join"}, ev["content"], "no visible face, no face")
+	avatar := uuid.New()
+	join.MemberFace = &app.SyncProfile{DisplayName: "T", AvatarLocatorID: &avatar}
+	ev, err = r.record(room, join)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"membership": "join", "displayname": "T", "avatar_url": r.IDs.Media(avatar)}, ev["content"],
+		"a join names its member as the state member event does")
+	canonical, err := r.canonicalEvent(room, join)
+	require.NoError(t, err)
+	assert.NotContains(t, string(canonical), "displayname", "the face is response data, not the admitted envelope")
+	invited := rec("member", `{"membership":"invite","refs":{"actors":[],"subjects":[]}}`)
+	invited.StateKey = &kicked
+	_, err = r.record(room, invited)
+	require.ErrorContains(t, err, "undeclared membership")
+
 	quoted := rec("text", `{"body":"re"}`)
 	quoted.RelationID, quoted.RelationKind = &target, "reply"
 	ev, err = r.record(room, quoted)

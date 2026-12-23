@@ -32,7 +32,7 @@ func (q *Queries) LeaveNativeConversation(ctx context.Context, roomID uuid.UUID)
 	return result.RowsAffected(), nil
 }
 
-const RecordNativeConversationDeparture = `-- name: RecordNativeConversationDeparture :execrows
+const RecordNativeConversationMembership = `-- name: RecordNativeConversationMembership :execrows
 INSERT INTO message(scope_id, kind_id, sender_id, state_key, payload, origin_server_ts)
 SELECT $1::uuid, t.id, bound_actor(), $2::uuid::text, $3::jsonb,
        greatest(floor(extract(epoch FROM now())*1000)::bigint,
@@ -41,14 +41,15 @@ FROM attribute_type AS t
 WHERE t.namespace = 'native' AND t.name = 'member' AND t.kind = 'message'
 `
 
-type RecordNativeConversationDepartureParams struct {
+type RecordNativeConversationMembershipParams struct {
 	RoomID  uuid.UUID
 	Member  uuid.UUID
 	Payload []byte
 }
 
-func (q *Queries) RecordNativeConversationDeparture(ctx context.Context, arg RecordNativeConversationDepartureParams) (int64, error) {
-	result, err := q.db.Exec(ctx, RecordNativeConversationDeparture, arg.RoomID, arg.Member, arg.Payload)
+// One member event per membership change the server makes: an addition's join, a departure's leave or ban.
+func (q *Queries) RecordNativeConversationMembership(ctx context.Context, arg RecordNativeConversationMembershipParams) (int64, error) {
+	result, err := q.db.Exec(ctx, RecordNativeConversationMembership, arg.RoomID, arg.Member, arg.Payload)
 	if err != nil {
 		return 0, err
 	}

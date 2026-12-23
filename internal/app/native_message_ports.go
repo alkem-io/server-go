@@ -112,6 +112,8 @@ type MessageRecord struct {
 	SenderErased   bool
 	Thread         *MessageThreadSummary
 	Annotations    []MessageReactionSummary
+	// MemberFace is a join's member as the reader may see them now, read with the record; nil names nobody.
+	MemberFace *SyncProfile
 }
 
 type MessageReactionSummary struct {

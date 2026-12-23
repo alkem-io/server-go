@@ -10,7 +10,8 @@ WHERE r.id = sqlc.arg(room_id)::uuid AND e.id = r.id AND parent.id = e.parent_id
     ) AS verdict WHERE verdict.allowed
   );
 
--- name: RecordNativeConversationDeparture :execrows
+-- name: RecordNativeConversationMembership :execrows
+-- One member event per membership change the server makes: an addition's join, a departure's leave or ban.
 INSERT INTO message(scope_id, kind_id, sender_id, state_key, payload, origin_server_ts)
 SELECT sqlc.arg(room_id)::uuid, t.id, bound_actor(), sqlc.arg(member)::uuid::text, sqlc.arg(payload)::jsonb,
        greatest(floor(extract(epoch FROM now())*1000)::bigint,

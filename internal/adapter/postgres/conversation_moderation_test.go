@@ -269,6 +269,11 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	req(admin, http.MethodPost, kick, membership(member), http.StatusForbidden)
 	req(admin, http.MethodPut, powerPath, setPower(member, 0), http.StatusOK)
 	assertConversationRole(t, pool, group, member, "member")
+	// A role switch changes no membership, so it records no member event.
+	var memberEvents int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message m JOIN attribute_type t ON t.id=m.kind_id
+ WHERE t.namespace='native' AND t.name='member' AND m.scope_id=$1 AND m.state_key=$2::text`, group, member).Scan(&memberEvents))
+	require.Zero(t, memberEvents)
 	req(member, http.MethodPost, invite, membership(candidate), http.StatusForbidden)
 	candidateCtx := conversationCreateActor(ctx, candidate)
 	for _, tag := range []string{app.MatrixMutedTag, "m.favourite"} {
@@ -294,6 +299,40 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	req(admin, http.MethodPost, unban, membership(candidate), http.StatusForbidden)
 	req(admin, http.MethodPost, unban, membership(uuid.New()), http.StatusForbidden)
 	req(admin, http.MethodPost, invite, membership(candidate), http.StatusOK)
+	// Issue #391: on an initial sync after removal and re-addition, the member event a client applies last for the
+	// person, state first and then the timeline, is their join with their face, for them and for a lazy-loading member.
+	for _, viewer := range []struct {
+		actor  uuid.UUID
+		filter string
+	}{
+		{candidate, `{"room":{"timeline":{"limit":20}}}`},
+		{admin, `{"room":{"timeline":{"limit":20},"state":{"lazy_load_members":true}}}`},
+	} {
+		body := req(viewer.actor, http.MethodGet, "/sync?filter="+url.QueryEscape(viewer.filter), "", http.StatusOK)
+		last, departed := lastMemberEvent(t, body, ids.Room(group), ids.User(candidate))
+		require.True(t, departed, "the timeline keeps the removal")
+		require.Equal(t, "join", last["membership"])
+		require.Equal(t, "Conversation Member", last["displayname"])
+	}
+	// History names the member in both of their joins, the first addition and the re-addition, in either direction.
+	for _, dir := range []string{"b", "f"} {
+		var history struct {
+			Chunk []struct {
+				Type     string
+				StateKey *string `json:"state_key"`
+				Content  map[string]any
+			}
+		}
+		require.NoError(t, json.Unmarshal(req(admin, http.MethodGet, roomPath(group, "/messages?limit=50&dir="+dir), "", http.StatusOK), &history))
+		joins := 0
+		for _, event := range history.Chunk {
+			if event.Type == "m.room.member" && event.StateKey != nil && *event.StateKey == ids.User(candidate) && event.Content["membership"] == "join" {
+				joins++
+				require.Equal(t, "Conversation Member", event.Content["displayname"], dir)
+			}
+		}
+		require.Equal(t, 2, joins, dir)
+	}
 	tags, err := store.ReadMatrixRoomTags(candidateCtx, group)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"tags":{"m.favourite":{}}}`, string(tags))
@@ -326,6 +365,36 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	var profiles int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM profile WHERE entity_id=$1`, direct).Scan(&profiles))
 	require.Zero(t, profiles)
+}
+
+// lastMemberEvent reads a classic sync's room as a client applies it, state then timeline, and returns the content of
+// the last member event for user and whether the timeline holds a leave for them.
+func lastMemberEvent(t *testing.T, body []byte, room, user string) (last map[string]any, departed bool) {
+	t.Helper()
+	type events struct {
+		Events []struct {
+			Type     string
+			StateKey *string `json:"state_key"`
+			Content  map[string]any
+		}
+	}
+	var sync struct {
+		Rooms struct {
+			Join map[string]struct{ State, Timeline events }
+		}
+	}
+	require.NoError(t, json.Unmarshal(body, &sync))
+	joined, ok := sync.Rooms.Join[room]
+	require.True(t, ok, "the room is joined")
+	for i, section := range []events{joined.State, joined.Timeline} {
+		for _, event := range section.Events {
+			if event.Type == "m.room.member" && event.StateKey != nil && *event.StateKey == user {
+				last = event.Content
+				departed = departed || i == 1 && event.Content["membership"] == "leave"
+			}
+		}
+	}
+	return last, departed
 }
 
 func TestMatrixGroupInviteCountsAllLiveCredentialHoldersAtLimit(t *testing.T) {
@@ -399,16 +468,16 @@ func TestMatrixModerationRollsBackStateAndCredentialsOnPersistenceFailure(t *tes
 	assertOriginal := func(t *testing.T) {
 		t.Helper()
 		var name string
-		var memberGranted, candidateGranted, departureStored bool
+		var memberGranted, candidateGranted, memberEventStored bool
 		require.NoError(t, pool.QueryRow(t.Context(), `SELECT display_name,
   EXISTS(SELECT FROM credential WHERE resource_id=$1 AND actor_id=$2 AND role::text='member'),
   EXISTS(SELECT FROM credential WHERE resource_id=$1 AND actor_id=$3),
-  EXISTS(SELECT FROM message WHERE scope_id=$1 AND state_key=$2::uuid::text)
- FROM profile WHERE entity_id=$1`, room, member, candidate).Scan(&name, &memberGranted, &candidateGranted, &departureStored))
+  EXISTS(SELECT FROM message WHERE scope_id=$1 AND state_key IN ($2::uuid::text,$3::uuid::text))
+ FROM profile WHERE entity_id=$1`, room, member, candidate).Scan(&name, &memberGranted, &candidateGranted, &memberEventStored))
 		require.Equal(t, original, name)
 		require.True(t, memberGranted)
 		require.False(t, candidateGranted)
-		require.False(t, departureStored)
+		require.False(t, memberEventStored)
 	}
 	for _, tc := range []struct {
 		query  string
@@ -419,10 +488,11 @@ func TestMatrixModerationRollsBackStateAndCredentialsOnPersistenceFailure(t *tes
 		{"ConversationInviteCandidate", invite},
 		{"ConversationMembershipChanged", invite},
 		{"GrantConversationRole", invite},
+		{"RecordNativeConversationMembership", invite},
 		{"ConversationTargetCanGrant", kick},
 		{"RevokeConversationRole", kick},
 		{"ConversationMembershipChanged", kick},
-		{"RecordNativeConversationDeparture", kick},
+		{"RecordNativeConversationMembership", kick},
 		{"NativeRosterRooms", promote},
 		{"GrantConversationRole", promote},
 		{"ConversationMembershipChanged", promote},
@@ -448,6 +518,8 @@ func TestMatrixModerationRollsBackStateAndCredentialsOnPersistenceFailure(t *tes
 	require.NoError(t, err)
 	service := app.ConversationModerationService{Rooms: store}
 	_, err = service.Update(actor, kick)
+	require.ErrorIs(t, err, domain.ErrKindUnbound)
+	_, err = service.Update(actor, invite)
 	require.ErrorIs(t, err, domain.ErrKindUnbound)
 	assertOriginal(t)
 }

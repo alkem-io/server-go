@@ -2,8 +2,11 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -193,11 +196,53 @@ func selectedConversationRecords(ctx context.Context, b *BoundStore, rooms, even
 	if err != nil {
 		return nil, err
 	}
+	records := make([]app.MessageRecord, len(rows))
+	for i, row := range rows {
+		records[i] = conversationRecord(row)
+	}
+	if err := attachJoinFaces(ctx, b, records); err != nil {
+		return nil, err
+	}
 	out := make(map[uuid.UUID]app.MessageRecord, len(rows))
-	for _, row := range rows {
-		out[row.ID] = conversationRecord(row)
+	for _, record := range records {
+		out[record.ID] = record
 	}
 	return out, nil
+}
+
+// attachJoinFaces gives each join among the records its member's current face, as far as the reader may see it, so
+// every route that serves the join names the member as the state does.
+func attachJoinFaces(ctx context.Context, b *BoundStore, batches ...[]app.MessageRecord) error {
+	joins := make(map[uuid.UUID][]*app.MessageRecord)
+	for _, batch := range batches {
+		for i := range batch {
+			var payload struct {
+				Membership string `json:"membership"`
+			}
+			record := &batch[i]
+			if record.Kind != "member" || record.Redacted || record.StateKey == nil ||
+				json.Unmarshal(record.Payload, &payload) != nil || payload.Membership != "join" {
+				continue
+			}
+			// A malformed target is refused when the event renders.
+			if member, err := uuid.Parse(*record.StateKey); err == nil {
+				joins[member] = append(joins[member], record)
+			}
+		}
+	}
+	if len(joins) == 0 {
+		return nil
+	}
+	faces, err := b.NativeSyncProfiles().Profiles(ctx, app.VerdictActor(ctx), slices.Collect(maps.Keys(joins)))
+	if err != nil {
+		return err
+	}
+	for member, face := range faces {
+		for _, record := range joins[member] {
+			record.MemberFace = &face
+		}
+	}
+	return nil
 }
 
 func bundleConversationRecords(ctx context.Context, b *BoundStore, rooms []uuid.UUID, batches ...[]app.MessageRecord) error {
