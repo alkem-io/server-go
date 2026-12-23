@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -78,16 +79,43 @@ func (s *Store) ReadMatrixRoomMarkers(ctx context.Context, rooms []uuid.UUID, si
 	})
 }
 
-// readChecked means the sync reader already admitted every room in this transaction.
+// readChecked means the sync reader already admitted every room in this transaction. Without a position, or for a
+// room fresh to the client, a room's current markers are read in full; otherwise only those changed after the position.
 func (s *BoundStore) readMatrixRoomMarkers(ctx context.Context, rooms []uuid.UUID, sinceSnapshot *string, fresh []uuid.UUID, fullyReadOnly, readChecked bool) (map[uuid.UUID][]app.SyncStateRecord, error) {
 	if len(rooms) == 0 {
 		return nil, nil
 	}
-	rows, err := s.q.ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{
-		Rooms: rooms, SinceSnapshot: sinceSnapshot, FreshRooms: fresh, FullyReadOnly: fullyReadOnly, ReadChecked: readChecked,
-	})
-	if err != nil {
-		return nil, err
+	full, changed := rooms, []uuid.UUID(nil)
+	if sinceSnapshot != nil {
+		full, changed = nil, nil
+		for _, room := range rooms {
+			if slices.Contains(fresh, room) {
+				full = append(full, room)
+			} else {
+				changed = append(changed, room)
+			}
+		}
+	}
+	var rows []sqlc.ReadMatrixRoomMarkersRow
+	if len(full) != 0 {
+		read, err := s.q.ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{
+			Rooms: full, FullyReadOnly: fullyReadOnly, ReadChecked: readChecked,
+		})
+		if err != nil {
+			return nil, err
+		}
+		rows = read
+	}
+	if len(changed) != 0 {
+		read, err := s.q.ReadMatrixRoomMarkersSince(ctx, sqlc.ReadMatrixRoomMarkersSinceParams{
+			Rooms: changed, SinceSnapshot: *sinceSnapshot, FullyReadOnly: fullyReadOnly, ReadChecked: readChecked,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range read {
+			rows = append(rows, sqlc.ReadMatrixRoomMarkersRow(row))
+		}
 	}
 	marks := make(map[uuid.UUID][]app.SyncStateRecord, len(rooms))
 	for _, row := range rows {

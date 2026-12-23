@@ -400,8 +400,8 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, everything, 4)
 	t.Logf("full read plan:%s", tree(probe.plan))
-	explained, err := sqlc.New(probe).ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{
-		Rooms: []uuid.UUID{room}, SinceSnapshot: &since,
+	explained, err := sqlc.New(probe).ReadMatrixRoomMarkersSince(ctx, sqlc.ReadMatrixRoomMarkersSinceParams{
+		Rooms: []uuid.UUID{room}, SinceSnapshot: since,
 	})
 	require.NoError(t, err)
 	require.Len(t, explained, 1)
