@@ -292,27 +292,31 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 			}
 		}
 		delivery.next.Rooms = delivery.next.Rooms[:0]
-		rooms, extensions, typistsUntil, changed, err := s.render(ctx, sess, page, selection, delivery, prior.PreferencesHash)
+		rooms, extensions, typistsUntil, changed, err := s.render(ctx, sess, page, selection, delivery, prior.AccountAcks)
 		if err != nil {
 			return nil, err
 		}
 		if wait == 0 || req.Since == nil || changed {
-			return s.respond(ctx, sess, page, selection, delivery, prior.PresenceAcks, rooms, extensions)
+			return s.respond(ctx, sess, page, selection, delivery, prior, rooms, extensions)
 		}
 		var timedOut bool
 		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
 			return nil, err
 		}
 		if timerAnswers(timedOut, reread, &wait) { // its position is the next start
-			return s.respond(ctx, sess, page, selection, delivery, prior.PresenceAcks, rooms, extensions)
+			return s.respond(ctx, sess, page, selection, delivery, prior, rooms, extensions)
 		}
 	}
 }
 
 // render also names the earliest expiry among the typists it shows, when the wait ends to drop that typist.
 func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.ConversationSyncPage,
-	selection *slidingSelection, delivery *syncDelivery, priorPreferences string,
+	selection *slidingSelection, delivery *syncDelivery, priorAccount string,
 ) (rooms, extensions map[string]any, typistsUntil time.Time, changed bool, err error) {
+	global, _, err := s.globalSince(sess, page, selection, priorAccount)
+	if err != nil {
+		return nil, nil, typistsUntil, false, err
+	}
 	typists, typistsUntil, err := s.slidingTyping(ctx, page.Rooms, selection)
 	if err != nil {
 		return nil, nil, typistsUntil, false, err
@@ -334,22 +338,22 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 	if err := s.removals(sess, page.Left, rooms, selection, delivery); err != nil {
 		return nil, nil, typistsUntil, false, err
 	}
-	preferences := preferencesHash(page)
-	if preferences == priorPreferences {
-		page.MutedRooms = nil
-	}
-	extensions, changed, err = s.extensions(sess, page, selection, aux)
-	return rooms, extensions, typistsUntil, len(rooms) != 0 || changed || preferences != priorPreferences, err
+	extensions, changed, err = s.extensions(page, selection, global, aux)
+	return rooms, extensions, typistsUntil, len(rooms) != 0 || changed, err
 }
 
 // respond completes a response that goes out, with its position and MSC4559's presence extension. Presence is read for
 // the response alone, so it neither ends a long poll nor costs a wake anything. Its visible users are those the request's
 // rooms show presence of.
 func (s *slidingRoutes) respond(ctx context.Context, sess Session, page app.ConversationSyncPage, selection *slidingSelection,
-	delivery *syncDelivery, priorPresence string, rooms, extensions map[string]any,
+	delivery *syncDelivery, prior conversationCursor, rooms, extensions map[string]any,
 ) (map[string]any, error) {
-	next := conversationCursor{ConversationSnapshot: page.Next, RoomScope: selection.roomScope, PreferencesHash: preferencesHash(page),
-		PresenceAcks: priorPresence}
+	_, account, err := s.globalSince(sess, page, selection, prior.AccountAcks)
+	if err != nil {
+		return nil, err
+	}
+	next := conversationCursor{ConversationSnapshot: page.Next, RoomScope: selection.roomScope, PresenceAcks: prior.PresenceAcks,
+		AccountAcks: account}
 	if ext := selection.request.Extensions[presenceExtension]; ext.Enabled && s.Presence != nil {
 		if page.RoomFacts != nil {
 			maps.DeleteFunc(page.RoomFacts.Joined, func(room uuid.UUID, _ []uuid.UUID) bool { return !selection.includes(ext, room, s.IDs) })
@@ -359,7 +363,7 @@ func (s *slidingRoutes) respond(ctx context.Context, sess Session, page app.Conv
 			return nil, err
 		}
 		var changed []app.MatrixPresence
-		if changed, next.PresenceAcks = presenceSince(peers, priorPresence, false); len(changed) != 0 {
+		if changed, next.PresenceAcks = presenceSince(peers, prior.PresenceAcks, false); len(changed) != 0 {
 			extensions[presenceExtension] = s.presenceUpdates(changed)
 		}
 	}
@@ -546,15 +550,15 @@ func (s *slidingRoutes) removals(sess Session, left []app.MessageRecord, rooms m
 	return nil
 }
 
-func (s *slidingRoutes) extensions(sess Session, page app.ConversationSyncPage,
-	selection *slidingSelection, aux slidingAuxiliary,
+func (s *slidingRoutes) extensions(page app.ConversationSyncPage,
+	selection *slidingSelection, global []any, aux slidingAuxiliary,
 ) (map[string]any, bool, error) {
 	out := map[string]any{}
 	ext := selection.request.Extensions
 	records := eventRender{Envelopes: s.Envelopes}
 	changed := false
 	if ext["account_data"].Enabled {
-		data, markChange, err := s.slidingAccountData(sess, page, selection, aux.account)
+		data, markChange, err := s.slidingAccountData(page, selection, global, aux.account)
 		if err != nil {
 			return nil, false, err
 		}
@@ -603,31 +607,22 @@ func (x slidingAuxiliary) take(room string, event app.SyncStateEvent) bool {
 	return true
 }
 
-func (s *slidingRoutes) slidingAccountData(sess Session, page app.ConversationSyncPage,
-	selection *slidingSelection, rooms map[string][]any,
+// globalSince is the account_data extension's global events changed since the position, and the next position's marks.
+// Without the extension nothing is sent, so enabling it later sends every event.
+func (s *slidingRoutes) globalSince(sess Session, page app.ConversationSyncPage, selection *slidingSelection,
+	position string,
+) ([]any, string, error) {
+	if !selection.request.Extensions["account_data"].Enabled {
+		return nil, "", nil
+	}
+	return s.accountDataSince(sess, page, selection.eligibleConversations, position, false)
+}
+
+// slidingAccountData is the extension's response: the global account data changed since the position and the fully-read
+// markers of the rooms it covers.
+func (s *slidingRoutes) slidingAccountData(page app.ConversationSyncPage, selection *slidingSelection,
+	global []any, rooms map[string][]any,
 ) (map[string]any, bool, error) {
-	global := []any{map[string]any{"type": directAccountDataType, "content": s.directRooms(selection.eligibleConversations)}}
-	if page.MutedRooms != nil {
-		rules, err := s.IDs.pushRules(sess.ActorID, page.MutedRooms)
-		if err != nil {
-			return nil, false, err
-		}
-		global = append(global, map[string]any{"type": pushRulesType, "content": rules})
-	}
-	for _, binding := range preferenceBindings {
-		content, found := page.Preferences[binding.name]
-		if !found {
-			continue
-		}
-		global = append(global, map[string]any{"type": binding.wireType(sess.DeviceID), "content": content})
-		if binding.name == "recent_emoji" {
-			alias, err := recentEmojiTupleContent(content)
-			if err != nil {
-				return nil, false, err
-			}
-			global = append(global, map[string]any{"type": recentEmojiAlias, "content": alias})
-		}
-	}
 	for _, room := range page.Rooms {
 		if !selection.includes(selection.request.Extensions["account_data"], room.ID, s.IDs) {
 			continue
@@ -644,7 +639,7 @@ func (s *slidingRoutes) slidingAccountData(sess Session, page app.ConversationSy
 			rooms[id] = append(rooms[id], event)
 		}
 	}
-	return map[string]any{"global": global, "rooms": rooms}, len(rooms) != 0, nil
+	return map[string]any{"global": global, "rooms": rooms}, len(global) != 0 || len(rooms) != 0, nil
 }
 
 func (s *slidingSelection) includes(ext slidingExtension, room uuid.UUID, ids MatrixIDs) bool {

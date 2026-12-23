@@ -6,11 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -44,30 +44,77 @@ type conversationCursor struct {
 	RoomScope    string    `json:"room_scope,omitempty"`
 	// PresenceAcks is what the connection was sent of each actor's presence (presenceSince).
 	PresenceAcks string `json:"presence_acks,omitempty"`
-	// PreferencesHash is the global account data the response delivered, so a waiting sync can tell a changed
-	// preference from an unrelated wake.
-	PreferencesHash string `json:"preferences_hash,omitempty"`
+	// AccountAcks is what the connection was sent of each global account data event (accountDataSince).
+	AccountAcks string `json:"account_acks,omitempty"`
 }
 
-func preferencesHash(page app.ConversationSyncPage) string {
-	if len(page.Preferences) == 0 && page.MutedRooms == nil {
-		return ""
+type accountDataEvent struct {
+	Type    string `json:"type"`
+	Content any    `json:"content"`
+}
+
+// globalAccountData is the reader's global account data: m.direct from its chats, the push rules when the read
+// loaded the mutes, and each stored preference, m.recent_emoji also under its tuple alias.
+func (c *conversationRoutes) globalAccountData(session Session, page app.ConversationSyncPage,
+	chats []app.ConversationSyncRoom,
+) ([]accountDataEvent, error) {
+	events := []accountDataEvent{{directAccountDataType, c.directRooms(chats)}}
+	if page.MutedRooms != nil { // existing sessions need the default rules even when no rooms are muted
+		rules, err := c.IDs.pushRules(session.ActorID, page.MutedRooms)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, accountDataEvent{pushRulesType, rules})
 	}
-	h := sha256.New()
-	if page.MutedRooms != nil {
-		// Existing sessions need the default rules even when no rooms are muted.
-		_, _ = h.Write([]byte("m.push_rules.v1\x00"))
+	for _, binding := range preferenceBindings {
+		content, present := page.Preferences[binding.name]
+		if !present {
+			continue
+		}
+		events = append(events, accountDataEvent{binding.wireType(session.DeviceID), content})
+		if binding.name == "recent_emoji" {
+			alias, err := recentEmojiTupleContent(content)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, accountDataEvent{recentEmojiAlias, alias})
+		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(page.Preferences)) {
-		_, _ = h.Write([]byte(name))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write(page.Preferences[name])
-		_, _ = h.Write([]byte{0})
+	return events, nil
+}
+
+// accountDataSince returns the global account data events whose content differs from what the position says the
+// connection was sent, and the next position: a short mark per event type, as presenceSince keeps per actor. Refresh,
+// or a position without marks, sends every event; an event no longer stored loses its mark, so it is sent again when
+// it returns.
+func (c *conversationRoutes) accountDataSince(session Session, page app.ConversationSyncPage, chats []app.ConversationSyncRoom,
+	position string, refresh bool,
+) ([]any, string, error) {
+	events, err := c.globalAccountData(session, page, chats)
+	if err != nil {
+		return nil, "", err
 	}
-	for _, room := range page.MutedRooms {
-		_, _ = h.Write(room[:])
+	marks := make(map[string]string)
+	for _, entry := range strings.Split(position, ",") {
+		if key, mark, ok := strings.Cut(entry, ":"); ok {
+			marks[key] = mark
+		}
 	}
-	return b64.EncodeToString(h.Sum(nil))
+	changed, entries := make([]any, 0, len(events)), make([]string, 0, len(events))
+	for _, event := range events {
+		content, err := json.Marshal(event.Content)
+		if err != nil {
+			return nil, "", err
+		}
+		typ, sum := sha256.Sum256([]byte(event.Type)), sha256.Sum256(content)
+		key, mark := b64.EncodeToString(typ[:6]), b64.EncodeToString(sum[:6])
+		if refresh || marks[key] != mark {
+			changed = append(changed, event)
+		}
+		entries = append(entries, key+":"+mark)
+	}
+	slices.Sort(entries)
+	return changed, strings.Join(entries, ","), nil
 }
 
 func (s *SyncRoutes) ConversationStrictRoutes(reader ConversationReader, wakes app.StreamWakes) func(chi.Router) {
@@ -263,8 +310,8 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 		if err != nil || wait == 0 || !page.Next.SameCluster(req.Since) || len(page.Left) != 0 || slices.ContainsFunc(page.Rooms, hasConversationEvents) {
 			return page, err
 		}
-		if changed, _ := presenceSince(classicPresence(page), prior.PresenceAcks, false); len(changed) != 0 || preferencesHash(page) != prior.PreferencesHash {
-			return page, nil
+		if changed, err := c.globalChanged(sess, page, prior); err != nil || changed {
+			return page, err
 		}
 		changed, err := c.hasClassicChanges(sess.ActorID, page, delivery)
 		if err != nil || changed {
@@ -278,6 +325,16 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 			return page, nil
 		}
 	}
+}
+
+// globalChanged reports whether a visible actor's presence or the global account data differs from what the position
+// says the connection was sent.
+func (c *conversationRoutes) globalChanged(sess Session, page app.ConversationSyncPage, prior conversationCursor) (bool, error) {
+	if changed, _ := presenceSince(classicPresence(page), prior.PresenceAcks, false); len(changed) != 0 {
+		return true, nil
+	}
+	account, _, err := c.accountDataSince(sess, page, page.Rooms, prior.AccountAcks, false)
+	return len(account) != 0, err
 }
 
 func (c *conversationRoutes) hasClassicChanges(actor uuid.UUID, page app.ConversationSyncPage, delivery *syncDelivery) (bool, error) {
@@ -321,9 +378,9 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 			join[c.IDs.Room(room.ID)] = body
 		}
 	}
-	account, err := c.syncAccountData(session, page, refresh || preferencesHash(page) != prior.PreferencesHash)
+	account, accountAcks, err := c.accountDataSince(session, page, page.Rooms, prior.AccountAcks, refresh)
 	if err != nil {
-		c.fail(w, "render recent emoji", err)
+		c.fail(w, "render account data", err)
 		return
 	}
 	leave, err := c.leftRooms(page.Left)
@@ -337,8 +394,7 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 	// A first sync sends every visible actor, offline ones included.
 	changed, acks := presenceSince(classicPresence(page), prior.PresenceAcks, refresh || prior.ConversationSnapshot == app.ConversationSnapshot{})
 	next, err := delivery.seal(r.Context(), c.Tokens, tokenConversationSnapshot,
-		conversationCursor{ConversationSnapshot: page.Next, RoomScope: roomScope, PresenceAcks: acks,
-			PreferencesHash: preferencesHash(page)})
+		conversationCursor{ConversationSnapshot: page.Next, RoomScope: roomScope, PresenceAcks: acks, AccountAcks: accountAcks})
 	if err != nil {
 		c.fail(w, "seal conversation snapshot", err)
 		return
@@ -350,31 +406,6 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 		}
 	}
 	WriteJSON(w, http.StatusOK, classicBody(next, join, leave, account, c.classicPresenceEvents(changed)))
-}
-
-func (c *conversationRoutes) syncAccountData(session Session, page app.ConversationSyncPage, changed bool) ([]any, error) {
-	account := []any{map[string]any{"type": directAccountDataType, "content": c.directRooms(page.Rooms)}}
-	if page.MutedRooms != nil && changed {
-		rules, err := c.IDs.pushRules(session.ActorID, page.MutedRooms)
-		if err != nil {
-			return nil, err
-		}
-		account = append(account, map[string]any{"type": pushRulesType, "content": rules})
-	}
-	for _, binding := range preferenceBindings {
-		if content, present := page.Preferences[binding.name]; present {
-			typ := binding.wireType(session.DeviceID)
-			account = append(account, map[string]any{"type": typ, "content": content})
-			if binding.name == "recent_emoji" {
-				alias, err := recentEmojiTupleContent(content)
-				if err != nil {
-					return nil, err
-				}
-				account = append(account, map[string]any{"type": recentEmojiAlias, "content": alias})
-			}
-		}
-	}
-	return account, nil
 }
 
 func (c *conversationRoutes) syncTimeline(actor uuid.UUID, room app.ConversationSyncRoom, reset bool) (map[string]any, error) {
@@ -472,6 +503,9 @@ func (c *conversationRoutes) directRooms(rooms []app.ConversationSyncRoom) map[s
 			peer := c.IDs.User(room.DirectPeer)
 			direct[peer] = append(direct[peer], c.IDs.Room(room.ID))
 		}
+	}
+	for _, rooms := range direct { // sorted, so the content and its mark do not follow the read's order
+		slices.Sort(rooms)
 	}
 	return direct
 }
