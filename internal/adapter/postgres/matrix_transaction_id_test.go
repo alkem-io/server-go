@@ -21,7 +21,7 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// The device that sent a message, an edit, a reaction or a redaction finds its transaction ID in the event's
+// The device that sent a message, an edit, a reaction, a redaction or a call signal finds its transaction ID in the event's
 // unsigned data in classic sync, sliding sync and history (ClientEvent.unsigned.transaction_id). The sender's other
 // device and the other member find none.
 func TestMatrixTransactionIDReachesOnlyTheSendingDevice(t *testing.T) {
@@ -69,10 +69,13 @@ func TestMatrixTransactionIDReachesOnlyTheSendingDevice(t *testing.T) {
 	redacted, err := messages.Redact(sending, app.RedactMessageInput{RoomID: room, MessageID: *removable.RecordID,
 		TransactionID: "txn-redaction"})
 	require.NoError(t, err)
+	called, err := store.WriteCallEvent(sending, app.CallEvent{Room: room, Type: "org.matrix.msc4075.rtc.notification",
+		Content: json.RawMessage(`{"notification_type":"ring","lifetime":30000}`), Txn: "txn-call"})
+	require.NoError(t, err)
 	want := map[string]string{
 		matrixclient.Event(*sent.RecordID): "txn-send", matrixclient.Event(*edited.RecordID): "txn-edit",
 		matrixclient.Event(*reacted.RecordID): "txn-reaction", matrixclient.Event(*removable.RecordID): "txn-removable",
-		matrixclient.Event(*redacted.RecordID): "txn-redaction",
+		matrixclient.Event(*redacted.RecordID): "txn-redaction", matrixclient.Event(called): "txn-call",
 	}
 
 	request := func(as context.Context, method, path, body string) []byte {

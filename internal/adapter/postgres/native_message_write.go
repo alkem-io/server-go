@@ -156,11 +156,17 @@ func ownTransaction(ctx context.Context, record app.MessageRecord, transaction s
 	if transaction == "" || !ok || identity.Transport != app.MessageTransportMatrix {
 		return ""
 	}
-	target := uuid.Nil
+	actor, target := app.ActorFrom(ctx).Effective, uuid.Nil
 	if record.RelationID != nil {
 		target = *record.RelationID
 	}
-	key := nativeRetryKey(app.ActorFrom(ctx).Effective, identity.DeviceID, record.ScopeID, nativeEventPath(record.Kind, target), transaction)
+	var key [32]byte
+	switch record.Kind {
+	case "call_notify":
+		key = callSignalRetryKey(actor, identity.DeviceID, record.ScopeID, transaction)
+	default:
+		key = nativeRetryKey(actor, identity.DeviceID, record.ScopeID, nativeEventPath(record.Kind, target), transaction)
+	}
 	if !bytes.Equal(key[:], retryKey) {
 		return ""
 	}
@@ -280,7 +286,11 @@ func (s *BoundStore) commitNativeMessage(ctx context.Context, in nativeRoomMessa
 	params := sqlc.InsertNativeMessageParams{
 		Room: in.room, RelationTarget: in.target, RelationKind: in.relation, ThreadRoot: in.root,
 		EventKind: kindName, Payload: payload, RetryKey: retryParams.RetryKey, RequestHash: retryParams.RequestHash,
-		TransactionID: &in.transaction, Invocation: in.invocation,
+		Invocation: in.invocation,
+	}
+	// Only a Matrix client chose the transaction ID; a server write's is its own, and none is stored.
+	if identity, _ := app.MessageIdentityFrom(ctx); identity.Transport == app.MessageTransportMatrix {
+		params.TransactionID = &in.transaction
 	}
 	var media *app.MessageFileView
 	if in.attachment != nil {
