@@ -13,6 +13,30 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const AdmitFileStage = `-- name: AdmitFileStage :one
+WITH grace AS MATERIALIZED (
+ SELECT now()-make_interval(secs=>c.file_staging_grace_seconds) AS since FROM entity_type_config c WHERE c.entity_type='platform'
+), touched AS (
+ UPDATE blob b SET created_at=now() FROM grace
+ WHERE b.content_hash=$2::bytea AND NOT b.committed AND $1::timestamptz>=grace.since
+)
+SELECT ($1::timestamptz<grace.since)::boolean AS expired FROM grace
+`
+
+type AdmitFileStageParams struct {
+	StagedAt time.Time
+	Hash     []byte
+}
+
+// A stage is admitted within the staging grace. Admission restarts its uncommitted blob's age in the publication's
+// transaction, as a prepare does, so the aborted-upload removal waits for that transaction and then skips the blob (#414).
+func (q *Queries) AdmitFileStage(ctx context.Context, arg AdmitFileStageParams) (bool, error) {
+	row := q.db.QueryRow(ctx, AdmitFileStage, arg.StagedAt, arg.Hash)
+	var expired bool
+	err := row.Scan(&expired)
+	return expired, err
+}
+
 const AttachableFile = `-- name: AttachableFile :one
 WITH decisions AS MATERIALIZED (
  SELECT d.target,d.privilege,d.allowed FROM public.authz_evaluate(ARRAY[
@@ -794,18 +818,6 @@ func (q *Queries) FileReplacementQuota(ctx context.Context, arg FileReplacementQ
 		&i.UsedBytes,
 	)
 	return i, err
-}
-
-const FileStageExpired = `-- name: FileStageExpired :one
-SELECT ($1::timestamptz < now()-make_interval(secs=>c.file_staging_grace_seconds))::boolean
-FROM entity_type_config c WHERE c.entity_type='platform'
-`
-
-func (q *Queries) FileStageExpired(ctx context.Context, stagedAt time.Time) (bool, error) {
-	row := q.db.QueryRow(ctx, FileStageExpired, stagedAt)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const FileStorageTargets = `-- name: FileStorageTargets :many

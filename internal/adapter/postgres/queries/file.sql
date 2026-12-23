@@ -218,9 +218,16 @@ WITH committed AS (
 UPDATE blob_replica r SET state='present',updated_at=now() FROM committed c
 WHERE r.content_hash=c.hash AND r.target=sqlc.arg(target)::text;
 
--- name: FileStageExpired :one
-SELECT (sqlc.arg(staged_at)::timestamptz < now()-make_interval(secs=>c.file_staging_grace_seconds))::boolean
-FROM entity_type_config c WHERE c.entity_type='platform';
+-- name: AdmitFileStage :one
+-- A stage is admitted within the staging grace. Admission restarts its uncommitted blob's age in the publication's
+-- transaction, as a prepare does, so the aborted-upload removal waits for that transaction and then skips the blob (#414).
+WITH grace AS MATERIALIZED (
+ SELECT now()-make_interval(secs=>c.file_staging_grace_seconds) AS since FROM entity_type_config c WHERE c.entity_type='platform'
+), touched AS (
+ UPDATE blob b SET created_at=now() FROM grace
+ WHERE b.content_hash=sqlc.arg(hash)::bytea AND NOT b.committed AND sqlc.arg(staged_at)::timestamptz>=grace.since
+)
+SELECT (sqlc.arg(staged_at)::timestamptz<grace.since)::boolean AS expired FROM grace;
 
 -- name: StartBlobReplicaPut :execrows
 -- Only a pending or failed replica below the attempt cap records another put.

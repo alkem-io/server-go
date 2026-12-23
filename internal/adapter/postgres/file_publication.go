@@ -54,7 +54,7 @@ func (s *Store) PublishFile(ctx context.Context, publication app.FilePublication
 		return app.UploadedFile{}, err
 	}
 	result, err := writeValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.UploadedFile, error) {
-		if err := bound.admitStage(ctx, publication.StagedAt); err != nil {
+		if err := bound.admitStage(ctx, publication.StagedAt, publication.Blob.Hash[:]); err != nil {
 			return app.UploadedFile{}, err
 		}
 		switch publication.Upload.Action {
@@ -79,7 +79,7 @@ func (s *Store) ReplaceFileContent(ctx context.Context, replacement app.FileRepl
 	}
 	hash := replacement.Blob.Hash
 	result, err := writeValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.UploadedFile, error) {
-		if err := bound.admitStage(ctx, replacement.StagedAt); err != nil {
+		if err := bound.admitStage(ctx, replacement.StagedAt, hash[:]); err != nil {
 			return app.UploadedFile{}, err
 		}
 		if err := bound.q.CommitFileBlob(ctx, sqlc.CommitFileBlobParams{Hash: hash[:], Target: target}); err != nil {
@@ -299,9 +299,10 @@ func (s *BoundStore) replaceGrantedUpload(ctx context.Context, publication app.F
 	return file, tx.Enqueue(ctx, events)
 }
 
-// admitStage refuses an expired stage.
-func (s *BoundStore) admitStage(ctx context.Context, stagedAt time.Time) error {
-	expired, err := s.q.FileStageExpired(ctx, stagedAt)
+// admitStage refuses an expired stage; an admitted one keeps its uncommitted blob from the aborted-upload removal
+// until this transaction ends.
+func (s *BoundStore) admitStage(ctx context.Context, stagedAt time.Time, hash []byte) error {
+	expired, err := s.q.AdmitFileStage(ctx, sqlc.AdmitFileStageParams{StagedAt: stagedAt, Hash: hash})
 	if err != nil {
 		return err
 	}

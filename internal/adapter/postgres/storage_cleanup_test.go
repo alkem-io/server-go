@@ -259,6 +259,44 @@ WHERE content_hash=ANY($2::bytea[])`, committed, [][]byte{aborted, retried, comm
 	require.ElementsMatch(t, [][]byte{retried, recent, committed, admitted}, replicas)
 }
 
+// An admitted publication keeps its blob until it ends: a removal that comes while it is open, with the blob's last
+// prepare past twice the grace, waits for it and then skips the blob it committed (#414).
+func TestAdmittedUploadKeepsItsBlobFromTheRemoval(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	source := pgscope.New(pool)
+	store := NewStore(source, config.DefaultCorePolicy())
+	actors, err := source.Unbound().ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actors[0], Effective: actors[0]})
+	_, err = pool.Exec(ctx, `INSERT INTO storage_target(name,kind,endpoint) VALUES('only','fs','/only')`)
+	require.NoError(t, err)
+	hash := sha256.Sum256([]byte("admitted"))
+	_, err = sqlc.New(pool).PrepareFileBlob(ctx, sqlc.PrepareFileBlobParams{Hash: hash[:], Name: "admitted", Size: 1})
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE blob SET created_at=now()-interval '3 days' WHERE content_hash=$1`, hash[:])
+	require.NoError(t, err)
+	removed := make(chan error, 1)
+	require.NoError(t, writeOnly(ctx, store, func(txCtx context.Context, bound *BoundStore) error {
+		if err := bound.admitStage(txCtx, time.Now(), hash[:]); err != nil {
+			return err
+		}
+		go func() { removed <- store.RemoveAbortedBlobs(ctx) }()
+		waiting := func() bool {
+			var found bool
+			err := pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+AND wait_event_type='Lock' AND query LIKE '-- name: RemoveAbortedBlobs%')`).Scan(&found)
+			return err == nil && found
+		}
+		require.Eventually(t, waiting, 10*time.Second, 20*time.Millisecond, "the removal waits for the open publication")
+		return bound.q.CommitFileBlob(txCtx, sqlc.CommitFileBlobParams{Hash: hash[:], Target: "only"})
+	}))
+	require.NoError(t, <-removed)
+	var committed bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT committed FROM blob WHERE content_hash=$1`, hash[:]).Scan(&committed))
+	require.True(t, committed)
+}
+
 // Intake keeps each recipient's inbox at the cap: the newest rows stay, new ones ranked by their own time, older rows
 // go, and a recipient without a new row is untouched (#413).
 func TestNotificationIntakeKeepsTheInboxCap(t *testing.T) {
