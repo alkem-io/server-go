@@ -18,7 +18,7 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-func TestMatrixSyncDeliveryLivesUntilIdleOrSessionEnd(t *testing.T) {
+func TestMatrixSyncDeliveryHonorsStoredBrowserExpiry(t *testing.T) {
 	t.Parallel()
 	pool, store, purpose := matrixDeliveryFixture(t, config.DefaultCorePolicy())
 	owner, _ := modelUser(t, pool)
@@ -49,7 +49,7 @@ WHERE entity_id=$1 AND actor_id=$1 AND attribute_type_id=$2 AND state_key=ANY($3
 	require.NoError(t, err)
 	stored, _, err := store.ReadMatrixDelivery(ownerCtx, oldButLive)
 	require.NoError(t, err)
-	require.Nil(t, stored, "a later session end does not keep a record idle past the device idle time")
+	require.JSONEq(t, string(active), string(stored))
 	stored, _, err = store.ReadMatrixDelivery(ownerCtx, earlyExpiry)
 	require.NoError(t, err)
 	require.Nil(t, stored, "the browser deadline expires even a recently written row")

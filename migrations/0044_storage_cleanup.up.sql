@@ -1,5 +1,5 @@
--- A Matrix sync record lives while it is written within the device idle time; the sweep finds idle records by kind
--- and last write (#410).
+-- A browser session's Matrix sync record resumes for seven days after its last write; the sweep finds the records past
+-- that window by kind and last write (#410).
 CREATE INDEX idx_eaa_kind_updated ON public.entity_actor_attribute(attribute_type_id, updated_at);
 
 -- An invitation-mail budget keeps one row per budget and scope; a new window restarts its count in place (#412).

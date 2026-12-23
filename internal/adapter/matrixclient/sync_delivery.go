@@ -244,8 +244,8 @@ func (d *syncDelivery) seal(ctx context.Context, tokens *SyncTokens, typ string,
 		}
 		// Extending retention must not invalidate a cursor for unchanged state.
 		position.Delivery, position.DeliveryHash = d.id, deliveryHash(raw)
-		// The record lives while written within the device idle time; the browser session's fixed end is the
-		// only expiry it stores, so a refresh of unchanged state writes just the timestamp (#410).
+		// A browser session's record resumes for app.MatrixDeliveryResume after its last write, never past the
+		// session's fixed end: the only expiry it stores, so a refresh of unchanged state writes just the timestamp (#410).
 		var expiry int64
 		if session, ok := app.SessionResolutionFrom(ctx); ok {
 			expiry = session.AbsoluteExpiresAt.Unix()

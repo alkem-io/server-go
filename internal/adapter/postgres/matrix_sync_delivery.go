@@ -31,7 +31,7 @@ func (s *Store) ReadMatrixDelivery(ctx context.Context, key uuid.UUID) ([]byte, 
 			return sqlc.ReadMatrixDeliveryRow{}, err
 		}
 		row, err := bound.q.ReadMatrixDelivery(ctx, sqlc.ReadMatrixDeliveryParams{
-			Purpose: purpose, DeliveryKey: key, IdleSeconds: idle.Seconds(),
+			Purpose: purpose, DeliveryKey: key, IdleSeconds: idle.Seconds(), ResumeSeconds: app.MatrixDeliveryResume.Seconds(),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return sqlc.ReadMatrixDeliveryRow{}, nil
@@ -57,6 +57,7 @@ func (s *Store) SaveMatrixDelivery(ctx context.Context, key, replaces uuid.UUID,
 		}
 		changed, err := bound.q.UpdateMatrixDelivery(ctx, sqlc.UpdateMatrixDeliveryParams{
 			Purpose: purpose, DeliveryKey: key, Previous: previous, Value: value, IdleSeconds: idle.Seconds(),
+			ResumeSeconds: app.MatrixDeliveryResume.Seconds(),
 		})
 		return changed != 0, err
 	})
@@ -76,7 +77,8 @@ func (s *Store) SweepMatrixDelivery(ctx context.Context) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		return bound.q.SweepMatrixDelivery(ctx, sqlc.SweepMatrixDeliveryParams{Purpose: purpose, IdleSeconds: idle.Seconds()})
+		return bound.q.SweepMatrixDelivery(ctx, sqlc.SweepMatrixDeliveryParams{Purpose: purpose, IdleSeconds: idle.Seconds(),
+			ResumeSeconds: app.MatrixDeliveryResume.Seconds()})
 	})
 }
 

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"testing"
 	"time"
 
@@ -18,6 +19,39 @@ import (
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
+
+// A browser session's record stores only the session's fixed end and resumes for seven days after its last write,
+// as when its stored expiry moved with each write; a record without a session goes after the device idle time (#410).
+func TestMatrixSyncDeliveryKeepsTheResumeWindow(t *testing.T) {
+	t.Parallel()
+	pool, store, purpose := matrixDeliveryFixture(t, config.DefaultCorePolicy())
+	owner, _ := modelUser(t, pool)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
+	core, err := store.ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	coreCtx := app.WithActor(t.Context(), app.ActorContext{Requester: core, Effective: core})
+	session := fmt.Appendf(nil, `{"protocol":"classic","device":"phone","client_conn_id":"","rooms":[],"expires_at_unix":%d}`,
+		time.Now().Add(30*24*time.Hour).Unix())
+	recent, stale, stock := uuid.New(), uuid.New(), uuid.New()
+	for key, value := range map[uuid.UUID][]byte{recent: session, stale: session, stock: []byte(matrixDeliveryInitial)} {
+		saved, err := store.SaveMatrixDelivery(ctx, key, uuid.Nil, nil, value)
+		require.NoError(t, err)
+		require.True(t, saved)
+	}
+	_, err = pool.Exec(t.Context(), `UPDATE entity_actor_attribute SET updated_at=now()-CASE state_key
+WHEN $2 THEN interval '6 days' WHEN $3 THEN interval '8 days' ELSE interval '4 days' END WHERE attribute_type_id=$1`,
+		purpose, recent.String(), stale.String())
+	require.NoError(t, err)
+	read, _, err := store.ReadMatrixDelivery(ctx, recent)
+	require.NoError(t, err)
+	require.JSONEq(t, string(session), string(read), "six days after its last write")
+	read, _, err = store.ReadMatrixDelivery(ctx, stale)
+	require.NoError(t, err)
+	require.Nil(t, read, "past the seven-day resume window, though the session lasts longer")
+	deleted, err := store.SweepMatrixDelivery(coreCtx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, deleted, "the stale browser record and the idle stock record")
+}
 
 // A sync whose position no longer matches its record gets a new one, which replaces the record the position named.
 // Another tab of the same device, with the same connection id, keeps its record (#411).

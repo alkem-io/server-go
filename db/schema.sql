@@ -1068,9 +1068,9 @@ CREATE TABLE entity_actor_attribute (
 CREATE UNIQUE INDEX authz_delegation_pair ON public.entity_actor_attribute (entity_id,actor_id)
   WHERE authz_delegation_mask IS DISTINCT FROM NULL;
 CREATE INDEX idx_eaa_actor ON entity_actor_attribute(actor_id, attribute_type_id, updated_at);
--- Sweep delayed call leaves by their due time.
+-- Sweep explicit connection expiry or stock-device idle time.
 CREATE INDEX idx_eaa_kind_expiry_updated ON entity_actor_attribute(attribute_type_id, (value->'expires_at_unix'), updated_at);
--- Sweep Matrix sync records idle past the device idle time (#410).
+-- Sweep browser-session sync records past their resume window after the last write (#410).
 CREATE INDEX idx_eaa_kind_updated ON entity_actor_attribute(attribute_type_id, updated_at);
 
 -- a choice set instance: platform-wide (owner NULL) or owned by a space/post

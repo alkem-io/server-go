@@ -13,6 +13,9 @@ import (
 // MatrixDeliveryRefreshInterval is the cadence for expiry refresh and sweep.
 const MatrixDeliveryRefreshInterval = time.Minute
 
+// MatrixDeliveryResume is how long after its last write a browser session's sync record can resume a sync.
+const MatrixDeliveryResume = 7 * 24 * time.Hour
+
 // SyncStateRecord is a committed account-data or receipt record.
 type SyncStateRecord struct {
 	ID           uuid.UUID

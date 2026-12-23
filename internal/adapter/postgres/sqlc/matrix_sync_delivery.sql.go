@@ -118,7 +118,7 @@ WITH recent AS MATERIALIZED (
 )
 SELECT r.actor_id, 'sync_delivery'::text AS name, COALESCE(r.value->>'presence','')::text AS value, r.updated_at
 FROM recent r
-WHERE r.value ? 'presence' AND LEAST(to_timestamp((r.value->>'expires_at_unix')::double precision),
+WHERE r.value ? 'presence' AND COALESCE(to_timestamp((r.value->>'expires_at_unix')::double precision),
       r.updated_at + make_interval(secs => $3::double precision)) > statement_timestamp()
 UNION ALL
 SELECT a.actor_id, t.name, COALESCE(a.value->>'show_online', a.value->>'status_msg', '')::text AS value, a.updated_at
@@ -193,14 +193,16 @@ SELECT value, updated_at FROM entity_actor_attribute
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = $1::uuid
   AND state_key = $2::uuid::text
-  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision),
-        updated_at + make_interval(secs => $3::double precision)) > statement_timestamp()
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN $3::double precision ELSE $4::double precision END))
+        > statement_timestamp()
 `
 
 type ReadMatrixDeliveryParams struct {
-	Purpose     uuid.UUID
-	DeliveryKey uuid.UUID
-	IdleSeconds float64
+	Purpose       uuid.UUID
+	DeliveryKey   uuid.UUID
+	ResumeSeconds float64
+	IdleSeconds   float64
 }
 
 type ReadMatrixDeliveryRow struct {
@@ -209,7 +211,12 @@ type ReadMatrixDeliveryRow struct {
 }
 
 func (q *Queries) ReadMatrixDelivery(ctx context.Context, arg ReadMatrixDeliveryParams) (ReadMatrixDeliveryRow, error) {
-	row := q.db.QueryRow(ctx, ReadMatrixDelivery, arg.Purpose, arg.DeliveryKey, arg.IdleSeconds)
+	row := q.db.QueryRow(ctx, ReadMatrixDelivery,
+		arg.Purpose,
+		arg.DeliveryKey,
+		arg.ResumeSeconds,
+		arg.IdleSeconds,
+	)
 	var i ReadMatrixDeliveryRow
 	err := row.Scan(&i.Value, &i.UpdatedAt)
 	return i, err
@@ -224,7 +231,7 @@ WITH recent AS MATERIALIZED (
 )
 SELECT state_key::uuid AS delivery_key, value FROM recent
 WHERE value->>'device' = $1::text
-  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision),
+  AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
       updated_at + make_interval(secs => $2::double precision)) > statement_timestamp()
 ORDER BY state_key
 `
@@ -268,11 +275,22 @@ func (q *Queries) ReadMatrixPresenceDeliveries(ctx context.Context, arg ReadMatr
 
 const SweepMatrixDelivery = `-- name: SweepMatrixDelivery :execrows
 WITH expired AS (
-    SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
-    WHERE attribute_type_id = $1::uuid
-      AND updated_at <= statement_timestamp() - make_interval(secs => $2::double precision)
-      AND entity_id = actor_id
-    ORDER BY updated_at LIMIT 256
+    (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
+     WHERE entity_id = actor_id AND attribute_type_id = $1::uuid
+       AND (value->'expires_at_unix') IS NULL
+       AND updated_at <= statement_timestamp() - make_interval(secs => $2::double precision)
+     ORDER BY updated_at LIMIT 256)
+    UNION ALL
+    (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
+     WHERE entity_id = actor_id AND attribute_type_id = $1::uuid
+       AND (value->'expires_at_unix') <= to_jsonb(floor(extract(epoch FROM statement_timestamp()))::bigint)
+     ORDER BY (value->'expires_at_unix'), updated_at LIMIT 256)
+    UNION ALL
+    (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
+     WHERE attribute_type_id = $1::uuid
+       AND updated_at <= statement_timestamp() - make_interval(secs => $3::double precision)
+       AND entity_id = actor_id
+     ORDER BY updated_at LIMIT 256)
 )
 DELETE FROM entity_actor_attribute AS stored
 USING expired
@@ -282,13 +300,15 @@ WHERE stored.entity_id = expired.entity_id AND stored.actor_id = expired.entity_
 `
 
 type SweepMatrixDeliveryParams struct {
-	Purpose     uuid.UUID
-	IdleSeconds float64
+	Purpose       uuid.UUID
+	IdleSeconds   float64
+	ResumeSeconds float64
 }
 
-// A record lives while written within the device idle time; one past its session end is already unreadable.
+// A browser session's record goes at its session end or its resume window after the last write (#410); any other
+// record after the device idle time.
 func (q *Queries) SweepMatrixDelivery(ctx context.Context, arg SweepMatrixDeliveryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, SweepMatrixDelivery, arg.Purpose, arg.IdleSeconds)
+	result, err := q.db.Exec(ctx, SweepMatrixDelivery, arg.Purpose, arg.IdleSeconds, arg.ResumeSeconds)
 	if err != nil {
 		return 0, err
 	}
@@ -302,16 +322,18 @@ WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = $2::uuid
   AND state_key = $3::uuid::text
   AND value - 'presence' = $4::jsonb - 'presence'
-  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision),
-        updated_at + make_interval(secs => $5::double precision)) > statement_timestamp()
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN $5::double precision ELSE $6::double precision END))
+        > statement_timestamp()
 `
 
 type UpdateMatrixDeliveryParams struct {
-	Value       []byte
-	Purpose     uuid.UUID
-	DeliveryKey uuid.UUID
-	Previous    []byte
-	IdleSeconds float64
+	Value         []byte
+	Purpose       uuid.UUID
+	DeliveryKey   uuid.UUID
+	Previous      []byte
+	ResumeSeconds float64
+	IdleSeconds   float64
 }
 
 // The compare-and-set guards what a sync delivered, not the presence mode: a sync's set_presence and a presence
@@ -322,6 +344,7 @@ func (q *Queries) UpdateMatrixDelivery(ctx context.Context, arg UpdateMatrixDeli
 		arg.Purpose,
 		arg.DeliveryKey,
 		arg.Previous,
+		arg.ResumeSeconds,
 		arg.IdleSeconds,
 	)
 	if err != nil {

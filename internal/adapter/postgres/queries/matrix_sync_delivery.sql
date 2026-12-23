@@ -3,8 +3,9 @@ SELECT value, updated_at FROM entity_actor_attribute
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = sqlc.arg(purpose)::uuid
   AND state_key = sqlc.arg(delivery_key)::uuid::text
-  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision),
-        updated_at + make_interval(secs => sqlc.arg(idle_seconds)::double precision)) > statement_timestamp();
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN sqlc.arg(resume_seconds)::double precision ELSE sqlc.arg(idle_seconds)::double precision END))
+        > statement_timestamp();
 
 -- name: CreateMatrixActorState :execrows
 INSERT INTO entity_actor_attribute (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
@@ -34,17 +35,30 @@ WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = sqlc.arg(purpose)::uuid
   AND state_key = sqlc.arg(delivery_key)::uuid::text
   AND value - 'presence' = sqlc.arg(previous)::jsonb - 'presence'
-  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision),
-        updated_at + make_interval(secs => sqlc.arg(idle_seconds)::double precision)) > statement_timestamp();
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN sqlc.arg(resume_seconds)::double precision ELSE sqlc.arg(idle_seconds)::double precision END))
+        > statement_timestamp();
 
 -- name: SweepMatrixDelivery :execrows
--- A record lives while written within the device idle time; one past its session end is already unreadable.
+-- A browser session's record goes at its session end or its resume window after the last write (#410); any other
+-- record after the device idle time.
 WITH expired AS (
-    SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
-    WHERE attribute_type_id = sqlc.arg(purpose)::uuid
-      AND updated_at <= statement_timestamp() - make_interval(secs => sqlc.arg(idle_seconds)::double precision)
-      AND entity_id = actor_id
-    ORDER BY updated_at LIMIT 256
+    (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
+     WHERE entity_id = actor_id AND attribute_type_id = sqlc.arg(purpose)::uuid
+       AND (value->'expires_at_unix') IS NULL
+       AND updated_at <= statement_timestamp() - make_interval(secs => sqlc.arg(idle_seconds)::double precision)
+     ORDER BY updated_at LIMIT 256)
+    UNION ALL
+    (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
+     WHERE entity_id = actor_id AND attribute_type_id = sqlc.arg(purpose)::uuid
+       AND (value->'expires_at_unix') <= to_jsonb(floor(extract(epoch FROM statement_timestamp()))::bigint)
+     ORDER BY (value->'expires_at_unix'), updated_at LIMIT 256)
+    UNION ALL
+    (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
+     WHERE attribute_type_id = sqlc.arg(purpose)::uuid
+       AND updated_at <= statement_timestamp() - make_interval(secs => sqlc.arg(resume_seconds)::double precision)
+       AND entity_id = actor_id
+     ORDER BY updated_at LIMIT 256)
 )
 DELETE FROM entity_actor_attribute AS stored
 USING expired
@@ -79,7 +93,7 @@ WITH recent AS MATERIALIZED (
 )
 SELECT r.actor_id, 'sync_delivery'::text AS name, COALESCE(r.value->>'presence','')::text AS value, r.updated_at
 FROM recent r
-WHERE r.value ? 'presence' AND LEAST(to_timestamp((r.value->>'expires_at_unix')::double precision),
+WHERE r.value ? 'presence' AND COALESCE(to_timestamp((r.value->>'expires_at_unix')::double precision),
       r.updated_at + make_interval(secs => sqlc.arg(idle_seconds)::double precision)) > statement_timestamp()
 UNION ALL
 SELECT a.actor_id, t.name, COALESCE(a.value->>'show_online', a.value->>'status_msg', '')::text AS value, a.updated_at
@@ -97,7 +111,7 @@ WITH recent AS MATERIALIZED (
 )
 SELECT state_key::uuid AS delivery_key, value FROM recent
 WHERE value->>'device' = sqlc.arg(device)::text
-  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision),
+  AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
       updated_at + make_interval(secs => sqlc.arg(idle_seconds)::double precision)) > statement_timestamp()
 ORDER BY state_key;
 
