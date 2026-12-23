@@ -180,7 +180,7 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 	}{
 		{"receipt", "unthreaded", &viewer, nil, 1, 1},
 		{"receipt", "unthreaded", &viewer, nil, 3, 1},
-		{"receipt", "unthreaded", &viewer, nil, 2, 7}, // newer row, older target
+		{"receipt", "unthreaded", &viewer, nil, 2, 17}, // newer row (37) than the target-3 row (31), older target
 		{"receipt", "main", &viewer, nil, 4, 2},
 		{"private_receipt", "unthreaded", &viewer, &viewer, 2, 2},
 		{"private_receipt", "unthreaded", &viewer, &viewer, 4, 3},

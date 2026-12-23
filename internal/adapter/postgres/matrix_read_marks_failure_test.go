@@ -64,7 +64,7 @@ func TestMatrixReadMarkerWriteRollsBackWhenTheSecondStatementIsCanceled(t *testi
 	conversations := app.ConversationService{Rooms: store}
 	room, err := conversations.CreateConversation(authorCtx, app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{viewer}})
 	require.NoError(t, err)
-	texts := make([]uuid.UUID, 3)
+	texts := make([]uuid.UUID, 4)
 	for i := range texts {
 		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
  SELECT $1,$2,id,$3,'{"body":"target","refs":{"actors":[],"subjects":[]}}' FROM attribute_type
@@ -111,6 +111,11 @@ func TestMatrixReadMarkerWriteRollsBackWhenTheSecondStatementIsCanceled(t *testi
 		first, second := receipt, receipt
 		first.RelationID, second.RelationID = &texts[1], &texts[2]
 		assertConcurrentMatrixReceipts(t, pool, viewer, first, second, app.MessageInserted)
+	})
+	t.Run("a second tab on an older target waits, then leaves the newer receipt", func(t *testing.T) {
+		first, second := receipt, receipt
+		first.RelationID, second.RelationID = &texts[3], &texts[1]
+		assertConcurrentMatrixReceipts(t, pool, viewer, first, second, app.MessageUnchanged)
 	})
 }
 
