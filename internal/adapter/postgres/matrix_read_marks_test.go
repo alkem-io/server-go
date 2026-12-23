@@ -369,11 +369,31 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	tx := activityViewerTx(t, pool, viewer, "force_custom_plan")
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	probe := &cardMessagePlan{Tx: tx}
+	// tree prints a plan's nodes; a failing run shows what each read did.
+	tree := func(plan planNode) string {
+		var out strings.Builder
+		var walk func(planNode, int)
+		walk = func(n planNode, depth int) {
+			fmt.Fprintf(&out, "\n%s%s %s %s %s%s cond=%q filter=%q rows=%.0f loops=%.0f removed=%.0f",
+				strings.Repeat("  ", depth), n.Relationship, n.Kind, n.Relation+n.CTE, n.Index, n.Subplan, n.IndexCond, n.Filter,
+				n.Rows, n.loops(), n.Discarded)
+			for _, kid := range n.Children {
+				walk(kid, depth+1)
+			}
+		}
+		walk(plan, 0)
+		return out.String()
+	}
+	everything, err := sqlc.New(probe).ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{Rooms: []uuid.UUID{room}})
+	require.NoError(t, err)
+	require.Len(t, everything, 4)
+	t.Logf("full read plan:%s", tree(probe.plan))
 	explained, err := sqlc.New(probe).ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{
 		Rooms: []uuid.UUID{room}, SinceSnapshot: &since,
 	})
 	require.NoError(t, err)
 	require.Len(t, explained, 1)
+	t.Logf("since read plan:%s", tree(probe.plan))
 	var reads float64
 	var visit func(planNode)
 	visit = func(n planNode) {
