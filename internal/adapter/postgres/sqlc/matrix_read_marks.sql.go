@@ -72,12 +72,17 @@ WITH selected AS MATERIALIZED (
  -- new current marker; those keys come from the (scope_id, tx) index. A room fresh to the client reads every key.
  SELECT DISTINCT m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, t.name AS kind,
         (t.options->>'channel')::text AS channel, (t.options->>'state')::text AS state
- FROM readable r JOIN message m ON m.scope_id = r.room_id
+ FROM readable r
+ CROSS JOIN LATERAL (
+  -- One probe per room, a tx range: the fence keeps the planner from walking message rows and probing the rooms.
+  SELECT m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, m.sender_id FROM message m
+  WHERE m.scope_id = r.room_id AND m.tx >= pg_snapshot_xmin($1::text::pg_snapshot)
+   AND NOT pg_visible_in_snapshot(m.tx, $1::text::pg_snapshot) AND m.state_key IS NOT NULL
+  OFFSET 0
+ ) m
  JOIN attribute_type t ON t.id = m.kind_id
  WHERE r.room_id <> ALL(COALESCE($2::uuid[], '{}'::uuid[]))
-  AND m.tx >= pg_snapshot_xmin($1::text::pg_snapshot)
-  AND NOT pg_visible_in_snapshot(m.tx, $1::text::pg_snapshot)
-  AND t.namespace = 'native' AND m.state_key IS NOT NULL
+  AND t.namespace = 'native'
   AND (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
        OR NOT $5::boolean
         AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
