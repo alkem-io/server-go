@@ -3453,6 +3453,7 @@ type Message struct {
 	DedupeKey      []byte
 	RequestHash    []byte
 	CreatedAt      time.Time
+	TransactionID  *string
 }
 
 type MessageBudgetUsage struct {

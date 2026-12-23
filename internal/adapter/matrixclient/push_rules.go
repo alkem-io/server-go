@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -46,7 +47,8 @@ func (m MatrixIDs) pushRules(actor uuid.UUID, muted []uuid.UUID) (pushRulesConte
 	defaults := rules.Global["override"]
 	overrides := make([]pushRule, 0, len(defaults)+len(muted))
 	overrides = append(overrides, defaults[0]) // The master rule is first, before user overrides.
-	for _, room := range muted {
+	// Sorted, so the rules are the same content whatever order the mutes were read in.
+	for _, room := range slices.SortedFunc(slices.Values(muted), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
 		id := m.Room(room)
 		overrides = append(overrides, pushRule{ID: pushRuleID(id), Enabled: true, Actions: []any{},
 			Conditions: &[]map[string]any{{"kind": "event_match", "key": "room_id", "pattern": id}}})

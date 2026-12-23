@@ -36,7 +36,7 @@ SELECT m.scope_id AS room_id, m.id AS message_id, removed.redacted::boolean AS r
        (CASE WHEN NOT removed.redacted THEN COALESCE(edit.payload, m.payload) END)::jsonb AS payload
 FROM admitted p
 CROSS JOIN LATERAL (
-  SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m
+  SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at, m.transaction_id FROM message m
   JOIN attribute_type t ON t.id = m.kind_id AND t.namespace = 'native' AND t.kind = 'message' AND t.name IN ('text', 'media')
   WHERE m.id = p.message_id AND m.scope_id = p.room_id AND m.owner_actor_id IS NULL OFFSET 0
 ) m

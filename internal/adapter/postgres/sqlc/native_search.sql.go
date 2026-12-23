@@ -107,7 +107,7 @@ SELECT m.id, m.scope_id AS room_id, m.origin_server_ts,
        COALESCE(edit.id,m.id)::uuid AS revision_id, COALESCE(edit.payload->>'body',m.payload->>'body','')::text AS body
 FROM unnest($1::uuid[]) requested(id)
 CROSS JOIN LATERAL (
- SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m JOIN attribute_type t ON t.id=m.kind_id
+ SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at, m.transaction_id FROM message m JOIN attribute_type t ON t.id=m.kind_id
  WHERE m.id=requested.id AND m.owner_actor_id IS NULL
   AND t.namespace='native' AND t.kind='message' AND t.name IN ('text','media')
   AND m.payload - 'refs' <> '{}'::jsonb AND NOT message_redacted(m.id) OFFSET 0

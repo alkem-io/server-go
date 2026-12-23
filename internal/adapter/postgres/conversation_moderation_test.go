@@ -362,6 +362,19 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	require.Empty(t, muted)
 	req(admin, http.MethodPost, roomPath(direct, "/invite"), membership(candidate), http.StatusOK)
 	assertConversationRole(t, pool, direct, candidate, "admin")
+	// Issue #391, the direct path: a member who leaves and starts the direct conversation again gets the old room
+	// back, and on an initial sync their last member event, state first and then the timeline, is their join.
+	req(candidate, http.MethodPost, roomPath(direct, "/leave"), `{}`, http.StatusOK)
+	rejoined, err := formation.CreateConversation(conversationCreateActor(ctx, candidate),
+		app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{admin}})
+	require.NoError(t, err)
+	require.Equal(t, direct, rejoined)
+	assertConversationRole(t, pool, direct, candidate, "admin")
+	last, departed := lastMemberEvent(t, req(candidate, http.MethodGet, "/sync?filter="+url.QueryEscape(`{"room":{"timeline":{"limit":20}}}`), "", http.StatusOK),
+		ids.Room(direct), ids.User(candidate))
+	require.True(t, departed, "the timeline keeps the departure")
+	require.Equal(t, "join", last["membership"])
+	require.Equal(t, "Conversation Member", last["displayname"])
 	var profiles int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM profile WHERE entity_id=$1`, direct).Scan(&profiles))
 	require.Zero(t, profiles)

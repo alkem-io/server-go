@@ -69,6 +69,10 @@ func (s *BoundStore) rejoinDirectConversation(ctx context.Context, existing sqlc
 	if granted == 0 {
 		return uuid.Nil, domain.ErrConflict
 	}
+	// The rejoin follows the rejoiner's leave in the timeline, so the member a client applies last is the current one.
+	if err := s.recordConversationMembership(ctx, existing.ID, app.VerdictActor(ctx), "join"); err != nil {
+		return uuid.Nil, err
+	}
 	return existing.ID, nil
 }
 

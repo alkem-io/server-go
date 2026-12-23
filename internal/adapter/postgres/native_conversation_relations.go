@@ -198,7 +198,7 @@ func selectedConversationRecords(ctx context.Context, b *BoundStore, rooms, even
 	}
 	records := make([]app.MessageRecord, len(rows))
 	for i, row := range rows {
-		records[i] = conversationRecord(row)
+		records[i] = conversationRecord(ctx, row)
 	}
 	if err := attachJoinFaces(ctx, b, records); err != nil {
 		return nil, err

@@ -140,3 +140,75 @@ func TestClassicReturnsStateChangeAndReadLossWithoutTimelineEvents(t *testing.T)
 	require.Contains(t, rebuilt, ids.Room(room), "the input limit does not cap server-generated state")
 	require.Len(t, deliveries.rows, 2)
 }
+
+// A response that delivered markers, initial or incremental, is not answered again with nothing new: markers count
+// only while new since the position, so the next poll from that response's position waits until something new
+// arrives. A marker or an unread count change alone still brings its room back, once.
+func TestClassicMarkerResponseIsNotEchoed(t *testing.T) {
+	ctx, sess := platformEntryContext()
+	room, target := uuid.New(), uuid.New()
+	ids := MatrixIDs{Server: "fixture.test"}
+	tokens, err := NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	key := "m.fully_read"
+	markers := []app.SyncStateRecord{
+		{Kind: "receipt", Channel: "receipt", WireType: "m.read", SenderID: &sess.ActorID, RelationID: &target,
+			CreatedAt: time.Now(), Payload: json.RawMessage(`{"category":"unthreaded"}`)},
+		{Kind: "fully_read", Channel: "account_data", StateKey: &key, RelationID: &target},
+	}
+	page := func(snapshot string, marks []app.SyncStateRecord) app.ConversationSyncPage {
+		return app.ConversationSyncPage{Next: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: snapshot},
+			Rooms: []app.ConversationSyncRoom{{ID: room, Markers: marks}}}
+	}
+	fake := &classicMarkerPage{page: page("8:8:", markers)}
+	sync := &SyncRoutes{Tokens: tokens, MaxTimeout: time.Minute, Logger: zap.NewNop(), Envelopes: Envelopes{IDs: ids},
+		Deliveries: slidingDeliveryFixture{rows: make(map[uuid.UUID][]byte)}}
+	router := chi.NewRouter()
+	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: sync.ConversationStrictRoutes(fake, classicMarkerIdleWakes{})})
+	type joined struct {
+		Ephemeral   struct{ Events []json.RawMessage }
+		AccountData struct{ Events []json.RawMessage } `json:"account_data"`
+	}
+	pull := func(query string) (string, map[string]joined, time.Duration) {
+		t.Helper()
+		started := time.Now()
+		w := serveWithin(t, router, httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/sync"+query, nil))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var body struct {
+			Next  string `json:"next_batch"`
+			Rooms struct{ Join map[string]joined }
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		return body.Next, body.Rooms.Join, time.Since(started)
+	}
+	idle := func(since, snapshot string, unread *app.ConversationUnread) string {
+		t.Helper()
+		fake.page, fake.requests = page(snapshot, nil), nil
+		fake.page.Rooms[0].Unread = unread
+		next, rooms, took := pull("?timeout=200&since=" + url.QueryEscape(since))
+		require.NotContains(t, rooms, ids.Room(room), "nothing is new since the previous response")
+		require.GreaterOrEqual(t, took, 200*time.Millisecond, "the poll waits for its timer")
+		require.Len(t, fake.requests, 1)
+		return next
+	}
+	since, rooms, _ := pull("")
+	require.Len(t, rooms[ids.Room(room)].Ephemeral.Events, 1, "an initial sync carries the current markers")
+	since = idle(since, "9:9:", nil)
+
+	fake.page = page("10:10:", markers)
+	since, rooms, _ = pull("?timeout=30000&since=" + url.QueryEscape(since))
+	require.Len(t, rooms[ids.Room(room)].Ephemeral.Events, 1, "a marker alone brings its room")
+	require.Len(t, rooms[ids.Room(room)].AccountData.Events, 1)
+	since = idle(since, "11:11:", nil)
+
+	unread := &app.ConversationUnread{Notifications: 1}
+	fake.page = page("12:12:", nil)
+	fake.page.Rooms[0].Unread = unread
+	since, rooms, _ = pull("?timeout=30000&since=" + url.QueryEscape(since))
+	require.Contains(t, rooms, ids.Room(room), "an unread count change alone brings its room once")
+	since = idle(since, "13:13:", unread)
+
+	fake.page = page("14:14:", markers[:1])
+	_, rooms, _ = pull("?timeout=30000&since=" + url.QueryEscape(since))
+	require.Len(t, rooms[ids.Room(room)].Ephemeral.Events, 1, "a new marker still answers at once")
+}

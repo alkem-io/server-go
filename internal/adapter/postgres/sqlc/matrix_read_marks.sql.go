@@ -57,44 +57,52 @@ func (q *Queries) MatrixReadMarkerKinds(ctx context.Context) ([]MatrixReadMarker
 
 const ReadMatrixRoomMarkers = `-- name: ReadMatrixRoomMarkers :many
 WITH selected AS MATERIALIZED (
- SELECT id FROM room WHERE id = ANY($3::uuid[])
+ SELECT id FROM room WHERE id = ANY($2::uuid[])
 ), readable AS MATERIALIZED (
- SELECT id AS room_id FROM selected WHERE $4::boolean
+ SELECT id AS room_id FROM selected WHERE $3::boolean
  UNION ALL
  SELECT verdict.target FROM (
   SELECT ARRAY(SELECT ROW(id,'READ'::public.authz_privilege)::public.authz_demand FROM selected) AS requests
-  WHERE NOT $4::boolean
+  WHERE NOT $3::boolean
  ) demands
  CROSS JOIN LATERAL public.authz_evaluate(demands.requests,false) verdict(target,privilege,allowed,proofs)
  WHERE verdict.allowed
-), current AS (
- SELECT DISTINCT ON (m.scope_id, m.kind_id, m.owner_actor_id, m.state_key)
-        m.id, m.scope_id, m.kind_id, m.tx, t.name AS kind, (t.options->>'channel')::text AS channel,
-        (t.options->>'state')::text AS state, m.sender_id, m.owner_actor_id, m.state_key,
-        m.relation_id, m.payload, m.created_at
- FROM readable r JOIN message m ON m.scope_id = r.room_id
- JOIN attribute_type t ON t.id = m.kind_id
- JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
- WHERE t.namespace = 'native' AND m.state_key IS NOT NULL
-  AND (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
-       OR NOT $5::boolean
+), kinds AS MATERIALIZED (
+ SELECT t.id, t.name, (t.options->>'channel')::text AS channel, (t.options->>'state')::text AS state
+ FROM attribute_type t WHERE t.namespace = 'native' AND t.name IN ('fully_read', 'receipt', 'private_receipt')
+)
+SELECT DISTINCT ON (m.scope_id, m.kind_id, m.owner_actor_id, m.state_key)
+       m.id, m.scope_id, t.name AS kind, t.channel, t.state,
+       m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload, m.created_at
+FROM (
+ SELECT m.id, m.scope_id, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload, m.created_at, m.origin_server_ts FROM readable r
+ CROSS JOIN LATERAL (
+  SELECT m.id, m.scope_id, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload,
+         m.created_at, m.origin_server_ts
+  FROM message m
+  WHERE m.scope_id = r.room_id AND m.kind_id = ANY(ARRAY(SELECT id FROM kinds)) AND m.state_key IS NOT NULL
+   AND (m.owner_actor_id = bound_actor()
+        OR NOT $1::boolean AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL)
+  OFFSET 0
+ ) m
+ OFFSET 0
+) m
+JOIN kinds t ON t.id = m.kind_id
+CROSS JOIN LATERAL (
+ SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
+ OFFSET 0
+) target
+WHERE (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
+       OR NOT $1::boolean
         AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
              OR t.name = 'private_receipt' AND m.owner_actor_id = bound_actor()))
- ORDER BY m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, target.origin_server_ts DESC, m.origin_server_ts DESC
-)
-SELECT current.id, scope_id, kind, channel, state, sender_id, owner_actor_id, state_key, relation_id, payload, created_at
-FROM current
-WHERE $1::text IS NULL OR scope_id=ANY($2::uuid[])
-   OR NOT pg_visible_in_snapshot(tx, $1::text::pg_snapshot)
-ORDER BY scope_id,kind_id,owner_actor_id,state_key
+ORDER BY m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, target.origin_server_ts DESC, m.origin_server_ts DESC
 `
 
 type ReadMatrixRoomMarkersParams struct {
-	SinceSnapshot *string
-	FreshRooms    []uuid.UUID
+	FullyReadOnly bool
 	Rooms         []uuid.UUID
 	ReadChecked   bool
-	FullyReadOnly bool
 }
 
 type ReadMatrixRoomMarkersRow struct {
@@ -111,10 +119,152 @@ type ReadMatrixRoomMarkersRow struct {
 	CreatedAt    time.Time
 }
 
+// Each readable room's current markers: per key (room, kind, owner, state key) the one on its newest target, since
+// concurrent writes can leave a newer row on an older target. The marker kinds are read once, by attribute_type's key,
+// and joined to the rows by id. One probe per room through the state indexes, then one per marker for its target: the
+// fences keep the planner from walking message rows and probing the rooms per row. The owner condition is the kind
+// filter's, weakened to message.
 func (q *Queries) ReadMatrixRoomMarkers(ctx context.Context, arg ReadMatrixRoomMarkersParams) ([]ReadMatrixRoomMarkersRow, error) {
-	rows, err := q.db.Query(ctx, ReadMatrixRoomMarkers,
+	rows, err := q.db.Query(ctx, ReadMatrixRoomMarkers, arg.FullyReadOnly, arg.Rooms, arg.ReadChecked)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadMatrixRoomMarkersRow
+	for rows.Next() {
+		var i ReadMatrixRoomMarkersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ScopeID,
+			&i.Kind,
+			&i.Channel,
+			&i.State,
+			&i.SenderID,
+			&i.OwnerActorID,
+			&i.StateKey,
+			&i.RelationID,
+			&i.Payload,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ReadMatrixRoomMarkersSince = `-- name: ReadMatrixRoomMarkersSince :many
+WITH selected AS MATERIALIZED (
+ SELECT id FROM room WHERE id = ANY($2::uuid[])
+), readable AS MATERIALIZED (
+ SELECT id AS room_id FROM selected WHERE $3::boolean
+ UNION ALL
+ SELECT verdict.target FROM (
+  SELECT ARRAY(SELECT ROW(id,'READ'::public.authz_privilege)::public.authz_demand FROM selected) AS requests
+  WHERE NOT $3::boolean
+ ) demands
+ CROSS JOIN LATERAL public.authz_evaluate(demands.requests,false) verdict(target,privilege,allowed,proofs)
+ WHERE verdict.allowed
+), kinds AS MATERIALIZED (
+ SELECT t.id, t.name, (t.options->>'channel')::text AS channel, (t.options->>'state')::text AS state
+ FROM attribute_type t WHERE t.namespace = 'native' AND t.name IN ('fully_read', 'receipt', 'private_receipt')
+), changed AS MATERIALIZED (
+ SELECT DISTINCT m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, t.name AS kind, t.channel, t.state
+ FROM (
+  SELECT m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, m.sender_id FROM readable r
+  CROSS JOIN LATERAL (
+   SELECT m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, m.sender_id FROM message m
+   WHERE m.scope_id = r.room_id AND m.tx >= pg_snapshot_xmin($1::text::pg_snapshot)
+    AND NOT pg_visible_in_snapshot(m.tx, $1::text::pg_snapshot) AND m.state_key IS NOT NULL
+   OFFSET 0
+  ) m
+  OFFSET 0
+ ) m
+ JOIN kinds t ON t.id = m.kind_id
+ WHERE (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
+       OR NOT $4::boolean
+        AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
+             OR t.name = 'private_receipt' AND m.owner_actor_id = bound_actor()))
+)
+SELECT c.id, k.scope_id, k.kind, k.channel, k.state, c.sender_id, k.owner_actor_id, k.state_key, c.relation_id,
+       c.payload, c.created_at
+FROM changed k
+CROSS JOIN LATERAL (
+ SELECT target.origin_server_ts AS since_ts
+ FROM (
+  (SELECT m.relation_id FROM message m
+   WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
+    AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+   ORDER BY m.origin_server_ts DESC LIMIT 1)
+  UNION ALL
+  (SELECT m.relation_id FROM message m
+   WHERE k.owner_actor_id IS NOT NULL AND m.owner_actor_id = k.owner_actor_id
+    AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+   ORDER BY m.origin_server_ts DESC LIMIT 1)
+ ) newest JOIN message target ON target.scope_id = k.scope_id AND target.id = newest.relation_id
+) n
+CROSS JOIN LATERAL (
+ (SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at
+  FROM message m
+  CROSS JOIN LATERAL (
+   SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
+   OFFSET 0
+  ) target
+  WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
+   AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+   AND m.origin_server_ts >= n.since_ts
+  ORDER BY target.origin_server_ts DESC, m.origin_server_ts DESC LIMIT 1)
+ UNION ALL
+ (SELECT m.id, m.tx, m.sender_id, m.relation_id, m.payload, m.created_at
+  FROM message m
+  CROSS JOIN LATERAL (
+   SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
+   OFFSET 0
+  ) target
+  WHERE k.owner_actor_id IS NOT NULL AND m.owner_actor_id = k.owner_actor_id
+   AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
+   AND m.origin_server_ts >= n.since_ts
+  ORDER BY target.origin_server_ts DESC, m.origin_server_ts DESC LIMIT 1)
+) c
+WHERE NOT pg_visible_in_snapshot(c.tx, $1::text::pg_snapshot)
+ORDER BY k.scope_id, k.kind_id, k.owner_actor_id, k.state_key
+`
+
+type ReadMatrixRoomMarkersSinceParams struct {
+	SinceSnapshot string
+	Rooms         []uuid.UUID
+	ReadChecked   bool
+	FullyReadOnly bool
+}
+
+type ReadMatrixRoomMarkersSinceRow struct {
+	ID           uuid.UUID
+	ScopeID      uuid.UUID
+	Kind         string
+	Channel      string
+	State        string
+	SenderID     *uuid.UUID
+	OwnerActorID *uuid.UUID
+	StateKey     *string
+	RelationID   *uuid.UUID
+	Payload      []byte
+	CreatedAt    time.Time
+}
+
+// Each readable room's markers changed after the position. Only a key with a row the position does not show can have
+// a new current marker; those keys come from one (scope_id, tx) probe per room. A marker always points at its target
+// and is never older than it: WriteMatrixReadMarker, the only writer, stamps greatest(now, room max + 1). So a row
+// stamped before the target of the key's newest row points at an older target and cannot be current: only the key's
+// rows from that target's time on are compared, newest target first. One branch runs per key, a top-1 read through
+// its state index: public receipts, or the reader's own markers. The current marker is new when the position does not
+// show it. The marker kinds are read once and joined to the changed rows by id. The caller reads a room fresh to the
+// client in full.
+func (q *Queries) ReadMatrixRoomMarkersSince(ctx context.Context, arg ReadMatrixRoomMarkersSinceParams) ([]ReadMatrixRoomMarkersSinceRow, error) {
+	rows, err := q.db.Query(ctx, ReadMatrixRoomMarkersSince,
 		arg.SinceSnapshot,
-		arg.FreshRooms,
 		arg.Rooms,
 		arg.ReadChecked,
 		arg.FullyReadOnly,
@@ -123,9 +273,9 @@ func (q *Queries) ReadMatrixRoomMarkers(ctx context.Context, arg ReadMatrixRoomM
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReadMatrixRoomMarkersRow
+	var items []ReadMatrixRoomMarkersSinceRow
 	for rows.Next() {
-		var i ReadMatrixRoomMarkersRow
+		var i ReadMatrixRoomMarkersSinceRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ScopeID,

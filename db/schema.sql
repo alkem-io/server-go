@@ -2471,6 +2471,8 @@ CREATE TABLE message (
   dedupe_key bytea UNIQUE CHECK(dedupe_key IS NULL OR octet_length(dedupe_key)=32),
   request_hash bytea CHECK(request_hash IS NULL OR octet_length(request_hash)=32),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  -- The client's transaction ID of a Matrix write. Only the device whose retry key (dedupe_key) it reproduces is told it.
+  transaction_id text,
   CHECK(dedupe_key IS NULL OR request_hash IS NOT NULL),
   CHECK((relation_id IS NULL)=(relation_kind IS NULL)),
   CHECK((media_file_id IS NULL)=(media_locator_id IS NULL)),

@@ -89,7 +89,7 @@ func TestConversationSyncReadsHistoryOnlyForChangedRooms(t *testing.T) {
 	idle, counts := read(&first.Next)
 	require.Equal(t, 1, counts["NativeSyncChangedRooms"])
 	require.Zero(t, counts["NativeSyncConversationTimeline"], "nothing new: no timeline statement")
-	require.Zero(t, counts["ReadMatrixRoomMarkers"], "nothing new: no marker statement")
+	require.Zero(t, counts["ReadMatrixRoomMarkers"]+counts["ReadMatrixRoomMarkersSince"], "nothing new: no marker statement")
 	for id, room := range rooms(idle) {
 		require.Empty(t, room.Timeline)
 		require.Empty(t, room.Markers)
@@ -99,7 +99,8 @@ func TestConversationSyncReadsHistoryOnlyForChangedRooms(t *testing.T) {
 	post(busy)
 	changed, counts := read(&first.Next)
 	require.Equal(t, 1, counts["NativeSyncConversationTimeline"])
-	require.Equal(t, 1, counts["ReadMatrixRoomMarkers"])
+	require.Equal(t, 1, counts["ReadMatrixRoomMarkersSince"], "a position reads only the changed markers")
+	require.Zero(t, counts["ReadMatrixRoomMarkers"])
 	after := rooms(changed)
 	require.Len(t, after[busy].Timeline, 1, "the changed room delivers its new row")
 	require.Equal(t, 1, after[busy].NumLive)
