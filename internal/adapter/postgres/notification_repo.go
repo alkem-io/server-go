@@ -549,7 +549,8 @@ func (s *Store) SweepNotifications(ctx context.Context) error {
 		if err := bound.q.PruneNotificationAge(ctx, sqlc.PruneNotificationAgeParams{InboxDays: bound.deployment.Inbox.Days, BatchSize: batchSize}); err != nil {
 			return err
 		}
-		return bound.q.SweepNotificationRows(ctx, sqlc.SweepNotificationRowsParams{BatchSize: batchSize, PushBadgeDays: app.IOSPushBadgeWindowDays})
+		return bound.q.SweepNotificationRows(ctx, sqlc.SweepNotificationRowsParams{BatchSize: batchSize, PushBadgeDays: app.IOSPushBadgeWindowDays,
+			DeliveryAgeSeconds: bound.registry.deliveryAge.Seconds()})
 	})
 }
 

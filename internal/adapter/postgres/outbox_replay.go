@@ -29,7 +29,7 @@ func (t *transaction) ReplayOutbox(ctx context.Context, ids []int64, capability 
 		if !t.registry.outboxReplay[row.Kind][capability] {
 			return fmt.Errorf("outbox binding is not qualified for replay: %w", domain.ErrForbidden)
 		}
-		if maxAge := t.registry.OutboxPublishMaxAge[row.Kind]; maxAge > 0 && row.CheckedAt.Sub(row.CreatedAt) >= maxAge {
+		if lifetime := t.registry.outboxRetention[row.Kind].maxAge; lifetime > 0 && row.CheckedAt.Sub(row.CreatedAt) >= lifetime {
 			return fmt.Errorf("outbox source crossed its publication deadline: %w", domain.ErrConflict)
 		}
 		if row.PublishedAt == nil || row.Redelivery == math.MaxInt16 {

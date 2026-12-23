@@ -192,7 +192,8 @@ func DeclareOutbox(t *testing.T, ctx context.Context, pool *pgxpool.Pool, capabi
 		require.True(t, ok)
 		_, err := pool.Exec(ctx, `INSERT INTO attribute_type(namespace,name,kind,governs,value_schema,options)
             VALUES($1,$2,'outbox','payload','{"type":"object"}',jsonb_build_object('destination','fixture','owner','fixture','bindings',
-              jsonb_build_object($3::text,jsonb_build_object('owner','fixture','handler','fixture','template_scope','construction','class',$4::text,'replay',$5::boolean,'retention','1d'))))
+              jsonb_build_object($3::text,jsonb_build_object('owner','fixture','handler','fixture','template_scope','construction','class',$4::text,'replay',$5::boolean,'retention','1d')),
+              'retention',jsonb_build_object('published_max_age_seconds',604800)))
             ON CONFLICT(namespace,name) DO UPDATE SET options=jsonb_set(attribute_type.options,'{bindings}',excluded.options->'bindings')`, namespace, name, capability, class, replay)
 		require.NoError(t, err)
 		if !slices.ContainsFunc(mirror.AttributeTypes, func(a kind.AttributeType) bool { return a.Namespace == namespace && a.Name == name }) {

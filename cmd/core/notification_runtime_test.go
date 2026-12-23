@@ -136,7 +136,8 @@ WHERE kind='outbox' AND options->'bindings' ? 'notifications'`)
 	t.Run("ActiveEmailFlowsThroughSMTP", func(t *testing.T) {
 		_, err := pool.Exec(ctx, `INSERT INTO attribute_type(namespace,name,kind,governs,value_schema,options) VALUES
 		 ('fixture','digest.v1','outbox','payload','{"type":"object"}',
-		   '{"bindings":{"notifications":{"owner":"core","handler":"notifications.intake","class":"fact","template_scope":"construction","retention":"1d","replay":false}}}'),
+		   '{"bindings":{"notifications":{"owner":"core","handler":"notifications.intake","class":"fact","template_scope":"construction","retention":"1d","replay":false}},
+		     "retention":{"published_max_age_seconds":604800}}'),
 		 ('fixture','fixture_digest','notification','value','{}',
 		   '{"source_kinds":["fixture.digest.v1"],"category":"messages","channels":["email"],
 		     "defaults":{"email":true},"debounce":{"email":{"mode":"immediate"}}}')`)
@@ -792,14 +793,18 @@ SELECT $1,t.id,'fixture-'||d.status||'-'||d.age,d.status,now()-make_interval(day
 FROM attribute_type t, (VALUES ('active',31),('active',1),('expired',1),('disabled',31)) d(status,age)
 WHERE t.namespace='push' AND t.name='transport.webpush'`, recipient)
 	require.NoError(t, err)
+	registry, err := postgres.LoadRegistryDeclarations(ctx, pgscope.New(pool), kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
 	var fact int64
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at)
 VALUES ('fixture.notification.v1',$1,'{}',now()-interval '30 days') RETURNING id`, recipient).Scan(&fact))
+	// A final delivery goes by its own age, past the seven-day event lifetime, though its outbox row is still there.
 	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery
-(outbox_id,purpose,recipient_id,destination_selector,channel,state,attempts,updated_at,outcome)
-VALUES ($2,'retained',$1,'actor','email','sent',1,now()-interval '30 days',NULL),
-       ($2+1,'retired',$1,'actor','email','sent',1,now(),NULL),
-       ($2,'expired',$1,'actor','email','dead_letter',0,now()-interval '8 days','expired')`, recipient, fact)
+(outbox_id,purpose,recipient_id,destination_selector,channel,state,attempts,created_at,updated_at,outcome)
+VALUES ($2,'retained',$1,'actor','email','sent',1,now()-interval '6 days',now()-interval '6 days',NULL),
+       ($2,'retired',$1,'actor','email','sent',1,now()-interval '8 days',now()-interval '8 days',NULL),
+       ($2,'expired',$1,'actor','email','dead_letter',0,now()-interval '9 days',now()-interval '8 days','expired')`, recipient, fact)
 	require.NoError(t, err)
 	require.NoError(t, withNotificationRuntime(ctx, store, nil, time.Hour, zap.NewNop(), func(ctx context.Context) error {
 		require.EventuallyWithT(t, func(check *assert.CollectT) {

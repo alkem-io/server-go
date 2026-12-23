@@ -41,6 +41,7 @@ func TestParseOutboxBindings(t *testing.T) {
 			Kind: "collab.seed.v1",
 			Options: []byte(`{
 				"destination": "collab_documents",
+				"retention": {"published_max_age_seconds": 604800},
 				"owner": "collab",
 				"bindings": {
 					"collab-svc": {
@@ -57,6 +58,7 @@ func TestParseOutboxBindings(t *testing.T) {
 			Kind: "file.copy.v1",
 			Options: []byte(`{
 				"destination": "file_documents",
+				"retention": {"published_max_age_seconds": 604800},
 				"owner": "file",
 				"bindings": {
 					"file-svc": {

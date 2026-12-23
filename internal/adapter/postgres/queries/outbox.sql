@@ -15,7 +15,7 @@ UPDATE outbox SET published_at = clock_timestamp()
 WHERE id = $1 AND redelivery = $2 AND published_at IS NULL;
 
 -- name: ExpirePublishedOutbox :many
--- Each kind reads its due rows by (kind, published_at) (#413).
+-- Each kind reads at most 1000 due rows, oldest first, by (kind, published_at) (#413).
 WITH due AS MATERIALIZED (
     SELECT o.id,o.redelivery,(sqlc.arg(unverified_capabilities)::boolean[])[k.position::int] AS unverified,
            (sqlc.arg(notification_intake)::boolean[])[k.position::int] AS notification_intake
@@ -24,7 +24,7 @@ WITH due AS MATERIALIZED (
     CROSS JOIN LATERAL (
         SELECT o.id,o.redelivery FROM outbox o
         WHERE o.kind=k.kind AND o.published_at<=statement_timestamp()-make_interval(secs=>a.seconds)
-        ORDER BY o.id LIMIT 1000
+        ORDER BY o.published_at LIMIT 1000
     ) o
     ORDER BY o.id LIMIT 1000
 ), deleted AS (

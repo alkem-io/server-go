@@ -163,12 +163,13 @@ VALUES('chat.message.changed.v1',gen_random_uuid(),'{}',now()-interval '2 days',
 	recipient, _ := modelUser(t, pool)
 	held, pending := recent, recent+1000
 	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,state,
-attempts,outcome,updated_at) VALUES
-($1,'dead',$2,'actor','inapp','dead_letter',1,'expired',now()-interval '10 years'),
-($3,'gone',$2,'actor','inapp','sent',1,NULL,now()),
-($4,'held',$2,'actor','inapp','sent',1,NULL,now()),
-($5,'waits',$2,'actor','inapp','suppressed',1,NULL,now()),
-($5,'pending',$2,'actor','email','sending',0,NULL,now())`, due, recipient, pending+1, held, pending)
+attempts,outcome,created_at,updated_at) VALUES
+($1,'dead',$2,'actor','inapp','dead_letter',1,'expired',now()-interval '10 years',now()-interval '10 years'),
+($3,'gone',$2,'actor','inapp','sent',1,NULL,now()-interval '8 days',now()),
+($4,'held',$2,'actor','inapp','sent',1,NULL,now()-interval '8 days',now()),
+($4,'recent',$2,'actor','inapp','sent',1,NULL,now()-interval '6 days',now()),
+($5,'waits',$2,'actor','inapp','suppressed',1,NULL,now()-interval '8 days',now()),
+($5,'pending',$2,'actor','email','sending',0,NULL,now(),now())`, due, recipient, pending+1, held, pending)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO push_subscription(user_id,transport_id,endpoint,status,last_active_at)
 SELECT $1,t.id,'https://push.invalid/'||s,s,now() FROM attribute_type t, unnest(ARRAY['expired','active']) s
@@ -183,7 +184,8 @@ FROM unnest(ARRAY[1,200]) o`, recipient)
 	var inbox []int64
 	require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(array_agg(purpose ORDER BY purpose),'{}') FROM notification_delivery
 WHERE recipient_id=$1`, recipient).Scan(&purposes))
-	require.Equal(t, []string{"held", "pending", "waits"}, purposes, "a row waits for its event and its pending siblings")
+	require.Equal(t, []string{"pending", "recent"}, purposes,
+		"a final row past the lifetime goes, though its event's outbox row or a sibling is still there")
 	require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(status) FROM push_subscription WHERE user_id=$1`, recipient).Scan(&devices))
 	require.Equal(t, []string{"active"}, devices)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(outbox_id) FROM notification WHERE recipient_id=$1`, recipient).Scan(&inbox))
@@ -342,4 +344,147 @@ WHERE recipient_id=$1`, recipient).Scan(&outboxes))
 	insert(300, time.Now().Add(-90*time.Minute), draft(full, types[0]), draft(other, types[0]))
 	require.ElementsMatch(t, []int64{200, 200, 100}, inbox(full), "a delayed row older than the newest stays out")
 	require.Equal(t, []int64{200, 1, 300}, inbox(other), "a delayed row takes its place by time")
+}
+
+// Every ordinary outbox kind's published rows go after its seven days, including the kinds the seed left without an
+// age; the security commands never expire (#413).
+func TestOrdinaryOutboxKindsExpireAndSecurityCommandsStay(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	source := pgscope.New(pool)
+	store := NewStore(source, config.DefaultCorePolicy())
+	actors, err := source.Unbound().ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actors[0], Effective: actors[0]})
+	registry, err := LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	ids := map[string]int64{}
+	for _, wire := range []string{"entity.changed.v1", "activity.post.comment.v1", "ai.result.v1", "collab.seed.v1", "identity.delete.v1"} {
+		var id int64
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at,published_at)
+VALUES($1,gen_random_uuid(),'{}',now()-interval '9 days',now()-interval '8 days') RETURNING id`, wire).Scan(&id))
+		ids[wire] = id
+	}
+	require.NoError(t, store.SweepExpiredPublishedOutbox(ctx))
+	require.Equal(t, []int64{ids["identity.delete.v1"]}, outboxIDs(t, pool, ids["entity.changed.v1"], ids["activity.post.comment.v1"],
+		ids["ai.result.v1"], ids["collab.seed.v1"], ids["identity.delete.v1"]))
+}
+
+// Every ordinary kind publishes with its lifetime as the broker TTL and is abandoned unpublished past it; a security
+// command publishes without one (#413).
+func TestOutboxKindsPublishWithTheirLifetime(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	source := pgscope.New(pool)
+	store := NewStore(source, config.DefaultCorePolicy())
+	actors, err := source.Unbound().ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actors[0], Effective: actors[0]})
+	registry, err := LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	_, err = pool.Exec(ctx, `UPDATE outbox SET published_at=now() WHERE published_at IS NULL`)
+	require.NoError(t, err)
+	created := map[string]time.Time{}
+	for wire, age := range map[string]string{"entity.changed.v1": "1 hour", "identity.delete.v1": "8 days", "ai.result.v1": "8 days"} {
+		var at time.Time
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at)
+VALUES($1,gen_random_uuid(),'{}',now()-$2::interval) RETURNING created_at`, wire, age).Scan(&at))
+		created[wire] = at
+	}
+	expires := map[string]time.Time{}
+	_, err = store.PublishBatch(ctx, 10, func(_ context.Context, message app.OutboxMessage) error {
+		expires[message.Kind] = message.ExpiresAt
+		return nil
+	})
+	require.NoError(t, err)
+	require.Len(t, expires, 2, "the ai.result row past its lifetime is abandoned, not published")
+	require.WithinDuration(t, created["entity.changed.v1"].Add(7*24*time.Hour), expires["entity.changed.v1"], time.Millisecond)
+	require.True(t, expires["identity.delete.v1"].IsZero(), "a security command never expires")
+}
+
+// Each sweep run reads one batch, whatever the backlog. The delivery sweep does not read recent finished rows, the push
+// sweep does not read native subscriptions, and the outbox sweep reads a kind's due rows oldest first (#413).
+func TestRetentionSweepsReadOneBatchWhateverTheBacklog(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	// One connection, so its statistics can be flushed right after each sweep. Sequential scans off, as the plan guard
+	// re-plans: on these small tables the planner would scan them whole, where a production table takes the index paths.
+	config1 := pool.Config().Copy()
+	config1.MaxConns, config1.MinConns = 1, 0
+	config1.ConnConfig.RuntimeParams["enable_seqscan"] = "off"
+	one, err := pgxpool.NewWithConfig(t.Context(), config1)
+	require.NoError(t, err)
+	t.Cleanup(one.Close)
+	source := pgscope.New(one)
+	store := NewStore(source, config.DefaultCorePolicy())
+	actors, err := source.Unbound().ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actors[0], Effective: actors[0]})
+	registry, err := LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	recipient, _ := modelUser(t, pool)
+
+	var live int64
+	require.NoError(t, one.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at,published_at)
+VALUES('chat.message.changed.v1',gen_random_uuid(),'{}',now(),now()) RETURNING id`).Scan(&live))
+	_, err = one.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,state,attempts,created_at)
+SELECT $1::bigint,'recent'||g,$2::uuid,'actor','inapp','sent',1,now() FROM generate_series(1,3000) g
+UNION ALL SELECT $1::bigint+100000,'old'||g,$2::uuid,'actor','inapp','sent',1,now()-interval '8 days' FROM generate_series(1,5) g`, live, recipient)
+	require.NoError(t, err)
+	_, err = one.Exec(ctx, `INSERT INTO push_subscription(user_id,transport_id,endpoint,status,last_active_at)
+SELECT $1::uuid,t.id,'https://push.invalid/native/'||g,'active',now()-interval '40 days' FROM attribute_type t, generate_series(1,500) g
+WHERE t.namespace='push' AND t.name='transport.apns'
+UNION ALL SELECT $1::uuid,t.id,'https://push.invalid/browser','expired',now() FROM attribute_type t
+WHERE t.namespace='push' AND t.name='transport.webpush'`, recipient)
+	require.NoError(t, err)
+	_, err = one.Exec(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at,published_at)
+SELECT 'chat.message.changed.v1',gen_random_uuid(),'{}',now(),now() FROM generate_series(1,3000)`)
+	require.NoError(t, err)
+	_, err = one.Exec(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at,published_at)
+SELECT 'chat.message.changed.v1',gen_random_uuid(),'{}',now()-interval '9 days',now()-interval '8 days' FROM generate_series(1,3000)`)
+	require.NoError(t, err)
+	_, err = one.Exec(ctx, `ANALYZE outbox, notification_delivery, push_subscription`)
+	require.NoError(t, err)
+
+	reads := func(sweep func(context.Context) error) map[string]int64 {
+		count := func() map[string]int64 {
+			_, err := one.Exec(ctx, `SELECT pg_stat_force_next_flush()`)
+			require.NoError(t, err)
+			rows, err := one.Query(ctx, `SELECT relname::text,seq_tup_read+COALESCE(idx_tup_fetch,0) FROM pg_stat_user_tables
+WHERE relname IN ('notification_delivery','push_subscription','outbox')`)
+			require.NoError(t, err)
+			found := map[string]int64{}
+			for rows.Next() {
+				var name string
+				var n int64
+				require.NoError(t, rows.Scan(&name, &n))
+				found[name] = n
+			}
+			require.NoError(t, rows.Err())
+			return found
+		}
+		before := count()
+		require.NoError(t, sweep(ctx))
+		after := count()
+		for name := range after {
+			after[name] -= before[name]
+		}
+		return after
+	}
+	swept := reads(store.SweepNotifications)
+	require.Less(t, swept["notification_delivery"], int64(100), "3,000 recent finished deliveries are not read")
+	require.Less(t, swept["push_subscription"], int64(50), "500 idle native subscriptions are not read")
+	var deliveries, devices int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery WHERE recipient_id=$1`, recipient).Scan(&deliveries))
+	require.Equal(t, 3000, deliveries, "the old deliveries of the expired event go")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE user_id=$1`, recipient).Scan(&devices))
+	require.Equal(t, 500, devices, "the expired browser subscription goes")
+	expired := reads(store.SweepExpiredPublishedOutbox)
+	require.Less(t, expired["outbox"], int64(3000), "one batch of 1,000 due rows, not the whole backlog")
+	var due int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE published_at<now()-interval '7 days'`).Scan(&due))
+	require.Equal(t, 2000, due)
 }

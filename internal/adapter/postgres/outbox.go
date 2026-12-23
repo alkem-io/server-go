@@ -30,21 +30,21 @@ func (s *Store) PublishBatch(ctx context.Context, limit int32, publish func(cont
 	}
 	marked := 0
 	for _, row := range rows {
-		if maxAge, ok := s.registry.OutboxPublishMaxAge[row.Kind]; ok {
-			if age := time.Since(row.CreatedAt); age >= maxAge {
-				if err := s.abandonOutbox(ctx, row, age); err != nil {
-					return marked, err
-				}
-				continue
+		// The kind's lifetime is its publish deadline and the message's broker TTL; a kind without one never expires.
+		lifetime := s.registry.outboxRetention[row.Kind].maxAge
+		if age := time.Since(row.CreatedAt); lifetime > 0 && age >= lifetime {
+			if err := s.abandonOutbox(ctx, row, age); err != nil {
+				return marked, err
 			}
+			continue
 		}
 		message := app.OutboxMessage{ID: row.ID, Redelivery: row.Redelivery, Kind: row.Kind,
 			AggregateID: row.AggregateID, Payload: row.Payload, CreatedAt: row.CreatedAt, CorrelationID: row.CorrelationID}
 		if row.TraceParent != nil {
 			message.TraceParent = *row.TraceParent
 		}
-		if expiry := s.registry.outboxRetention[row.Kind].maxAge; expiry > 0 {
-			message.ExpiresAt = row.CreatedAt.Add(expiry)
+		if lifetime > 0 {
+			message.ExpiresAt = row.CreatedAt.Add(lifetime)
 		}
 		if err := publish(ctx, message); err != nil {
 			return marked, fmt.Errorf("publish outbox %d: %w", row.ID, err)

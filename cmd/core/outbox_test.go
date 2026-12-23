@@ -190,8 +190,7 @@ func TestOutboxDeclaredExpiry(t *testing.T) {
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core})
 	const ordinary, registration = "space.created.v1", "identity.registered.v1"
 	const verified, security = "identity.email_verified.v1", "identity.deactivate.v1"
-	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(jsonb_set(options,
-		'{publish_max_age_seconds}','20'),'{retention,published_max_age_seconds}','20')
+	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{retention,published_max_age_seconds}','20')
 	WHERE kind='outbox' AND namespace||'.'||name IN ($1,$2,$3)`, ordinary, registration, verified)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=options-'pending_capabilities'
@@ -298,11 +297,11 @@ FROM audit_entry WHERE subject_id=$1 AND category='outbox' AND action='abandoned
 	_, err = stream.GetLastMsgForSubject(ctx, timedSubject)
 	require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
 
-	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{publish_max_age_seconds}','-1')
+	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{retention,published_max_age_seconds}','-1')
 	WHERE kind='outbox' AND namespace='space' AND name='created.v1'`)
 	require.NoError(t, err)
 	_, err = postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
-	require.ErrorContains(t, err, "publish_max_age_seconds")
+	require.ErrorContains(t, err, "retention.published_max_age_seconds")
 }
 
 func TestCoreOutboxRelayPublishesOnceAndRetainsSource(t *testing.T) {
