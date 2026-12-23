@@ -307,7 +307,7 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 	join := make(map[string]any, len(page.Rooms))
 	refresh := reset || r.URL.Query().Get("full_state") == "true"
 	for _, room := range page.Rooms {
-		timeline, err := c.syncTimeline(session.ActorID, room, page.RoomFacts, reset)
+		timeline, err := c.syncTimeline(session.ActorID, room, reset)
 		if err != nil {
 			c.fail(w, "render conversation timeline", err)
 			return
@@ -377,10 +377,8 @@ func (c *conversationRoutes) syncAccountData(session Session, page app.Conversat
 	return account, nil
 }
 
-func (c *conversationRoutes) syncTimeline(actor uuid.UUID, room app.ConversationSyncRoom, facts *app.SyncRoomFacts,
-	reset bool,
-) (map[string]any, error) {
-	events, err := c.events(room, facts, true)
+func (c *conversationRoutes) syncTimeline(actor uuid.UUID, room app.ConversationSyncRoom, reset bool) (map[string]any, error) {
+	events, err := c.events(room, true)
 	if err != nil {
 		return nil, err
 	}
@@ -651,7 +649,7 @@ func (c *conversationRoutes) history(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	room := page.Rooms[0]
-	events, err := c.events(room, page.RoomFacts, forward)
+	events, err := c.events(room, forward)
 	if err != nil {
 		c.fail(w, "render conversation history", err)
 		return
@@ -695,11 +693,8 @@ func (c *conversationRoutes) backfill(actor uuid.UUID, room app.ConversationSync
 	return c.Tokens.SealBackfill(actor, room.ID, strconv.FormatInt(boundary, 10))
 }
 
-func (c *conversationRoutes) events(room app.ConversationSyncRoom, facts *app.SyncRoomFacts, forward bool) ([]any, error) {
+func (c *conversationRoutes) events(room app.ConversationSyncRoom, forward bool) ([]any, error) {
 	render := eventRender{Envelopes: c.Envelopes, now: time.Now()}
-	if facts != nil {
-		render.faces = facts.Profiles
-	}
 	output := make([]any, 0, len(room.Timeline))
 	for _, rec := range room.Timeline {
 		event, err := render.record(room.ID, rec)

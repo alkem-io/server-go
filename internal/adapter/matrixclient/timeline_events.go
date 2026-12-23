@@ -17,8 +17,6 @@ import (
 type eventRender struct {
 	Envelopes
 	now time.Time
-	// faces are the current faces a join event names its member with, as its state event does; nil serves none.
-	faces map[uuid.UUID]app.SyncProfile
 }
 
 // timeline renders a timeline event with its current relationship aggregates.
@@ -47,9 +45,9 @@ func (r eventRender) record(room uuid.UUID, rec app.MessageRecord) (map[string]a
 		return nil, err
 	}
 	// A client takes the member's name from the latest member event it applies, so a faceless join would rename them
-	// to their user ID. The envelope has parsed the target.
-	if content := ev["content"].(map[string]any); rec.Kind == "member" && content["membership"] == "join" {
-		faceContent(r.IDs, r.faces[uuid.MustParse(*rec.StateKey)], content)
+	// to their user ID.
+	if rec.MemberFace != nil {
+		faceContent(r.IDs, *rec.MemberFace, ev["content"].(map[string]any))
 	}
 	unsigned := map[string]any{"age": r.now.Sub(rec.OriginServerTS).Milliseconds()}
 	if rec.Redacted {

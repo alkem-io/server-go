@@ -477,12 +477,6 @@ func syncRosterQuery(viewer uuid.UUID, rooms []app.ConversationSyncRoom, lazy bo
 				if event.SenderID != nil {
 					q.TimelineSenders[room.ID] = append(q.TimelineSenders[room.ID], *event.SenderID)
 				}
-				// A member event's target is in the roster as a sender is, so a join can carry the member's face.
-				if event.Kind == "member" && event.StateKey != nil {
-					if member, err := uuid.Parse(*event.StateKey); err == nil {
-						q.TimelineSenders[room.ID] = append(q.TimelineSenders[room.ID], member)
-					}
-				}
 			}
 			for _, hero := range room.Heroes {
 				q.TimelineSenders[room.ID] = append(q.TimelineSenders[room.ID], hero.ActorID)
@@ -559,6 +553,9 @@ func readConversationTimelines(ctx context.Context, bound *BoundStore, params sq
 	batches := make([][]app.MessageRecord, 0, len(rooms))
 	for _, room := range rooms {
 		batches = append(batches, room.Timeline)
+	}
+	if err := attachJoinFaces(ctx, bound, batches...); err != nil {
+		return err
 	}
 	return bundleConversationRecords(ctx, bound, params.Rooms, batches...)
 }

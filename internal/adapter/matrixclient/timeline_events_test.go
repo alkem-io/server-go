@@ -75,15 +75,11 @@ func TestTimelineEventsRenderRelationsAndRedaction(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"membership": "join"}, ev["content"], "no visible face, no face")
 	avatar := uuid.New()
-	faced := r
-	faced.faces = map[uuid.UUID]app.SyncProfile{target: {DisplayName: "T", AvatarLocatorID: &avatar}}
-	ev, err = faced.record(room, join)
+	join.MemberFace = &app.SyncProfile{DisplayName: "T", AvatarLocatorID: &avatar}
+	ev, err = r.record(room, join)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"membership": "join", "displayname": "T", "avatar_url": r.IDs.Media(avatar)}, ev["content"],
 		"a join names its member as the state member event does")
-	ev, err = faced.record(room, leave)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"membership": "leave"}, ev["content"], "a leave carries no face")
 	canonical, err := r.canonicalEvent(room, join)
 	require.NoError(t, err)
 	assert.NotContains(t, string(canonical), "displayname", "the face is response data, not the admitted envelope")

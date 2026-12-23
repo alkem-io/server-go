@@ -314,6 +314,25 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 		require.Equal(t, "join", last["membership"])
 		require.Equal(t, "Conversation Member", last["displayname"])
 	}
+	// History names the member in both of their joins, the first addition and the re-addition, in either direction.
+	for _, dir := range []string{"b", "f"} {
+		var history struct {
+			Chunk []struct {
+				Type     string
+				StateKey *string `json:"state_key"`
+				Content  map[string]any
+			}
+		}
+		require.NoError(t, json.Unmarshal(req(admin, http.MethodGet, roomPath(group, "/messages?limit=50&dir="+dir), "", http.StatusOK), &history))
+		joins := 0
+		for _, event := range history.Chunk {
+			if event.Type == "m.room.member" && event.StateKey != nil && *event.StateKey == ids.User(candidate) && event.Content["membership"] == "join" {
+				joins++
+				require.Equal(t, "Conversation Member", event.Content["displayname"], dir)
+			}
+		}
+		require.Equal(t, 2, joins, dir)
+	}
 	tags, err := store.ReadMatrixRoomTags(candidateCtx, group)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"tags":{"m.favourite":{}}}`, string(tags))
