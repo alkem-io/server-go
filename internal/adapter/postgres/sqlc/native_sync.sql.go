@@ -765,39 +765,52 @@ func (q *Queries) NativeSyncThreadRoots(ctx context.Context, arg NativeSyncThrea
 }
 
 const NativeSyncUnread = `-- name: NativeSyncUnread :many
-WITH receipts AS MATERIALIZED (
-  SELECT requested.id AS scope_id,
-    CASE WHEN m.payload->>'category'='unthreaded' THEN NULL::uuid
-      WHEN m.payload->>'category'='main' THEN '00000000-0000-0000-0000-000000000000'::uuid
-      ELSE COALESCE(m.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid)
-    END AS lane,
-    anchor.origin_server_ts AS receipt_ts
+WITH whole AS MATERIALIZED (
+  -- Each requested room once, with the reader's room-wide receipt.
+  SELECT requested.id,COALESCE(receipt.ts,0) AS ts
   FROM (SELECT DISTINCT unnest($3::uuid[]) AS id) requested
   CROSS JOIN LATERAL (
-    SELECT id,name FROM attribute_type WHERE namespace='native' AND name IN ('receipt','private_receipt') OFFSET 0
-  ) kind
-  CROSS JOIN LATERAL (
-    SELECT relation_id,reply_root_id,payload FROM message
-    WHERE scope_id=requested.id AND kind_id=kind.id AND origin_server_ts>0
-      AND (kind.name='receipt' AND owner_actor_id IS NULL AND sender_id=$2::uuid
-        OR kind.name='private_receipt' AND owner_actor_id=$2::uuid)
-      AND (payload->>'category' IN ('main','unthreaded') OR reply_root_id IS NOT NULL)
-    OFFSET 0
-  ) m
-  LEFT JOIN LATERAL (
-    SELECT target.origin_server_ts FROM message target WHERE target.scope_id=requested.id AND target.id=m.relation_id
-    OFFSET 0
-  ) anchor ON true
+    SELECT max(target.origin_server_ts) AS ts
+    FROM (VALUES
+      ((SELECT id FROM attribute_type WHERE namespace='native' AND kind='message' AND name='receipt'), NULL::uuid,
+       $2::uuid::text||'|m.read|'||'unthreaded'),
+      ((SELECT id FROM attribute_type WHERE namespace='native' AND kind='message' AND name='private_receipt'),
+       $2::uuid, 'm.read.private|'||'unthreaded')
+    ) k(kind_id,owner_actor_id,state_key)
+    CROSS JOIN LATERAL (
+      SELECT anchor.origin_server_ts AS since_ts FROM (
+        (SELECT relation_id FROM message
+         WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL AND sender_id=$2::uuid
+           AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key
+         ORDER BY origin_server_ts DESC LIMIT 1)
+        UNION ALL
+        (SELECT relation_id FROM message
+         WHERE k.owner_actor_id IS NOT NULL AND owner_actor_id=k.owner_actor_id
+           AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key
+         ORDER BY origin_server_ts DESC LIMIT 1)
+      ) newest JOIN message anchor ON anchor.scope_id=requested.id AND anchor.id=newest.relation_id
+    ) n
+    CROSS JOIN LATERAL (
+      (SELECT relation_id FROM message
+       WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL AND sender_id=$2::uuid
+         AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
+       OFFSET 0)
+      UNION ALL
+      (SELECT relation_id FROM message
+       WHERE k.owner_actor_id IS NOT NULL AND owner_actor_id=k.owner_actor_id
+         AND scope_id=requested.id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
+       OFFSET 0)
+    ) mark
+    CROSS JOIN LATERAL (
+      SELECT target.origin_server_ts FROM message target WHERE target.scope_id=requested.id AND target.id=mark.relation_id
+      OFFSET 0
+    ) target
+  ) receipt
 ), activity AS (
-  -- Each requested room once, with the reader's room-wide receipt, and only its rows after that receipt.
+  -- Each requested room's rows after the reader's room-wide receipt.
   SELECT m.id,m.scope_id,m.reply_root_id,m.payload,m.origin_server_ts,kind.name,
     COALESCE(m.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid) AS lane,whole.ts AS whole
-  FROM (
-    SELECT requested.id,COALESCE(max(r.receipt_ts) FILTER (WHERE r.lane IS NULL),0) AS ts
-    FROM (SELECT DISTINCT unnest($3::uuid[]) AS id) requested
-    LEFT JOIN receipts r ON r.scope_id=requested.id
-    GROUP BY requested.id
-  ) whole
+  FROM whole
   CROSS JOIN LATERAL (
     SELECT id,scope_id,kind_id,sender_id,owner_actor_id,reply_root_id,payload,origin_server_ts
     FROM message WHERE scope_id=whole.id AND origin_server_ts>whole.ts OFFSET 0
@@ -810,10 +823,51 @@ WITH receipts AS MATERIALIZED (
     AND (kind.name='call_notify' AND m.payload->>'type'=ANY($4::text[])
       OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
         AND m.payload->>'text_type' IS DISTINCT FROM 'notice')
+), lane_receipts AS MATERIALIZED (
+  -- The reader's receipt of each main or thread lane that has a row after the room-wide receipt.
+  SELECT lanes.scope_id,lanes.lane,receipt.ts
+  FROM (SELECT DISTINCT scope_id,lane FROM activity) lanes
+  CROSS JOIN LATERAL (
+    SELECT max(target.origin_server_ts) AS ts
+    FROM (VALUES
+      ((SELECT id FROM attribute_type WHERE namespace='native' AND kind='message' AND name='receipt'), NULL::uuid,
+       $2::uuid::text||'|m.read|'||CASE WHEN lanes.lane='00000000-0000-0000-0000-000000000000'::uuid THEN 'main' ELSE 'root:'||lanes.lane::text END),
+      ((SELECT id FROM attribute_type WHERE namespace='native' AND kind='message' AND name='private_receipt'),
+       $2::uuid, 'm.read.private|'||CASE WHEN lanes.lane='00000000-0000-0000-0000-000000000000'::uuid THEN 'main' ELSE 'root:'||lanes.lane::text END)
+    ) k(kind_id,owner_actor_id,state_key)
+    CROSS JOIN LATERAL (
+      SELECT anchor.origin_server_ts AS since_ts FROM (
+        (SELECT relation_id FROM message
+         WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL AND sender_id=$2::uuid
+           AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key
+         ORDER BY origin_server_ts DESC LIMIT 1)
+        UNION ALL
+        (SELECT relation_id FROM message
+         WHERE k.owner_actor_id IS NOT NULL AND owner_actor_id=k.owner_actor_id
+           AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key
+         ORDER BY origin_server_ts DESC LIMIT 1)
+      ) newest JOIN message anchor ON anchor.scope_id=lanes.scope_id AND anchor.id=newest.relation_id
+    ) n
+    CROSS JOIN LATERAL (
+      (SELECT relation_id FROM message
+       WHERE k.owner_actor_id IS NULL AND owner_actor_id IS NULL AND sender_id=$2::uuid
+         AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
+       OFFSET 0)
+      UNION ALL
+      (SELECT relation_id FROM message
+       WHERE k.owner_actor_id IS NOT NULL AND owner_actor_id=k.owner_actor_id
+         AND scope_id=lanes.scope_id AND kind_id=k.kind_id AND state_key=k.state_key AND origin_server_ts>=n.since_ts
+       OFFSET 0)
+    ) mark
+    CROSS JOIN LATERAL (
+      SELECT target.origin_server_ts FROM message target WHERE target.scope_id=lanes.scope_id AND target.id=mark.relation_id
+      OFFSET 0
+    ) target
+  ) receipt
 ), unread AS MATERIALIZED (
   SELECT a.id, a.scope_id, a.reply_root_id, a.payload, a.origin_server_ts, a.name, a.lane, a.whole FROM activity a
   LEFT JOIN (
-    SELECT scope_id,lane,max(receipt_ts) AS ts FROM receipts WHERE lane IS NOT NULL GROUP BY scope_id,lane
+    SELECT scope_id,lane,max(ts) AS ts FROM lane_receipts GROUP BY scope_id,lane
   ) l ON l.scope_id=a.scope_id AND l.lane=a.lane
   WHERE a.origin_server_ts>greatest(a.whole,l.ts,0)
 ), mentioned AS (
@@ -858,6 +912,11 @@ type NativeSyncUnreadRow struct {
 // The reader's receipts come first. No row at or before the room-wide receipt can be unread, so each room reads only
 // its rows after it. The caller supplies rooms admitted in this snapshot, without the reader's muted rooms. Thread
 // replies count in every room total. Fully-read markers do not change notifications.
+// A receipt is read by its key, the reader's own for a category (public or private), never by walking the room's
+// receipts: the room-wide keys for every room, a lane's keys only for a lane with rows after the room-wide receipt.
+// A receipt always points at its target and is never older than it: WriteMatrixReadMarker stamps greatest(now, room
+// max + 1), the importer stamps after the room's last message. So a key's newest target is the newest among its rows
+// from the target time of its newest row on.
 func (q *Queries) NativeSyncUnread(ctx context.Context, arg NativeSyncUnreadParams) ([]NativeSyncUnreadRow, error) {
 	rows, err := q.db.Query(ctx, NativeSyncUnread,
 		arg.ByThread,
