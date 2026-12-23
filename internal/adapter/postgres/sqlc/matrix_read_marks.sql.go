@@ -80,9 +80,10 @@ WITH selected AS MATERIALIZED (
    AND NOT pg_visible_in_snapshot(m.tx, $1::text::pg_snapshot) AND m.state_key IS NOT NULL
   OFFSET 0
  ) m
- JOIN attribute_type t ON t.id = m.kind_id
+ CROSS JOIN LATERAL (
+  SELECT t.name, t.options FROM attribute_type t WHERE t.id = m.kind_id AND t.namespace = 'native' OFFSET 0
+ ) t
  WHERE r.room_id <> ALL(COALESCE($2::uuid[], '{}'::uuid[]))
-  AND t.namespace = 'native'
   AND (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
        OR NOT $5::boolean
         AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
@@ -95,8 +96,9 @@ WITH selected AS MATERIALIZED (
          m.relation_id, m.payload, m.created_at
   FROM readable r
   CROSS JOIN LATERAL (
-   -- One probe per room through the state indexes, and one per marker for its target: the fences keep the planner from
-   -- walking message rows and probing the rooms per row. The owner condition is the kind filter's, weakened to message.
+   -- One probe per room through the state indexes, then one per marker for its kind and its target: the fences keep
+   -- the planner from walking message rows and probing the rooms per row. The owner condition is the kind filter's,
+   -- weakened to message.
    SELECT m.id, m.scope_id, m.kind_id, m.tx, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.payload,
           m.created_at, m.origin_server_ts
    FROM message m
@@ -105,13 +107,15 @@ WITH selected AS MATERIALIZED (
          OR NOT $5::boolean AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL)
    OFFSET 0
   ) m
-  JOIN attribute_type t ON t.id = m.kind_id
+  CROSS JOIN LATERAL (
+   SELECT t.name, t.options FROM attribute_type t WHERE t.id = m.kind_id AND t.namespace = 'native' OFFSET 0
+  ) t
   CROSS JOIN LATERAL (
    SELECT target.origin_server_ts FROM message target WHERE target.scope_id = m.scope_id AND target.id = m.relation_id
    OFFSET 0
   ) target
   WHERE ($1::text IS NULL OR r.room_id = ANY($2::uuid[]))
-   AND t.namespace = 'native' AND m.state_key IS NOT NULL
+   AND m.state_key IS NOT NULL
    AND (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
         OR NOT $5::boolean
          AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
@@ -121,7 +125,8 @@ WITH selected AS MATERIALIZED (
  SELECT c.id, k.scope_id, k.kind_id, c.tx, k.kind, k.channel, k.state, c.sender_id, k.owner_actor_id, k.state_key,
         c.relation_id, c.payload, c.created_at
  FROM changed k
- -- A marker is never older than its target: WriteMatrixReadMarker, the only writer, stamps greatest(now, room max + 1).
+ -- A marker always points at its target, and is never older than it: WriteMatrixReadMarker, the only writer, stamps
+ -- greatest(now, room max + 1).
  -- So a row stamped before the target of the key's newest row points at an older target and cannot be current: only
  -- the key's rows from that target's time on are compared. One branch runs per key, a top-1 read through its state
  -- index: public receipts, or the reader's own markers.
@@ -129,12 +134,12 @@ WITH selected AS MATERIALIZED (
   SELECT target.origin_server_ts AS since_ts
   FROM (
    (SELECT m.relation_id FROM message m
-    WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL AND m.relation_id IS NOT NULL
+    WHERE k.owner_actor_id IS NULL AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
      AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
     ORDER BY m.origin_server_ts DESC LIMIT 1)
    UNION ALL
    (SELECT m.relation_id FROM message m
-    WHERE k.owner_actor_id IS NOT NULL AND m.owner_actor_id = k.owner_actor_id AND m.relation_id IS NOT NULL
+    WHERE k.owner_actor_id IS NOT NULL AND m.owner_actor_id = k.owner_actor_id
      AND m.scope_id = k.scope_id AND m.kind_id = k.kind_id AND m.state_key = k.state_key
     ORDER BY m.origin_server_ts DESC LIMIT 1)
   ) newest JOIN message target ON target.scope_id = k.scope_id AND target.id = newest.relation_id

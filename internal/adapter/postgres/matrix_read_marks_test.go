@@ -412,9 +412,15 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 		if n.Relation == "message" {
 			// A row a scan rejects was still read. The changed-key scan is the exception: its range starts at the
 			// position's xmin, which any concurrent transaction in the cluster can hold back, so the rows it rejects
-			// as already visible depend on other sessions, not on this statement.
+			// as already visible depend on other sessions, not on this statement. A bitmap scan names its index below.
+			index := n.Index
+			for _, kid := range n.Children {
+				if kid.Kind == "Bitmap Index Scan" {
+					index = kid.Index
+				}
+			}
 			read := n.Rows
-			if n.Index != "idx_message_scope_tx" {
+			if index != "idx_message_scope_tx" {
 				read += n.Discarded + n.Rechecked
 			}
 			reads += read * n.loops()
