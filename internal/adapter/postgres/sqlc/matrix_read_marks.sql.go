@@ -62,9 +62,13 @@ FROM readable r
 CROSS JOIN LATERAL (
  SELECT mark.room_id, mark.kind, mark.reader_id, mark.category, mark.target_id, mark.read_at
  FROM read_marker mark
- WHERE mark.room_id = r.room_id
-  AND (mark.reader_id = bound_actor() AND (mark.kind = 'fully_read' OR NOT $1::boolean)
-       OR mark.kind = 'receipt' AND NOT $1::boolean)
+ WHERE NOT $1::boolean AND mark.room_id = r.room_id
+  AND (mark.reader_id = bound_actor() OR mark.kind = 'receipt')
+ UNION ALL
+ SELECT own.room_id, own.kind, own.reader_id, own.category, own.target_id, own.read_at
+ FROM read_marker own
+ WHERE $1::boolean AND own.room_id = r.room_id AND own.reader_id = bound_actor()
+  AND own.kind = 'fully_read' AND own.category = 'unthreaded'
  OFFSET 0
 ) mark
 ORDER BY mark.room_id, mark.kind, mark.reader_id, mark.category
@@ -86,7 +90,8 @@ type ReadMatrixRoomMarkersRow struct {
 }
 
 // Each readable room's current markers: every reader's public receipts and the reader's own private receipts and
-// fully_read marker, one row per key, through the room's key prefix. The fence keeps the read one probe per room.
+// fully_read marker, one row per key, through the room's key prefix. The fence keeps the read one probe per room. A
+// fully_read-only read looks up the reader's one key, so a generic plan reads no other row of the room.
 func (q *Queries) ReadMatrixRoomMarkers(ctx context.Context, arg ReadMatrixRoomMarkersParams) ([]ReadMatrixRoomMarkersRow, error) {
 	rows, err := q.db.Query(ctx, ReadMatrixRoomMarkers, arg.FullyReadOnly, arg.Rooms, arg.ReadChecked)
 	if err != nil {

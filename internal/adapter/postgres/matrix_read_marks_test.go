@@ -440,4 +440,20 @@ func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
 	reads, others = measure(probe.plan)
 	require.Zero(t, others, "the since read reads neither message nor the kind declarations")
 	require.Less(t, reads, float64(10), "the since read reads the moved marker, not the room's %d keys", members+4)
+
+	// The account-data read asks for the reader's fully_read alone: its one key, in the generic plan a cached statement
+	// runs as well, not the room's markers.
+	only, err := store.ReadMatrixRoomMarkers(viewerCtx, []uuid.UUID{room}, nil, true)
+	require.NoError(t, err)
+	require.Len(t, only[room], 1)
+	require.Equal(t, "fully_read", only[room][0].Kind)
+	require.Equal(t, &ids[300], only[room][0].RelationID)
+	generic, err := explainGeneric(ctx, tx.Conn(), sqlc.ReadMatrixRoomMarkers)
+	require.NoError(t, err)
+	own := generic.matchingScans(scanIdentity{"public", "read_marker", "own"})
+	require.Len(t, own, 1, tree(generic))
+	require.Equal(t, "read_marker_pkey", own[0].Index, tree(generic))
+	for _, column := range []string{"room_id", "reader_id", "kind", "category"} {
+		require.Contains(t, own[0].IndexCond, column, "the fully_read-only read looks its key up:%s", tree(generic))
+	}
 }
