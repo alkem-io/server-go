@@ -30,11 +30,10 @@ func (s *Store) PublishBatch(ctx context.Context, limit int32, publish func(cont
 	}
 	marked := 0
 	for _, row := range rows {
-		// An unpublished row is abandoned one lifetime after creation, unless its kind retries (the security commands);
-		// a published message lives one lifetime from publication.
-		retention := s.registry.outboxRetention[row.Kind]
-		lifetime := retention.maxAge
-		if age := time.Since(row.CreatedAt); lifetime > 0 && !retention.retryUnpublished && age >= lifetime {
+		// An unpublished row is abandoned one lifetime after creation; a published message lives one lifetime from
+		// publication. A kind that never expires has no lifetime: it retries, and its message waits for its consumer.
+		lifetime := s.registry.outboxRetention[row.Kind].maxAge
+		if age := time.Since(row.CreatedAt); lifetime > 0 && age >= lifetime {
 			if err := s.abandonOutbox(ctx, row, age); err != nil {
 				return marked, err
 			}

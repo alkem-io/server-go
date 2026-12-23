@@ -30,7 +30,7 @@ type RegistryData struct {
 	reportingKinds   map[string]bool // producers freeze facts even when the subscription is disabled
 	roomActivity     map[[3]string]kind.RoomActivitySource
 	vcSubjects       map[string]string
-	outboxRetention  map[string]outboxPublishedRetention // each kind's lifetime, from retention.published_max_age_seconds
+	outboxRetention  map[string]outboxPublishedRetention // each expiring kind's lifetime, from retention.published_max_age_seconds
 	outboxReplay     map[string]map[string]bool
 	Bindings         []kind.Binding // from attribute_type rows with kind='outbox'
 	Schemas          *kind.Schemas  // every attribute_type.value_schema, compiled
@@ -227,7 +227,6 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 // outboxOptions matches the attribute_type.options schema for kind='outbox'.
 type outboxPublishedRetention struct {
 	maxAge             time.Duration
-	retryUnpublished   bool // a security command keeps retrying until published (outbox-contract, user 2026-10-23)
 	notificationIntake bool
 }
 
@@ -237,7 +236,6 @@ type outboxOptions struct {
 	Replay              struct{ Enabled bool }    `json:"replay"`
 	Retention           struct {
 		PublishedMaxAgeSeconds json.RawMessage `json:"published_max_age_seconds"`
-		RetryUnpublished       bool            `json:"retry_unpublished"`
 	} `json:"retention"`
 	Producer struct {
 		RoomSend *kind.RoomActivitySource `json:"room_send"`
@@ -295,13 +293,19 @@ func parseOutboxRegistry(rows []sqlc.LoadRegistryOutboxKindsRow, coreHandlers ma
 }
 
 // addOutboxRetention records a kind's lifetime, which every kind declares: a published row and its broker copy live
-// that long from publication, and an unpublished row is abandoned that long after creation unless the kind retries.
+// that long from publication, and an unpublished row is abandoned that long after creation. null declares a kind that
+// never expires, the security commands (outbox-contract, user 2026-10-23): it retries until published, its broker
+// message waits for its consumer, and its row stays for the consumer's source check.
 func (r *RegistryData) addOutboxRetention(wire string, opts *outboxOptions) error {
-	lifetime, err := parseLifetime(bytes.TrimSpace(opts.Retention.PublishedMaxAgeSeconds))
+	raw := bytes.TrimSpace(opts.Retention.PublishedMaxAgeSeconds)
+	if bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	lifetime, err := parseLifetime(raw)
 	if err != nil {
 		return fmt.Errorf("registry: outbox kind %s: retention.published_max_age_seconds: %w", wire, err)
 	}
-	r.outboxRetention[wire] = outboxPublishedRetention{maxAge: lifetime, retryUnpublished: opts.Retention.RetryUnpublished}
+	r.outboxRetention[wire] = outboxPublishedRetention{maxAge: lifetime}
 	r.deliveryAge = max(r.deliveryAge, lifetime)
 	return nil
 }
@@ -372,7 +376,7 @@ func (r *RegistryData) classifyOutboxRetention() {
 
 func parseLifetime(raw []byte) (time.Duration, error) {
 	if len(raw) == 0 {
-		return 0, fmt.Errorf("required: the kind's lifetime in seconds")
+		return 0, fmt.Errorf("required: the kind's lifetime in seconds, or null for a kind that never expires")
 	}
 	seconds, err := strconv.ParseInt(string(raw), 10, 64)
 	if err != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {

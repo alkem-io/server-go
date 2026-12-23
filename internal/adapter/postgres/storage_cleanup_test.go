@@ -349,7 +349,7 @@ WHERE recipient_id=$1`, recipient).Scan(&outboxes))
 // Every outbox kind's published row goes seven days after publication, the security commands included. Only a row
 // whose notification intake never completed is audited as abandoned. Finished AI invocations go once their result can
 // no longer be delivered (#413).
-func TestEveryOutboxKindExpiresAfterPublication(t *testing.T) {
+func TestOutboxKindsExpireAfterPublication(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
@@ -379,9 +379,10 @@ VALUES ($1,$5,$5,'query',$5,$5,'done',now()-interval '16 days',now()-interval '1
 		invocations["old"], invocations["failed"], invocations["recent"], invocations["pending"], user)
 	require.NoError(t, err)
 	require.NoError(t, store.SweepExpiredPublishedOutbox(ctx))
-	var left int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1`, aggregate).Scan(&left))
-	require.Zero(t, left, "every kind's published row goes after its lifetime")
+	var left []int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(array_agg(id),'{}') FROM outbox WHERE aggregate_id=$1`, aggregate).Scan(&left))
+	require.Equal(t, []int64{ids["identity.delete.v1"]}, left,
+		"every kind's published row goes after its lifetime; the security command never expires")
 	var abandoned []int64
 	require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(array_agg((payload->>'outbox_id')::bigint),'{}') FROM audit_entry
 WHERE subject_id=$1 AND category='outbox' AND action='abandoned'`, aggregate).Scan(&abandoned))
@@ -393,8 +394,8 @@ WHERE subject_id=$1 AND category='outbox' AND action='abandoned'`, aggregate).Sc
 		"finished invocations go past twice the lifetime; a pending one stays")
 }
 
-// An ordinary kind is abandoned unpublished past its lifetime; a security command keeps retrying. Every published
-// message carries the lifetime as its broker TTL, counted from publication (#413).
+// An ordinary kind is abandoned unpublished past its lifetime; a security command keeps retrying. An ordinary message
+// carries its lifetime as its broker TTL, counted from publication; a security command's carries none (#413).
 func TestOutboxKindsPublishWithTheirLifetime(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -423,9 +424,8 @@ func TestOutboxKindsPublishWithTheirLifetime(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"entity.changed.v1", "identity.delete.v1"}, published,
 		"the ai.result row past its lifetime is abandoned; the security command keeps retrying")
-	for _, wire := range published {
-		require.WithinDuration(t, time.Now().Add(7*24*time.Hour), expires[wire], time.Minute, "%s lives seven days from publication", wire)
-	}
+	require.WithinDuration(t, time.Now().Add(7*24*time.Hour), expires["entity.changed.v1"], time.Minute, "lives seven days from publication")
+	require.True(t, expires["identity.delete.v1"].IsZero(), "the security command waits at the broker for its consumer")
 }
 
 // Each sweep run reads one batch, whatever the backlog. The delivery sweep does not read recent finished rows, the push

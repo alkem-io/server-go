@@ -43,18 +43,17 @@ func TestRegistryLoaderStartup(t *testing.T) {
 		require.NotContains(t, data.outboxReplay, wire)
 	}
 	for _, security := range []string{"identity.deactivate.v1", "identity.delete.v1", "identity.reactivate.v1"} {
-		require.Equal(t, 7*24*time.Hour, data.outboxRetention[security].maxAge)
-		require.True(t, data.outboxRetention[security].retryUnpublished, "security command %s retries until published", security)
+		require.NotContains(t, data.outboxRetention, security, "security command %s never expires", security)
 	}
-	require.False(t, data.outboxRetention["identity.matrix_device.revoke.v1"].retryUnpublished)
+	require.Equal(t, 7*24*time.Hour, data.outboxRetention["identity.matrix_device.revoke.v1"].maxAge)
 	_, err = pool.Exec(t.Context(), `UPDATE attribute_type SET options='[1]' WHERE namespace='core' AND name='mention' AND kind='notification'`)
 	require.NoError(t, err)
 	_, err = LoadRegistryDeclarations(t.Context(), pgscope.New(pool), kind.GeneratedMirror())
 	require.ErrorContains(t, err, "registry: notification purpose core.mention")
 }
 
-// Every outbox kind declares its lifetime, a positive number of seconds, and may retry until published. A kind without
-// a lifetime fails startup (#413).
+// Every outbox kind declares its lifetime, a positive number of seconds or null for a kind that never expires. A kind
+// without a lifetime fails startup (#413).
 func TestRegistryLoaderLifetimeValidation(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -69,11 +68,10 @@ WHERE namespace='fixture' AND name='maxage.v1'`, retention)
 	loaded, err := load(`{"published_max_age_seconds":3600}`)
 	require.NoError(t, err)
 	require.Equal(t, time.Hour, loaded.outboxRetention["fixture.maxage.v1"].maxAge)
-	require.False(t, loaded.outboxRetention["fixture.maxage.v1"].retryUnpublished)
-	loaded, err = load(`{"published_max_age_seconds":3600,"retry_unpublished":true}`)
+	loaded, err = load(`{"published_max_age_seconds":null}`)
 	require.NoError(t, err)
-	require.True(t, loaded.outboxRetention["fixture.maxage.v1"].retryUnpublished)
-	for _, bad := range []string{`{}`, `{"published_max_age_seconds":null}`, `{"published_max_age_seconds":0}`, `{"published_max_age_seconds":-5}`,
+	require.NotContains(t, loaded.outboxRetention, "fixture.maxage.v1", "null declares a kind that never expires")
+	for _, bad := range []string{`{}`, `{"published_max_age_seconds":0}`, `{"published_max_age_seconds":-5}`,
 		`{"published_max_age_seconds":"604800"}`, `{"published_max_age_seconds":999999999999}`} {
 		_, err := load(bad)
 		require.ErrorContains(t, err, "retention.published_max_age_seconds", "retention=%s", bad)

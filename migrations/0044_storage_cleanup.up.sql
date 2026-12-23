@@ -22,9 +22,10 @@ CREATE INDEX idx_push_subscription_status ON public.push_subscription(transport_
 -- Finished AI invocations go once their result can no longer be delivered, oldest first.
 CREATE INDEX idx_ai_invocation_finished ON public.ai_invocation(finished_at) WHERE status IN ('done','failed');
 
--- Every outbox kind declares one lifetime, retention.published_max_age_seconds, seven days: a published row and its
--- broker copy live that long from publication, and an unpublished row is abandoned that long after creation, except
--- the security commands, which keep retrying until published (outbox-contract, user 2026-10-23).
+-- Every outbox kind declares one lifetime, retention.published_max_age_seconds: a published row and its broker copy
+-- live that long from publication, and an unpublished row is abandoned that long after creation. Ordinary kinds take
+-- seven days. The security commands declare null and never expire (outbox-contract, user 2026-10-23): they retry until
+-- published, their broker message waits for its consumer, and their row stays for the consumer's source check.
 UPDATE public.attribute_type t
 SET options=jsonb_set(t.options,'{retention}',COALESCE(t.options->'retention','{}'::jsonb)||'{"published_max_age_seconds":604800}')
 FROM (VALUES ('activity','callout.link.added.v1'),('activity','discussion.comment.v1'),('activity','memo.created.v1'),
@@ -36,7 +37,7 @@ FROM (VALUES ('activity','callout.link.added.v1'),('activity','discussion.commen
 ) k(namespace,name)
 WHERE t.kind='outbox' AND t.namespace=k.namespace AND t.name=k.name;
 UPDATE public.attribute_type
-SET options=jsonb_set(options,'{retention}',options->'retention'||'{"published_max_age_seconds":604800,"retry_unpublished":true}')
+SET options=jsonb_set(options,'{retention}',options->'retention'||'{"published_max_age_seconds":null}')
 WHERE kind='outbox' AND namespace='identity' AND name IN ('delete.v1','deactivate.v1','reactivate.v1');
 UPDATE public.attribute_type SET options=options-'publish_max_age_seconds' WHERE kind='outbox';
 
