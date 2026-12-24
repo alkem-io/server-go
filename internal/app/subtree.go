@@ -51,7 +51,7 @@ type SpaceSelection struct {
 	ProjectedFacets                          FacetFilters        `json:",omitempty"`
 	ReferencePaths                           []string            `json:"-"` // nested face selection only; list order and visibility do not use it
 	Leads, Parents                           bool
-	LastActivity                             bool                       `json:",omitempty"` // Space.lastActivityAt: its windows-back probe; read and gated under the activityScore label
+	LastActivity                             bool                       `json:",omitempty"` // Space.lastActivityAt: read beside the page, gated under the activityScore label
 	Issuers, Payloads                        bool                       `json:"-"`          // Document.attestations selects issuer (one read of their faces once the batch names them) or payloadFile
 	Account                                  bool                       // the viewer's account summary (Viewer.account)
 	Platform                                 bool                       // the viewer's platform roles and privileges (Viewer.platformRoles, platformPrivileges)

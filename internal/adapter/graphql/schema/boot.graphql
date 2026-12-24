@@ -52,7 +52,7 @@ type Space implements Node {
   videoCallUrl: String @spaceField
   memberCount: Int @spaceField
   activityScore: Int @spaceField
-  "The newest visible event in the space itself (not its subspaces), less the activity policy's excluded types, at any age; null when there is none."
+  "The newest event in the space itself (not its subspaces) that its activity feed shows the reader: visible, less the activity policy's excluded types, on content the reader may open, at any age; null when there is none."
   lastActivityAt: DateTime @spaceField
   host: Actor @spaceField
   leads: [Actor!] @spaceField

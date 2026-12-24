@@ -230,3 +230,83 @@ func (q *Queries) ReadActivityPage(ctx context.Context, arg ReadActivityPagePara
 	}
 	return items, nil
 }
+
+const ReadLastVisibleActivity = `-- name: ReadLastVisibleActivity :many
+WITH RECURSIVE windows(id,lo,span,excluded,created,subject) AS (
+ SELECT s.id,COALESCE(($1::timestamptz[])[s.ord],'infinity'),0,(SELECT ARRAY(SELECT t FROM unnest(p.excluded) t) FROM entity_type_config pc
+  CROSS JOIN LATERAL public.space_activity_policy(pc.options) p WHERE pc.entity_type='platform')::text[],
+  '{}'::timestamptz[],'{}'::uuid[]
+ FROM unnest($2::uuid[]) WITH ORDINALITY s(id,ord)
+ UNION ALL
+ SELECT w.id,x.lo,CASE WHEN w.span=0 THEN 1 ELSE w.span*2 END,w.excluded,COALESCE(k.created,'{}'),COALESCE(k.subject,'{}')
+ FROM windows w
+ CROSS JOIN LATERAL (SELECT CASE WHEN w.span=0 THEN date_trunc('month',LEAST(w.lo,now()))
+  WHEN w.span>512 THEN '-infinity' ELSE w.lo-w.span*interval '1 month' END AS lo) x
+ CROSS JOIN LATERAL (SELECT array_agg(a.created_at) AS created,array_agg(a.subject_id) AS subject FROM (
+  SELECT a.created_at,a.subject_id FROM activity a WHERE a.scope_id=w.id AND a.visibility AND a.type<>ALL(w.excluded)
+   AND a.subject_id<>ALL(COALESCE($3::uuid[],'{}')) AND a.created_at>=x.lo AND a.created_at<w.lo
+  ORDER BY a.created_at DESC LIMIT 8) a) k
+ WHERE cardinality(w.created)=0 AND w.lo>'-infinity'
+), candidates AS MATERIALIZED (
+ -- each space's deepest window holds its candidates; the trailing NULL keeps a space without any
+ SELECT d.id,unnest(d.created||NULL::timestamptz) AS created_at,unnest(d.subject||NULL::uuid) AS subject_id
+ FROM (SELECT DISTINCT ON (w.id) w.id,w.created,w.subject FROM windows w ORDER BY w.id,w.lo) d
+), readable AS MATERIALIZED (
+ SELECT ARRAY(SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT DISTINCT ROW(c.subject_id,'READ')::public.authz_demand
+  FROM candidates c WHERE c.subject_id IS NOT NULL),false) v(target,privilege,allowed,proofs) WHERE v.allowed) AS ids
+)
+SELECT c.id::uuid AS space_id,COALESCE(bool_or(c.subject_id=ANY((SELECT r.ids FROM readable r)::uuid[])),false)::boolean AS found,
+ COALESCE(max(c.created_at) FILTER (WHERE c.subject_id=ANY((SELECT r.ids FROM readable r)::uuid[])),'epoch')::timestamptz AS last_activity_at,
+ COALESCE(array_agg(DISTINCT c.subject_id) FILTER (WHERE c.subject_id IS NOT NULL
+  AND NOT c.subject_id=ANY((SELECT r.ids FROM readable r)::uuid[])),'{}')::uuid[] AS unreadable,
+ -- the oldest candidate, inclusive: timestamps are microseconds, so below the next one is at or below it
+ (COALESCE(min(c.created_at),'epoch')+interval '1 microsecond')::timestamptz AS resume_before
+FROM candidates c GROUP BY c.id
+`
+
+type ReadLastVisibleActivityParams struct {
+	Before     []time.Time
+	Spaces     []uuid.UUID
+	Unreadable []uuid.UUID
+}
+
+type ReadLastVisibleActivityRow struct {
+	SpaceID        uuid.UUID
+	Found          bool
+	LastActivityAt time.Time
+	Unreadable     []uuid.UUID
+	ResumeBefore   time.Time
+}
+
+// Space.lastActivityAt of the admitted page spaces: each one's newest event of its own scope that the feed would show,
+// visible and less the activity policy's excluded types, whose subject the reader may READ. Each space walks windows back
+// from its bound (from now on the first round; the bound's month, then 1, 2, 4 ... months, the rest after 512 months; the
+// activity partitions are months), skipping the subjects an earlier round found unreadable, to the first window holding
+// any of its keys and takes that window's newest 8; one evaluation decides all the candidates' subjects. A space whose
+// candidates are all unreadable answers their subjects and the bound to resume from: its candidates are the newest
+// events below the old bound, so nothing above their oldest is left unread, and the next round reads on from there.
+func (q *Queries) ReadLastVisibleActivity(ctx context.Context, arg ReadLastVisibleActivityParams) ([]ReadLastVisibleActivityRow, error) {
+	rows, err := q.db.Query(ctx, ReadLastVisibleActivity, arg.Before, arg.Spaces, arg.Unreadable)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadLastVisibleActivityRow
+	for rows.Next() {
+		var i ReadLastVisibleActivityRow
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Found,
+			&i.LastActivityAt,
+			&i.Unreadable,
+			&i.ResumeBefore,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

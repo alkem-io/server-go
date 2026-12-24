@@ -90,6 +90,8 @@ func (trace *nodeAboutTrace) count(sql string, args []any) {
 		trace.page.Store(&pgx.TraceQueryStartData{SQL: sql, Args: args})
 		trace.reads.Add(1)
 		trace.navigation.Add(1)
+	case "ReadLastVisibleActivity": // Space.lastActivityAt, read beside the page only when selected
+		trace.reads.Add(1)
 	case "ResolveBootPath":
 		trace.oldReads.Add(1)
 	}

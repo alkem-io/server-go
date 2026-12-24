@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -407,18 +408,22 @@ func TestSpaceShellFieldsOverHTTP(t *testing.T) {
 	require.Nil(t, visitorFace["entitlements"])
 }
 
-// Space.lastActivityAt: the newest visible event in the space's own scope, less the policy's excluded types, at any age;
-// null without one and for a visitor who sees the space only at its face. A subspace's event is its own, not its parent's,
-// and selecting the field adds no statement to the page.
+// Space.lastActivityAt: the newest event in the space's own scope that the feed would show the reader (visible, less the
+// policy's excluded types, on content the reader may READ), at any age; null without one and for a visitor who sees the space
+// only at its face. A subspace's event is its own, not its parent's. Selecting the field adds one statement for the whole
+// page, and one more round only when a space's newest candidates are all on content the reader may not open.
 func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
-	event := func(scope uuid.UUID, kind string, visible bool, age string) time.Time {
+	on := func(scope, subject uuid.UUID, kind string, visible bool, age string) time.Time {
 		var at time.Time
 		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
- VALUES($2,$3,$1,$1,$1,$4,date_trunc('milliseconds',now()-$5::interval)) RETURNING created_at`, scope, kind, f.member, visible, age).Scan(&at))
+ VALUES($3,$4,$2,$1,$1,$5,date_trunc('milliseconds',now()-$6::interval)) RETURNING created_at`, scope, subject, kind, f.member, visible, age).Scan(&at))
 		return at.UTC()
+	}
+	event := func(scope uuid.UUID, kind string, visible bool, age string) time.Time {
+		return on(scope, scope, kind, visible, age)
 	}
 	parentLast := event(f.imported, "callout-published", true, "3 days")
 	event(f.imported, "callout-published", true, "40 days")
@@ -453,7 +458,7 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 		return &parsed
 	}
 	const node = `query($id:UUID!){node(id:$id){id ... on Space{lastActivityAt activityScore}}}`
-	parent, _ := read("member", node, f.imported)
+	parent, parentStatements := read("member", node, f.imported)
 	require.Equal(t, parentLast, *at(parent["node"].(map[string]any)["lastActivityAt"]), "the newest visible, counted event of the space itself")
 	require.EqualValues(t, 1, parent["node"].(map[string]any)["activityScore"], "the score keeps its window and exclusions")
 
@@ -470,7 +475,7 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	require.Contains(t, listed, f.unpinnedAlpha)
 	require.Nil(t, listed[f.unpinnedAlpha], "null without any event")
 	_, without := read("member", `query($id:UUID!){spaces(filter:{parent:$id,kind:SPACE},first:20){edges{node{id}}}}`, f.imported)
-	require.Equal(t, without, statements, "the field adds no statement")
+	require.Equal(t, without+1, statements, "the field adds one statement for the page")
 
 	eco, _ := read("member", node, f.eco1)
 	require.Equal(t, ecoLast, *at(eco["node"].(map[string]any)["lastActivityAt"]), "an event older than a year")
@@ -490,6 +495,14 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	event(f.privateTop, "callout-published", true, "1 hour") // so only the gate keeps the visitor's answer null
 	visitorFace, _ := read("visitor", node, f.privateTop)
 	require.Nil(t, visitorFace["node"].(map[string]any)["lastActivityAt"], "null without READ")
+
+	// newer events on content the member may not open, more than one round's candidates, in front of the readable one
+	for minutes := range 9 {
+		on(f.imported, f.privateTop, "callout-published", true, fmt.Sprintf("%d minutes", minutes+1))
+	}
+	screened, rounds := read("member", node, f.imported)
+	require.Equal(t, parentLast, *at(screened["node"].(map[string]any)["lastActivityAt"]), "the feed's newest event the member may open")
+	require.Equal(t, parentStatements+1, rounds, "one more round, without the unreadable subjects")
 }
 
 // The client's V2DashboardRecentSpaces with the fragments it spreads, verbatim (client-web

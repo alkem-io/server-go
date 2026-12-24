@@ -1430,7 +1430,7 @@ type Space struct {
 	VideoCallURL    *string     `json:"videoCallUrl,omitempty"`
 	MemberCount     *int        `json:"memberCount,omitempty"`
 	ActivityScore   *int        `json:"activityScore,omitempty"`
-	// The newest visible event in the space itself (not its subspaces), less the activity policy's excluded types, at any age; null when there is none.
+	// The newest event in the space itself (not its subspaces) that its activity feed shows the reader: visible, less the activity policy's excluded types, on content the reader may open, at any age; null when there is none.
 	LastActivityAt  *time.Time       `json:"lastActivityAt,omitempty"`
 	Host            Actor            `json:"host,omitempty"`
 	Leads           []Actor          `json:"leads,omitempty"`

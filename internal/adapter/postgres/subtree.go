@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -86,6 +87,11 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		}
 		if err := readActorJoin(ctx, bound, listing.Headers, query.Selection.ActorFields); err != nil {
 			return nil, err
+		}
+		if query.Selection.LastActivity {
+			if err := readSpaceLastActivity(ctx, bound, listing.Headers); err != nil {
+				return nil, err
+			}
 		}
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
@@ -240,6 +246,38 @@ func readPageExtras(ctx context.Context, bound *BoundStore, headers app.BootDocu
 		return err
 	}
 	return readSpaceStorage(ctx, bound, headers, fields)
+}
+
+// readSpaceLastActivity answers Space.lastActivityAt for the page spaces it admits: the newest event of a space's own
+// scope that the feed would show the reader (ReadLastVisibleActivity). A space whose candidates were all unreadable is
+// asked again below them and without their subjects, so every round answers a space or reads on past events no earlier
+// round read.
+func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
+	var spaces, unreadable []uuid.UUID
+	var before []time.Time // empty on the first round: every space reads from now
+	for id, h := range headers {
+		if h.Type == "space" && h.Details.ReadFieldVerdicts["activityScore"] {
+			spaces = append(spaces, id)
+		}
+	}
+	for len(spaces) != 0 {
+		rows, err := bound.q.ReadLastVisibleActivity(ctx, sqlc.ReadLastVisibleActivityParams{Spaces: spaces, Before: before,
+			Unreadable: unreadable})
+		if err != nil {
+			return mapErr(err)
+		}
+		spaces, before = spaces[:0], before[:0]
+		for _, row := range rows {
+			switch {
+			case row.Found:
+				headers[row.SpaceID].Details.LastActivityAt = &row.LastActivityAt
+			case len(row.Unreadable) != 0:
+				spaces, before = append(spaces, row.SpaceID), append(before, row.ResumeBefore)
+				unreadable = append(unreadable, row.Unreadable...)
+			}
+		}
+	}
+	return nil
 }
 
 // The page already admits these two fields. Read their stored values only for selected, admitted VCs.
@@ -756,7 +794,7 @@ func typedValues(h *app.NodeHeader, row sqlc.ReadSubtreePageRow) {
 		score := int(*row.ActivityScore)
 		h.Details.ActivityScore = &score
 	}
-	h.Details.LastParticipatedAt, h.Details.LastActivityAt = row.LastParticipatedAt, row.LastActivityAt
+	h.Details.LastParticipatedAt = row.LastParticipatedAt
 	for _, name := range row.Entitlements {
 		h.SpaceEntitlements = append(h.SpaceEntitlements, app.SpaceEntitlement{Name: name})
 	}
