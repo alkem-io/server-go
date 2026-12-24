@@ -409,13 +409,19 @@ func TestSpaceShellFieldsOverHTTP(t *testing.T) {
 }
 
 // Space.lastActivityAt: the newest event in the space's own scope that the feed would show the reader (visible, less the
-// policy's excluded types, on content the reader may READ), at any age; null without one and for a visitor who sees the space
-// only at its face. A subspace's event is its own, not its parent's. Selecting the field adds one statement for the whole
-// page, and one more round only when a space's newest candidates are all on content the reader may not open.
+// policy's excluded types, on content the reader may READ), at any age back to the month the space was created in; null
+// without one and for a visitor who sees the space only at its face. A subspace's event is its own, not its parent's.
+// Selecting the field adds one statement for the whole page, and one more round (of at most two) only when a space's newest
+// candidates are all on content the reader may not open.
 func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
+	// the walk stops at the month a space was created in; these spaces' events reach back years, as imported ones do
+	_, err := f.pool.Exec(ctx, `UPDATE entity SET created_at=now()-interval '5 years',updated_at=now() WHERE id=ANY($1)`,
+		[]uuid.UUID{f.eco1, f.imported, f.pinnedFirst, f.pinnedSecond, f.unpinnedLowOrder, f.unpinnedAlpha, f.tieFirst, f.tieSecond,
+			f.privateTop, f.hiddenParent})
+	require.NoError(t, err)
 	on := func(scope, subject uuid.UUID, kind string, visible bool, age string) time.Time {
 		var at time.Time
 		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
@@ -556,7 +562,7 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	var draft uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) SELECT create_entity_with_profile('post',$1,NULL,'Draft',NULL,NULL,$2),'text'
 	 RETURNING id`, f.eco1, f.owner).Scan(&draft))
-	_, err := f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,'draft')::authz_scalar)
+	_, err = f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,'draft')::authz_scalar)
 	 ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, draft)
 	require.NoError(t, err)
 	for minutes := range 9 {
