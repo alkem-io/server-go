@@ -315,12 +315,14 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.collectCurated(fields, facets, field)
 			continue
 		}
-		*fields = appendSelectionField(*fields, field.Name)
+		*fields = appendSelectionField(*fields, readFieldLabel(field.Name))
 		selection.ReferencePaths = referencePaths(operation, selection.ReferencePaths, field)
 		if c.collectActorField(fields, facets, field) {
 			continue
 		}
 		switch field.Name {
+		case "lastActivityAt":
+			selection.LastActivity = true
 		case "about":
 			*facets = append(*facets, aboutFacetFilters(operation, field.Selections)...)
 			c.collect(fields, facets, field.Selections, "About")

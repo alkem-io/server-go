@@ -108,7 +108,7 @@ func (r *subscriptionResolver) NotificationsUnreadCount(ctx context.Context) (<-
 	}, func(ctx context.Context, _ json.RawMessage) (int, bool, error) {
 		counts, err := r.Svc.Notifications.UnreadNotifications(ctx)
 		total := 0
-		for _, count := range counts {
+		for _, count := range counts.ByCategory {
 			total += count.Count
 		}
 		return total, err == nil, err

@@ -32,13 +32,15 @@ func (notificationKindInfoResolver) Debounce(_ context.Context, purpose *model.N
 	return &model.NotificationDebounce{Quiet: int(timing.Quiet), Max: int(timing.Max)}, nil
 }
 
-func (r *queryResolver) Notifications(ctx context.Context, categories []model.NotificationCategory, first *int, after *string) (*model.NotificationConnection, error) {
+func (r *queryResolver) Notifications(ctx context.Context, categories []model.NotificationCategory, space *uuid.UUID, states []model.NotificationState, first *int, after *string) (*model.NotificationConnection, error) {
 	if err := mounted(r.Svc.Notifications); err != nil {
 		return nil, err
 	}
 	operation, nodes := graphql.GetOperationContext(ctx), connectionNodes(ctx)
 	page, err := r.Svc.Notifications.Notifications(ctx, firstOr(first), after, app.NotificationInboxQuery{
-		Categories:       lowerCategories(categories),
+		Categories:       lowerEnums(categories),
+		States:           lowerEnums(states),
+		Space:            space,
 		MessageText:      selectsField(operation, nodes, "messageText"),
 		MessageMediaKind: selectsField(operation, nodes, "messageMediaKind"),
 		Payload:          selectsField(operation, nodes, "payload"),
@@ -69,7 +71,7 @@ func (r *mutationResolver) MarkNotifications(ctx context.Context, ids []uuid.UUI
 	if err := mounted(r.Svc.Notifications); err != nil {
 		return nil, err
 	}
-	if err := r.Svc.Notifications.Mark(ctx, ids, lowerCategories(categories), strings.ToLower(string(state))); err != nil {
+	if err := r.Svc.Notifications.Mark(ctx, ids, lowerEnums(categories), strings.ToLower(string(state))); err != nil {
 		return nil, err
 	}
 	return (&queryResolver{r.Resolver}).Viewer(ctx)
@@ -83,10 +85,13 @@ func (r *viewerResolver) Unread(ctx context.Context, _ *model.Viewer) (*model.Un
 	if err != nil {
 		return nil, err
 	}
-	result := &model.UnreadCounts{ByCategory: make([]model.CategoryCount, 0, len(counts))}
-	for _, count := range counts {
+	result := &model.UnreadCounts{ByCategory: make([]model.CategoryCount, 0, len(counts.ByCategory)), BySpace: make([]model.SpaceUnreadCount, 0, len(counts.BySpace))}
+	for _, count := range counts.ByCategory {
 		result.Notifications += count.Count
 		result.ByCategory = append(result.ByCategory, model.CategoryCount{Category: model.NotificationCategory(strings.ToUpper(count.Category)), Count: count.Count})
+	}
+	for _, count := range counts.BySpace {
+		result.BySpace = append(result.BySpace, model.SpaceUnreadCount{SpaceID: count.Space, Count: count.Count})
 	}
 	return result, nil
 }
@@ -193,13 +198,13 @@ func pushModel(s app.PushSub) model.PushSubscription {
 	return model.PushSubscription{ID: s.ID, Transport: s.Transport, Status: s.Status, UserAgent: s.UserAgent}
 }
 
-func lowerCategories(categories []model.NotificationCategory) []string {
-	if len(categories) == 0 {
+func lowerEnums[T ~string](values []T) []string {
+	if len(values) == 0 {
 		return nil // nil = no filter; an empty non-nil slice would match nothing
 	}
-	out := make([]string, 0, len(categories))
-	for _, c := range categories {
-		out = append(out, strings.ToLower(string(c)))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		out = append(out, strings.ToLower(string(value)))
 	}
 	return out
 }

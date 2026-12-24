@@ -11,7 +11,8 @@ import (
 // Every field of SpaceSelection is either a face field MergeFaces copies back from the merge or one it keeps, so the two
 // hosted merges (accountRows, selectOwnerAccount) cannot miss a field: a new field fails this test until it is classified.
 func TestMergeFacesClassifiesEverySelectionField(t *testing.T) {
-	faces := []string{"Fields", "Can", "ActorFields", "Facets", "ActorFacets", "ReferencePaths", "Leads", "Parents", "Host", "HubCurated", "OwnerAccounts"}
+	faces := []string{"Fields", "Can", "ActorFields", "Facets", "ActorFacets", "ReferencePaths", "Leads", "Parents", "Host", "HubCurated", "OwnerAccounts",
+		"LastActivity"}
 	kept := []string{"CommentRoom", "UserCredentialFields", "ActorSettingsInternal", "SummaryFields", "ProjectedFacets", "Issuers", "Payloads",
 		"Account", "Platform", "Hosted", "HostedDepth", "AccountPlans", "AccountHost", "AccountDetails", "AccountID", "PlatformFields", "ChildDepths", "Total",
 		"PostFields", "PostResponses", "ResponseFields", "TemplateDocuments", "MembershipStatus", "ParentMembershipStatus", "MembershipRequestFields"}
@@ -23,7 +24,7 @@ func TestMergeFacesClassifiesEverySelectionField(t *testing.T) {
 
 	namespace := "profile"
 	other := SpaceSelection{Fields: []string{"about"}, Can: []string{"read"}, ActorFields: []string{"displayName"}, Facets: FacetFilters{{Namespace: &namespace}},
-		ActorFacets: FacetFilters{{Namespace: &namespace}}, ReferencePaths: []string{"host.id"}, Leads: true, Parents: true, Host: true, HubCurated: true,
+		ActorFacets: FacetFilters{{Namespace: &namespace}}, ReferencePaths: []string{"host.id"}, Leads: true, Parents: true, Host: true, HubCurated: true, LastActivity: true,
 		OwnerAccounts: map[string]*SpaceSelection{"host": {Account: true}},
 		Account:       true, Hosted: &SpaceSelection{}, AccountPlans: true, Total: true} // what the page keeps for itself
 	var page SpaceSelection

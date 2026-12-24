@@ -58,11 +58,24 @@ func spaceField(ctx context.Context, obj any, next graphql.Resolver) (any, error
 	return nil, domain.ErrUnavailable
 }
 
+// readFieldLabels names the read label of an SDL field that is read and gated under another field's label.
+// lastActivityAt is derived from the same activity rows behind the same READ on the space, so it reveals nothing
+// activityScore's gate does not already cover.
+var readFieldLabels = map[string]string{"lastActivityAt": "activityScore"}
+
+// readFieldLabel is the read label a selected field is requested and gated by.
+func readFieldLabel(field string) string {
+	if label, aliased := readFieldLabels[field]; aliased {
+		return label
+	}
+	return field
+}
+
 func spaceFieldReadable(ctx context.Context, node *app.NodeHeader, field graphql.CollectedField) bool {
 	if node == nil {
 		return false
 	}
-	return node.CanReadField(field.Name) ||
+	return node.CanReadField(readFieldLabel(field.Name)) ||
 		field.Name == "membership" && node.Details.PageMembership != nil && node.CanReadField("membership.status") &&
 			selectsOnly(graphql.GetOperationContext(ctx), field.Selections, "Membership", "status")
 }

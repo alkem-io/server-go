@@ -630,7 +630,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   WHERE b.read_privilege IS NULL OR NOT b.allowed_type GROUP BY b.entity_type) b
 ), want AS MATERIALIZED (
  -- which card extras the request selected, decided once: an unselected extra reads nothing
- SELECT ARRAY['activityScore']&&f AS activity,ARRAY['entitlements']&&f AS entitlements,
+ SELECT ARRAY['activityScore']&&f AS activity,sqlc.arg(last_activity)::boolean AS last_activity,ARRAY['entitlements']&&f AS entitlements,
   ARRAY['kind','body','provider']&&f AS template,ARRAY['contentKind','stage','sortOrder']&&f AS post,
   x.host OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
    'settings','guidelines','applicationForm','curated']&&f AS any,
@@ -652,6 +652,27 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
    THEN '-infinity'::timestamptz END OFFSET 0) x
  WHERE (SELECT w.activity FROM want w) AND pc.entity_type='platform'
  GROUP BY x.scope_id
+), last_activity_window(id,lo,span,excluded,at) AS (
+ -- a page space's newest visible event less the policy's excluded types, at any age: each space probes windows back
+ -- from now (the current month, then 1, 2, 4 ... months, the rest after 512 months; the activity partitions are months)
+ -- for its newest key inside the window and stops at the first it finds, so it reads each month back to its last event
+ -- at most once and never a month's rows; a space without any ends unanswered
+ SELECT h.id,'infinity'::timestamptz,0,(SELECT ARRAY(SELECT t FROM unnest(p.excluded) t) FROM entity_type_config pc
+  CROSS JOIN LATERAL public.space_activity_policy(pc.options) p WHERE pc.entity_type='platform')::text[],NULL::timestamptz
+ FROM node h WHERE h.entity_type='space' AND (SELECT w.last_activity FROM want w)
+ UNION ALL
+ SELECT w.id,x.lo,CASE WHEN w.lo='infinity' THEN 1 ELSE w.span*2 END,w.excluded,a.created_at
+ FROM last_activity_window w
+ CROSS JOIN LATERAL (SELECT CASE WHEN w.lo='infinity' THEN date_trunc('month',now())
+  WHEN w.span>512 THEN '-infinity' ELSE w.lo-w.span*interval '1 month' END AS lo) x
+ LEFT JOIN LATERAL (SELECT a.created_at FROM activity a WHERE a.scope_id=w.id AND a.visibility AND a.type<>ALL(w.excluded)
+  AND a.created_at>=x.lo AND a.created_at<w.lo
+  -- NULL unless lastActivityAt is requested, so an unrequested read prunes every activity partition at executor start
+  AND a.created_at>=CASE WHEN sqlc.arg(last_activity)::boolean THEN '-infinity'::timestamptz END
+  ORDER BY a.created_at DESC LIMIT 1) a ON true
+ WHERE w.at IS NULL AND w.lo>'-infinity'
+), last_activity_of AS MATERIALIZED (
+ SELECT w.id,w.at FROM last_activity_window w WHERE w.at IS NOT NULL
 ), template_source AS MATERIALIZED (
  -- saveAsTemplate's facts beside its one gate for every shown row whose type declares the rule
  -- (space and post): a live (non-authoring) source and its containing space
@@ -831,14 +852,14 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   ARRAY[p.in_app,p.email,p.push] FROM preference_values p
 ), extra AS MATERIALIZED (
  -- the page rows' extras and hosts as one narrow row per row that has any, so the card joins them once
- SELECT h.id,ho.host,tp.kind,tp.body_id,tp.provider_id,po.content_kind,po.sort_order,po.stage_id,po.stage_name,ao.score,
+ SELECT h.id,ho.host,tp.kind,tp.body_id,tp.provider_id,po.content_kind,po.sort_order,po.stage_id,po.stage_name,ao.score,la.at AS last_activity_at,
   eo.entitlements,fo.allow_callouts,fo.allow_guests,fo.allow_platform_support_as_admin,fo.allow_subspaces,fo.inherit_membership,
   fo.membership_policy,fo.subspace_invites,ax.guidelines,ax.application_form
  FROM node h LEFT JOIN host_of ho ON h.ref='page' AND ho.id=h.id LEFT JOIN stored_posts po ON po.id=h.id LEFT JOIN template_of tp ON tp.id=h.id
-  LEFT JOIN activity_of ao ON ao.id=h.id LEFT JOIN entitlement_of eo ON eo.id=h.id
+  LEFT JOIN activity_of ao ON ao.id=h.id LEFT JOIN last_activity_of la ON la.id=h.id LEFT JOIN entitlement_of eo ON eo.id=h.id
   LEFT JOIN fact_of fo ON fo.id=h.id LEFT JOIN attribute_of ax ON ax.id=h.id
  WHERE (SELECT w.any FROM want w)
-  AND NOT (ho.id IS NULL AND po.id IS NULL AND tp.id IS NULL AND ao.id IS NULL AND eo.id IS NULL
+  AND NOT (ho.id IS NULL AND po.id IS NULL AND tp.id IS NULL AND ao.id IS NULL AND la.id IS NULL AND eo.id IS NULL
    AND fo.id IS NULL AND ax.id IS NULL)
 ), promote_default AS MATERIALIZED (
  -- the declared promote default of each type that may answer promote, read once per type, never per row
@@ -899,6 +920,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   (CASE WHEN h.x_stage_name IS NOT NULL AND 'stage'=ANY(a.allowed_fields) THEN h.x_stage_name END)::text AS stage_name,
   -- a space's video call room (the managed room id, else the space's id, with the platform's call base, read once)
   (CASE WHEN w.activity AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN COALESCE(h.x_score,0) END)::bigint AS activity_score,
+  (CASE WHEN h.x_last_activity_at IS NOT NULL AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN h.x_last_activity_at END)::timestamptz AS last_activity_at,
   (CASE WHEN h.x_entitlements IS NOT NULL AND s.id IS NOT NULL AND 'entitlements'=ANY(a.allowed_fields) THEN h.x_entitlements END)::text[] AS entitlements,
   (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN COALESCE(s.settings->>'video_call_room_id',s.id::text) END)::text AS video_call_room,
   (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN sqlc.arg(video_call_base_url)::text END)::text AS video_call_base,
@@ -917,7 +939,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  -- D5's join order first, and an actor's
  -- type config and home answer are read by actor rows only
  -- the extras ride on the narrow node row (a fenced subquery keeps the card's join list D5's)
- FROM (SELECT h.*,ex.host AS x_host,ex.kind AS x_kind,ex.body_id AS x_body_id,ex.provider_id AS x_provider_id,ex.content_kind AS x_content_kind,ex.sort_order AS x_sort_order,ex.stage_id AS x_stage_id,ex.stage_name AS x_stage_name,ex.score AS x_score,ex.entitlements AS x_entitlements,
+ FROM (SELECT h.*,ex.host AS x_host,ex.kind AS x_kind,ex.body_id AS x_body_id,ex.provider_id AS x_provider_id,ex.content_kind AS x_content_kind,ex.sort_order AS x_sort_order,ex.stage_id AS x_stage_id,ex.stage_name AS x_stage_name,ex.score AS x_score,ex.last_activity_at AS x_last_activity_at,ex.entitlements AS x_entitlements,
   ex.allow_callouts AS x_allow_callouts,ex.allow_guests AS x_allow_guests,ex.allow_platform_support_as_admin AS x_allow_platform_support_as_admin,
   ex.allow_subspaces AS x_allow_subspaces,ex.inherit_membership AS x_inherit_membership,ex.membership_policy AS x_membership_policy,
   ex.subspace_invites AS x_subspace_invites,ex.guidelines AS x_guidelines,ex.application_form AS x_application_form
@@ -964,7 +986,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   c.undeclared_fields,c.masked_leaves,c.handle_policy,c.template_ready,c.home_id,
   c.first_name,c.last_name,c.email,c.phone,
   c.template_kind,c.body_id,c.provider_id,c.content_kind,c.stage_id,c.stage_name,
-  c.activity_score,c.entitlements,c.video_call_room,c.video_call_base,
+  c.activity_score,c.last_activity_at,c.entitlements,c.video_call_room,c.video_call_base,
   c.allow_callouts,c.allow_guests,c.allow_platform_support_as_admin,c.allow_subspaces,c.inherit_membership,c.membership_policy,
   c.subspace_invites,c.guidelines,c.application_form,c.parent_rights_policy,c.promote
  FROM card c
@@ -975,7 +997,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   NULL::text[],NULL::text[],NULL::text,NULL::boolean,NULL::uuid,
   NULL::text,NULL::text,NULL::text,NULL::text,
   NULL::text,NULL::uuid,NULL::uuid,NULL::text,NULL::uuid,NULL::text,
-  NULL::bigint,NULL::text[],NULL::text,NULL::text,
+  NULL::bigint,NULL::timestamptz,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
   NULL::text,NULL::boolean
  FROM node h WHERE NOT EXISTS(SELECT FROM faces f WHERE f.id=h.id)
@@ -985,7 +1007,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   NULL::text[],NULL::text[],NULL::text,NULL::boolean,NULL::uuid,
   NULL::text,NULL::text,NULL::text,NULL::text,
   NULL::text,NULL::uuid,NULL::uuid,NULL::text,NULL::uuid,NULL::text,
-  NULL::bigint,NULL::text[],NULL::text,NULL::text,
+  NULL::bigint,NULL::timestamptz,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
   NULL::text,NULL::boolean
  FROM listed l CROSS JOIN LATERAL (SELECT e.entity_type FROM entity e WHERE e.id=l.id OFFSET 0) e
@@ -1060,7 +1082,7 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
   WHERE t.parent_type='space' AND t.child_type='space'
    AND (SELECT 'createSubspace'=ANY(i.can) FROM input i)),false)::boolean AS child_admitted,
  l.template_kind,l.body_id,l.provider_id,l.content_kind,l.stage_id,l.stage_name,
- l.activity_score,l.entitlements::text[] AS entitlements,l.video_call_room,l.video_call_base,
+ l.activity_score,l.last_activity_at,l.entitlements::text[] AS entitlements,l.video_call_room,l.video_call_base,
  l.allow_callouts,l.allow_guests,l.allow_platform_support_as_admin,l.allow_subspaces,l.inherit_membership,l.membership_policy,
  l.subspace_invites,l.guidelines::jsonb AS guidelines,l.application_form::jsonb AS application_form,
  l.parent_rights_policy,pa.last AS last_participated_at,

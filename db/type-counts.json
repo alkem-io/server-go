@@ -66,6 +66,7 @@
     "predicate",
     "profile",
     "push_subscription",
+    "read_marker",
     "reserved_handle",
     "retention_policy",
     "room",
@@ -82,7 +83,7 @@
     "template_slot",
     "user"
   ],
-  "graphql_types": 246,
+  "graphql_types": 247,
   "graphql_type_names": [
     "About",
     "AboutFacet",
@@ -293,6 +294,7 @@
     "SpaceMembership",
     "SpaceOrder",
     "SpaceStatus",
+    "SpaceUnreadCount",
     "SpacesContent",
     "Stage",
     "StageInput",

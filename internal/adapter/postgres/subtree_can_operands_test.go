@@ -313,3 +313,102 @@ func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) 
 	require.Greater(t, scans("activity_witness_window"), window, "the window's partition is read")
 	require.Equal(t, old, scans("activity_witness_old"), "a partition outside the window is never read")
 }
+
+// Space.lastActivityAt reads windows back from the current month and stops at the window holding a space's newest
+// counted event: under the generic plan the core serves, a space active this month never reads an older month, a quiet
+// space stops at its event's window, a space without events reads every month once (the floor of proving there is none),
+// and a page that does not select the field runs no probe. The field is read under the activityScore label, whose
+// seven-day count stays inside the current witness (this month and the one before).
+func TestReadSubtreePageLastActivityReadsBackToTheLastEvent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	owner := testkit.RegistryDatabase(t)
+	tx, err := owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	var creator, account uuid.UUID
+	require.NoError(t, tx.QueryRow(ctx, `SELECT (g->>'user_id')::uuid,(g->>'account_id')::uuid FROM
+ (SELECT create_user_graph(NULL,$1,'Last','Creator','Last creator') g) x`, uuid.NewString()+"@example.test").Scan(&creator, &account))
+	spaces := make([]uuid.UUID, 3) // active this month, quiet for two months, never active
+	for i := range spaces {
+		require.NoError(t, tx.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Last',
+ '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
+ $2,$3)`, "last-"+uuid.NewString(), account, creator).Scan(&spaces[i]))
+	}
+	active, quiet, never := spaces[0], spaces[1], spaces[2]
+	var activeAt, quietAt time.Time
+	for _, step := range []string{
+		`CREATE TABLE activity_witness_current PARTITION OF activity FOR VALUES FROM (date_trunc('month',now())-interval '1 month') TO (date_trunc('month',now())+interval '2 months')`,
+		`CREATE TABLE activity_witness_recent PARTITION OF activity FOR VALUES FROM (date_trunc('month',now())-interval '3 months') TO (date_trunc('month',now())-interval '1 month')`,
+		`CREATE TABLE activity_witness_old PARTITION OF activity FOR VALUES FROM (date_trunc('month',now())-interval '24 months') TO (date_trunc('month',now())-interval '3 months')`,
+	} {
+		_, err = tx.Exec(ctx, step)
+		require.NoError(t, err, step)
+	}
+	event := func(scope uuid.UUID, kind, at string) (created time.Time) {
+		require.NoError(t, tx.QueryRow(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+ VALUES($2,$3,$1,$1,$1,`+at+`) RETURNING created_at`, scope, kind, creator).Scan(&created))
+		return created
+	}
+	activeAt = event(active, "callout-published", "now()")
+	event(active, "callout-published", "date_trunc('month',now())-interval '1 year'")
+	quietAt = event(quiet, "callout-published", "date_trunc('month',now())-interval '2 months'+interval '1 day'")
+	event(quiet, "whiteboard-content-modified", "now()") // excluded by the platform policy
+	require.NoError(t, tx.Commit(ctx))
+
+	read, err := owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = read.Rollback(context.WithoutCancel(ctx)) })
+	_, err = read.Exec(ctx, `SELECT set_config('plan_cache_mode','force_generic_plan',true),set_config('app.requester',$1,true),
+ set_config('app.actor',$1,true)`, creator.String())
+	require.NoError(t, err)
+	partitions := []string{"activity_witness_current", "activity_witness_recent", "activity_witness_old"}
+	scans := func() map[string]int64 {
+		counts := map[string]int64{}
+		for _, partition := range partitions {
+			var n int64
+			require.NoError(t, read.QueryRow(ctx, `SELECT COALESCE(sum(seq_scan+COALESCE(idx_scan,0)),0)::bigint FROM pg_stat_xact_user_tables
+ WHERE relname=$1`, partition).Scan(&n))
+			counts[partition] = n
+		}
+		return counts
+	}
+	lastActivity := func(space uuid.UUID, fields []string, selected bool) (*time.Time, map[string]bool) {
+		before := scans()
+		rows, err := sqlc.New(read).ReadSubtreePage(ctx, sqlc.ReadSubtreePageParams{Root: &space, RequireRoot: true, IncludeRoot: true,
+			First: 1, Fields: fields, LastActivity: selected})
+		require.NoError(t, err)
+		var last *time.Time
+		for _, row := range rows {
+			if row.ID != nil && *row.ID == space {
+				last = row.LastActivityAt
+			}
+		}
+		after, read := scans(), map[string]bool{}
+		for _, partition := range partitions {
+			read[partition] = after[partition] > before[partition]
+		}
+		return last, read
+	}
+	field := []string{"activityScore"} // the label lastActivityAt is read and gated under
+	last, partitionsRead := lastActivity(active, field, true)
+	require.True(t, activeAt.Equal(*last))
+	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": false, "activity_witness_old": false},
+		partitionsRead, "a space active this month reads only this month")
+	last, partitionsRead = lastActivity(quiet, field, true)
+	require.True(t, quietAt.Equal(*last), "the excluded newer event is skipped")
+	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": true, "activity_witness_old": false},
+		partitionsRead, "a quiet space stops at its event's window")
+	last, partitionsRead = lastActivity(never, field, true)
+	require.Nil(t, last)
+	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": true, "activity_witness_old": true},
+		partitionsRead, "a space without events reads each month once")
+	last, partitionsRead = lastActivity(quiet, field, false)
+	require.Nil(t, last, "the score alone runs no probe")
+	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": false, "activity_witness_old": false},
+		partitionsRead, "the score alone reads its seven days only")
+	last, partitionsRead = lastActivity(active, []string{"handle"}, false)
+	require.Nil(t, last)
+	require.Equal(t, map[string]bool{"activity_witness_current": false, "activity_witness_recent": false, "activity_witness_old": false},
+		partitionsRead, "an unselected field reads no activity")
+}

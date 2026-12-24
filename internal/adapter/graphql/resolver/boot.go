@@ -350,7 +350,7 @@ func bootSpaceWith(n *app.NodeHeader, headers map[uuid.UUID]*app.NodeHeader, par
 	if meta := n.Details.Meta; meta != nil && meta.Links != nil {
 		result.Links = bootLinks(meta.Links)
 	}
-	result.ActivityScore, result.Promote = n.Details.ActivityScore, n.Promote
+	result.ActivityScore, result.LastActivityAt, result.Promote = n.Details.ActivityScore, n.Details.LastActivityAt, n.Promote
 	if storage := n.Details.Storage; storage != nil {
 		result.Storage = &model.StorageSummary{UsedBytes: storage.Used, QuotaBytes: storage.Quota, MaxFileSize: storage.BucketMax,
 			AllowedMimeTypes: orEmpty(storage.BucketMIME), Can: &model.StorageCan{Upload: storage.Writable}}

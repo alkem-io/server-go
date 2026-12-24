@@ -82,11 +82,16 @@ WITH retained AS MATERIALIZED (
     WHERE NOT EXISTS (
         SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)
           AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege))
-      AND ($2::int IS NULL OR n.state<>'archived')
-      AND (COALESCE(cardinality($10::text[]),0)=0
-           OR n.category=ANY($10::text[]))
-      AND ($11::timestamptz IS NULL
-           OR (n.created_at,n.id)<($11::timestamptz,$12::uuid))
+      -- named states keep those; without them a page hides archived rows and an unpaged read keeps every state
+      AND CASE WHEN COALESCE(cardinality($10::text[]),0)=0
+               THEN $2::int IS NULL OR n.state<>'archived'
+               ELSE n.state=ANY($10::text[]) END
+      AND (COALESCE(cardinality($11::text[]),0)=0
+           OR n.category=ANY($11::text[]))
+      -- the source's own space, as the payload names it
+      AND ($12::uuid IS NULL OR n.payload#>'{refs,spaces}' ? $12::text)
+      AND ($13::timestamptz IS NULL
+           OR (n.created_at,n.id)<($13::timestamptz,$14::uuid))
     ORDER BY n.created_at DESC,n.id DESC
     LIMIT $2::int
 )
@@ -135,7 +140,9 @@ type NotificationInboxParams struct {
 	InboxCap             int32
 	Privilege            AuthzPrivilege
 	ContactSource        string
+	States               []string
 	Categories           []string
+	Space                *uuid.UUID
 	AfterCreated         *time.Time
 	AfterID              *uuid.UUID
 }
@@ -167,7 +174,9 @@ func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxPa
 		arg.InboxCap,
 		arg.Privilege,
 		arg.ContactSource,
+		arg.States,
 		arg.Categories,
+		arg.Space,
 		arg.AfterCreated,
 		arg.AfterID,
 	)

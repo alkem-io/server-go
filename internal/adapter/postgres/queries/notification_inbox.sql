@@ -40,9 +40,14 @@ WITH retained AS MATERIALIZED (
     WHERE NOT EXISTS (
         SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)
           AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege))
-      AND (sqlc.narg(page_limit)::int IS NULL OR n.state<>'archived')
+      -- named states keep those; without them a page hides archived rows and an unpaged read keeps every state
+      AND CASE WHEN COALESCE(cardinality(sqlc.narg(states)::text[]),0)=0
+               THEN sqlc.narg(page_limit)::int IS NULL OR n.state<>'archived'
+               ELSE n.state=ANY(sqlc.narg(states)::text[]) END
       AND (COALESCE(cardinality(sqlc.narg(categories)::text[]),0)=0
            OR n.category=ANY(sqlc.narg(categories)::text[]))
+      -- the source's own space, as the payload names it
+      AND (sqlc.narg(space)::uuid IS NULL OR n.payload#>'{refs,spaces}' ? sqlc.narg(space)::text)
       AND (sqlc.narg(after_created)::timestamptz IS NULL
            OR (n.created_at,n.id)<(sqlc.narg(after_created)::timestamptz,sqlc.narg(after_id)::uuid))
     ORDER BY n.created_at DESC,n.id DESC

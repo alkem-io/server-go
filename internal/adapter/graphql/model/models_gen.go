@@ -1404,32 +1404,34 @@ type SignatureSession struct {
 }
 
 type Space struct {
-	ID              uuid.UUID        `json:"id"`
-	EntityType      string           `json:"entityType"`
-	Handle          string           `json:"handle"`
-	URL             *string          `json:"url,omitempty"`
-	Kind            SpaceKind        `json:"kind"`
-	Status          SpaceStatus      `json:"status"`
-	CreatedAt       time.Time        `json:"createdAt"`
-	About           *About           `json:"about"`
-	Tags            []string         `json:"tags"`
-	Links           []Link           `json:"links,omitempty"`
-	Parent          *Space           `json:"parent,omitempty"`
-	Depth           int              `json:"depth"`
-	Audience        *Audience        `json:"audience,omitempty"`
-	IsContentPublic bool             `json:"isContentPublic"`
-	Pinned          *bool            `json:"pinned,omitempty"`
-	Promote         *bool            `json:"promote,omitempty"`
-	SortOrder       *int             `json:"sortOrder,omitempty"`
-	Can             *SpaceCan        `json:"can"`
-	Membership      *Membership      `json:"membership,omitempty"`
-	TemplateCount   *int             `json:"templateCount,omitempty"`
-	Settings        any              `json:"settings,omitempty"`
-	Guidelines      any              `json:"guidelines,omitempty"`
-	ApplicationForm any              `json:"applicationForm,omitempty"`
-	VideoCallURL    *string          `json:"videoCallUrl,omitempty"`
-	MemberCount     *int             `json:"memberCount,omitempty"`
-	ActivityScore   *int             `json:"activityScore,omitempty"`
+	ID              uuid.UUID   `json:"id"`
+	EntityType      string      `json:"entityType"`
+	Handle          string      `json:"handle"`
+	URL             *string     `json:"url,omitempty"`
+	Kind            SpaceKind   `json:"kind"`
+	Status          SpaceStatus `json:"status"`
+	CreatedAt       time.Time   `json:"createdAt"`
+	About           *About      `json:"about"`
+	Tags            []string    `json:"tags"`
+	Links           []Link      `json:"links,omitempty"`
+	Parent          *Space      `json:"parent,omitempty"`
+	Depth           int         `json:"depth"`
+	Audience        *Audience   `json:"audience,omitempty"`
+	IsContentPublic bool        `json:"isContentPublic"`
+	Pinned          *bool       `json:"pinned,omitempty"`
+	Promote         *bool       `json:"promote,omitempty"`
+	SortOrder       *int        `json:"sortOrder,omitempty"`
+	Can             *SpaceCan   `json:"can"`
+	Membership      *Membership `json:"membership,omitempty"`
+	TemplateCount   *int        `json:"templateCount,omitempty"`
+	Settings        any         `json:"settings,omitempty"`
+	Guidelines      any         `json:"guidelines,omitempty"`
+	ApplicationForm any         `json:"applicationForm,omitempty"`
+	VideoCallURL    *string     `json:"videoCallUrl,omitempty"`
+	MemberCount     *int        `json:"memberCount,omitempty"`
+	ActivityScore   *int        `json:"activityScore,omitempty"`
+	// The newest visible event in the space itself (not its subspaces), less the activity policy's excluded types, at any age; null when there is none.
+	LastActivityAt  *time.Time       `json:"lastActivityAt,omitempty"`
 	Host            Actor            `json:"host,omitempty"`
 	Leads           []Actor          `json:"leads,omitempty"`
 	Subdomain       *string          `json:"subdomain,omitempty"`
@@ -1500,6 +1502,11 @@ type SpaceMembership struct {
 	Space    *Space     `json:"space"`
 	Roles    []string   `json:"roles"`
 	JoinedAt *time.Time `json:"joinedAt,omitempty"`
+}
+
+type SpaceUnreadCount struct {
+	SpaceID uuid.UUID `json:"spaceId"`
+	Count   int       `json:"count"`
 }
 
 type SpacesContent struct {
@@ -1661,6 +1668,9 @@ type TypeCount struct {
 type UnreadCounts struct {
 	Notifications int             `json:"notifications"`
 	ByCategory    []CategoryCount `json:"byCategory"`
+	// Unread notifications per space their source is in, one entry per space with any, ordered by spaceId.
+	//   Notifications about no space count only in notifications and byCategory.
+	BySpace []SpaceUnreadCount `json:"bySpace"`
 }
 
 type UpdateAboutInput struct {

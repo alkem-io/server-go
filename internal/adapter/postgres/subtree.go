@@ -636,7 +636,7 @@ func (r RegistryData) bindPageReferenceSources(fields []string, params *sqlc.Rea
 func (s *Store) subtreePageParams(query app.SubtreeQuery, fields []string, after *uuid.UUID, order *string, first int) sqlc.ReadSubtreePageParams {
 	params := sqlc.ReadSubtreePageParams{VideoCallBaseUrl: s.deployment.Public.VideoCallBaseURL, MetaOnly: query.MetaOnly, Root: &query.Root, Handles: query.Handles, RequireRoot: query.RequireRoot, MaxDepth: query.MaxDepth,
 		IncludeRoot: query.IncludeRoot, Types: query.Types, Kinds: query.Kinds, StopAt: query.StopAt, After: after, First: int64(first), Fields: fields,
-		Can: query.Selection.Can, ActorFields: query.Selection.ActorFields, Parents: query.Selection.Parents, OrderName: order,
+		Can: query.Selection.Can, ActorFields: query.Selection.ActorFields, Parents: query.Selection.Parents, LastActivity: query.Selection.LastActivity, OrderName: order,
 		Host: query.Selection.Host, Total: query.Selection.Total, WelcomeOnly: query.WelcomeOnly, ReferencePaths: query.Selection.ReferencePaths}
 	if query.KindTypes != nil {
 		params.KindTypes = *query.KindTypes
@@ -753,7 +753,7 @@ func typedValues(h *app.NodeHeader, row sqlc.ReadSubtreePageRow) {
 		score := int(*row.ActivityScore)
 		h.Details.ActivityScore = &score
 	}
-	h.Details.LastParticipatedAt = row.LastParticipatedAt
+	h.Details.LastParticipatedAt, h.Details.LastActivityAt = row.LastParticipatedAt, row.LastActivityAt
 	for _, name := range row.Entitlements {
 		h.SpaceEntitlements = append(h.SpaceEntitlements, app.SpaceEntitlement{Name: name})
 	}

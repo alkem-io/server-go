@@ -37,7 +37,7 @@ func TestCardMessageTextProbesFollowPageAndSelection(t *testing.T) {
 	), inbox AS (
 	  INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,created_at)
 	  SELECT uuidv7(),$2,m.origin_server_ts,t.id,
-	    jsonb_build_object('refs',jsonb_build_object('rooms',ARRAY[$1::uuid],'messages',ARRAY[m.id])),
+	    jsonb_build_object('refs',jsonb_build_object('spaces',ARRAY[$3::uuid],'rooms',ARRAY[$1::uuid],'messages',ARRAY[m.id])),
 	    now() - m.origin_server_ts*interval '1 second'
 	  FROM originals m CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.kind='notification' AND t.name='space_communication_updates'
 	)
@@ -70,15 +70,20 @@ func TestCardMessageTextProbesFollowPageAndSelection(t *testing.T) {
 		wantRows    int
 		wantReads   int
 		wantEdits   int
+		space       *uuid.UUID
+		states      []string
 	}{
-		{"page", new(int32(11)), true, true, 11, 10, 10},
-		{"page with media kind only", new(int32(11)), false, true, 11, 10, 0},
-		{"page without message fields", new(int32(11)), false, false, 11, 0, 0},
-		{"count and mark eligibility", nil, false, false, 100, 0, 0},
+		{"page", new(int32(11)), true, true, 11, 10, 10, nil, nil},
+		{"page with media kind only", new(int32(11)), false, true, 11, 10, 0, nil, nil},
+		{"page without message fields", new(int32(11)), false, false, 11, 0, 0, nil, nil},
+		{"count and mark eligibility", nil, false, false, 100, 0, 0, nil, nil},
+		{"page in the space", new(int32(11)), true, true, 11, 10, 10, &space, []string{"unread"}},
+		{"page in another space", new(int32(11)), true, true, 0, 0, 0, new(uuid.New()), nil},
+		{"unread counts", nil, false, false, 100, 0, 0, nil, []string{"unread"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inbox.PageLimit, inbox.WithMessageText = tc.limit, tc.text
-			inbox.WithMessageMediaKind = tc.media
+			inbox.WithMessageMediaKind, inbox.Space, inbox.States = tc.media, tc.space, tc.states
 			rows, err := q.NotificationInbox(ctx, inbox)
 			require.NoError(t, err)
 			require.Len(t, rows, tc.wantRows)

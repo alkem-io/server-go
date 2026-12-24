@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -37,6 +38,8 @@ type NotificationInboxQuery struct {
 	AfterCreated     *time.Time
 	AfterID          *uuid.UUID
 	Categories       []string
+	States           []string
+	Space            *uuid.UUID
 	MessageText      bool
 	MessageMediaKind bool
 	Payload          bool
@@ -45,6 +48,17 @@ type NotificationInboxQuery struct {
 type NotificationCategoryCount struct {
 	Category string
 	Count    int
+}
+
+type NotificationSpaceCount struct {
+	Space uuid.UUID
+	Count int
+}
+
+// NotificationUnreadCounts counts the viewer's unread inbox rows by category and by the space their source is in.
+type NotificationUnreadCounts struct {
+	ByCategory []NotificationCategoryCount
+	BySpace    []NotificationSpaceCount
 }
 
 type NotificationRow struct {
@@ -135,8 +149,8 @@ func clampPage(first, maxFirst int) (int32, error) {
 }
 
 // Notifications returns the viewer's own inbox page. Anonymous viewers
-// have no inbox and get an empty page. Archived rows are hidden. A selection that names the actor, space or post
-// reads their faces for the whole page in one batch, in the same read as the rows.
+// have no inbox and get an empty page. Archived rows are hidden unless query.States names them. A selection that
+// names the actor, space or post reads their faces for the whole page in one batch, in the same read as the rows.
 func (s *NotificationService) Notifications(ctx context.Context, first int, after *string, query NotificationInboxQuery, selection SpaceSelection) (*NotificationPageResult, error) {
 	a := ActorFrom(ctx)
 	if a.Anonymous {
@@ -204,26 +218,39 @@ func (s *NotificationService) readPage(ctx context.Context, recipient uuid.UUID,
 	return s.Reader.loadPageFaces(ctx, listing, selection, nil)
 }
 
-func (s *NotificationService) UnreadNotifications(ctx context.Context) ([]NotificationCategoryCount, error) {
+func (s *NotificationService) UnreadNotifications(ctx context.Context) (NotificationUnreadCounts, error) {
 	actor := ActorFrom(ctx)
 	if actor.Anonymous {
-		return nil, nil
+		return NotificationUnreadCounts{}, nil
 	}
-	rows, err := s.Repo.NotificationInbox(ctx, actor.Effective, NotificationInboxQuery{})
+	rows, err := s.Repo.NotificationInbox(ctx, actor.Effective, NotificationInboxQuery{States: []string{"unread"}})
 	if err != nil {
-		return nil, err
+		return NotificationUnreadCounts{}, err
 	}
-	counts := map[string]int{}
+	categories, spaces := map[string]int{}, map[uuid.UUID]int{}
 	for _, row := range rows {
-		if row.State == "unread" {
-			counts[row.Category]++
+		var payload struct {
+			Refs struct {
+				Spaces []uuid.UUID `json:"spaces"`
+			} `json:"refs"`
+		}
+		if err := json.Unmarshal(row.Payload, &payload); err != nil {
+			return NotificationUnreadCounts{}, err
+		}
+		categories[row.Category]++
+		for _, space := range payload.Refs.Spaces {
+			spaces[space]++
 		}
 	}
-	result := make([]NotificationCategoryCount, 0, len(counts))
-	for category, count := range counts {
-		result = append(result, NotificationCategoryCount{Category: category, Count: count})
+	result := NotificationUnreadCounts{ByCategory: make([]NotificationCategoryCount, 0, len(categories)), BySpace: make([]NotificationSpaceCount, 0, len(spaces))}
+	for category, count := range categories {
+		result.ByCategory = append(result.ByCategory, NotificationCategoryCount{Category: category, Count: count})
 	}
-	slices.SortFunc(result, func(a, b NotificationCategoryCount) int { return strings.Compare(a.Category, b.Category) })
+	for space, count := range spaces {
+		result.BySpace = append(result.BySpace, NotificationSpaceCount{Space: space, Count: count})
+	}
+	slices.SortFunc(result.ByCategory, func(a, b NotificationCategoryCount) int { return strings.Compare(a.Category, b.Category) })
+	slices.SortFunc(result.BySpace, func(a, b NotificationSpaceCount) int { return bytes.Compare(a.Space[:], b.Space[:]) })
 	return result, nil
 }
 

@@ -407,6 +407,76 @@ func TestSpaceShellFieldsOverHTTP(t *testing.T) {
 	require.Nil(t, visitorFace["entitlements"])
 }
 
+// Space.lastActivityAt: the newest visible event in the space's own scope, less the policy's excluded types, at any age;
+// null without one and for a visitor who sees the space only at its face. A subspace's event is its own, not its parent's,
+// and selecting the field adds no statement to the page.
+func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceDialogFixture(t)
+	ctx := t.Context()
+	event := func(scope uuid.UUID, kind string, visible bool, age string) time.Time {
+		var at time.Time
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
+ VALUES($2,$3,$1,$1,$1,$4,date_trunc('milliseconds',now()-$5::interval)) RETURNING created_at`, scope, kind, f.member, visible, age).Scan(&at))
+		return at
+	}
+	parentLast := event(f.imported, "callout-published", true, "3 days")
+	event(f.imported, "callout-published", true, "40 days")
+	event(f.imported, "whiteboard-content-modified", true, "1 hour") // excluded by the platform policy
+	event(f.imported, "callout-published", false, "2 hours")         // not visible
+	subspaceLast := event(f.pinnedFirst, "callout-published", true, "1 minute")
+	ecoLast := event(f.eco1, "callout-published", true, "400 days") // found only by a deep window
+
+	read := func(actor, document string, id uuid.UUID) (map[string]any, int64) {
+		var result struct {
+			Data   map[string]any
+			Errors []struct{ Message string }
+		}
+		body, err := json.Marshal(map[string]any{"query": document, "variables": map[string]any{"id": id}})
+		require.NoError(t, err)
+		before := f.trace.reads.Load()
+		request := httptest.NewRequestWithContext(app.WithActor(ctx, f.actors[actor]), http.MethodPost, "/graphql", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, request)
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result), response.Body.String())
+		require.Empty(t, result.Errors, response.Body.String())
+		return result.Data, f.trace.reads.Load() - before
+	}
+	at := func(value any) *time.Time {
+		if value == nil {
+			return nil
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, value.(string))
+		require.NoError(t, err)
+		return &parsed
+	}
+	const node = `query($id:UUID!){node(id:$id){id ... on Space{lastActivityAt activityScore}}}`
+	parent, _ := read("member", node, f.imported)
+	require.Equal(t, parentLast, *at(parent["node"].(map[string]any)["lastActivityAt"]), "the newest visible, counted event of the space itself")
+	require.EqualValues(t, 1, parent["node"].(map[string]any)["activityScore"], "the score keeps its window and exclusions")
+
+	// one page of the parent's children, each answered by the same set read
+	const children = `query($id:UUID!){spaces(filter:{parent:$id,kind:SPACE},first:20){edges{node{id lastActivityAt}}}}`
+	page, statements := read("member", children, f.imported)
+	listed := map[uuid.UUID]*time.Time{}
+	for _, edge := range page["spaces"].(map[string]any)["edges"].([]any) {
+		face := edge.(map[string]any)["node"].(map[string]any)
+		listed[uuid.MustParse(face["id"].(string))] = at(face["lastActivityAt"])
+	}
+	require.Len(t, listed, 6)
+	require.Equal(t, subspaceLast, *listed[f.pinnedFirst], "a subspace's event is its own")
+	require.Contains(t, listed, f.unpinnedAlpha)
+	require.Nil(t, listed[f.unpinnedAlpha], "null without any event")
+	_, without := read("member", `query($id:UUID!){spaces(filter:{parent:$id,kind:SPACE},first:20){edges{node{id}}}}`, f.imported)
+	require.Equal(t, without, statements, "the field adds no statement")
+
+	eco, _ := read("member", node, f.eco1)
+	require.Equal(t, ecoLast, *at(eco["node"].(map[string]any)["lastActivityAt"]), "an event older than a year")
+	visitorFace, _ := read("visitor", node, f.privateTop)
+	require.Nil(t, visitorFace["node"].(map[string]any)["lastActivityAt"], "null without READ")
+}
+
 // The client's V2DashboardRecentSpaces with the fragments it spreads, verbatim (client-web
 // src/main/crdPages/dashboard/v2/V2Dashboard.v2.graphql, src/domain/common/visual/v2/V2FileRef.v2.graphql).
 const dashboardRecentSpacesDocument = `query V2DashboardRecentSpaces($first: Int!) {

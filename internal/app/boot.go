@@ -160,6 +160,7 @@ type NodeDetails struct {
 	StagePolicy          *StagePolicy      `json:"-"`
 	MemberCount          int               `json:"memberCount"`
 	ActivityScore        *int              `json:"activityScore"`
+	LastActivityAt       *time.Time        `json:"lastActivityAt"`     // a space's newest visible activity, at any age
 	LastParticipatedAt   *time.Time        `json:"lastParticipatedAt"` // a recent list's row: the actor's latest activity there
 	Roles                []string          `json:"roles"`
 	HostID               *uuid.UUID        `json:"hostId"`
