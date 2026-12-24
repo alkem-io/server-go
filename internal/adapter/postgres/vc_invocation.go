@@ -80,8 +80,8 @@ func (s VCInvocationStore) ReadVCInvocationInput(ctx context.Context, ref app.VC
 			return app.VCInvocationInput{}, domain.ErrNotFound
 		}
 		input, err := s.vcInvocationInput(row)
-		if err == nil && bound.registry.vcHistory[row.Engine] {
-			input.History, err = readVCHistory(ctx, bound, ref.MessageID, row.AgentID, app.VCEntityContents(row.Engine))
+		if declared := bound.registry.vcHistory[row.Engine]; err == nil && declared.Read {
+			input.History, err = readVCHistory(ctx, bound, ref.MessageID, row.AgentID, declared.EntityContents)
 		}
 		return input, err
 	})

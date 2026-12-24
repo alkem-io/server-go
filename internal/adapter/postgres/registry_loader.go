@@ -30,7 +30,7 @@ type RegistryData struct {
 	reportingKinds      map[string]bool // producers freeze facts even when the subscription is disabled
 	roomActivity        map[[3]string]kind.RoomActivitySource
 	vcSubjects          map[string]string
-	vcHistory           map[string]bool          // engines whose declared capabilities.history is true
+	vcHistory           map[string]vcHistory     // each enabled engine's declared history capabilities
 	OutboxPublishMaxAge map[string]time.Duration // optional per-kind max age from attribute_type.options.publish_max_age_seconds
 	outboxRetention     map[string]outboxPublishedRetention
 	outboxReplay        map[string]map[string]bool
@@ -478,24 +478,29 @@ func compileRegistryAttributes(attrTypes []sqlc.LoadRegistryAttributeTypesRow) (
 	return schemas, purposes, nil
 }
 
-// loadVCEngines reads the enabled engines' subjects and whether each declares capabilities.history.
+// loadVCEngines reads the enabled engines' subjects and their declared history capabilities.
 func (r *RegistryData) loadVCEngines(ctx context.Context, q pgscope.Unbound) error {
 	engines, err := q.EnabledVCSubjects(ctx)
 	if err != nil {
 		return fmt.Errorf("registry: load VC engine subjects: %w", err)
 	}
 	r.vcSubjects = make(map[string]string, len(engines))
-	r.vcHistory = make(map[string]bool, len(engines))
+	r.vcHistory = make(map[string]vcHistory, len(engines))
 	for _, engine := range engines {
 		r.vcSubjects[engine.Name] = engine.Subject
 		r.ProducerKinds = append(r.ProducerKinds, engine.Subject)
-		var declared struct {
-			History bool `json:"history"`
-		}
+		var declared vcHistory
 		if err := json.Unmarshal(engine.Capabilities, &declared); err != nil {
 			return fmt.Errorf("registry: VC engine %s capabilities: %w", engine.Name, err)
 		}
-		r.vcHistory[engine.Name] = declared.History
+		r.vcHistory[engine.Name] = declared
 	}
 	return nil
+}
+
+// vcHistory is what an engine declares about the conversation history it reads: whether it reads any, and whether
+// the commented post's description leads it.
+type vcHistory struct {
+	Read           bool `json:"history"`
+	EntityContents bool `json:"entity_contents"`
 }

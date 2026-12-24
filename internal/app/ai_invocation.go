@@ -54,12 +54,6 @@ type VCHistoryTurn struct {
 // VCHistoryLength is legacy's configured history length (alkemio.yml platform.virtual_contributors.history_length).
 const VCHistoryLength = 30
 
-// VCEntityContents tells whether the commented post's description leads an engine's history, as legacy decided per
-// engine (ai.server.service.ts:212-216). Whether an engine reads history at all is its declared capabilities.history.
-func VCEntityContents(engine string) bool {
-	return engine == "expert" || engine == "libra-flow"
-}
-
 type VCContinuation struct {
 	Reference string `json:"threadId"`
 }
