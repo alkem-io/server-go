@@ -267,8 +267,8 @@ func decisionCopy(email, suffix string) membershipRender {
 			// Joining via an approved application also publishes a membership entry fact.
 			content.Outcome = "accepted"
 		}
-		for _, role := range fact.Withheld {
-			content.Withheld = append(content.Withheld, titleCase(role.Role))
+		for _, role := range fact.Withheld { // the e-mail and the in-app notice both name an offered role not given (#392)
+			content.Withheld, content.WithheldRoles = append(content.Withheld, titleCase(role.Role)), append(content.WithheldRoles, role.Role)
 		}
 		refs := map[string][]uuid.UUID{"actors": {fact.Attribution.Effective, target}, source.ResourceType + "s": {resource}}
 		if fact.Request != nil {

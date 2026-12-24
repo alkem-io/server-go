@@ -216,10 +216,29 @@ func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 		answer = f.do(t, admin, inbox, nil)
 		require.Empty(t, answer.Errors)
 		require.Contains(t, string(answer.Data), `"outcome":"`+decision.copy+`"`)
+		require.NotContains(t, string(answer.Data), "withheld_roles", "every offered role was given")
 		applicantInbox := f.do(t, actor, inbox, nil)
 		require.Empty(t, applicantInbox.Errors)
 		require.NotContains(t, string(applicantInbox.Data), `"outcome"`)
 	}
+	// An offered role that could not be given is named in the admins' in-app notice, as in their e-mail (#392).
+	invitee, _ := inviteUser(t, f.pool, "Owner invitee")
+	answer := f.do(t, admin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{
+		"actors": []uuid.UUID{invitee}, "roles": []string{"owner"}}})
+	require.Empty(t, answer.Errors)
+	request := pendingOutcomeRequest(t, f, invitee, org)
+	for _, name := range []string{"Second decision owner", "Third decision owner"} {
+		holder, _ := inviteUser(t, f.pool, name)
+		f.grant(t, holder, org, "associate", "owner")
+	}
+	accepted := f.respond(t, invitee, request, "accept").RespondToRequest.Request
+	require.Equal(t, []struct{ Role, Reason string }{{"owner", "ROLE_LIMITS"}}, accepted.WithheldRoles)
+	last = pump("membership.decided.v1", org, last)
+	assertIssuedNotice(t, ctx, f, last, "organization_admin_associate_invitation_response", admin,
+		"Owner invitee accepted the invitation to associate with Decision organization", "The Owner role could not be granted.")
+	answer = f.do(t, admin, inbox, nil)
+	require.Empty(t, answer.Errors)
+	require.Contains(t, string(answer.Data), `"withheld_roles":["owner"]`)
 	require.Positive(t, deliverIssuedNotices(t, ctx, f)["organization_admin_associate_invitation_response:email"])
 	// The invitation response stays with admins: an owner who is not an admin is not told (#394).
 	var owned int
