@@ -47,6 +47,21 @@ func (q *Queries) NeverAttachedFiles(ctx context.Context, afterID *uuid.UUID) ([
 	return items, nil
 }
 
+const RemoveAbortedBlobs = `-- name: RemoveAbortedBlobs :exec
+DELETE FROM blob b USING entity_type_config c
+WHERE c.entity_type='platform' AND NOT b.committed
+ AND b.created_at < now()-make_interval(secs=>2*c.file_staging_grace_seconds)
+ AND NOT EXISTS (SELECT FROM file f WHERE f.content_hash=b.content_hash)
+`
+
+// An upload is admitted within the staging grace of its stage, which starts before its last prepare, and its admission
+// restarts the blob's age until its transaction ends. Twice the grace after the last prepare or admission, an
+// uncommitted blob that no file names is an aborted upload: its row and replica rows go, its bytes stay (#414).
+func (q *Queries) RemoveAbortedBlobs(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, RemoveAbortedBlobs)
+	return err
+}
+
 const RemoveNeverAttachedFile = `-- name: RemoveNeverAttachedFile :one
 WITH removed AS (
  DELETE FROM file f USING entity_type_config c

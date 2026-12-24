@@ -70,7 +70,7 @@ func (s *Store) CreateLegacyFile(ctx context.Context, in LegacyCreateFile, stage
 }
 
 func (s *BoundStore) publishLegacyFile(ctx context.Context, in LegacyCreateFile, stage app.TrustedFileStage, target string) (LegacyFile, error) {
-	if err := s.admitStage(ctx, stage.StagedAt); err != nil {
+	if err := s.admitStage(ctx, stage.StagedAt, stage.Blob.Hash[:]); err != nil {
 		return LegacyFile{}, err
 	}
 	if err := s.admitBucketQuota(ctx, in.Bucket, stage.Blob.Size); err != nil {

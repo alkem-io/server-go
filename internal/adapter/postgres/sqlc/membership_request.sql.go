@@ -15,8 +15,10 @@ import (
 const ClaimMessageBudget = `-- name: ClaimMessageBudget :execrows
 INSERT INTO message_budget_usage(budget_id,scope_id,window_start,used)
 VALUES ($1::text,$2::uuid,$3::timestamptz,$4::bigint)
-ON CONFLICT (budget_id,scope_id,window_start) DO UPDATE SET used=message_budget_usage.used+EXCLUDED.used
-WHERE message_budget_usage.used+EXCLUDED.used<=$5::bigint
+ON CONFLICT (budget_id,scope_id) DO UPDATE SET window_start=GREATEST(message_budget_usage.window_start,EXCLUDED.window_start),
+ used=CASE WHEN message_budget_usage.window_start<EXCLUDED.window_start THEN 0 ELSE message_budget_usage.used END+EXCLUDED.used
+WHERE CASE WHEN message_budget_usage.window_start<EXCLUDED.window_start THEN 0 ELSE message_budget_usage.used END
+ +EXCLUDED.used<=$5::bigint
 `
 
 type ClaimMessageBudgetParams struct {
@@ -27,6 +29,8 @@ type ClaimMessageBudgetParams struct {
 	BudgetLimit int64
 }
 
+// One row per budget and scope: a claim in a newer window restarts the count in place (#412). A claim that read the
+// clock before a concurrent claim moved the window counts against the stored window, so no window passes its limit.
 func (q *Queries) ClaimMessageBudget(ctx context.Context, arg ClaimMessageBudgetParams) (int64, error) {
 	result, err := q.db.Exec(ctx, ClaimMessageBudget,
 		arg.BudgetID,
@@ -44,7 +48,7 @@ func (q *Queries) ClaimMessageBudget(ctx context.Context, arg ClaimMessageBudget
 const ClaimMessageInterval = `-- name: ClaimMessageInterval :execrows
 INSERT INTO message_budget_usage(budget_id,scope_id,window_start,used,last_claim_at)
 VALUES ($1::text,$2::uuid,$3::timestamptz,0,$4::timestamptz)
-ON CONFLICT (budget_id,scope_id,window_start) DO UPDATE SET last_claim_at=EXCLUDED.last_claim_at
+ON CONFLICT (budget_id,scope_id) DO UPDATE SET last_claim_at=EXCLUDED.last_claim_at
 WHERE message_budget_usage.last_claim_at<=EXCLUDED.last_claim_at-make_interval(secs=>$5::integer)
 `
 

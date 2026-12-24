@@ -30,21 +30,23 @@ func (s *Store) PublishBatch(ctx context.Context, limit int32, publish func(cont
 	}
 	marked := 0
 	for _, row := range rows {
-		if maxAge, ok := s.registry.OutboxPublishMaxAge[row.Kind]; ok {
-			if age := time.Since(row.CreatedAt); age >= maxAge {
-				if err := s.abandonOutbox(ctx, row, age); err != nil {
-					return marked, err
-				}
-				continue
+		// An unpublished row is abandoned one lifetime after creation, and a published message expires then too, so no
+		// copy outlives its row. A kind that never expires has no lifetime: it retries, and its message waits for its
+		// consumer.
+		lifetime := s.registry.outboxRetention[row.Kind].maxAge
+		if age := time.Since(row.CreatedAt); lifetime > 0 && age >= lifetime {
+			if err := s.abandonOutbox(ctx, row, age); err != nil {
+				return marked, err
 			}
+			continue
 		}
 		message := app.OutboxMessage{ID: row.ID, Redelivery: row.Redelivery, Kind: row.Kind,
 			AggregateID: row.AggregateID, Payload: row.Payload, CreatedAt: row.CreatedAt, CorrelationID: row.CorrelationID}
 		if row.TraceParent != nil {
 			message.TraceParent = *row.TraceParent
 		}
-		if expiry := s.registry.outboxRetention[row.Kind].maxAge; expiry > 0 {
-			message.ExpiresAt = row.CreatedAt.Add(expiry)
+		if lifetime > 0 {
+			message.ExpiresAt = row.CreatedAt.Add(lifetime)
 		}
 		if err := publish(ctx, message); err != nil {
 			return marked, fmt.Errorf("publish outbox %d: %w", row.ID, err)
@@ -77,7 +79,6 @@ func (s *Store) SweepExpiredPublishedOutbox(ctx context.Context) error {
 	for kind, retention := range s.registry.outboxRetention {
 		policy.Kinds = append(policy.Kinds, kind)
 		policy.AgeSeconds = append(policy.AgeSeconds, int64(retention.maxAge/time.Second))
-		policy.UnverifiedCapabilities = append(policy.UnverifiedCapabilities, retention.unverified)
 		policy.NotificationIntake = append(policy.NotificationIntake, retention.notificationIntake)
 	}
 	if len(policy.Kinds) == 0 {
@@ -99,7 +100,8 @@ func (s *Store) SweepExpiredPublishedOutbox(ctx context.Context) error {
 				return err
 			}
 		}
-		return nil
+		return q.DeleteFinishedAIInvocations(ctx, sqlc.DeleteFinishedAIInvocationsParams{
+			AgeSeconds: s.registry.deliveryAge.Seconds(), BatchSize: 1000})
 	}))
 }
 

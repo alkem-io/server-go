@@ -19,7 +19,7 @@ import (
 
 type matrixDeliveryStore interface {
 	ReadMatrixDelivery(context.Context, uuid.UUID) ([]byte, time.Time, error)
-	SaveMatrixDelivery(context.Context, uuid.UUID, []byte, []byte) (bool, error)
+	SaveMatrixDelivery(ctx context.Context, key, replaces uuid.UUID, previous, value []byte) (bool, error)
 }
 
 // classicRoomMetadataKey is an internal delivery key, never a Matrix event type.
@@ -61,6 +61,7 @@ type expiringDelivery struct {
 type syncDelivery struct {
 	store     matrixDeliveryStore
 	id        uuid.UUID
+	replaces  uuid.UUID // the record a stale position named, removed when this one is created (#411)
 	previous  []byte
 	value     []byte
 	old       map[uuid.UUID][]deliveredKey
@@ -116,6 +117,7 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 					}
 					return d, nil
 				}
+				d.replaces = key
 			}
 		}
 	}
@@ -242,19 +244,15 @@ func (d *syncDelivery) seal(ctx context.Context, tokens *SyncTokens, typ string,
 		}
 		// Extending retention must not invalidate a cursor for unchanged state.
 		position.Delivery, position.DeliveryHash = d.id, deliveryHash(raw)
-		now := time.Now()
+		// A browser session's record resumes for app.MatrixDeliveryResume after its last write, never past the
+		// session's fixed end: the only expiry it stores, so a refresh of unchanged state writes just the timestamp (#410).
 		var expiry int64
 		if session, ok := app.SessionResolutionFrom(ctx); ok {
-			expires := now.Add(7 * 24 * time.Hour)
-			if session.ExpiresAt.Before(expires) {
-				expires = session.ExpiresAt
-			}
-			expiry = expires.Unix()
+			expiry = session.AbsoluteExpiresAt.Unix()
 		}
 		unchanged := d.oldHash == position.DeliveryHash
-		keepExpiry := expiry == d.oldExpiry || (d.oldExpiry > now.Unix() && expiry > d.oldExpiry)
 		samePresence := d.presence == d.oldPresence
-		d.skipSave = unchanged && keepExpiry && samePresence && now.Before(d.refreshAt)
+		d.skipSave = unchanged && expiry == d.oldExpiry && samePresence && time.Now().Before(d.refreshAt)
 		d.value = nil
 		if !d.skipSave && (!unchanged || expiry != d.oldExpiry || !samePresence) {
 			d.value = d.deliveryValue(raw, expiry, unchanged)
@@ -285,7 +283,7 @@ func (d *syncDelivery) save(ctx context.Context) error {
 	if d.skipSave {
 		return nil
 	}
-	ok, err := d.store.SaveMatrixDelivery(ctx, d.id, d.previous, d.value)
+	ok, err := d.store.SaveMatrixDelivery(ctx, d.id, d.replaces, d.previous, d.value)
 	if err != nil {
 		return err
 	}

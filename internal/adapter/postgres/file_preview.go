@@ -45,7 +45,7 @@ func (s *Store) PublishOfficePreview(ctx context.Context, preview app.OfficePrev
 			id = created.ID
 		} else {
 			id = *preview.Preview
-			if err := bound.admitStage(ctx, stage.StagedAt); err != nil {
+			if err := bound.admitStage(ctx, stage.StagedAt, stage.Blob.Hash[:]); err != nil {
 				return err
 			}
 		}

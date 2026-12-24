@@ -50,6 +50,8 @@ func (n *neverAttached) RemoveNeverAttachedFile(_ context.Context, file app.Neve
 	return true, nil
 }
 
+func (n *neverAttached) RemoveAbortedBlobs(context.Context) error { return nil }
+
 func candidates(count int) []app.NeverAttachedFile {
 	files := make([]app.NeverAttachedFile, count)
 	for i := range files {

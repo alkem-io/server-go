@@ -48,11 +48,12 @@ func TestIOSPushBadgeOverHTTP(t *testing.T) {
 		require.Empty(t, f.call(t, f.member, `mutation($endpoint:String!){subscribePush(transport:"apns",endpoint:$endpoint){id}}`,
 			map[string]any{"endpoint": endpoint}, &data))
 	}
-	_, err = f.pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,state,attempts,updated_at)
-VALUES (900000101,'recent',$1,'actor','push','sent',1,now()-interval '29 days'),
-       (900000102,'old',$1,'actor','push','sent',1,now()-interval '31 days'),
-       (900000103,'email',$1,'actor','email','sent',1,now()),
-       (900000104,'suppressed',$1,'actor','push','suppressed',1,now())`, f.member)
+	// Each row's event is past its seven days, so its outbox row is gone.
+	_, err = f.pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,state,attempts,created_at,updated_at)
+VALUES (900000101,'recent',$1,'actor','push','sent',1,now()-interval '29 days',now()-interval '29 days'),
+       (900000102,'old',$1,'actor','push','sent',1,now()-interval '31 days',now()-interval '31 days'),
+       (900000103,'email',$1,'actor','email','sent',1,now()-interval '8 days',now()),
+       (900000104,'suppressed',$1,'actor','push','suppressed',1,now()-interval '8 days',now())`, f.member)
 	require.NoError(t, err)
 	require.NoError(t, f.store.SweepNotifications(ctx))
 	var surviving []string

@@ -33,6 +33,40 @@ func (q *Queries) CreateMatrixActorState(ctx context.Context, arg CreateMatrixAc
 	return result.RowsAffected(), nil
 }
 
+const CreateMatrixDelivery = `-- name: CreateMatrixDelivery :execrows
+WITH replaced AS (
+    DELETE FROM entity_actor_attribute
+    WHERE entity_id = bound_actor() AND actor_id = bound_actor() AND attribute_type_id = $1::uuid
+      AND state_key = $4::uuid::text
+)
+INSERT INTO entity_actor_attribute (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
+VALUES (bound_actor(), bound_actor(), $1::uuid, $2::uuid::text,
+        $3::jsonb, now())
+ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO NOTHING
+`
+
+type CreateMatrixDeliveryParams struct {
+	Kind     uuid.UUID
+	Key      uuid.UUID
+	Value    []byte
+	Replaces uuid.UUID
+}
+
+// A sync whose position no longer matches its connection's record gets a new record, which replaces the one the
+// position named: only that sync loop resumed from it (#411). Browser tabs share a device and keep their own.
+func (q *Queries) CreateMatrixDelivery(ctx context.Context, arg CreateMatrixDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, CreateMatrixDelivery,
+		arg.Kind,
+		arg.Key,
+		arg.Value,
+		arg.Replaces,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const MatrixPresenceVisible = `-- name: MatrixPresenceVisible :one
 WITH joined AS MATERIALIZED (
   SELECT DISTINCT own.resource_id AS id
@@ -159,14 +193,16 @@ SELECT value, updated_at FROM entity_actor_attribute
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = $1::uuid
   AND state_key = $2::uuid::text
-  AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
-        updated_at + make_interval(secs => $3::double precision)) > statement_timestamp()
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN $3::double precision ELSE $4::double precision END))
+        > statement_timestamp()
 `
 
 type ReadMatrixDeliveryParams struct {
-	Purpose     uuid.UUID
-	DeliveryKey uuid.UUID
-	IdleSeconds float64
+	Purpose       uuid.UUID
+	DeliveryKey   uuid.UUID
+	ResumeSeconds float64
+	IdleSeconds   float64
 }
 
 type ReadMatrixDeliveryRow struct {
@@ -175,7 +211,12 @@ type ReadMatrixDeliveryRow struct {
 }
 
 func (q *Queries) ReadMatrixDelivery(ctx context.Context, arg ReadMatrixDeliveryParams) (ReadMatrixDeliveryRow, error) {
-	row := q.db.QueryRow(ctx, ReadMatrixDelivery, arg.Purpose, arg.DeliveryKey, arg.IdleSeconds)
+	row := q.db.QueryRow(ctx, ReadMatrixDelivery,
+		arg.Purpose,
+		arg.DeliveryKey,
+		arg.ResumeSeconds,
+		arg.IdleSeconds,
+	)
 	var i ReadMatrixDeliveryRow
 	err := row.Scan(&i.Value, &i.UpdatedAt)
 	return i, err
@@ -244,6 +285,12 @@ WITH expired AS (
      WHERE entity_id = actor_id AND attribute_type_id = $1::uuid
        AND (value->'expires_at_unix') <= to_jsonb(floor(extract(epoch FROM statement_timestamp()))::bigint)
      ORDER BY (value->'expires_at_unix'), updated_at LIMIT 256)
+    UNION ALL
+    (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
+     WHERE attribute_type_id = $1::uuid
+       AND updated_at <= statement_timestamp() - make_interval(secs => $3::double precision)
+       AND entity_id = actor_id AND (value->'expires_at_unix') IS NOT NULL
+     ORDER BY updated_at LIMIT 256)
 )
 DELETE FROM entity_actor_attribute AS stored
 USING expired
@@ -253,12 +300,15 @@ WHERE stored.entity_id = expired.entity_id AND stored.actor_id = expired.entity_
 `
 
 type SweepMatrixDeliveryParams struct {
-	Purpose     uuid.UUID
-	IdleSeconds float64
+	Purpose       uuid.UUID
+	IdleSeconds   float64
+	ResumeSeconds float64
 }
 
+// A browser session's record goes at its session end or its resume window after the last write (#410); any other
+// record after the device idle time.
 func (q *Queries) SweepMatrixDelivery(ctx context.Context, arg SweepMatrixDeliveryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, SweepMatrixDelivery, arg.Purpose, arg.IdleSeconds)
+	result, err := q.db.Exec(ctx, SweepMatrixDelivery, arg.Purpose, arg.IdleSeconds, arg.ResumeSeconds)
 	if err != nil {
 		return 0, err
 	}
@@ -272,16 +322,18 @@ WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = $2::uuid
   AND state_key = $3::uuid::text
   AND value - 'presence' = $4::jsonb - 'presence'
-  AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
-        updated_at + make_interval(secs => $5::double precision)) > statement_timestamp()
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN $5::double precision ELSE $6::double precision END))
+        > statement_timestamp()
 `
 
 type UpdateMatrixDeliveryParams struct {
-	Value       []byte
-	Purpose     uuid.UUID
-	DeliveryKey uuid.UUID
-	Previous    []byte
-	IdleSeconds float64
+	Value         []byte
+	Purpose       uuid.UUID
+	DeliveryKey   uuid.UUID
+	Previous      []byte
+	ResumeSeconds float64
+	IdleSeconds   float64
 }
 
 // The compare-and-set guards what a sync delivered, not the presence mode: a sync's set_presence and a presence
@@ -292,6 +344,7 @@ func (q *Queries) UpdateMatrixDelivery(ctx context.Context, arg UpdateMatrixDeli
 		arg.Purpose,
 		arg.DeliveryKey,
 		arg.Previous,
+		arg.ResumeSeconds,
 		arg.IdleSeconds,
 	)
 	if err != nil {

@@ -13,6 +13,30 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const AdmitFileStage = `-- name: AdmitFileStage :one
+WITH grace AS MATERIALIZED (
+ SELECT now()-make_interval(secs=>c.file_staging_grace_seconds) AS since FROM entity_type_config c WHERE c.entity_type='platform'
+), touched AS (
+ UPDATE blob b SET created_at=now() FROM grace
+ WHERE b.content_hash=$2::bytea AND NOT b.committed AND $1::timestamptz>=grace.since
+)
+SELECT ($1::timestamptz<grace.since)::boolean AS expired FROM grace
+`
+
+type AdmitFileStageParams struct {
+	StagedAt time.Time
+	Hash     []byte
+}
+
+// A stage is admitted within the staging grace. Admission restarts its uncommitted blob's age in the publication's
+// transaction, as a prepare does, so the aborted-upload removal waits for that transaction and then skips the blob (#414).
+func (q *Queries) AdmitFileStage(ctx context.Context, arg AdmitFileStageParams) (bool, error) {
+	row := q.db.QueryRow(ctx, AdmitFileStage, arg.StagedAt, arg.Hash)
+	var expired bool
+	err := row.Scan(&expired)
+	return expired, err
+}
+
 const AttachableFile = `-- name: AttachableFile :one
 WITH decisions AS MATERIALIZED (
  SELECT d.target,d.privilege,d.allowed FROM public.authz_evaluate(ARRAY[
@@ -796,18 +820,6 @@ func (q *Queries) FileReplacementQuota(ctx context.Context, arg FileReplacementQ
 	return i, err
 }
 
-const FileStageExpired = `-- name: FileStageExpired :one
-SELECT ($1::timestamptz < now()-make_interval(secs=>c.file_staging_grace_seconds))::boolean
-FROM entity_type_config c WHERE c.entity_type='platform'
-`
-
-func (q *Queries) FileStageExpired(ctx context.Context, stagedAt time.Time) (bool, error) {
-	row := q.db.QueryRow(ctx, FileStageExpired, stagedAt)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const FileStorageTargets = `-- name: FileStorageTargets :many
 SELECT name, kind, endpoint, bucket, priority, enabled FROM storage_target WHERE enabled ORDER BY CASE WHEN NOT $1::boolean THEN priority END,name
 `
@@ -1280,7 +1292,8 @@ WITH targets AS MATERIALIZED (
  SELECT ARRAY(SELECT t.name FROM storage_target t WHERE t.enabled ORDER BY t.priority,t.name)::text[] AS names
 ), prepared AS (
  INSERT INTO blob(content_hash,name,size) VALUES($1,$2,$3)
- ON CONFLICT(content_hash) DO UPDATE SET name=blob.name RETURNING content_hash,name
+ ON CONFLICT(content_hash) DO UPDATE SET name=blob.name,created_at=CASE WHEN blob.committed THEN blob.created_at ELSE now() END
+ RETURNING content_hash,name
 ), ledger AS (
  INSERT INTO blob_replica(content_hash,target)
  SELECT p.content_hash,t.name FROM prepared p,targets,unnest(targets.names) t(name)
@@ -1300,7 +1313,8 @@ type PrepareFileBlobRow struct {
 	Targets []string
 }
 
-// Keep the stored name when the same content is published again, including a concurrent insert.
+// Keep the stored name when the same content is published again, including a concurrent insert. A prepare restarts an
+// uncommitted blob's age, so the aborted-upload removal never takes a blob an upload in its staging grace may commit.
 func (q *Queries) PrepareFileBlob(ctx context.Context, arg PrepareFileBlobParams) (PrepareFileBlobRow, error) {
 	row := q.db.QueryRow(ctx, PrepareFileBlob, arg.Hash, arg.Name, arg.Size)
 	var i PrepareFileBlobRow

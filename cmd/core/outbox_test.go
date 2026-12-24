@@ -190,8 +190,7 @@ func TestOutboxDeclaredExpiry(t *testing.T) {
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core})
 	const ordinary, registration = "space.created.v1", "identity.registered.v1"
 	const verified, security = "identity.email_verified.v1", "identity.deactivate.v1"
-	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(jsonb_set(options,
-		'{publish_max_age_seconds}','20'),'{retention,published_max_age_seconds}','20')
+	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{retention,published_max_age_seconds}','20')
 	WHERE kind='outbox' AND namespace||'.'||name IN ($1,$2,$3)`, ordinary, registration, verified)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=options-'pending_capabilities'
@@ -255,7 +254,7 @@ func TestOutboxDeclaredExpiry(t *testing.T) {
 	require.Equal(t, 8, retained)
 	_, err = pool.Exec(ctx, "ALTER TABLE unavailable_audit RENAME TO audit_entry")
 	require.NoError(t, err)
-	fresh := insert(ordinary, 17, false, false)
+	fresh := insert(ordinary, 5, false, false)
 	result, err := store.PublishBatch(ctx, 100, broker.Publish)
 	require.NoError(t, err)
 	require.Equal(t, 2, result)
@@ -276,33 +275,122 @@ func TestOutboxDeclaredExpiry(t *testing.T) {
     count(*) FILTER (WHERE initiator_id=$2 AND effective_actor_id=$2)
 FROM audit_entry WHERE subject_id=$1 AND category='outbox' AND action='abandoned'`, aggregate, core).Scan(&abandoned, &attributed))
 	require.Equal(t, len(abandoned), attributed)
-	require.Equal(t, []int64{unpublished, unresolved, pending, mixed, geo, report}, abandoned)
+	// Abandoned: unpublished past its lifetime, or published with notification intake never completed. The normal
+	// expiry of the other published rows writes no audit, whatever their other consumers (#413).
+	require.Equal(t, []int64{unpublished, unresolved}, abandoned)
 	require.NotContains(t, remaining, resolved)
+	require.NotContains(t, remaining, pending)
+	require.NotContains(t, remaining, mixed)
+	require.NotContains(t, remaining, geo)
+	require.NotContains(t, remaining, report)
 
 	stream, err := js.Stream(ctx, natsadapter.StreamName)
 	require.NoError(t, err)
 	timedSubject := "alkemio." + ordinary + "." + aggregate.String()
-	timed, err := stream.GetLastMsgForSubject(ctx, timedSubject)
+	// A message expires one lifetime after its row's creation, when an unpublished row would be abandoned, so no copy
+	// outlives its row: fifteen seconds for the fresh row, written five seconds before publication with a twenty-second
+	// lifetime. The security command that kept retrying has no TTL.
+	ttl := func(subject string) time.Duration {
+		message, err := stream.GetLastMsgForSubject(ctx, subject)
+		require.NoError(t, err)
+		lifetime, err := time.ParseDuration(message.Header.Get(natsgo.MsgTTLHdr))
+		require.NoError(t, err)
+		return lifetime
+	}
+	require.InDelta(t, (15 * time.Second).Seconds(), ttl(timedSubject).Seconds(), 1.5)
+	persisted, err := stream.GetLastMsgForSubject(ctx, "alkemio."+security+"."+aggregate.String())
 	require.NoError(t, err)
-	require.NotEmpty(t, timed.Header.Get(natsgo.MsgTTLHdr))
-	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		_, expired := stream.GetLastMsgForSubject(ctx, timedSubject)
-		require.ErrorIs(collect, expired, jetstream.ErrMsgNotFound)
-	}, 5*time.Second, 50*time.Millisecond)
-	untimed, err := stream.GetLastMsgForSubject(ctx, "alkemio."+security+"."+aggregate.String())
+	require.Empty(t, persisted.Header.Get(natsgo.MsgTTLHdr))
+	before, err := stream.GetLastMsgForSubject(ctx, timedSubject)
 	require.NoError(t, err)
-	require.Empty(t, untimed.Header.Get(natsgo.MsgTTLHdr))
 
 	late := app.OutboxMessage{ID: unpublished, Kind: ordinary, AggregateID: aggregate, Payload: json.RawMessage(`{}`), ExpiresAt: time.Now().Add(-time.Second)}
 	require.ErrorContains(t, broker.Publish(ctx, late), "crossed its broker deadline")
-	_, err = stream.GetLastMsgForSubject(ctx, timedSubject)
-	require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
+	after, err := stream.GetLastMsgForSubject(ctx, timedSubject)
+	require.NoError(t, err)
+	require.Equal(t, before.Sequence, after.Sequence, "a refused publish adds no message")
 
-	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{publish_max_age_seconds}','-1')
+	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{retention,published_max_age_seconds}','-1')
 	WHERE kind='outbox' AND namespace='space' AND name='created.v1'`)
 	require.NoError(t, err)
 	_, err = postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
-	require.ErrorContains(t, err, "publish_max_age_seconds")
+	require.ErrorContains(t, err, "retention.published_max_age_seconds")
+}
+
+// recordingHandler hands each delivered message to a test.
+type recordingHandler func(context.Context, app.OutboxMessage) error
+
+func (h recordingHandler) Handle(ctx context.Context, message app.OutboxMessage) error {
+	return h(ctx, message)
+}
+
+// A security command reaches its consumer however long the consumer is down (outbox-contract, user 2026-10-23): it
+// retries until published, its broker message carries no TTL, and its row stays for the consumer's source check
+// (missing, the consumer would dead-letter it).
+func TestSecurityCommandWaitsForItsConsumer(t *testing.T) {
+	// Serial: starts its own NATS, so the stream holds only this message.
+	const security = "identity.deactivate.v1"
+	pool := testkit.RegistryDatabase(t)
+	source := pgscope.New(pool)
+	store := postgres.NewStore(source, config.DefaultCorePolicy())
+	core, err := store.ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(app.WithActor(t.Context(), app.ActorContext{Requester: core, Effective: core}), 30*time.Second)
+	defer cancel()
+	registry, err := postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	url := runtimeStartupNATS(t)
+	broker := testBroker(t, url)
+
+	// Written eight days ago and published only now, then swept eight days after its publication: its consumer has
+	// been down the whole time.
+	var id int64
+	var aggregate uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload,created_at)
+		VALUES($1,gen_random_uuid(),'{}',now()-interval '8 days') RETURNING id,aggregate_id`, security).Scan(&id, &aggregate))
+	published, err := store.PublishBatch(ctx, 100, broker.Publish)
+	require.NoError(t, err)
+	require.Equal(t, 1, published)
+	_, err = pool.Exec(ctx, `UPDATE outbox SET published_at=now()-interval '8 days' WHERE id=$1`, id)
+	require.NoError(t, err)
+	require.NoError(t, store.SweepExpiredPublishedOutbox(ctx))
+	var kept int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE id=$1`, id).Scan(&kept))
+	require.Equal(t, 1, kept, "the row stays for the consumer's source check")
+
+	conn, err := natsgo.Connect(url)
+	require.NoError(t, err)
+	defer conn.Close()
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	stream, err := js.Stream(ctx, natsadapter.StreamName)
+	require.NoError(t, err)
+	message, err := stream.GetLastMsgForSubject(ctx, "alkemio."+security+"."+aggregate.String())
+	require.NoError(t, err)
+	require.Empty(t, message.Header.Get(natsgo.MsgTTLHdr), "the broker keeps a security command until it is consumed")
+
+	// The consumer comes back and gets it.
+	delivered := make(chan int64, 1)
+	consumer, err := broker.Consumer(ctx, "identity-returns", []kind.Binding{{Kind: security}},
+		recordingHandler(func(_ context.Context, message app.OutboxMessage) error {
+			delivered <- message.ID
+			return nil
+		}), store, []time.Duration{time.Second})
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- consumer.Run(ctx) }()
+	select {
+	case got := <-delivered:
+		require.Equal(t, id, got)
+	case <-time.After(10 * time.Second):
+		var quarantined []string
+		require.NoError(t, pool.QueryRow(t.Context(), `SELECT coalesce(array_agg(payload->>'error'),'{}') FROM audit_entry
+			WHERE category='outbox' AND action='dead_letter'`).Scan(&quarantined))
+		t.Fatalf("the returning consumer did not get the security command; dead letters: %q", quarantined)
+	}
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
 }
 
 func TestCoreOutboxRelayPublishesOnceAndRetainsSource(t *testing.T) {

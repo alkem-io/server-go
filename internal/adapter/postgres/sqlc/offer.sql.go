@@ -334,7 +334,7 @@ const SweepOffers = `-- name: SweepOffers :one
 WITH expired AS (
  DELETE FROM entity e USING membership_request r
  WHERE e.id=r.id AND r.kind='membership_offer'
-   AND (r.state='cancelled' OR r.expires_at<=statement_timestamp())
+   AND (CASE WHEN r.state='cancelled' THEN '-infinity'::timestamptz ELSE r.expires_at END)<=statement_timestamp()
  RETURNING e.id,e.parent_id
 ), removed AS (
  DELETE FROM credential c USING expired

@@ -30,9 +30,12 @@ func (d slidingDeliveryFixture) ReadMatrixDelivery(_ context.Context, key uuid.U
 	return d.rows[key], d.refreshAt, nil
 }
 
-func (d slidingDeliveryFixture) SaveMatrixDelivery(_ context.Context, key uuid.UUID, before, after []byte) (bool, error) {
+func (d slidingDeliveryFixture) SaveMatrixDelivery(_ context.Context, key, replaces uuid.UUID, before, after []byte) (bool, error) {
 	if string(d.rows[key]) != string(before) {
 		return false, nil
+	}
+	if before == nil {
+		delete(d.rows, replaces)
 	}
 	if d.saves != nil {
 		(*d.saves)++
