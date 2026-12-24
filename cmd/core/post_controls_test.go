@@ -2759,6 +2759,57 @@ VALUES($1,$2,'item',0),($1,$3,'item',1),($1,$4,'item',2),($1,$5,'item',3)`, post
 	}
 	require.NotNil(t, late)
 	require.Equal(t, []struct{ ID uuid.UUID }{{spaceChild}}, *late)
+	// Two levels below that late item space: its child's faces and children are read in the same loader step as the child,
+	// as a page space's would be.
+	var spaceGrandchild, template uuid.UUID
+	space(spaceChild, "Documents grandchild", "inherit", nil, f.admin, &spaceGrandchild)
+	// the child's stage names a default template, which the face loader reads for the child as for a page space
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO template(id,kind)
+ VALUES(create_entity_with_profile('template',$1,NULL,'Stage default',p_created_by=>$2),'post') RETURNING id`, host, f.admin).Scan(&template))
+	_, err = f.pool.Exec(t.Context(), `WITH set AS (INSERT INTO choice_set(owner_entity_id,attribute_type_id)
+ SELECT $1,id FROM attribute_type WHERE namespace='core' AND name='stage' RETURNING id),
+ stage AS (INSERT INTO choice(choice_set_id,value) SELECT id,'Child stage' FROM set RETURNING id)
+ INSERT INTO stage_template_default(stage_id,template_id) SELECT id,$2 FROM stage`, spaceChild, template)
+	require.NoError(t, err)
+	var deep struct {
+		Activity struct {
+			Edges []struct {
+				Node struct {
+					Subject struct {
+						Content struct {
+							Spaces []struct {
+								ID        uuid.UUID
+								Subspaces []struct {
+									ID     uuid.UUID
+									Stages []struct {
+										Name            string
+										DefaultTemplate *struct{ ID uuid.UUID }
+									}
+									Subspaces []struct{ ID uuid.UUID }
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	require.Empty(t, f.call(t, f.admin, `query($space:UUID!){activity(space:$space){edges{node{subject{... on Post{content{
+	 ... on SpacesContent{spaces{id subspaces{id stages{name defaultTemplate{id}} subspaces{id}}}}}}}}}}}`, map[string]any{"space": host}, &deep))
+	require.Len(t, deep.Activity.Edges, 1)
+	var nestings int
+	for _, s := range deep.Activity.Edges[0].Node.Subject.Content.Spaces {
+		if s.ID == f.space {
+			require.Len(t, s.Subspaces, 1)
+			require.Equal(t, spaceChild, s.Subspaces[0].ID)
+			require.Equal(t, []struct{ ID uuid.UUID }{{spaceGrandchild}}, s.Subspaces[0].Subspaces)
+			require.Len(t, s.Subspaces[0].Stages, 1)
+			require.Equal(t, "Child stage", s.Subspaces[0].Stages[0].Name)
+			require.Equal(t, &struct{ ID uuid.UUID }{template}, s.Subspaces[0].Stages[0].DefaultTemplate, "the child's stage default")
+			nestings++
+		}
+	}
+	require.Equal(t, 1, nestings, "f.space is listed once")
 	const selection = `content{... on SpacesContent{selectedIds}}`
 	editor, _ := read(f.admin, post, selection)
 	require.Equal(t, []uuid.UUID{other, f.space, alpha, beta}, editor.SelectedIDs, "the unavailable out-of-account target is editable")
