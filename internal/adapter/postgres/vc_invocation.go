@@ -79,8 +79,27 @@ func (s VCInvocationStore) ReadVCInvocationInput(ctx context.Context, ref app.VC
 		if app.VCInvocationID(ref.MessageID, row.AgentID) != ref.InvocationID || bound.registry.vcSubjects[row.Engine] == "" {
 			return app.VCInvocationInput{}, domain.ErrNotFound
 		}
-		return s.vcInvocationInput(row)
+		input, err := s.vcInvocationInput(row)
+		if history, contents := app.VCHistory(row.Engine); err == nil && history {
+			input.History, err = readVCHistory(ctx, bound, ref.MessageID, row.AgentID, contents)
+		}
+		return input, err
 	})
+}
+
+// readVCHistory reads the engine's history; the commented post's description takes one of the messages' places.
+func readVCHistory(ctx context.Context, bound *BoundStore, message, agent uuid.UUID, contents bool) ([]app.VCHistoryTurn, error) {
+	limit := int32(app.VCHistoryLength)
+	if contents {
+		limit--
+	}
+	rows, err := bound.q.ReadVCInvocationHistory(ctx, sqlc.ReadVCInvocationHistoryParams{
+		Message: message, Agent: agent, MessageLimit: limit, EntityContents: contents})
+	history := make([]app.VCHistoryTurn, 0, len(rows))
+	for _, row := range rows {
+		history = append(history, app.VCHistoryTurn{Role: row.Role, Content: row.Content})
+	}
+	return history, err
 }
 
 func (s VCInvocationStore) vcInvocationInput(row sqlc.StartVCInvocationInputRow) (app.VCInvocationInput, error) {

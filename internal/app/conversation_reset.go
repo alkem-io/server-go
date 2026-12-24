@@ -8,6 +8,9 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+// ConversationResetNotice is what the VC says in the chat when a reset makes it forget the messages above.
+const ConversationResetNotice = "Conversation restarted. I don't remember the messages above."
+
 type ConversationResetService struct {
 	Repository interface {
 		ResetConversation(context.Context, uuid.UUID) error

@@ -165,6 +165,96 @@ func (q *Queries) ReadVCCompletionTarget(ctx context.Context, id uuid.UUID) (Rea
 	return i, err
 }
 
+const ReadVCInvocationHistory = `-- name: ReadVCInvocationHistory :many
+WITH scope AS MATERIALIZED (
+ SELECT m.scope_id AS room,r.kind IN ('direct','group') AS conversation,COALESCE(m.reply_root_id,m.id) AS root,
+  m.origin_server_ts AS until,COALESCE(floor(extract(epoch FROM b.reset_at)*1000)::bigint,0) AS since,p.description
+ FROM message m JOIN room r ON r.id=m.scope_id JOIN entity re ON re.id=r.id
+ LEFT JOIN room_agent b ON b.room_id=r.id AND r.kind='direct'
+ LEFT JOIN entity pe ON pe.id=re.parent_id AND pe.entity_type='post' AND $2::boolean
+ LEFT JOIN profile p ON p.entity_id=pe.id
+ WHERE m.id=$3::uuid
+), kinds AS MATERIALIZED (
+ SELECT id FROM attribute_type WHERE namespace='native' AND kind='message' AND name IN ('text','media')
+), candidates AS MATERIALIZED (
+ SELECT h.id, h.sender_id, h.origin_server_ts, h.payload FROM scope s CROSS JOIN LATERAL (
+  SELECT m.id,m.sender_id,m.origin_server_ts,m.payload FROM message m
+  WHERE s.conversation AND m.scope_id=s.room AND m.origin_server_ts>s.since AND m.origin_server_ts<=s.until
+   AND m.kind_id=ANY(ARRAY(SELECT id FROM kinds)) AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+   AND m.payload->>'text_type' IS DISTINCT FROM 'notice'
+  ORDER BY m.origin_server_ts DESC LIMIT $4::int
+ ) h
+ UNION ALL
+ SELECT h.id, h.sender_id, h.origin_server_ts, h.payload FROM scope s CROSS JOIN LATERAL (
+  SELECT m.id,m.sender_id,m.origin_server_ts,m.payload FROM message m
+  WHERE NOT s.conversation AND m.reply_root_id=s.root AND m.origin_server_ts<=s.until
+   AND m.kind_id=ANY(ARRAY(SELECT id FROM kinds)) AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+   AND m.payload->>'text_type' IS DISTINCT FROM 'notice'
+  ORDER BY m.origin_server_ts DESC LIMIT $4::int
+ ) h
+ UNION ALL
+ SELECT m.id,m.sender_id,m.origin_server_ts,m.payload FROM scope s JOIN message m ON m.id=s.root
+ WHERE NOT s.conversation AND m.kind_id=ANY(ARRAY(SELECT id FROM kinds)) AND m.owner_actor_id IS NULL
+  AND NOT message_redacted(m.id) AND m.payload->>'text_type' IS DISTINCT FROM 'notice'
+), latest AS MATERIALIZED (
+ SELECT id, sender_id, origin_server_ts, payload FROM candidates ORDER BY origin_server_ts DESC LIMIT $4::int
+)
+SELECT history.role,history.content FROM (
+ SELECT 0::bigint AS ts,'human'::text AS role,COALESCE(s.description,'')::text AS content FROM scope s WHERE btrim(COALESCE(s.description,''))<>''
+ UNION ALL
+ SELECT m.origin_server_ts,CASE WHEN m.sender_id IS DISTINCT FROM $1::uuid THEN 'human' ELSE 'assistant' END,COALESCE(COALESCE(e.payload,m.payload)->>'body','')
+ FROM latest m LEFT JOIN LATERAL (
+  SELECT e.payload FROM message e
+  WHERE e.relation_id=m.id AND e.relation_kind='replace' AND e.owner_actor_id IS NULL AND NOT message_redacted(e.id)
+   AND e.kind_id=(SELECT id FROM attribute_type WHERE namespace='native' AND kind='message' AND name='replace')
+  ORDER BY e.origin_server_ts DESC LIMIT 1
+ ) e ON true
+) history
+WHERE btrim(history.content)<>''
+ORDER BY history.ts
+`
+
+type ReadVCInvocationHistoryParams struct {
+	Agent          uuid.UUID
+	EntityContents bool
+	Message        uuid.UUID
+	MessageLimit   int32
+}
+
+type ReadVCInvocationHistoryRow struct {
+	Role    string
+	Content string
+}
+
+// The engine's history, as legacy sent it: the latest messages of the asking message's reply thread or, in a direct or
+// group conversation, of the room after its reset, up to the asking message, oldest first. The agent's own messages
+// are the assistant's. With entity contents, the commented post's description comes first, as a human turn. Notices,
+// such as the one a reset posts, are no part of it.
+func (q *Queries) ReadVCInvocationHistory(ctx context.Context, arg ReadVCInvocationHistoryParams) ([]ReadVCInvocationHistoryRow, error) {
+	rows, err := q.db.Query(ctx, ReadVCInvocationHistory,
+		arg.Agent,
+		arg.EntityContents,
+		arg.Message,
+		arg.MessageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadVCInvocationHistoryRow
+	for rows.Next() {
+		var i ReadVCInvocationHistoryRow
+		if err := rows.Scan(&i.Role, &i.Content); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ReadVCReplyTarget = `-- name: ReadVCReplyTarget :one
 SELECT i.agent_id,i.target_id,i.created_at,p.engine,r.kind IN ('direct','group') AS conversation,
  COALESCE(m.reply_root_id,m.id)::uuid AS chain

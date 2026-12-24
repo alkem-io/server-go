@@ -42,6 +42,28 @@ type VCInvocationInput struct {
 	PromptGraph    json.RawMessage `json:"promptGraph,omitempty"`
 	External       *VCExternal     `json:"externalConfig,omitempty"`
 	ExternalThread *VCContinuation `json:"externalMetadata,omitempty"`
+	History        []VCHistoryTurn `json:"history,omitempty"`
+}
+
+// VCHistoryTurn is one message of the history an engine reads (role "human" or "assistant").
+type VCHistoryTurn struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// VCHistoryLength is legacy's configured history length (alkemio.yml platform.virtual_contributors.history_length).
+const VCHistoryLength = 30
+
+// VCHistory tells whether an engine reads the conversation history and whether the commented post's description leads
+// it, as legacy decided per engine (ai.server.service.ts:188-214).
+func VCHistory(engine string) (history, entityContents bool) {
+	switch engine {
+	case "expert", "libra-flow":
+		return true, true
+	case "guidance", "generic":
+		return true, false
+	}
+	return false, false
 }
 
 type VCContinuation struct {

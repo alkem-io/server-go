@@ -121,10 +121,9 @@ func TestVCReplyDropsResetBetweenAdmissionAndInsert(t *testing.T) {
 	_, err = pool.Exec(ctx, `INSERT INTO room_agent(room_id,agent_id) VALUES($1,$2)`, room, vc)
 	require.NoError(t, err)
 	resets := 0
+	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	tracer := vcResetOnInsert{QueryTracer: postgres.QueryTracer(false), reset: func() {
-		tag, err := pool.Exec(ctx, `UPDATE room_agent SET reset_at=clock_timestamp() WHERE room_id=$1`, room)
-		require.NoError(t, err)
-		require.EqualValues(t, 1, tag.RowsAffected())
+		require.NoError(t, store.ResetConversation(app.WithActor(ctx, app.ActorContext{Effective: user, Requester: user}), room))
 		resets++
 	}}
 	service, _, _ := testVCInvocationService(t, pool, matrixclient.MatrixIDs{Server: "matrix.test"}, tracer)
@@ -133,10 +132,11 @@ func TestVCReplyDropsResetBetweenAdmissionAndInsert(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, service.Handle(ctx, app.OutboxMessage{Kind: app.VCResultKind, Payload: payload}))
 	require.Equal(t, 1, resets)
-	var empty bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT external_ref IS NULL AND NOT EXISTS (
-	 SELECT FROM message WHERE scope_id=$1 AND sender_id=$2) FROM room_agent WHERE room_id=$1`, room, vc).Scan(&empty))
-	require.True(t, empty)
+	// The VC's only message is the reset's notice: the reply admitted before the reset is dropped.
+	var dropped bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT external_ref IS NULL AND (SELECT array_agg(payload->>'body') FROM message
+	 WHERE scope_id=$1 AND sender_id=$2)=ARRAY[$3::text] FROM room_agent WHERE room_id=$1`, room, vc, app.ConversationResetNotice).Scan(&dropped))
+	require.True(t, dropped)
 }
 
 type vcResetOnInsert struct {
@@ -192,7 +192,7 @@ func testVCCompletionSends(t *testing.T, pool *pgxpool.Pool, store *postgres.Sto
 	t.Helper()
 	ctx := t.Context()
 	result := app.VCCompletion{VCInvocationRef: ref, Version: 1, Body: "Start with a plan.", ExternalRef: "engine-thread"}
-	assertVCQuerySends(t, "engine input", 2, func(ctx context.Context) error {
+	assertVCQuerySends(t, "engine input", 3, func(ctx context.Context) error { // the input, then its history
 		_, err := service.Input(ctx, ref)
 		return err
 	})
@@ -339,7 +339,7 @@ func testVCInvocationInput(t *testing.T, service app.VCInvocations, ref app.VCIn
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&input))
 	_, err = io.Copy(io.Discard, response.Body)
 	require.NoError(t, err)
-	require.Equal(t, "2", response.Trailer.Get("Test-SQL-Queries"))
+	require.Equal(t, "3", response.Trailer.Get("Test-SQL-Queries")) // the input, then its history
 	return input
 }
 

@@ -24,38 +24,6 @@ func (q *Queries) CancelConversationInvocations(ctx context.Context, room uuid.U
 	return err
 }
 
-const ClearConversationTimeline = `-- name: ClearConversationTimeline :one
-WITH removed AS (
-  DELETE FROM message m WHERE m.scope_id=$1::uuid
-    AND m.owner_actor_id IS NULL AND m.state_key IS NULL
-  RETURNING m.id,m.origin_server_ts,m.kind_id,m.media_file_id,m.media_locator_id
-)
-SELECT count(*) FILTER (WHERE t.name IN ('text','media') AND NOT message_redacted(removed.id))::integer AS counted,
-       coalesce(max(origin_server_ts),0)::bigint AS last_origin_ms,
-       ARRAY(SELECT media_file_id FROM removed WHERE media_file_id IS NOT NULL ORDER BY id)::uuid[] AS files,
-       ARRAY(SELECT media_locator_id FROM removed WHERE media_locator_id IS NOT NULL ORDER BY id)::uuid[] AS locators
-FROM removed JOIN attribute_type t ON t.id=removed.kind_id AND t.namespace='native'
-`
-
-type ClearConversationTimelineRow struct {
-	Counted      int32
-	LastOriginMs int64
-	Files        []uuid.UUID
-	Locators     []uuid.UUID
-}
-
-func (q *Queries) ClearConversationTimeline(ctx context.Context, room uuid.UUID) (ClearConversationTimelineRow, error) {
-	row := q.db.QueryRow(ctx, ClearConversationTimeline, room)
-	var i ClearConversationTimelineRow
-	err := row.Scan(
-		&i.Counted,
-		&i.LastOriginMs,
-		&i.Files,
-		&i.Locators,
-	)
-	return i, err
-}
-
 const DeleteConversationReplyContexts = `-- name: DeleteConversationReplyContexts :exec
 DELETE FROM room_agent_reply WHERE room_id=$1::uuid
 `
@@ -76,29 +44,12 @@ WHERE binding.room_id=r.id AND r.id=$1::uuid AND r.kind='direct'
   AND r.pair_key=conversation_pair(caller.id,binding.agent_id)
   AND EXISTS (SELECT FROM public.authz_evaluate(
     ARRAY[ROW(r.id,'CONTRIBUTE'::public.authz_privilege)::public.authz_demand],false) v WHERE v.allowed)
-RETURNING binding.room_id
+RETURNING binding.agent_id
 `
 
 func (q *Queries) ResetConversationContext(ctx context.Context, room uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, ResetConversationContext, room)
-	var room_id uuid.UUID
-	err := row.Scan(&room_id)
-	return room_id, err
-}
-
-const ResetConversationRoomSummary = `-- name: ResetConversationRoomSummary :exec
-UPDATE room SET message_count=greatest(0,message_count-$1::integer),
-  last_message_at=CASE WHEN last_message_at>to_timestamp($2::bigint/1000.0) THEN last_message_at END
-WHERE id=$3::uuid
-`
-
-type ResetConversationRoomSummaryParams struct {
-	Counted      int32
-	LastOriginMs int64
-	Room         uuid.UUID
-}
-
-func (q *Queries) ResetConversationRoomSummary(ctx context.Context, arg ResetConversationRoomSummaryParams) error {
-	_, err := q.db.Exec(ctx, ResetConversationRoomSummary, arg.Counted, arg.LastOriginMs, arg.Room)
-	return err
+	var agent_id uuid.UUID
+	err := row.Scan(&agent_id)
+	return agent_id, err
 }

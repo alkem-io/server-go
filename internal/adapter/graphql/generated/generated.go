@@ -9751,7 +9751,7 @@ type RoomCan {
 }
 
 extend type Mutation {
-  """Clear a user–VC conversation's history and agent context in place. Requires CONTRIBUTE."""
+  """Restart a user–VC conversation: the VC forgets it, its messages stay, and the VC posts a notice saying so. Requires CONTRIBUTE."""
   resetConversation(id: UUID!): Room!
 }
 
