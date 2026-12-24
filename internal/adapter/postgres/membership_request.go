@@ -1,9 +1,11 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -323,32 +325,18 @@ func (t *membershipTx) MissingAncestors(ctx context.Context, resource, actor uui
 }
 
 // RefusedJoinTargets demands the actor's own JOIN on each parent, and each of its ancestor spaces, it is not a member of,
-// for a self-join of any child of the parent; one read and one evaluator call for all distinct parents.
+// for a self-join of any child of the parent; one statement, with its evaluator call, for all distinct parents.
 func (s *BoundStore) RefusedJoinTargets(ctx context.Context, actor uuid.UUID, parents []uuid.UUID) (map[uuid.UUID][]uuid.UUID, map[uuid.UUID]bool, error) {
-	rows, err := s.q.MembershipMissingJoinAncestors(ctx, sqlc.MembershipMissingJoinAncestorsParams{Parents: parents, Actor: actor})
+	rows, err := s.q.MembershipJoinAncestors(ctx, sqlc.MembershipJoinAncestorsParams{Parents: parents, Actor: actor})
 	if err != nil {
 		return nil, nil, mapErr(err)
 	}
 	missing, refused := map[uuid.UUID][]uuid.UUID{}, map[uuid.UUID]bool{}
-	var demands []app.AuthorizationDemand
 	for _, row := range rows {
 		missing[row.Parent] = append(missing[row.Parent], row.Ancestor)
-		if demand := (app.AuthorizationDemand{Target: row.Ancestor, Privilege: "JOIN"}); !slices.Contains(demands, demand) {
-			demands = append(demands, demand)
-		}
+		refused[row.Parent] = refused[row.Parent] || !row.Allowed
 	}
-	if len(demands) == 0 {
-		return missing, refused, nil
-	}
-	decisions, err := s.EvaluateAuthorization(ctx, demands, false)
-	allowed := map[uuid.UUID]bool{}
-	for _, decision := range decisions {
-		allowed[decision.Target] = decision.Allowed
-	}
-	for parent, ancestors := range missing {
-		refused[parent] = slices.ContainsFunc(ancestors, func(id uuid.UUID) bool { return !allowed[id] })
-	}
-	return missing, refused, err
+	return missing, refused, nil
 }
 
 func (s *Store) MembershipJoinPreview(ctx context.Context, space *app.NodeHeader, actor uuid.UUID) ([]app.MembershipJoinStep, bool, error) {
@@ -538,16 +526,19 @@ func pageMembershipRows(ctx context.Context, bound *BoundStore, query app.Subtre
 	scope := query.Selection
 	actorStanding := slices.Contains(scope.ActorFields, "membership")
 	point := query.Root != uuid.Nil && query.MaxDepth == 0 && query.IncludeRoot
-	if !actorStanding && (!point || !scope.MembershipStatus && !scope.ParentMembershipStatus) {
+	// The page's own read of the viewer's open requests is for what must be known before the page is read: the actor faces a
+	// membership selection scopes and the creators of the request a point page selects. The standing of every other face the
+	// document asks about is read once, by the keyed read after the page (heldFaces).
+	if !actorStanding && (!point || scope.MembershipRequestFields == nil) {
 		return selectedPageMembership{}, nil
 	}
 	selected := selectedPageMembership{root: query.Root, scope: scope, open: &app.ViewerOpenRequests{}}
 	if app.ActorFrom(ctx).Anonymous {
 		return selected, nil
 	}
-	page.ParentMembershipStatus = scope.ParentMembershipStatus
+	page.ParentMembershipStatus = scope.ParentStanding()
 	params := sqlc.ViewerOpenRequestsParams{
-		Viewer: app.VerdictActor(ctx), ScopeID: &query.Root, WithParent: scope.ParentMembershipStatus, Fields: scope.MembershipRequestFields,
+		Viewer: app.VerdictActor(ctx), ScopeID: &query.Root, WithParent: scope.ParentStanding(), Fields: scope.MembershipRequestFields,
 	}
 	if actorStanding {
 		params.ScopeIds = slices.Concat(query.Actors, query.IDs)
@@ -587,14 +578,19 @@ func (selected selectedPageMembership) apply(headers app.BootDocument) {
 		}
 	}
 	root := headers[selected.root]
-	if !root.FaceVisible() {
+	if root == nil {
 		return
 	}
+	// The viewer's standing is about the viewer, not the face's content: a face the disclosure rule hides carries it too,
+	// and the field gate still decides what renders.
 	if !root.Details.IsActor && selected.scope.MembershipStatus {
 		root.Details.PageMembership = selected.standing(root, selected.scope.MembershipRequestFields != nil)
 	}
-	if selected.scope.ParentMembershipStatus && root.ParentID != nil {
-		if parent := headers[*root.ParentID]; parent != nil && parent.CanReadField("membership.status") {
+	if !root.FaceVisible() {
+		return
+	}
+	if selected.scope.ParentStanding() && root.ParentID != nil {
+		if parent := headers[*root.ParentID]; parent != nil {
 			parent.Details.PageMembership = selected.standing(parent, false)
 		}
 	}
@@ -602,7 +598,7 @@ func (selected selectedPageMembership) apply(headers app.BootDocument) {
 
 func (selected selectedPageMembership) standing(space *app.NodeHeader, request bool) *app.PageMembership {
 	return &app.PageMembership{Status: selected.open.Standing(space.ID, space.Details.Roles),
-		RequestSelected: request, Request: selected.open.Summaries[space.ID]}
+		RequestSelected: request, Request: selected.open.Summaries[space.ID], RequestID: selected.open.IDs[space.ID]}
 }
 
 func membershipDomainOrganizations(ctx context.Context, q *sqlc.Queries, actor uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
@@ -610,47 +606,188 @@ func membershipDomainOrganizations(ctx context.Context, q *sqlc.Queries, actor u
 	return matches, mapErr(err)
 }
 
-// readSpaceJoin keeps a space's selected can.join only where the self-join's ancestor check admits it.
-// Siblings share their parent's check.
-func readSpaceJoin(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
-	var faces []*app.NodeHeader
-	var parents []uuid.UUID
-	for _, face := range headers {
-		if face.Type == "space" && face.Details.ReadFieldVerdicts["can.join"] && (face.Details.Depth == nil || *face.Details.Depth > 0) {
-			if faces = append(faces, face); !slices.Contains(parents, *face.ParentID) {
-				parents = append(parents, *face.ParentID)
-			}
-		}
-	}
-	if len(parents) == 0 {
+// readJoinFlags reads the viewer's standing once for the faces whose selection asks for it, carries it on each, and keeps
+// the selected can.join and can.apply only where the viewer may still take the action. A face the viewer already stands on
+// (the entry role held, or an open application or a pending invitation of its own) offers neither, because the calls behind
+// them refuse. A subspace's join also needs the self-join's ancestor check, which siblings share through their parent, and
+// an organization's join the verified-domain rule.
+func readJoinFlags(ctx context.Context, bound *BoundStore, headers app.BootDocument, membership selectedPageMembership, selection app.SpaceSelection) error {
+	faces := standingFaces(headers, selection)
+	if len(faces) == 0 {
 		return nil
 	}
-	_, refused, err := bound.RefusedJoinTargets(ctx, app.VerdictActor(ctx), parents)
+	held, err := bound.heldFaces(ctx, headers, faces, membership)
 	if err != nil {
 		return err
 	}
-	for _, face := range faces {
-		face.Details.ReadFieldVerdicts["can.join"] = !refused[*face.ParentID]
+	refused, joinable, err := bound.joinChecks(ctx, headers, faces, held)
+	if err != nil {
+		return err
+	}
+	for _, id := range faces {
+		narrowJoinFlags(headers[id], held[id], slices.Contains(joinable, id), refused)
 	}
 	return nil
 }
 
-func readActorJoin(ctx context.Context, bound *BoundStore, headers app.BootDocument, fields []string) error {
-	if app.ActorFrom(ctx).Anonymous || !slices.Contains(fields, "join") {
-		return nil
-	}
-	var ids []uuid.UUID
-	for id, face := range headers {
-		if face.Details.IsActor && face.FaceVisible() && face.Details.ReadFieldVerdicts["can.join"] {
-			ids = append(ids, id)
+// standingFaces are the faces of the page whose own selection asks for the viewer's standing, by the path that reached them:
+// a page face when its selection asks, the ancestors of a page face at each depth the selection asks of, the faces a chain
+// path picks out of a page face's chain (its closest readable face, its containing space), the structural faces a nested
+// selection asks of, the spaces a post's content lists, and an actor face that selects its membership. A face reached only through a path that asks nothing
+// (a grandparent behind parent { id }) is not among them, so it is never read.
+func standingFaces(headers app.BootDocument, selection app.SpaceSelection) []uuid.UUID {
+	asked := map[uuid.UUID]bool{}
+	ask := func(face *app.NodeHeader) {
+		if face != nil && joinFlagFace(face) {
+			asked[face.ID] = true
 		}
 	}
-	if len(ids) == 0 {
-		return nil
+	for _, face := range headers {
+		markStanding(headers, face, selection, ask)
 	}
-	matches, err := membershipDomainOrganizations(ctx, bound.q, app.VerdictActor(ctx), ids)
-	for _, id := range matches {
-		headers[id].Details.CanJoinActor = true
+	return slices.SortedFunc(maps.Keys(asked), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+}
+
+// markStanding marks the faces the selection asks the standing of by the path that starts at one face of the page.
+func markStanding(headers app.BootDocument, face *app.NodeHeader, selection app.SpaceSelection, ask func(*app.NodeHeader)) {
+	if content, ok := face.Details.Content.(app.PostSpacesContent); ok && selection.ContentStanding {
+		for _, id := range content.Spaces {
+			ask(headers[id])
+		}
 	}
-	return err
+	switch {
+	case face.Details.IsActor:
+		if slices.Contains(selection.ActorFields, "membership") {
+			ask(face)
+		}
+	case face.Details.Ref == "page":
+		if selection.MembershipStatus {
+			ask(face)
+		}
+		markAncestors(headers, face, selection, ask)
+		if selection.ChainStanding&app.StandingClosestReadable != 0 {
+			ask(headers.ClosestReadable(face))
+		}
+		if selection.ChainStanding&app.StandingContainingSpace != 0 {
+			ask(headers.ContainingSpace(face))
+		}
+	case face.Details.Ref != "" && face.Details.Ref != "parent": // a structural face; an ancestor is reached from a page face
+		if selection.RefStanding {
+			ask(face)
+		}
+	}
+}
+
+// markAncestors marks the ancestors of a page face that the selection asks the standing of, by their depth above it.
+func markAncestors(headers app.BootDocument, face *app.NodeHeader, selection app.SpaceSelection, ask func(*app.NodeHeader)) {
+	for depth, up := 1, face.ParentID; up != nil && selection.AncestorStanding != 0 && depth < 64; depth++ {
+		ancestor := headers[*up]
+		if ancestor == nil {
+			return
+		}
+		if selection.AsksAncestor(depth) {
+			ask(ancestor)
+		}
+		up = ancestor.ParentID
+	}
+}
+
+// joinChecks runs the ancestor check for the subspaces, and the domain rule for the organizations, that are still offered join.
+func (s *BoundStore) joinChecks(ctx context.Context, headers app.BootDocument, faces []uuid.UUID, held map[uuid.UUID]bool) (refused map[uuid.UUID]bool, joinable []uuid.UUID, err error) {
+	var parents, organizations []uuid.UUID
+	for _, id := range faces {
+		face := headers[id]
+		if held[id] || !face.Details.ReadFieldVerdicts["can.join"] {
+			continue
+		}
+		if face.Type == "organization" {
+			organizations = append(organizations, id)
+		} else if subspace(face) && !slices.Contains(parents, *face.ParentID) {
+			parents = append(parents, *face.ParentID)
+		}
+	}
+	if len(parents) > 0 {
+		if _, refused, err = s.RefusedJoinTargets(ctx, app.VerdictActor(ctx), parents); err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(organizations) > 0 && !app.ActorFrom(ctx).Anonymous { // an anonymous viewer has no address to match
+		joinable, err = membershipDomainOrganizations(ctx, s.q, app.VerdictActor(ctx), organizations)
+	}
+	return refused, joinable, err
+}
+
+func subspace(face *app.NodeHeader) bool {
+	return face.Details.Depth == nil || *face.Details.Depth > 0
+}
+
+// narrowJoinFlags applies what the page found to one face's selected flags.
+func narrowJoinFlags(face *app.NodeHeader, held, joinable bool, refused map[uuid.UUID]bool) {
+	verdicts := face.Details.ReadFieldVerdicts
+	if face.Type == "organization" {
+		face.Details.CanJoinActor = joinable
+		face.Details.CanApplyActor = face.Details.CanApplyActor && !held
+		return
+	}
+	if verdicts["can.join"] {
+		verdicts["can.join"] = (!subspace(face) || !refused[*face.ParentID]) && !held
+	}
+	if verdicts["can.apply"] && held {
+		verdicts["can.apply"] = false
+	}
+}
+
+// joinFlagFace is a face that carries join and apply flags: a space, or an organization the viewer may see.
+func joinFlagFace(face *app.NodeHeader) bool {
+	return face.Type == "space" || face.Type == "organization" && face.Details.IsActor && face.FaceVisible()
+}
+
+// heldFaces says which faces the viewer already stands on, by the one definition of standing (ViewerOpenRequests'
+// Standing, the same as membership { status }). A face whose standing the page already read for its status takes it
+// from there, the parent of a point page too. The others come from one read of the viewer's open requests and held
+// roles keyed on them, and the face then carries it. An anonymous viewer stands nowhere.
+func (s *BoundStore) heldFaces(ctx context.Context, headers app.BootDocument, faces []uuid.UUID, membership selectedPageMembership) (map[uuid.UUID]bool, error) {
+	held := map[uuid.UUID]bool{}
+	if app.ActorFrom(ctx).Anonymous {
+		return held, nil
+	}
+	var unread []uuid.UUID
+	for _, id := range faces {
+		if standing, read := membership.held(id, headers[id]); read {
+			held[id] = standing
+		} else if standing := headers[id].Details.PageMembership; standing != nil { // read for the status of the page's parent
+			held[id] = standing.Status != "NONE"
+		} else {
+			unread = append(unread, id)
+		}
+	}
+	if len(unread) == 0 {
+		return held, nil
+	}
+	open, err := readViewerOpenRequests(ctx, s.q, sqlc.ViewerOpenRequestsParams{Viewer: app.VerdictActor(ctx), ScopeIds: unread})
+	if err != nil {
+		return nil, fmt.Errorf("join flags: %w", err)
+	}
+	for _, id := range unread {
+		status := open.Standing(id, open.Roles[id])
+		held[id] = status != "NONE"
+		// the face carries the standing the page read, for its status, request and preview
+		headers[id].Details.PageMembership = &app.PageMembership{Status: status, RequestID: open.IDs[id]}
+	}
+	return held, nil
+}
+
+// held is the standing this page's own read of the viewer's open requests gives a face, with whether it read one: the
+// root of a point page selecting membership { status }, and the actor faces a membership selection scoped.
+func (selected selectedPageMembership) held(id uuid.UUID, face *app.NodeHeader) (held, read bool) {
+	switch {
+	case selected.open == nil:
+		return false, false
+	case id == selected.root && !face.Details.IsActor && selected.scope.MembershipStatus:
+		return selected.open.Standing(id, face.Details.Roles) != "NONE", true // the page's own row carries the held roles
+	case face.Details.IsActor && slices.Contains(selected.scope.ActorFields, "membership"):
+		roles, scoped := selected.open.Roles[id]
+		return scoped && selected.open.Standing(id, roles) != "NONE", scoped
+	}
+	return false, false
 }

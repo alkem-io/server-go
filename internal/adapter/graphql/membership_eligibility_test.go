@@ -1,0 +1,879 @@
+package graphql_test
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/testkit/consumers"
+)
+
+// firstVerification is the payload of the identity.email_verified.v1 fact of an address the person had not verified before.
+var firstVerification = json.RawMessage(`{"became_verified":true}`)
+
+// The standing and the flags a viewer reads on a space or an organization.
+type eligibilityFlags struct {
+	Node struct {
+		Can        struct{ Join, Apply bool }
+		Membership struct{ Status string }
+	}
+}
+
+const spaceEligibility = `query($id:UUID!){node(id:$id){... on Space{can{join apply} membership{status}}}}`
+
+// spaceFlagsOnly selects no membership status, so the flags read the standing themselves.
+const spaceFlagsOnly = `query($id:UUID!){node(id:$id){... on Space{can{join apply}}}}`
+const organizationEligibility = `query($id:UUID!){node(id:$id){... on Organization{can{join apply} membership{status}}}}`
+
+func (f *inviteFixture) eligibility(t *testing.T, viewer, target uuid.UUID, document string) (flags eligibilityFlags, names map[string]int, sql int) {
+	t.Helper()
+	trace := &statementCounter{names: map[string]int{}}
+	f.tracer.delegate = trace
+	answer := f.do(t, viewer, document, map[string]any{"id": target})
+	f.tracer.delegate = nil
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	require.NoError(t, json.Unmarshal(answer.Data, &flags))
+	return flags, trace.names, answer.Extensions.SQLQueries
+}
+
+// A viewer who is a member of a space, or has an open application or a pending invitation on it, is offered neither
+// join nor apply: the calls behind them refuse (server-go#285, the Quality Lead's ruling of 16 December 2026). A viewer with
+// no standing keeps the flags its space's membership policy gives, on a subspace as on a top-level space.
+func TestSpaceJoinAndApplyFollowTheViewersStandingOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+	invite := func(resource uuid.UUID, actor uuid.UUID) {
+		answer := f.do(t, f.admin, inviteMutation, map[string]any{"resource": resource, "input": map[string]any{"actors": []uuid.UUID{actor}}})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	}
+	viewers := map[string]uuid.UUID{}
+	for _, name := range []string{"member", "applicant", "invitee", "stranger"} {
+		viewers[name], _ = inviteUser(t, f.pool, "Eligibility "+name)
+	}
+	sub := f.subspace(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","subspace_invites":true,"parent_rights_policy":"inherit"}`)
+	membershipSpaceFacts(t, f, sub, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+
+	f.grant(t, viewers["member"], f.space, "member")
+	applied := f.do(t, viewers["applicant"], apply, map[string]any{"actor": viewers["applicant"], "target": f.space})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	invite(f.space, viewers["invitee"])
+
+	// the Space settings "applications": MEMBER, APPLIED and INVITED are offered neither action
+	for name, want := range map[string]struct {
+		status      string
+		join, apply bool
+	}{
+		"member": {"MEMBER", false, false}, "applicant": {"APPLIED", false, false},
+		"invitee": {"INVITED", false, false}, "stranger": {"NONE", false, true},
+	} {
+		flags, names, _ := f.eligibility(t, viewers[name], f.space, spaceEligibility)
+		require.Equal(t, want.status, flags.Node.Membership.Status, name)
+		require.Equal(t, want.join, flags.Node.Can.Join, "%s join", name)
+		require.Equal(t, want.apply, flags.Node.Can.Apply, "%s apply", name)
+		require.Equal(t, 1, names["ViewerOpenRequests"], "%s: the standing is the one read of the viewer's open requests", name)
+		only, _, _ := f.eligibility(t, viewers[name], f.space, spaceFlagsOnly)
+		require.Equal(t, want.join, only.Node.Can.Join, "%s join, flags only", name)
+		require.Equal(t, want.apply, only.Node.Can.Apply, "%s apply, flags only", name)
+	}
+
+	// the Space settings "open"
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open"}`)
+	for name, want := range map[string]struct {
+		status      string
+		join, apply bool
+	}{
+		"member": {"MEMBER", false, false}, "invitee": {"INVITED", false, false}, "stranger": {"NONE", true, false},
+	} {
+		flags, _, _ := f.eligibility(t, viewers[name], f.space, spaceEligibility)
+		require.Equal(t, want.status, flags.Node.Membership.Status, name)
+		require.Equal(t, want.join, flags.Node.Can.Join, "%s join", name)
+		require.Equal(t, want.apply, flags.Node.Can.Apply, "%s apply", name)
+	}
+
+	// the Space settings "invitations": nothing is offered to anyone
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"invitations"}`)
+	flags, _, _ := f.eligibility(t, viewers["stranger"], f.space, spaceEligibility)
+	require.False(t, flags.Node.Can.Join)
+	require.False(t, flags.Node.Can.Apply)
+
+	// the same on a subspace: a member of the parent is offered apply on it, once it has joined, applied or been invited it is not
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","subspace_invites":true,"parent_rights_policy":"inherit"}`)
+	for _, name := range []string{"applicant", "invitee", "stranger"} {
+		f.grant(t, viewers[name], f.space, "member")
+	}
+	f.grant(t, viewers["member"], sub, "member")
+	applied = f.do(t, viewers["applicant"], apply, map[string]any{"actor": viewers["applicant"], "target": sub})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	invite(sub, viewers["invitee"])
+	for name, want := range map[string]struct {
+		status string
+		apply  bool
+	}{"member": {"MEMBER", false}, "applicant": {"APPLIED", false}, "invitee": {"INVITED", false}, "stranger": {"NONE", true}} {
+		flags, names, _ := f.eligibility(t, viewers[name], sub, spaceEligibility)
+		require.Equal(t, want.status, flags.Node.Membership.Status, "subspace %s", name)
+		require.False(t, flags.Node.Can.Join, "subspace %s join", name)
+		require.Equal(t, want.apply, flags.Node.Can.Apply, "subspace %s apply", name)
+		require.Equal(t, 1, names["ViewerOpenRequests"], "subspace %s: the standing is the one read of the viewer's open requests", name)
+		only, _, _ := f.eligibility(t, viewers[name], sub, spaceFlagsOnly)
+		require.False(t, only.Node.Can.Join, "subspace %s join, flags only", name)
+		require.Equal(t, want.apply, only.Node.Can.Apply, "subspace %s apply, flags only", name)
+	}
+}
+
+// The subspace join check is one statement, with its evaluator call, wherever the flag is read (server-go#355): the
+// ancestor check reads the missing ancestors and their JOIN verdicts together, for the join flag on a subspace page, the
+// join preview and joinSpace alike. A page that already read the viewer's standing for membership { status } takes it
+// from there, so the flags add no read of it.
+func TestSubspaceJoinCheckIsOneStatementOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	actor, _ := inviteUser(t, f.pool, "Eligibility joiner")
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":true}`)
+	membershipSpaceFacts(t, f, sub, `{"membership_policy":"open","parent_rights_policy":"inherit"}`)
+	const without = `query($id:UUID!){node(id:$id){... on Space{id about{displayName}}}}`
+	const with = `query($id:UUID!){node(id:$id){... on Space{id about{displayName} can{join apply}}}}`
+	const withStatus = `query($id:UUID!){node(id:$id){... on Space{id about{displayName} can{join apply} membership{status}}}}`
+	f.eligibility(t, actor, sub, without) // warm the handler
+	_, _, plain := f.eligibility(t, actor, sub, without)
+	flags, names, flagged := f.eligibility(t, actor, sub, with)
+	require.True(t, flags.Node.Can.Join, "the actor holds no role on the parent and may join through it")
+	require.Equal(t, 1, names["MembershipJoinAncestors"], "the ancestor check and its JOIN verdicts are one statement")
+	require.Equal(t, 1, names["ViewerOpenRequests"], "the standing is one read")
+	require.Equal(t, plain+2, flagged, "the flags add the standing and the ancestor check")
+	_, shared, _ := f.eligibility(t, actor, sub, withStatus)
+	require.Equal(t, 1, shared["ViewerOpenRequests"], "the page's standing serves membership { status } and the flags")
+	const withParent = `query($id:UUID!){node(id:$id){... on Space{id can{join apply} membership{status} parent{id can{join apply} membership{status}}}}}`
+	_, shared, _ = f.eligibility(t, actor, sub, withParent)
+	require.Equal(t, 1, shared["ViewerOpenRequests"], "the page's standing serves the space, its parent and the flags of both")
+
+	const join = `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`
+	trace := &statementCounter{names: map[string]int{}}
+	f.tracer.delegate = trace
+	joined := f.do(t, actor, join, map[string]any{"actor": actor, "space": sub})
+	f.tracer.delegate = nil
+	require.Empty(t, joined.Errors, "%+v", joined.Errors)
+	require.Equal(t, 1, trace.names["MembershipJoinAncestors"], "joinSpace runs the ancestor check once")
+	require.Equal(t, []string{"member"}, f.roles(t, actor)[:1], "the join also placed the actor on the parent")
+}
+
+// The client's join-preview document selects the status, the request and the preview next to the flags. The page reads the
+// viewer's standing once for the flags, and the status, the request and the preview take it from there: they agree with the
+// flags for a member, an applicant, an invitee and a viewer with no standing, each with one read. A page that selects
+// neither the flags nor the membership reads none.
+func TestJoinPreviewDocumentReadsTheStandingOnceOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
+	const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+	// with and without the flags: a face's status and request take the same one read of the standing either way
+	documents := map[string]string{
+		"with the flags":          `query($id:UUID!){node(id:$id){... on Space{can{read apply join} membership{status request{id} wouldJoin{displayName}}}}}`,
+		"status and preview only": `query($id:UUID!){node(id:$id){... on Space{membership{status request{id} wouldJoin{displayName}}}}}`,
+	}
+	viewers := map[string]uuid.UUID{}
+	for _, name := range []string{"member", "applicant", "invitee", "stranger"} {
+		viewers[name], _ = inviteUser(t, f.pool, "Preview "+name)
+	}
+	f.grant(t, viewers["member"], f.space, "member")
+	applied := f.do(t, viewers["applicant"], apply, map[string]any{"actor": viewers["applicant"], "target": f.space})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	invited := f.do(t, f.admin, inviteMutation, map[string]any{"resource": f.space, "input": map[string]any{"actors": []uuid.UUID{viewers["invitee"]}}})
+	require.Empty(t, invited.Errors, "%+v", invited.Errors)
+	f.do(t, viewers["stranger"], documents["with the flags"], map[string]any{"id": f.space}) // warm the handler
+	_, untouched, _ := f.eligibility(t, viewers["member"], f.space, `query($id:UUID!){node(id:$id){... on Space{id about{displayName}}}}`)
+	require.Zero(t, untouched["ViewerOpenRequests"], "a page that selects neither the flags nor the membership reads no standing")
+	for label, document := range documents {
+		for name, want := range map[string]struct {
+			status       string
+			apply        bool
+			hasRequestID bool
+		}{
+			"member": {"MEMBER", false, false}, "applicant": {"APPLIED", false, true},
+			"invitee": {"INVITED", false, true}, "stranger": {"NONE", true, false},
+		} {
+			trace := &statementCounter{names: map[string]int{}}
+			f.tracer.delegate = trace
+			answer := f.do(t, viewers[name], document, map[string]any{"id": f.space})
+			f.tracer.delegate = nil
+			require.Empty(t, answer.Errors, "%s, %s: %+v", label, name, answer.Errors)
+			var result struct {
+				Node struct {
+					Can        *struct{ Read, Apply, Join bool }
+					Membership struct {
+						Status  string
+						Request *struct{ ID uuid.UUID }
+					}
+				}
+			}
+			require.NoError(t, json.Unmarshal(answer.Data, &result))
+			require.Equal(t, want.status, result.Node.Membership.Status, "%s, %s", label, name)
+			if result.Node.Can != nil {
+				require.Equal(t, want.apply, result.Node.Can.Apply, "%s, %s apply", label, name)
+				require.False(t, result.Node.Can.Join, "%s, %s join", label, name)
+			}
+			require.Equal(t, want.hasRequestID, result.Node.Membership.Request != nil, "%s, %s request", label, name)
+			require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%s, %s: %v", label, name, trace.names)
+		}
+	}
+}
+
+// An associate of an organization is offered neither join nor apply on it, and neither is an applicant or an invitee
+// (server-go#240, feature 062 US4-AS6); a viewer with no standing is offered both, as before.
+func TestOrganizationJoinAndApplyFollowTheViewersStandingOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	org := f.domainOrganization(t, "Eligibility organization")
+	var err error
+	viewers := map[string]uuid.UUID{}
+	for _, name := range []string{"joiner", "associate", "applicant", "invitee"} {
+		viewers[name], _ = inviteUser(t, f.pool, "Eligibility "+name)
+		_, err = f.pool.Exec(t.Context(), `UPDATE "user" SET email=$2,email_verified=true WHERE id=$1`, viewers[name], name+"@example.test")
+		require.NoError(t, err)
+	}
+	read := func(name string) eligibilityFlags {
+		flags, _, _ := f.eligibility(t, viewers[name], org, organizationEligibility)
+		return flags
+	}
+	before := read("joiner")
+	require.True(t, before.Node.Can.Join)
+	require.True(t, before.Node.Can.Apply)
+	require.Equal(t, "NONE", before.Node.Membership.Status)
+
+	const join = `mutation($actor:UUID!,$org:UUID!){joinOrganization(actor:$actor,organization:$org){node{id}}}`
+	joined := f.do(t, viewers["joiner"], join, map[string]any{"actor": viewers["joiner"], "org": org})
+	require.Empty(t, joined.Errors, "%+v", joined.Errors)
+	f.grant(t, viewers["associate"], org, "associate")
+	const apply = `mutation($actor:UUID!,$org:UUID!){apply(actor:$actor,target:$org,answers:[]){request{id}}}`
+	applied := f.do(t, viewers["applicant"], apply, map[string]any{"actor": viewers["applicant"], "org": org, "target": org})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	invited := f.do(t, f.admin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{viewers["invitee"]}}})
+	require.Empty(t, invited.Errors, "%+v", invited.Errors)
+
+	for name, status := range map[string]string{"joiner": "MEMBER", "associate": "MEMBER", "applicant": "APPLIED", "invitee": "INVITED"} {
+		flags := read(name)
+		require.Equal(t, status, flags.Node.Membership.Status, name)
+		require.False(t, flags.Node.Can.Join, "%s join", name)
+		require.False(t, flags.Node.Can.Apply, "%s apply", name)
+	}
+}
+
+// A list of organizations whose flags and status are both selected reads the viewer's standing once, and each face's
+// status and flags agree: an associate is MEMBER, an applicant APPLIED and an invitee INVITED, none offered either action,
+// and a viewer with no standing NONE and offered apply.
+func TestOrganizationListReadsTheStandingOnceOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	org := f.domainOrganization(t, "Listed organization")
+	another := inviteOrganization(t, f.pool, f.admin, "Another listed organization")
+	viewers := map[string]uuid.UUID{}
+	for _, name := range []string{"associate", "applicant", "invitee", "stranger"} {
+		viewers[name], _ = inviteUser(t, f.pool, "Listed organization "+name)
+	}
+	f.grant(t, viewers["associate"], org, "associate")
+	const apply = `mutation($actor:UUID!,$org:UUID!){apply(actor:$actor,target:$org,answers:[]){request{id}}}`
+	applied := f.do(t, viewers["applicant"], apply, map[string]any{"actor": viewers["applicant"], "org": org})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	invited := f.do(t, f.admin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{viewers["invitee"]}}})
+	require.Empty(t, invited.Errors, "%+v", invited.Errors)
+	services := &app.Services{ActorDirectory: &app.ActorDirectory{Repo: f.store, Reader: f.store}}
+	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{Svc: services}, Directives: resolver.Directives()}), true, false)
+	const list = `query($ids:[UUID!]!){actors(filter:{ids:$ids}){edges{node{id ... on Organization{can{join apply} membership{status}}}}}}`
+	ids := map[string]any{"ids": []uuid.UUID{org, another}}
+	f.do(t, viewers["stranger"], list, ids) // warm the handler
+	for name, want := range map[string]struct {
+		status string
+		apply  bool
+	}{"associate": {"MEMBER", false}, "applicant": {"APPLIED", false}, "invitee": {"INVITED", false}, "stranger": {"NONE", true}} {
+		trace := &statementCounter{names: map[string]int{}}
+		f.tracer.delegate = trace
+		answer := f.do(t, viewers[name], list, ids)
+		f.tracer.delegate = nil
+		require.Empty(t, answer.Errors, "%s: %+v", name, answer.Errors)
+		require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%s: %v", name, trace.names)
+		var faces struct {
+			Actors struct {
+				Edges []struct {
+					Node struct {
+						ID         uuid.UUID
+						Can        struct{ Join, Apply bool }
+						Membership struct{ Status string }
+					}
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &faces))
+		var found bool
+		for _, edge := range faces.Actors.Edges {
+			if edge.Node.ID != org {
+				continue
+			}
+			found = true
+			require.Equal(t, want.status, edge.Node.Membership.Status, name)
+			require.False(t, edge.Node.Can.Join, "%s join", name) // no verified address on the domain
+			require.Equal(t, want.apply, edge.Node.Can.Apply, "%s apply", name)
+		}
+		require.True(t, found, name)
+	}
+}
+
+// domainOrganization is an organization administered by f.admin that lets people on EXAMPLE.test join by domain and
+// accepts applications.
+func (f *inviteFixture) domainOrganization(t *testing.T, name string) uuid.UUID {
+	t.Helper()
+	org := inviteOrganization(t, f.pool, f.admin, name)
+	_, err := f.pool.Exec(t.Context(), `UPDATE organization SET domain='EXAMPLE.test',verification_state='verification_pending' WHERE id=$1`, org)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), `UPDATE organization SET verification_state='manually_verified' WHERE id=$1`, org)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
+	  SELECT $1,id,'{"allow_domain_join":true,"allow_applications":true}'::jsonb,$2 FROM attribute_type
+	  WHERE namespace='core' AND name='org_settings' ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, org, f.admin)
+	require.NoError(t, err)
+	return org
+}
+
+func (f *inviteFixture) setAddress(t *testing.T, actor uuid.UUID, email string, verified bool) {
+	t.Helper()
+	_, err := f.pool.Exec(t.Context(), `UPDATE "user" SET email=$2,email_verified=$3 WHERE id=$1`, actor, email, verified)
+	require.NoError(t, err)
+}
+
+func (f *inviteFixture) associate(t *testing.T, actor, org uuid.UUID) bool {
+	t.Helper()
+	var held bool
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='associate')`, actor, org).Scan(&held))
+	return held
+}
+
+func (f *inviteFixture) rolesOn(t *testing.T, actor, resource uuid.UUID) []string {
+	t.Helper()
+	var roles []string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT COALESCE(array_agg(role::text ORDER BY role::text),'{}') FROM credential WHERE actor_id=$1 AND resource_id=$2`,
+		actor, resource).Scan(&roles))
+	return roles
+}
+
+func (f *inviteFixture) openInvitations(t *testing.T, actor, resource uuid.UUID) (n int) {
+	t.Helper()
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM membership_request r JOIN entity e USING(id)
+	 WHERE e.parent_id=$1 AND r.actor_id=$2 AND r.kind='membership_invitation' AND r.state IN ('invited','accepting')`, resource, actor).Scan(&n))
+	return n
+}
+
+// Domain auto-join runs once for a person: at registration and when the address first becomes verified. Verifying
+// another address on the domain later does not add back a person who left the organization or was removed from it
+// (server-go#352; legacy ran the rule at registration only, registration.service.ts:96-113 and :178-240).
+func TestDomainAutoJoinDoesNotReAddAPersonWhoLeftOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	org := f.domainOrganization(t, "Auto-join organization")
+	consumer := consumers.Core(t.Context(), t, f.store)[app.InvitationClaimHandlerName]
+	verified := func(actor uuid.UUID, becameVerified bool) {
+		t.Helper()
+		payload := json.RawMessage(`{"became_verified":false}`)
+		if becameVerified {
+			payload = firstVerification
+		}
+		require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: actor, Payload: payload}))
+	}
+	const leave = `mutation($resource:UUID!){leave(resource:$resource){node{id}}}`
+	const remove = `mutation($resource:UUID!,$actor:UUID!){setRoles(resource:$resource,actor:$actor,roles:[]){node{id}}}`
+
+	for _, how := range []string{"left", "removed"} {
+		person, _ := inviteUser(t, f.pool, "Auto-join "+how)
+		f.setAddress(t, person, how+"@example.test", false)
+		require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.registered.v1", AggregateID: person}))
+		require.False(t, f.associate(t, person, org), "an unverified address joins nothing")
+
+		f.setAddress(t, person, how+"@example.test", true)
+		verified(person, true)
+		require.True(t, f.associate(t, person, org), "the first verification joins the organization")
+
+		if how == "left" {
+			answer := f.do(t, person, leave, map[string]any{"resource": org})
+			require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		} else {
+			answer := f.do(t, f.admin, remove, map[string]any{"resource": org, "actor": person})
+			require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		}
+		require.False(t, f.associate(t, person, org), how)
+
+		f.setAddress(t, person, how+".smith@example.test", true)
+		verified(person, false)
+		require.False(t, f.associate(t, person, org), "a person who %s is not added back by another verified address", how)
+	}
+}
+
+// An address on the organization's own domain that was invited, registers: the domain rule joins the person whatever the
+// invitation (the product ruling of 17 December 2026: the invitation decides the role, not whether the rule joins), which
+// leaves an invitation to the entry role nothing to decide, as for any invitation to a member (server-go#396; legacy
+// refused one, role.set.service.ts:1948-1954), so none stays open. An invitation that also names a role beyond the entry
+// role still waits for the person's answer, and declining it leaves the person where the rule put them. An organization
+// without the domain rule still converts the invitation and waits for the answer.
+func TestInvitedAddressOnTheOrganizationsDomainIsJoinedWithoutAnOpenInvitationOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	domainOrg := f.domainOrganization(t, "Invited domain organization")
+	plainOrg := inviteOrganization(t, f.pool, f.admin, "Invited plain organization")
+	consumer := consumers.Core(t.Context(), t, f.store)[app.InvitationClaimHandlerName]
+	email := uuid.NewString() + "@example.test"
+	const invite = `mutation($resource:UUID!,$input:InviteInput!){invite(resource:$resource,input:$input){outcome request{id}}}`
+	sources := map[uuid.UUID]uuid.UUID{}
+	for _, org := range []uuid.UUID{domainOrg, plainOrg} {
+		answer := f.do(t, f.admin, invite, map[string]any{"resource": org, "input": map[string]any{"emails": []string{email}}})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var sent struct{ Invite []inviteOutcome }
+		require.NoError(t, json.Unmarshal(answer.Data, &sent))
+		require.Equal(t, "SENT", sent.Invite[0].Outcome)
+		sources[org] = sent.Invite[0].Request.ID
+	}
+
+	person, _ := inviteUser(t, f.pool, "Invited on the domain")
+	f.setAddress(t, person, email, true)
+	require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.registered.v1", AggregateID: person}))
+
+	require.True(t, f.associate(t, person, domainOrg), "the domain rule joined the invited address")
+	require.Zero(t, f.openInvitations(t, person, domainOrg), "nothing is left to answer, so declining cannot leave the person inside")
+	require.False(t, f.associate(t, person, plainOrg))
+	require.Equal(t, 1, f.openInvitations(t, person, plainOrg), "an organization without the domain rule still waits for the answer")
+	for org, source := range sources {
+		var state string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM membership_request WHERE id=$1`, source).Scan(&state))
+		require.Equal(t, "archived", state, "the e-mail invitation to %s is claimed", org)
+	}
+
+	// invited as an admin: joined by the rule, and the role is the invitation's to give or to leave
+	const accepted, declined = "accepted", "declined"
+	for answer, want := range map[string][]string{accepted: {"admin", "associate"}, declined: {"associate"}} {
+		elevated := uuid.NewString() + "@example.test"
+		invited := f.do(t, f.admin, invite, map[string]any{"resource": domainOrg, "input": map[string]any{"emails": []string{elevated}, "roles": []string{"admin"}}})
+		require.Empty(t, invited.Errors, "%+v", invited.Errors)
+		promoted, _ := inviteUser(t, f.pool, "Invited as admin on the domain, "+answer)
+		f.setAddress(t, promoted, elevated, true)
+		require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.registered.v1", AggregateID: promoted}))
+		require.Equal(t, []string{"associate"}, f.rolesOn(t, promoted, domainOrg), "the rule joined the person; the role waits for the answer")
+		var request uuid.UUID
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT r.id FROM membership_request r JOIN entity e USING(id)
+		 WHERE e.parent_id=$1 AND r.actor_id=$2 AND r.kind='membership_invitation' AND r.state='invited'`, domainOrg, promoted).Scan(&request))
+		event, state := "ACCEPT", "ACCEPTED"
+		if answer == declined {
+			event, state = "REJECT", "REJECTED"
+		}
+		require.Equal(t, state, f.respond(t, promoted, request, event).RespondToRequest.Request.State)
+		require.Equal(t, want, f.rolesOn(t, promoted, domainOrg), answer)
+		standing, _, _ := f.eligibility(t, promoted, domainOrg, organizationEligibility)
+		require.Equal(t, "MEMBER", standing.Node.Membership.Status, answer)
+		require.False(t, standing.Node.Can.Join, answer)
+		require.False(t, standing.Node.Can.Apply, answer)
+	}
+}
+
+// deletePreflight answers allowed for a membership request only where an operation exists that removes it in its
+// current state: its lifecycle's CANCEL edge, judged by the privilege that edge declares (server-go#217). An invitation
+// that was accepted, rejected or archived, which respondToRequest(CANCEL) refuses, is not allowed even to the organization
+// admin who holds the raw DELETE privilege on it.
+func TestDeletePreflightFollowsTheRequestsCancelTransitionOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	org := f.domainOrganization(t, "Preflight organization")
+	const preflight = `query($id:UUID!){deletePreflight(id:$id){allowed}}`
+	const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+	invitation := func(name string) (actor, request uuid.UUID) {
+		actor, _ = inviteUser(t, f.pool, "Preflight "+name)
+		answer := f.do(t, f.admin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{actor}}})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var sent struct{ Invite []inviteOutcome }
+		require.NoError(t, json.Unmarshal(answer.Data, &sent))
+		require.Equal(t, "SENT", sent.Invite[0].Outcome)
+		return actor, sent.Invite[0].Request.ID
+	}
+	allowed := func(viewer, request uuid.UUID) bool {
+		t.Helper()
+		answer := f.do(t, viewer, preflight, map[string]any{"id": request})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var result struct{ DeletePreflight struct{ Allowed bool } }
+		require.NoError(t, json.Unmarshal(answer.Data, &result))
+		return result.DeletePreflight.Allowed
+	}
+	// the preflight and the operation it names agree: cancel succeeds exactly where the preflight allowed it
+	agrees := func(request uuid.UUID, want bool, state string) {
+		t.Helper()
+		require.Equal(t, want, allowed(f.admin, request), state)
+		answer := f.do(t, f.admin, respondMutation, map[string]any{"id": request, "event": "CANCEL"})
+		if want {
+			require.Empty(t, answer.Errors, "%s: %+v", state, answer.Errors)
+		} else {
+			require.NotEmpty(t, answer.Errors, state)
+		}
+	}
+
+	_, invited := invitation("invited")
+	agrees(invited, true, "invited")
+	acceptor, request := invitation("acceptor")
+	f.respond(t, acceptor, request, "ACCEPT")
+	agrees(request, false, "accepted")
+	rejector, request := invitation("rejector")
+	f.respond(t, rejector, request, "REJECT")
+	agrees(request, false, "rejected")
+	f.respond(t, f.admin, request, "ARCHIVE")
+	agrees(request, false, "archived")
+	applicant, _ := inviteUser(t, f.pool, "Preflight applicant")
+	f.setAddress(t, applicant, "applicant@example.invalid", true)
+	application := f.do(t, applicant, apply, map[string]any{"actor": applicant, "target": org})
+	require.Empty(t, application.Errors, "%+v", application.Errors)
+	var applied struct {
+		Apply struct{ Request struct{ ID uuid.UUID } }
+	}
+	require.NoError(t, json.Unmarshal(application.Data, &applied))
+	agrees(applied.Apply.Request.ID, true, "application")
+
+	// a viewer who cannot read the request is told nothing about it
+	stranger, _ := inviteUser(t, f.pool, "Preflight stranger")
+	_, open := invitation("stranger's target")
+	denied := f.do(t, stranger, preflight, map[string]any{"id": open})
+	require.NotEmpty(t, denied.Errors)
+	require.True(t, allowed(f.admin, open))
+}
+
+// A list of spaces whose flags and status are both selected reads the viewer's standing once, and each face's status and
+// flags agree: the member of a subspace is MEMBER and offered neither action, an applicant APPLIED, a viewer with no
+// standing NONE and offered apply.
+func TestListedSpacesReadTheStandingOnceOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true,"allow_subspaces":true}`)
+	listed := f.subspace(t)
+	membershipSpaceFacts(t, f, listed, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+	viewers := map[string]uuid.UUID{}
+	for _, name := range []string{"member", "applicant", "stranger"} {
+		viewers[name], _ = inviteUser(t, f.pool, "Listed "+name)
+		f.grant(t, viewers[name], f.space, "member")
+	}
+	f.grant(t, viewers["member"], listed, "member")
+	applied := f.do(t, viewers["applicant"], apply, map[string]any{"actor": viewers["applicant"], "target": listed})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	const list = `query($id:UUID!){subtree(root:$id,maxDepth:1,types:["space"],first:50){edges{node{id ... on Space{can{join apply} membership{status request{id}}}}}}}`
+	f.do(t, viewers["stranger"], list, map[string]any{"id": f.space}) // warm the handler
+	for name, want := range map[string]struct {
+		status       string
+		apply        bool
+		hasRequestID bool
+	}{"member": {"MEMBER", false, false}, "applicant": {"APPLIED", false, true}, "stranger": {"NONE", true, false}} {
+		trace := &statementCounter{names: map[string]int{}}
+		f.tracer.delegate = trace
+		answer := f.do(t, viewers[name], list, map[string]any{"id": f.space})
+		f.tracer.delegate = nil
+		require.Empty(t, answer.Errors, "%s: %+v", name, answer.Errors)
+		var result struct {
+			Subtree struct {
+				Edges []struct {
+					Node struct {
+						ID         uuid.UUID
+						Can        *struct{ Join, Apply bool }
+						Membership *struct {
+							Status  string
+							Request *struct{ ID uuid.UUID }
+						}
+					}
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &result))
+		var found bool
+		for _, edge := range result.Subtree.Edges {
+			if edge.Node.ID != listed {
+				continue
+			}
+			found = true
+			require.NotNil(t, edge.Node.Membership, name)
+			require.Equal(t, want.status, edge.Node.Membership.Status, name)
+			require.Equal(t, want.apply, edge.Node.Can.Apply, "%s apply", name)
+			require.False(t, edge.Node.Can.Join, "%s join", name)
+			require.Equal(t, want.hasRequestID, edge.Node.Membership.Request != nil, "%s request", name)
+		}
+		require.True(t, found, name)
+		require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%s: %v", name, trace.names)
+	}
+}
+
+// The parent of a point page, with its flags and its membership status, request and joining preview, is read once for its standing: the field
+// gate serves a reference face's membership for what the carried standing holds, so the parent answers its status and its
+// request, as the page's own face does, and no second source answers for the parent.
+func TestParentOfAPointPageReadsTheStandingOnceOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true}`)
+	membershipSpaceFacts(t, f, sub, `{"membership_policy":"open","parent_rights_policy":"inherit"}`)
+	member, _ := inviteUser(t, f.pool, "Parent member")
+	invitee, _ := inviteUser(t, f.pool, "Parent invitee")
+	stranger, _ := inviteUser(t, f.pool, "Parent stranger")
+	f.grant(t, member, f.space, "member")
+	invited := f.do(t, f.admin, inviteMutation, map[string]any{"resource": f.space, "input": map[string]any{"actors": []uuid.UUID{invitee}, "roles": []string{"member"}}})
+	require.Empty(t, invited.Errors)
+	var invitation uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT id FROM membership_request WHERE actor_id=$1`, invitee).Scan(&invitation))
+	const document = `query($id:UUID!){node(id:$id){... on Space{id parent{id can{join apply} membership{status request{id}}}}}}`
+	f.do(t, member, document, map[string]any{"id": sub}) // warm the handler
+	// The parent answers its status and its request from the standing the page read for it, as the page's own face does;
+	// the viewer's own open invitation on the parent is the request.
+	for name, want := range map[string]struct {
+		viewer  uuid.UUID
+		apply   bool
+		status  string
+		request *uuid.UUID
+	}{"member": {member, false, "MEMBER", nil}, "invitee": {invitee, false, "INVITED", &invitation}, "stranger": {stranger, true, "NONE", nil}} {
+		trace := &statementCounter{names: map[string]int{}}
+		f.tracer.delegate = trace
+		answer := f.do(t, want.viewer, document, map[string]any{"id": sub})
+		f.tracer.delegate = nil
+		require.Empty(t, answer.Errors, "%s: %+v", name, answer.Errors)
+		var result struct {
+			Node *struct {
+				Parent *struct {
+					Can        struct{ Join, Apply bool }
+					Membership *struct {
+						Status  string
+						Request *struct{ ID uuid.UUID }
+					}
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &result))
+		require.NotNil(t, result.Node, "%s reads the subspace", name)
+		require.NotNil(t, result.Node.Parent, name)
+		require.Equal(t, want.apply, result.Node.Parent.Can.Apply, "%s apply", name)
+		require.False(t, result.Node.Parent.Can.Join, "%s join", name)
+		require.NotNil(t, result.Node.Parent.Membership, "%s: the parent's standing is served, not masked", name)
+		require.Equal(t, want.status, result.Node.Parent.Membership.Status, name)
+		if want.request == nil {
+			require.Nil(t, result.Node.Parent.Membership.Request, name)
+		} else {
+			require.NotNil(t, result.Node.Parent.Membership.Request, name)
+			require.Equal(t, *want.request, result.Node.Parent.Membership.Request.ID, name)
+		}
+		require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%s: %v", name, trace.names)
+
+		// the joining preview is a standing field too: the invitee's parent previews the spaces its acceptance joins
+		const preview = `query($id:UUID!){node(id:$id){... on Space{parent{membership{status wouldJoin{displayName}}}}}}`
+		trace = &statementCounter{names: map[string]int{}}
+		f.tracer.delegate = trace
+		previewed := f.do(t, want.viewer, preview, map[string]any{"id": sub})
+		f.tracer.delegate = nil
+		require.Empty(t, previewed.Errors, "%s: %+v", name, previewed.Errors)
+		var joining struct {
+			Node struct {
+				Parent struct {
+					Membership *struct {
+						Status    string
+						WouldJoin []struct{ DisplayName string }
+					}
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(previewed.Data, &joining))
+		require.NotNil(t, joining.Node.Parent.Membership, "%s: the parent's preview is served, not masked", name)
+		require.Equal(t, want.status, joining.Node.Parent.Membership.Status, name)
+		require.Equal(t, want.request != nil, len(joining.Node.Parent.Membership.WouldJoin) != 0, "%s preview", name)
+		require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%s preview: %v", name, trace.names)
+	}
+}
+
+// standingFace is a space face as a document reads its standing: its flags, status and request.
+type standingFace struct {
+	ID  uuid.UUID
+	Can *struct{ Join, Apply bool }
+	// Membership is a pointer so that a membership the document asked for and was refused shows as nil
+	Membership *struct {
+		Status  string
+		Request *struct{ ID uuid.UUID }
+	}
+	Parent *standingFace
+}
+
+const standingSelectionFields = `id can{join apply} membership{status request{id}}`
+
+// The standing of an ancestor is the standing its own page gives the same viewer, whichever path reaches it and however many
+// levels above the page it is, and the page reads the viewer's open requests once for the faces the document asks about, and
+// never for a face reached only through a path that asks nothing (a grandparent behind parent { id }).
+func TestAncestorStandingFollowsTheSelectionPathOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	subsub := f.subspaceOf(t, sub)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true,"allow_subspaces":true}`)
+	membershipSpaceFacts(t, f, sub, `{"membership_policy":"applications","parent_rights_policy":"inherit","allow_subspaces":true}`)
+	membershipSpaceFacts(t, f, subsub, `{"membership_policy":"open","parent_rights_policy":"inherit"}`)
+	viewers := map[string]uuid.UUID{}
+	for _, name := range []string{"member", "invitee", "stranger"} {
+		viewers[name], _ = inviteUser(t, f.pool, "Path "+name)
+	}
+	f.grant(t, viewers["member"], f.space, "member")
+	invited := f.do(t, f.admin, inviteMutation, map[string]any{"resource": f.space, "input": map[string]any{"actors": []uuid.UUID{viewers["invitee"]}, "roles": []string{"member"}}})
+	require.Empty(t, invited.Errors, "%+v", invited.Errors)
+	var url string
+	var located struct{ Node struct{ URL string } }
+	require.NoError(t, json.Unmarshal(f.do(t, f.admin, `query($id:UUID!){node(id:$id){... on Space{url}}}`, map[string]any{"id": subsub}).Data, &located))
+	url = located.Node.URL
+	require.NotEmpty(t, url)
+	// a subspace closed to the members of its parent: a resolved path to it reads the parent as its closest readable face
+	closed := f.subspace(t)
+	membershipSpaceFacts(t, f, closed, `{"membership_policy":"applications","parent_rights_policy":"closed"}`)
+	require.NoError(t, json.Unmarshal(f.do(t, f.admin, `query($id:UUID!){node(id:$id){... on Space{url}}}`, map[string]any{"id": closed}).Data, &located))
+	closedURL := located.Node.URL
+	require.NotEmpty(t, closedURL)
+
+	// read decodes a document's answer into the shape of its reads, counting the statements that read the viewer's requests
+	read := func(viewer uuid.UUID, query string, variables map[string]any, into any) int {
+		trace := &statementCounter{names: map[string]int{}}
+		f.tracer.delegate = trace
+		answer := f.do(t, viewer, query, variables)
+		f.tracer.delegate = nil
+		require.Empty(t, answer.Errors, "%s: %+v", query, answer.Errors)
+		require.NoError(t, json.Unmarshal(answer.Data, into))
+		return trace.names["ViewerOpenRequests"]
+	}
+	own := func(viewer, id uuid.UUID) standingFace {
+		var page struct{ Node standingFace }
+		read(viewer, `query($id:UUID!){node(id:$id){... on Space{`+standingSelectionFields+`}}}`, map[string]any{"id": id}, &page)
+		require.NotNil(t, page.Node.Can)
+		require.NotNil(t, page.Node.Membership)
+		return page.Node
+	}
+	same := func(label string, got *standingFace, want standingFace) {
+		t.Helper()
+		require.NotNil(t, got, label)
+		require.Equal(t, want.ID, got.ID, label)
+		require.NotNil(t, got.Can, "%s: flags", label)
+		require.Equal(t, *want.Can, *got.Can, "%s: flags follow the face's own page", label)
+		require.NotNil(t, got.Membership, "%s: standing is served, not masked", label)
+		require.Equal(t, want.Membership.Status, got.Membership.Status, "%s: status", label)
+		require.Equal(t, want.Membership.Request, got.Membership.Request, "%s: request", label)
+	}
+	f.do(t, viewers["stranger"], `query($id:UUID!){node(id:$id){id}}`, map[string]any{"id": subsub}) // warm the handler
+
+	const at = `query($id:UUID!){node(id:$id){... on Space{id parent{`
+	for name, viewer := range viewers {
+		top, middle := own(viewer, f.space), own(viewer, sub)
+		for label, document := range map[string]string{
+			"parent flags":              at + `id can{join apply}}}}}`,
+			"parent status and request": at + `id membership{status request{id}}}}}}`,
+			"parent, whole":             at + standingSelectionFields + `}}}}`,
+		} {
+			var page struct {
+				Node struct{ Parent *standingFace }
+			}
+			require.Equal(t, 1, read(viewer, document, map[string]any{"id": subsub}, &page), "%s %s", name, label)
+			require.NotNil(t, page.Node.Parent, label)
+			require.Equal(t, sub, page.Node.Parent.ID, label)
+			if page.Node.Parent.Can != nil {
+				require.Equal(t, *middle.Can, *page.Node.Parent.Can, "%s %s: flags follow the parent's own page", name, label)
+			}
+			if page.Node.Parent.Membership != nil {
+				require.Equal(t, middle.Membership.Status, page.Node.Parent.Membership.Status, "%s %s", name, label)
+				require.Equal(t, middle.Membership.Request, page.Node.Parent.Membership.Request, "%s %s", name, label)
+			}
+		}
+
+		// the grandparent, asked alone, with the parent only named, and with both asking
+		for label, document := range map[string]string{
+			"grandparent alone":     `query($id:UUID!){node(id:$id){... on Space{parent{parent{` + standingSelectionFields + `}}}}}`,
+			"grandparent and named": `query($id:UUID!){node(id:$id){... on Space{parent{id parent{` + standingSelectionFields + `}}}}}`,
+			"both ask":              `query($id:UUID!){node(id:$id){... on Space{parent{` + standingSelectionFields + ` parent{` + standingSelectionFields + `}}}}}`,
+		} {
+			var page struct {
+				Node struct{ Parent *standingFace }
+			}
+			require.Equal(t, 1, read(viewer, document, map[string]any{"id": subsub}, &page), "%s %s", name, label)
+			require.NotNil(t, page.Node.Parent, label)
+			same(name+" "+label+": grandparent", page.Node.Parent.Parent, top)
+			if page.Node.Parent.Can != nil {
+				same(name+" "+label+": parent", page.Node.Parent, middle)
+			}
+		}
+
+		// a face reached only through a path that asks nothing is never read for its standing
+		var nothing struct {
+			Node struct {
+				Parent *struct{ Parent *struct{ URL string } }
+			}
+		}
+		require.Zero(t, read(viewer, `query($id:UUID!){node(id:$id){... on Space{parent{id url parent{id url}}}}}`, map[string]any{"id": subsub}, &nothing), "%s: nothing asked", name)
+		var named struct {
+			Node struct{ Parent *struct{ ID uuid.UUID } }
+		}
+		require.Equal(t, 1, read(viewer, `query($id:UUID!){node(id:$id){... on Space{membership{status} parent{id url parent{id url}}}}}`, map[string]any{"id": subsub}, &named), "%s: only the page asks", name)
+
+		// every ancestor of a resolved path, whatever its depth
+		var resolved struct {
+			Resolve struct{ Ancestors []standingFace }
+		}
+		require.Equal(t, 1, read(viewer, `query($url:String!){resolve(url:$url){ancestors{... on Space{`+standingSelectionFields+`}}}}`, map[string]any{"url": url}, &resolved), "%s: resolve", name)
+		byID := map[uuid.UUID]standingFace{}
+		for _, ancestor := range resolved.Resolve.Ancestors {
+			byID[ancestor.ID] = ancestor
+		}
+		require.Contains(t, byID, f.space, name)
+		require.Contains(t, byID, sub, name)
+		for id, want := range map[uuid.UUID]standingFace{f.space: top, sub: middle} {
+			got := byID[id]
+			same(name+" resolve ancestor", &got, want)
+		}
+
+		// the closest readable face of a resolved path, when it is not the path's own node
+		var closest struct {
+			Resolve struct{ ClosestReadable *standingFace }
+		}
+		require.Equal(t, 1, read(viewer, `query($url:String!){resolve(url:$url){closestReadable{... on Space{`+standingSelectionFields+`}}}}`, map[string]any{"url": closedURL}, &closest), "%s: closest readable", name)
+		require.NotNil(t, closest.Resolve.ClosestReadable, name)
+		if name == "member" {
+			require.Equal(t, f.space, closest.Resolve.ClosestReadable.ID, "the member reads the closed subspace's parent")
+		}
+		same(name+" closest readable", closest.Resolve.ClosestReadable, own(viewer, closest.Resolve.ClosestReadable.ID))
+
+		// the parent of each row of a list
+		var listed struct {
+			Subtree struct{ Edges []struct{ Node standingFace } }
+		}
+		require.Equal(t, 1, read(viewer, `query($id:UUID!){subtree(root:$id,maxDepth:2,types:["space"],first:50){edges{node{id ... on Space{parent{`+standingSelectionFields+`}}}}}}`,
+			map[string]any{"id": f.space}, &listed), "%s: list", name)
+		require.NotEmpty(t, listed.Subtree.Edges, name)
+		for _, edge := range listed.Subtree.Edges {
+			want := map[uuid.UUID]standingFace{sub: top, closed: top, subsub: middle}[edge.Node.ID]
+			same(name+" list row parent", edge.Node.Parent, want)
+		}
+	}
+}
+
+// A page whose parent the document asks nothing of reads the viewer's standing once, as it did before the flags were
+// standing-aware: the ancestors above the page are covered only when their own flags or status are selected, and then by
+// the page's one read.
+func TestAncestorsNobodyAskedAboutAddNoReadOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":true}`)
+	membershipSpaceFacts(t, f, sub, `{"membership_policy":"open","parent_rights_policy":"inherit"}`)
+	member, _ := inviteUser(t, f.pool, "Ancestor member")
+	f.grant(t, member, f.space, "member")
+	f.grant(t, member, sub, "member")
+	f.eligibility(t, member, sub, `query($id:UUID!){node(id:$id){id}}`) // warm the handler
+	for label, document := range map[string]string{
+		"status, parent unasked":    `query($id:UUID!){node(id:$id){... on Space{membership{status} parent{id url}}}}`,
+		"flags and wide membership": `query($id:UUID!){node(id:$id){... on Space{can{join apply} membership{status request{id} wouldJoin{displayName}} parent{id url}}}}`,
+		"status, parent flags":      `query($id:UUID!){node(id:$id){... on Space{membership{status} parent{id can{join apply}}}}}`,
+	} {
+		_, names, _ := f.eligibility(t, member, sub, document)
+		require.Equal(t, 1, names["ViewerOpenRequests"], label)
+	}
+}

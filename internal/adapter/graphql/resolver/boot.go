@@ -53,14 +53,14 @@ func (r *queryResolver) Node(ctx context.Context, id uuid.UUID) (model.Node, err
 func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.ResolveResult, error) {
 	field := graphql.GetFieldContext(ctx).Field
 	operation := graphql.GetOperationContext(ctx)
-	var nodes, actorNodes ast.SelectionSet
+	var nodes, actorNodes, rowNodes ast.SelectionSet
 	var gated []string
 	nodeFields := map[string]ast.SelectionSet{}
 	for _, part := range graphql.CollectFields(operation, field.Selections, nil) {
 		switch part.Name {
 		case "homepage":
 			nodeFields[part.Name] = part.Selections
-			nodes = append(nodes, part.Selections...)
+			nodes, rowNodes = append(nodes, part.Selections...), append(rowNodes, part.Selections...)
 		case "space":
 			nodeFields[part.Name] = part.Selections
 			nodes, gated = append(nodes, part.Selections...), append(gated, part.Name)
@@ -71,9 +71,25 @@ func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.Resolve
 			nodes = append(nodes, part.Selections...)
 			actorNodes = append(actorNodes, part.Selections...)
 			nodeFields[part.Name] = append(nodeFields[part.Name], part.Selections...)
+			if part.Name == "node" {
+				rowNodes = append(rowNodes, part.Selections...)
+			}
 		}
 	}
 	selection := spaceSelection(operation, nodes)
+	// the path decides who asks: the resolved node's own selection asks of the page faces, an ancestors selection of every
+	// ancestor above them, and closestReadable and space of the one face each picks out of the chain
+	asked := standingAsks(operation, rowNodes)
+	selection.MembershipStatus, selection.AncestorStanding, selection.ChainStanding, selection.RefStanding = asked.MembershipStatus, asked.AncestorStanding, asked.ChainStanding, asked.RefStanding
+	if asksStanding(standingAsks(operation, nodeFields["ancestors"])) {
+		selection.AncestorStanding |= app.AllAncestors
+	}
+	if asksStanding(standingAsks(operation, nodeFields["closestReadable"])) {
+		selection.ChainStanding |= app.StandingClosestReadable
+	}
+	if asksStanding(standingAsks(operation, nodeFields["space"])) {
+		selection.ChainStanding |= app.StandingContainingSpace
+	}
 	selectActorFace(operation, actorNodes, &selection)
 	if err := selectCardResponses(ctx, nodeFields["node"], &selection); err != nil {
 		return nil, err

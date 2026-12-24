@@ -186,6 +186,44 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 		require.Equal(t, 1, notifyCount)
 	})
 
+	t.Run("a provider that leaves the new address unverified fails the change", func(t *testing.T) {
+		// The address and its verification are one provider write. A provider that writes only the address, as the
+		// proxy makes this one do, leaves it unverified, and the change fails instead of leaving that to a later verification.
+		var subject uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_user_graph('email-unverified-subject',$1,'Unverified','Profile','Unverified Profile')->>'user_id')::uuid`,
+			"unverified-before@example.test").Scan(&subject))
+		subjectExternal := runtimeProviderIdentity(t, capture.AdminURL, "unverified-before@example.test")
+		_, err := f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
+ VALUES($1,'kratos',$2,'bound',now())`, subject, subjectExternal.String())
+		require.NoError(t, err)
+		providerURL, err := url.Parse(capture.AdminURL)
+		require.NoError(t, err)
+		proxy := httputil.NewSingleHostReverseProxy(providerURL)
+		addressOnly := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPatch {
+				var operations []map[string]any
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&operations))
+				operations = slices.DeleteFunc(operations, func(operation map[string]any) bool { return operation["path"] == "/verifiable_addresses" })
+				body, err := json.Marshal(operations)
+				require.NoError(t, err)
+				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			}
+			proxy.ServeHTTP(w, r)
+		}))
+		t.Cleanup(addressOnly.Close)
+		svc.EmailChange.Identities = kratos.NewClient(addressOnly.URL, capture.PublicURL)
+		codes := f.call(t, f.admin, mutation, map[string]any{"id": subject, "email": "unverified-after@example.test"}, &result)
+		require.Equal(t, []string{"CONFLICT"}, codes)
+		var failed, facts int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM audit_entry WHERE subject_id=$1 AND category='email_change' AND action='email_change' AND outcome='failed'
+  AND payload->>'outcome_detail'='provider_write_failed'),
+ (SELECT count(*) FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1)`, subject).Scan(&failed, &facts))
+		require.Equal(t, 1, failed)
+		require.Zero(t, facts, "no confirmed change is announced")
+		svc.EmailChange.Identities = provider
+	})
+
 	t.Run("address receipts follow current membership and erasure", func(t *testing.T) {
 		const before = "discarded-before@example.test"
 		var subject uuid.UUID

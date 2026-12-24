@@ -30,6 +30,9 @@ type SubtreePage struct {
 type SubtreeRepository interface {
 	ReadScope
 	ReadSubtreePage(ctx context.Context, query SubtreeQuery, after *uuid.UUID, order *string, first int) (*SubtreeListing, error)
+	// ResolveStanding reads the viewer's standing once for the faces of a loaded page whose selection asks for it: the page
+	// whose faces are still loading when its own read ends (ContentStanding) resolves it here, after they are loaded.
+	ResolveStanding(ctx context.Context, headers BootDocument, selection SpaceSelection) error
 	HubHostID(ctx context.Context, host string) (*uuid.UUID, error)
 }
 type SubtreeService struct {
@@ -42,36 +45,40 @@ type SubtreeService struct {
 // SpaceSelection is what a read selects: each listed space's Space and About field names and SpaceCan flags, whether its leads
 // and parents are read, and the Actor fields of every actor face. The two facet sets follow their respective field sets.
 type SpaceSelection struct {
-	CommentRoom                              *SpaceSelection `json:"-"` // nested face only; never controls the ranked page
-	Fields, Can, ActorFields                 []string
-	UserCredentialFields                     []string            `json:"-"` // The direct User selection on Query.node, never a list demand.
-	ActorSettingsInternal                    bool                `json:"-"` // viewer helpers need base settings without the Actor.settings view
-	SummaryFields                            map[string][]string `json:"-"` // typed selections already represented in Fields for cursor binding
-	Facets, ActorFacets                      FacetFilters        `json:",omitempty"`
-	ProjectedFacets                          FacetFilters        `json:",omitempty"`
-	ReferencePaths                           []string            `json:"-"` // nested face selection only; list order and visibility do not use it
-	Leads, Parents                           bool
-	Issuers, Payloads                        bool                       `json:"-"` // Document.attestations selects issuer (one read of their faces once the batch names them) or payloadFile
-	Account                                  bool                       // the viewer's account summary (Viewer.account)
-	Platform                                 bool                       // the viewer's platform roles and privileges (Viewer.platformRoles, platformPrivileges)
-	Hosted                                   *SpaceSelection            // Viewer.account.hosted's rows, when selected
-	AccountPlans                             bool                       // AccountSummary.planAssignments is selected
-	AccountHost                              bool                       `json:",omitempty"` // AccountSummary.host is selected
-	AccountDetails                           bool                       `json:",omitempty"` // AccountSummary selects plans, creation or transfer details.
-	AccountID                                bool                       `json:",omitempty"` // Actor.account{id} alone: read where no declared reference answers it
-	PlatformFields                           *PlatformSelection         // the actor fields declared at the platform, when selected
-	Host                                     bool                       // Space.host: the hosting account's owner, an actor face like a lead
-	HubCurated                               bool                       `json:",omitempty"` // InnovationHub.curated is separate from Space.curated.
-	ChildDepths                              map[string]int32           `json:",omitempty"` // the walk below a root of each type a node document's lists declare: a forum's categories 1 (their posts 2), a category's posts 1
-	OwnerAccounts                            map[string]*SpaceSelection // each actor field's Actor.account of the faces only the page names
-	HostedDepth                              int                        `json:",omitempty"` // how deep Account.hosted and AccountSummary.host nest under the accounts selected here: the rounds of late rows their placement reads
-	Total                                    bool                       // SpaceConnection.totalCount: exact for a PLATFORM_LIST_SPACES holder, else null
-	PostFields                               PostReadFields             `json:",omitzero"` // keyed post extras prepared from the request's selection
-	PostResponses                            []PostSelection            `json:"-"`
-	ResponseFields                           PostReadFields             `json:"-"`
-	TemplateDocuments                        *SpaceSelection            `json:",omitempty"` // the separate document projection of one template
-	MembershipStatus, ParentMembershipStatus bool                       `json:",omitempty"`
-	MembershipRequestFields                  []string                   `json:",omitempty"` // nil when the request summary is not selected
+	CommentRoom              *SpaceSelection `json:"-"` // nested face only; never controls the ranked page
+	Fields, Can, ActorFields []string
+	UserCredentialFields     []string            `json:"-"` // The direct User selection on Query.node, never a list demand.
+	ActorSettingsInternal    bool                `json:"-"` // viewer helpers need base settings without the Actor.settings view
+	SummaryFields            map[string][]string `json:"-"` // typed selections already represented in Fields for cursor binding
+	Facets, ActorFacets      FacetFilters        `json:",omitempty"`
+	ProjectedFacets          FacetFilters        `json:",omitempty"`
+	ReferencePaths           []string            `json:"-"` // nested face selection only; list order and visibility do not use it
+	Leads, Parents           bool
+	Issuers, Payloads        bool                       `json:"-"` // Document.attestations selects issuer (one read of their faces once the batch names them) or payloadFile
+	Account                  bool                       // the viewer's account summary (Viewer.account)
+	Platform                 bool                       // the viewer's platform roles and privileges (Viewer.platformRoles, platformPrivileges)
+	Hosted                   *SpaceSelection            // Viewer.account.hosted's rows, when selected
+	AccountPlans             bool                       // AccountSummary.planAssignments is selected
+	AccountHost              bool                       `json:",omitempty"` // AccountSummary.host is selected
+	AccountDetails           bool                       `json:",omitempty"` // AccountSummary selects plans, creation or transfer details.
+	AccountID                bool                       `json:",omitempty"` // Actor.account{id} alone: read where no declared reference answers it
+	PlatformFields           *PlatformSelection         // the actor fields declared at the platform, when selected
+	Host                     bool                       // Space.host: the hosting account's owner, an actor face like a lead
+	HubCurated               bool                       `json:",omitempty"` // InnovationHub.curated is separate from Space.curated.
+	ChildDepths              map[string]int32           `json:",omitempty"` // the walk below a root of each type a node document's lists declare: a forum's categories 1 (their posts 2), a category's posts 1
+	OwnerAccounts            map[string]*SpaceSelection // each actor field's Actor.account of the faces only the page names
+	HostedDepth              int                        `json:",omitempty"` // how deep Account.hosted and AccountSummary.host nest under the accounts selected here: the rounds of late rows their placement reads
+	Total                    bool                       // SpaceConnection.totalCount: exact for a PLATFORM_LIST_SPACES holder, else null
+	PostFields               PostReadFields             `json:",omitzero"` // keyed post extras prepared from the request's selection
+	PostResponses            []PostSelection            `json:"-"`
+	ResponseFields           PostReadFields             `json:"-"`
+	TemplateDocuments        *SpaceSelection            `json:",omitempty"` // the separate document projection of one template
+	MembershipStatus         bool                       `json:",omitempty"` // the page's own faces select the viewer's standing: a flag, status, request or joining preview
+	AncestorStanding         uint64                     `json:",omitempty"` // bit d is set when the selection asks the viewer's standing of the ancestor d levels above a page face (1 is the parent)
+	ChainStanding            uint8                      `json:",omitempty"` // the StandingClosestReadable and StandingContainingSpace bits: faces of a page face's chain picked out by what they are
+	ContentStanding          bool                       `json:",omitempty"` // a post's spaces content asks the standing of its faces, which are loaded after the page: the page resolves the standing late
+	RefStanding              bool                       `json:",omitempty"` // a nested selection asks the standing of the structural faces (template children, curated items) it reaches
+	MembershipRequestFields  []string                   `json:",omitempty"` // nil when the request summary is not selected
 }
 
 // MetaSelection includes facets used by typed fields while preserving the
@@ -241,6 +248,11 @@ func (s *SubtreeService) loadPageFaces(ctx context.Context, listing *SubtreeList
 			return err
 		}
 	}
+	if selection.ContentStanding {
+		if err := s.Repository.ResolveStanding(ctx, listing.Headers, selection); err != nil {
+			return err
+		}
+	}
 	return s.ownerAccounts(ctx, listing.Headers, listing.Rows, selection, reads)
 }
 
@@ -304,3 +316,22 @@ func (s *SubtreeService) page(ctx context.Context, query SubtreeQuery, first int
 	}
 	return page, nil
 }
+
+// The chain paths a selection asks the standing of: the closest readable face of a resolved path, and the space containing a
+// node.
+const (
+	StandingClosestReadable uint8 = 1 << iota
+	StandingContainingSpace
+)
+
+// AllAncestors asks the standing of every ancestor above a page face, as a resolved path's ancestors do.
+const AllAncestors = ^uint64(1)
+
+// AsksAncestor is whether the selection asks the viewer's standing of the ancestor depth levels above a page face.
+func (s SpaceSelection) AsksAncestor(depth int) bool {
+	return depth > 0 && depth < 64 && s.AncestorStanding>>depth&1 == 1
+}
+
+// ParentStanding is whether the parent is the only ancestor asked about: the page's own read of the viewer's standing then
+// covers it with the root's.
+func (s SpaceSelection) ParentStanding() bool { return s.AncestorStanding == 1<<1 }

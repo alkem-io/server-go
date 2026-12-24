@@ -24,6 +24,10 @@ func (p *viewerReaderProbe) WithReadScope(ctx context.Context, read func(context
 	return read(ctx)
 }
 
+func (p *viewerReaderProbe) ResolveStanding(context.Context, app.BootDocument, app.SpaceSelection) error {
+	return domain.ErrUnavailable
+}
+
 func (p *viewerReaderProbe) ReadSubtreePage(_ context.Context, query app.SubtreeQuery, _ *uuid.UUID, _ *string, _ int) (*app.SubtreeListing, error) {
 	p.queries = append(p.queries, query)
 	return p.listing, p.err

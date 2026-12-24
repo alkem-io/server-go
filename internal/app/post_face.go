@@ -126,7 +126,7 @@ func (s *SubtreeService) loadPostFaces(ctx context.Context, headers BootDocument
 	}
 	faces := *selection.PostFields.HeaderSelection
 	faces.PostFields.Tasks, faces.PostFields.Columns = false, false
-	faces.PostFields.Spaces, faces.PostFields.SpacesStatus = selection.PostFields.Spaces, selection.PostFields.SpacesStatus
+	faces.PostFields.Spaces = selection.PostFields.Spaces
 	_, err := s.readPostFaceReferences(ctx, headers, faces, posts, nil)
 	return err
 }
@@ -180,15 +180,6 @@ func (s *SubtreeService) loadFaces(ctx context.Context, headers BootDocument, se
 func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers BootDocument, selection SpaceSelection, posts []PostFaceRow, added map[uuid.UUID]bool) ([]uuid.UUID, error) {
 	relations := selection.PostFields.ContributorRelations
 	nodes, actors, contributors := faceReferences(headers, posts, relations != nil, selection.PostFields.Spaces)
-	// a spaces post's selected membership status: the operation's one read of the viewer's open requests runs here, in the
-	// page's read, not in a read of its own after the page
-	if selection.PostFields.SpacesStatus && slices.ContainsFunc(posts, func(row PostFaceRow) bool {
-		return len(selectedSpaces(headers[row.ID].Details.Content, true)) > 0
-	}) {
-		if _, err := viewerOpenRequests(ctx, s.Faces); err != nil {
-			return nil, err
-		}
-	}
 	actors = documentActors(headers, actors, slices.Contains(selection.Fields, "createdBy") ||
 		slices.Contains(selection.PostFields.DocumentFields, "createdBy"), selection.Issuers || selection.PostFields.Issuers)
 	query := SubtreeQuery{IDs: nodes, Actors: actors, Selection: selection}

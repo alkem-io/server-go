@@ -36,7 +36,7 @@ func subspaceNavigationWindow(q app.SubtreeQuery) bool {
 
 func navigationFields(s app.SpaceSelection) bool {
 	switch {
-	case s.Host, s.CommentRoom != nil, s.MembershipStatus, s.ParentMembershipStatus, s.Account, s.Platform,
+	case s.Host, s.CommentRoom != nil, s.MembershipStatus, s.AncestorStanding != 0, s.ContentStanding, s.Account, s.Platform,
 		len(s.OwnerAccounts)+len(s.ProjectedFacets)+len(s.ChildDepths) != 0:
 		return false
 	}

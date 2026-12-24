@@ -81,14 +81,24 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 			return nil, err
 		}
 		membership.apply(listing.Headers)
-		if err := readSpaceJoin(ctx, bound, listing.Headers); err != nil {
-			return nil, err
-		}
-		if err := readActorJoin(ctx, bound, listing.Headers, query.Selection.ActorFields); err != nil {
-			return nil, err
+		// a page whose faces are still loading when this read ends resolves the standing after them (ResolveStanding)
+		if !query.Selection.ContentStanding {
+			if err := readJoinFlags(ctx, bound, listing.Headers, membership, query.Selection); err != nil {
+				return nil, err
+			}
 		}
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
+}
+
+// ResolveStanding reads the viewer's standing once for the faces of a loaded page whose selection asks for it, as the page's
+// own read does for a page whose faces it holds: a post's spaces content is loaded after the page, so the page's rows and
+// those faces take their standing from this one read.
+func (s *Store) ResolveStanding(ctx context.Context, headers app.BootDocument, selection app.SpaceSelection) error {
+	_, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (struct{}, error) {
+		return struct{}{}, readJoinFlags(ctx, bound, headers, selectedPageMembership{}, selection)
+	})
+	return err
 }
 
 func viewerFaceQuery(query app.SubtreeQuery, after *uuid.UUID, actor uuid.UUID) bool {
@@ -723,6 +733,7 @@ func subtreeHeader(row sqlc.ReadSubtreePageRow, requested []string, schemas *kin
 	}
 	allowed := row.AllowedFields
 	actor := *row.Ref == "actor"
+	h.Details.Ref = *row.Ref
 	h.CreatedAt, h.Privileges = *row.CreatedAt, row.Privileges
 	h.Promote = row.Promote
 	h.Details.LeadIDs, h.Details.HostID, h.Details.Roles = row.LeadIds, row.HostID, row.OwnRoles

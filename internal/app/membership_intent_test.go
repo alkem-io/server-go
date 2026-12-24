@@ -106,7 +106,7 @@ func TestApplyPropagatesAdmissionFailures(t *testing.T) {
 
 func TestRegistrationPropagatesMembershipFailures(t *testing.T) {
 	for _, kind := range []string{invitationClaimRegisteredFact, invitationClaimVerifiedFact} {
-		event := OutboxMessage{Kind: kind, AggregateID: uuid.New()}
+		event := OutboxMessage{Kind: kind, AggregateID: uuid.New(), Payload: json.RawMessage(`{"became_verified":true}`)}
 		for _, step := range []string{"domains", "resource"} {
 			t.Run(kind+"/"+step, func(t *testing.T) {
 				c := InvitationClaimConsumer{Repo: failingMembershipTx{step: step}, Actor: uuid.New()}

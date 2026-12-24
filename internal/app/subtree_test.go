@@ -18,6 +18,10 @@ type subtreeReaderProbe struct {
 	hubs  map[string]*uuid.UUID
 }
 
+func (p *subtreeReaderProbe) ResolveStanding(context.Context, app.BootDocument, app.SpaceSelection) error {
+	return domain.ErrUnavailable
+}
+
 func (p *subtreeReaderProbe) HubHostID(_ context.Context, host string) (*uuid.UUID, error) {
 	return p.hubs[host], nil
 }

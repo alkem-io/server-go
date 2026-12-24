@@ -264,7 +264,7 @@ var errEmailPending = errors.New("identity email outcome pending")
 
 func (s *EmailChangeService) settle(ctx context.Context, id uuid.UUID, expected, desired string, writeErr error) (*identity.Identity, error) {
 	observed, err := s.Identities.Identity(ctx, id)
-	if err == nil && observed != nil && observed.Email == desired {
+	if err == nil && observed != nil && observed.Email == desired && observed.EmailVerified {
 		return observed, nil
 	}
 	if errors.Is(writeErr, domain.ErrConflict) || errors.Is(writeErr, domain.ErrNotFound) || errors.Is(writeErr, domain.ErrInvalid) {

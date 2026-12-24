@@ -300,11 +300,23 @@ func (r *Resolver) Membership() generated.MembershipResolver { return &membershi
 type membershipResolver struct{ *Resolver }
 
 func (r *membershipResolver) Status(ctx context.Context, obj *model.Membership) (model.MembershipStatus, error) {
-	if obj.Header != nil && obj.Header.Details.PageMembership != nil {
-		return model.MembershipStatus(obj.Header.Details.PageMembership.Status), nil
-	}
-	status, err := r.Svc.Membership.MembershipStatus(ctx, obj.SpaceID, obj.Roles)
+	status, err := r.status(ctx, obj)
 	return model.MembershipStatus(status), err
+}
+
+// status is the standing the page read for the face, else the operation's.
+func (r *membershipResolver) status(ctx context.Context, obj *model.Membership) (string, error) {
+	if obj.Header != nil && obj.Header.Details.PageMembership != nil {
+		return obj.Header.Details.PageMembership.Status, nil
+	}
+	return r.Svc.Membership.MembershipStatus(ctx, obj.SpaceID, obj.Roles)
+}
+
+func (r *membershipResolver) carried(obj *model.Membership) *app.PageMembership {
+	if obj.Header == nil {
+		return nil
+	}
+	return obj.Header.Details.PageMembership
 }
 
 func (r *membershipResolver) Request(ctx context.Context, obj *model.Membership) (*model.MembershipRequest, error) {
@@ -317,7 +329,7 @@ func (r *membershipResolver) Request(ctx context.Context, obj *model.Membership)
 			return membershipRequestModel(&app.RequestView{Record: page.Request}, obj.Document)
 		}
 	}
-	views, id, err := r.Svc.Membership.OpenRequest(ctx, obj.SpaceID)
+	views, id, err := r.Svc.Membership.OpenRequest(ctx, obj.SpaceID, r.carried(obj))
 	if err != nil || id == uuid.Nil {
 		return nil, err
 	}
@@ -335,11 +347,11 @@ func (r *membershipResolver) WouldJoin(ctx context.Context, obj *model.Membershi
 	if obj.Header != nil && obj.Header.Details.IsActor {
 		return []model.JoiningSpace{}, nil // an organization associate does not join any spaces
 	}
-	status, err := r.Svc.Membership.MembershipStatus(ctx, obj.SpaceID, obj.Roles)
+	status, err := r.status(ctx, obj)
 	if err != nil || status == "MEMBER" {
 		return []model.JoiningSpace{}, err
 	}
-	views, id, err := r.Svc.Membership.OpenRequest(ctx, obj.SpaceID)
+	views, id, err := r.Svc.Membership.OpenRequest(ctx, obj.SpaceID, r.carried(obj))
 	if err != nil {
 		return nil, err
 	}

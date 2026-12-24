@@ -516,16 +516,38 @@ type InvitationClaimConsumer struct {
 	Actor uuid.UUID
 }
 
-// Handle claims invitations for the fact's actor's current verified address and joins the organizations
-// whose domain rule that address satisfies. Claiming converts the request, leaving membership to the normal
-// acceptance intent.
+// Handle joins the organizations whose domain rule the actor's verified address satisfies, then claims invitations
+// for that address. The rule runs when the person registers and when the address first becomes verified
+// (became_verified), as legacy ran it at registration (registration.service.ts:96-113, :178-240); a later change of a
+// verified address claims invitations only, so it does not re-join an organization the person has left or been removed
+// from. It applies to every matching organization, one the person was invited to included: legacy skipped that one
+// (registration.service.ts:209-221), and the product ruling of 17 December 2026 replaces it, the invitation deciding
+// the role and not whether the rule joins. It runs before the claimed invitations are addressed, so a person it joined
+// is not invited again to the entry role, as legacy refused an invitation to a member (role.set.service.ts:1948-1954);
+// an invitation that also carries a role beyond the entry role still waits for the person's answer.
 func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessage) error {
 	if event.AggregateID == uuid.Nil || (event.Kind != invitationClaimVerifiedFact && event.Kind != invitationClaimRegisteredFact) {
 		return domain.ErrInvalid
 	}
+	joinByDomain, err := domainRuleApplies(event)
+	if err != nil {
+		return err
+	}
 	actor := event.AggregateID
 	ctx = WithActor(ctx, ActorContext{Requester: c.Actor, Effective: c.Actor})
 	return c.Repo.WithMembership(ctx, func(ctx context.Context, tx MembershipTx) error {
+		var byDomain []uuid.UUID
+		if joinByDomain {
+			var err error
+			if byDomain, err = tx.DomainOrganizations(ctx, actor, nil); err != nil {
+				return err
+			}
+			for _, organization := range byDomain {
+				if err := joinMembership(ctx, tx, actor, organization, "organization", "", false); err != nil {
+					return err
+				}
+			}
+		}
 		requests, err := tx.ClaimVerifiedEmailInvitations(ctx, actor)
 		if err != nil {
 			return err
@@ -538,23 +560,12 @@ func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessag
 		})
 		var language *string
 		for _, request := range requests {
-			suggested, err := addressClaimedInvitation(ctx, tx, actor, request)
+			suggested, err := addressClaimedInvitation(ctx, tx, actor, request, byDomain)
 			if err != nil {
 				return err
 			}
 			if language == nil {
 				language = suggested
-			}
-		}
-		// The domain rule follows the verified address, not the registration: an address verified after the
-		// registration fact was handled is joined by its own verified fact. Joining an existing member is a no-op.
-		organizations, err := tx.DomainOrganizations(ctx, actor, nil)
-		if err != nil {
-			return err
-		}
-		for _, organization := range organizations {
-			if err := joinMembership(ctx, tx, actor, organization, "organization", "", false); err != nil {
-				return err
 			}
 		}
 		if language != nil {
@@ -564,7 +575,22 @@ func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessag
 	})
 }
 
-func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.UUID, request ClaimedEmailInvitation) (*string, error) {
+// domainRuleApplies is whether this fact is the one that runs the domain rule: a registration, or the verification of
+// an address the person had not verified before (became_verified); an already verified address that changed does not.
+func domainRuleApplies(event OutboxMessage) (bool, error) {
+	if event.Kind == invitationClaimRegisteredFact {
+		return true, nil
+	}
+	var fact struct {
+		BecameVerified *bool `json:"became_verified"`
+	}
+	if err := json.Unmarshal(event.Payload, &fact); err != nil || fact.BecameVerified == nil {
+		return false, fmt.Errorf("%s of %s names no became_verified: %w", event.Kind, event.AggregateID, domain.ErrInvalid)
+	}
+	return *fact.BecameVerified, nil
+}
+
+func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.UUID, request ClaimedEmailInvitation, joinedByDomain []uuid.UUID) (*string, error) {
 	res, err := tx.MembershipResource(ctx, request.Resource)
 	if err != nil {
 		return nil, err
@@ -585,7 +611,9 @@ func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.U
 	}
 	// CreatedBy records the effective issuer, whose INVITE covered the email address before it resolved.
 	selfClaim := res.Type == "organization" && request.CreatedBy == actor
-	if target := addresses[0]; !selfClaim && !target.Invited && !target.Member {
+	// a person the domain rule has just joined has nothing left to answer unless the invitation names a role beyond the entry role
+	beyondEntry := slices.Contains(joinedByDomain, res.ID) && slices.ContainsFunc(request.Roles, func(role string) bool { return role != res.EntryRole })
+	if target := addresses[0]; !selfClaim && !target.Invited && (!target.Member || beyondEntry) {
 		addressed := NewMembershipRequest{
 			ID: uuid.Must(uuid.NewV7()), Resource: res.ID, Author: request.CreatedBy, Kind: "membership_invitation",
 			Actor: &actor, Roles: request.Roles, Message: request.Message, Language: request.Language,

@@ -208,11 +208,28 @@ func referencePaths(operation *graphql.OperationContext, paths []string, field g
 	return paths
 }
 
+// pageRowTypes are the types a node or subtree row may be.
+var pageRowTypes = []string{"Space", "Node", "Template", "Post", "Document", "Room", "GenericNode", "InnovationPack", "InnovationHub", "Forum", "ForumCategory"}
+
+// standingAsks is the collector's record of which faces the given selections ask the viewer's standing of, for a document that
+// reads its faces through several paths (resolve).
+func standingAsks(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
+	var selection app.SpaceSelection
+	collector := spaceSelectionCollector{operation: operation, selection: &selection}
+	collector.collect(&selection.Fields, &selection.Facets, selections, pageRowTypes...)
+	return selection
+}
+
+// asksStanding is whether a collected selection asks the standing of any face.
+func asksStanding(selection app.SpaceSelection) bool {
+	return selection.MembershipStatus || selection.AncestorStanding != 0 || selection.ChainStanding != 0 || selection.RefStanding
+}
+
 func spaceSelection(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
 	selection := app.SpaceSelection{Fields: []string{}, Can: []string{}}
 	collector := spaceSelectionCollector{operation: operation, selection: &selection}
 	// a node or subtree row may be a template, a post (the create dialogs' preview) or a document, each answered at its own tier
-	collector.collect(&selection.Fields, &selection.Facets, selections, "Space", "Node", "Template", "Post", "Document", "Room", "GenericNode", "InnovationPack", "InnovationHub", "Forum", "ForumCategory")
+	collector.collect(&selection.Fields, &selection.Facets, selections, pageRowTypes...)
 	if slices.Contains(selection.Fields, "privileges") { // GenericNode selects its own set in the shared page evaluator.
 		selection.Can = appendSelectionField(selection.Can, app.PagePrivilegeSet)
 	}
@@ -278,6 +295,10 @@ type spaceSelectionCollector struct {
 	forumRoot  string // the entity type declaring the outermost list being collected
 	// classificationBody: a template body selection names Classification, so the core/classification facet is folded.
 	classificationBody bool
+	depth              int   // how many parent selections deep the collection is: 0 for the page's own faces
+	content            int   // a post's spaces content is being collected: its faces are loaded after the page, so the page resolves their standing late (ContentStanding)
+	nested             int   // a nested node read (a template's body, a curated list) is being collected: its structural faces are asked apart from the page's
+	chain              uint8 // the chain path being collected, an app.Standing bit: a faces picked out of the page face's chain by what it is
 }
 
 // forumListRoots names the one type declaring each forum list: only a node of that type walks for it.
@@ -312,7 +333,9 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.room = append(c.room, field.Selections...)
 			continue
 		case "curated":
+			c.nested++
 			c.collectCurated(fields, facets, field)
+			c.nested--
 			continue
 		}
 		*fields = appendSelectionField(*fields, field.Name)
@@ -332,17 +355,23 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.forumList(fields, facets, field)
 		case "parent":
 			selection.Parents = true
+			c.depth++
 			c.collect(&selection.Fields, &selection.Facets, field.Selections, "Space", "Node")
+			c.depth--
+		case "membership":
+			c.collectMembership(field)
 		case "content": // a post's content: its document is read by its own verdict; the other arms are the post's own values
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "DocumentContent", "document"), "Document", "Node")
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "TaskBoardContent", "tasks"), "Post", "Node")
 			c.collectContributorFaces(c.actorReferences(fields, facets, field))
+			c.content++
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "SpacesContent", "spaces"), "Space", "Node")
+			c.content--
 		case "documents": // only Template declares this node field
 			c.documents = append(c.documents, field.Selections...)
 		case "body", "scope", "parentPost", "space", "stages", "currentStage", "stage", "defaultTemplate":
 			c.noteClassificationBody(field)
-			c.collect(fields, facets, field.Selections, nestedNodeReads[field.Name]...)
+			c.collectNested(fields, facets, field)
 		}
 	}
 }
@@ -408,7 +437,53 @@ func (c *spaceSelectionCollector) collectCan(fields *[]string, field graphql.Col
 			c.selection.Can = appendSelectionField(c.selection.Can, app.PagePrivilegeSet)
 		default:
 			c.selection.Can = appendSelectionField(c.selection.Can, name)
+			c.noteStanding((name == "join" || name == "apply") && field.Definition.Type.Name() == "SpaceCan")
 		}
+	}
+}
+
+// collectNested collects a nested node read. A node's containing space is a face of its chain, picked out by what it is; the
+// others reach structural faces of their own.
+func (c *spaceSelectionCollector) collectNested(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) {
+	if field.Name == "space" {
+		outer := c.chain
+		c.chain |= app.StandingContainingSpace
+		defer func() { c.chain = outer }()
+	} else {
+		c.nested++
+		defer func() { c.nested-- }()
+	}
+	c.collect(fields, facets, field.Selections, nestedNodeReads[field.Name]...)
+}
+
+// collectMembership notes a Space's membership selection that asks the viewer's standing; an actor face's is its own selection's.
+func (c *spaceSelectionCollector) collectMembership(field graphql.CollectedField) {
+	space := field.ObjectDefinition != nil && field.ObjectDefinition.Name == "Space"
+	c.noteStanding(space && selectsStandingField(c.operation, field.Selections))
+}
+
+// noteStanding records that a face of the page selects the viewer's standing (a status, request or joining preview, or a join or
+// apply flag), by the path that reached it: a page face, or the ancestor that many levels above one. The page reads the standing
+// of the faces the selection asks about, and of no other.
+func (c *spaceSelectionCollector) noteStanding(asked bool) {
+	if !asked {
+		return
+	}
+	switch {
+	case c.content > 0:
+		c.selection.ContentStanding = true
+	case c.chain != 0:
+		c.selection.ChainStanding |= c.chain
+	case c.nested > 0:
+		c.selection.RefStanding = true
+	case c.depth == 0:
+		c.selection.MembershipStatus = true
+	default:
+		c.selection.AncestorStanding |= 1 << min(c.depth, 63)
+	}
+	c.selection.Fields = appendSelectionField(c.selection.Fields, "membership.status")
+	if c.depth <= 1 {
+		c.selection.Fields = appendSelectionField(c.selection.Fields, "membership") // the face then carries the viewer's own roles
 	}
 }
 
@@ -605,28 +680,54 @@ func addAccountFields(operation *graphql.OperationContext, account ast.Selection
 	}
 }
 
+// selectPageMembership adds what the faces that ask for the viewer's standing read of it: the request summary a membership
+// selects with the actor faces of its creator, and the flags of the actor faces (an organization's join and apply need its
+// standing). Which faces ask is the collector's record.
 func selectPageMembership(operation *graphql.OperationContext, selections ast.SelectionSet, selection *app.SpaceSelection) {
 	member := selectedChildren(operation, selections, "membership")
 	request := selectedChildren(operation, member, "request")
 	fields, creator := requestSummarySelection(operation, request)
-	// A joining preview or wider request uses the operation's existing full request view.
-	// Its status shares that view's ViewerOpenRequests rather than opening a second read scope.
-	if selectsField(operation, member, "wouldJoin") || fields == nil {
-		return
+	if selectsFlag(selection.ActorFields) && !slices.Contains(selection.ActorFields, "membership") {
+		selection.ActorFields = append(selection.ActorFields, "membership")
 	}
-	if len(request) != 0 {
+	// A joining preview or wider request takes the standing the page reads, as a status or the flags do, so a face's standing
+	// has one source whichever of them are selected; the request's view is then loaded for its own id.
+	if len(request) != 0 && fields != nil && !selectsField(operation, member, "wouldJoin") {
 		selection.MembershipRequestFields = fields
 		actorFields, facets := actorFieldsAndFacets(operation, creator)
 		selection.ActorFields = append(selection.ActorFields, actorFields...)
 		selection.ActorFacets = append(selection.ActorFacets, facets...)
 		selectOwnerAccount(operation, "createdBy", creator, selection)
 	}
-	selection.MembershipStatus = len(request) != 0 || selectsField(operation, member, "status")
-	parent := selectedChildren(operation, selections, "parent")
-	selection.ParentMembershipStatus = selectsOnly(operation, selectedChildren(operation, parent, "membership"), "Membership", "status")
-	if selection.MembershipStatus || selection.ParentMembershipStatus {
-		selection.Fields = appendSelectionField(selection.Fields, "membership.status")
+}
+
+// selectsFlag is whether the join or apply flag is among the selected can fields.
+func selectsFlag(fields []string) bool {
+	return slices.Contains(fields, "join") || slices.Contains(fields, "apply")
+}
+
+// standingFields are the Membership fields the viewer's standing on a face answers: its carrier holds them all.
+var standingFields = []string{"status", "request", "wouldJoin"}
+
+// standingSelection says whether a membership selection asks any standing field, and whether it asks nothing else. A
+// reference face (a parent) serves only a selection of the second kind, the page-only rest of its membership staying null.
+func standingSelection(operation *graphql.OperationContext, selections ast.SelectionSet) (asked, only bool) {
+	only = true
+	for _, field := range graphql.CollectFields(operation, selections, []string{"Membership"}) {
+		switch {
+		case field.Name == "__typename":
+		case slices.Contains(standingFields, field.Name):
+			asked = true
+		default:
+			only = false
+		}
 	}
+	return asked, asked && only
+}
+
+func selectsStandingField(operation *graphql.OperationContext, selections ast.SelectionSet) bool {
+	asked, _ := standingSelection(operation, selections)
+	return asked
 }
 
 func requestSummarySelection(operation *graphql.OperationContext, selections ast.SelectionSet) ([]string, ast.SelectionSet) {

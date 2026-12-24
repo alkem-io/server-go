@@ -2832,7 +2832,8 @@ SELECT create_entity_with_profile('post',$1,'w-'||g,'Post '||g,p_created_by=>$2)
 // TestSpacesContentContinuationAddsNoSends: a SpaceTree continuation page whose spaces post lists the spaces page 1 held
 // sends what the same page holding a text post sends, AUTO and CUSTOM, member and admin: the page statement admits the
 // selected targets with its own rows (budgets.tsv subtree Q15), so no face read by id follows it. A selected
-// membership status adds only the operation's one open-requests read, the one the page's own space rows use.
+// membership status adds only the one keyed read of the viewer's open requests that resolves the standing of the spaces the
+// post lists, once they are loaded.
 func TestSpacesContentContinuationAddsNoSends(t *testing.T) {
 	t.Parallel()
 	unsetDocumentOpen(t)
@@ -2938,10 +2939,116 @@ VALUES($1,$2,'item',0),($1,$3,'item',1)`, post, children[1], children[0])
 			delete(want, "ReadPlainPostFace")
 			want["ReadPostFace"] = 1 // a spaces post needs its collection projection in that same send
 			if status != "" {
-				want["ViewerOpenRequests"] = 1 // the membership status's one open-requests read inside the page's read
+				want["ViewerOpenRequests"] = 1 // the one keyed read of the listed spaces' standing, after their faces are loaded
 			}
 			require.Equal(t, want, sends["auto"], "%s %q: an AUTO spaces post adds no page read", actor.name, status)
 			require.Equal(t, want, sends["custom"], "%s %q: a CUSTOM spaces post adds no page read", actor.name, status)
+		}
+	}
+}
+
+// TestSpacesContentStandingFollowsTheViewerOverHTTP: the spaces of a spaces post answer their flags and their membership status
+// from the viewer's standing, as the same space's own page does, whether the page's own space rows ask for it as well or not,
+// and the page reads the viewer's open requests once. A member of the space is offered neither action, an applicant neither,
+// a stranger the application.
+func TestSpacesContentStandingFollowsTheViewerOverHTTP(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t, postPageTracer{})
+	var child, applicant uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'Child A','{"allow_subspaces":true,"allow_callouts":true,
+ "inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,
+ "visibility":"active"}',NULL,$3)`, f.space, "standing-"+uuid.NewString()[:8], f.admin).Scan(&child))
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'space','membership_policy',ROW('string',NULL,NULL,'applications')::authz_scalar)
+ ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=excluded.value`, child)
+	require.NoError(t, err)
+	name := "applicant-" + uuid.NewString()
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (create_user_graph($1,$2,'App','Licant','Space Applicant')->>'user_id')::uuid`, name, name+"@test.invalid").Scan(&applicant))
+	// the viewers all read the space's parent; they differ in what they hold of the space itself
+	for _, viewer := range []uuid.UUID{applicant, f.outsider} {
+		_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, viewer, f.space)
+		require.NoError(t, err)
+	}
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.member, child)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), `SELECT create_membership_request(uuidv7(),$1,'membership_application',$2,NULL,ARRAY['member']::public.authz_credential_role[],
+ NULL,'[]'::jsonb,NULL,$2,now(),NULL,NULL)`, child, applicant)
+	require.NoError(t, err)
+	var post uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,settings)
+SELECT create_entity_with_profile('post',$1,'standing-spaces','Spaces',p_created_by=>$2),'spaces','{"selection":{"mode":"auto"}}' RETURNING id`, f.space, f.admin).Scan(&post))
+	type standing struct {
+		ID         uuid.UUID
+		Can        *struct{ Join, Apply bool }
+		Membership *struct{ Status string }
+	}
+	read := func(actor uuid.UUID, query string, variables map[string]any, into any) int {
+		t.Helper()
+		trace := &postPageTrace{statements: map[string]postPageStatement{}}
+		response := f.graphql(t, context.WithValue(t.Context(), postPageTraceKey{}, trace), actor, query, variables)
+		var answer struct {
+			Errors []json.RawMessage
+			Data   json.RawMessage
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &answer))
+		require.Empty(t, answer.Errors, response.Body.String())
+		require.NoError(t, json.Unmarshal(answer.Data, into))
+		return trace.statements["ViewerOpenRequests"].Calls
+	}
+	const rowsAsk = `... on Space{can{join apply} membership{status}}`
+	for label, rows := range map[string]string{"the space rows ask as well": rowsAsk, "only the content asks": ``} {
+		document := `query($id:UUID!){subtree(root:$id,maxDepth:1,types:["post","space"],first:100){edges{node{id ` + rows + `
+ ... on Post{content{__typename ...on SpacesContent{spaces{id can{join apply} membership{status}}}}}}}}}`
+		for who, viewer := range map[string]uuid.UUID{"member": f.member, "applicant": applicant, "stranger": f.outsider} {
+			var own struct{ Node standing }
+			read(viewer, `query($id:UUID!){node(id:$id){... on Space{id can{join apply} membership{status}}}}`, map[string]any{"id": child}, &own)
+			require.NotNil(t, own.Node.Can)
+			require.NotNil(t, own.Node.Membership)
+			var page struct {
+				Subtree struct {
+					Edges []struct {
+						Node struct {
+							standing
+							Content *struct{ Spaces []standing }
+						}
+					}
+				}
+			}
+			require.Equal(t, 1, read(viewer, document, map[string]any{"id": f.space}, &page), "%s, %s: one read of the open requests", label, who)
+			var served []standing
+			for _, edge := range page.Subtree.Edges {
+				if edge.Node.ID == post && edge.Node.Content != nil {
+					served = edge.Node.Content.Spaces
+				}
+				if edge.Node.ID == child && rows != "" {
+					require.Equal(t, own.Node.Can, edge.Node.Can, "%s, %s: the row's flags", label, who)
+					require.Equal(t, own.Node.Membership, edge.Node.Membership, "%s, %s: the row's status", label, who)
+				}
+			}
+			var found bool
+			for _, space := range served {
+				if space.ID != child {
+					continue
+				}
+				found = true
+				require.NotNil(t, space.Can, "%s, %s", label, who)
+				require.Equal(t, *own.Node.Can, *space.Can, "%s, %s: the content's flags follow the viewer's standing", label, who)
+				require.NotNil(t, space.Membership, "%s, %s", label, who)
+				require.Equal(t, own.Node.Membership.Status, space.Membership.Status, "%s, %s: the content's status", label, who)
+			}
+			require.True(t, found, "%s, %s: the post lists the space", label, who)
+			if who == "member" {
+				require.Equal(t, "MEMBER", own.Node.Membership.Status)
+				require.False(t, own.Node.Can.Apply)
+			}
+			if who == "applicant" {
+				require.Equal(t, "APPLIED", own.Node.Membership.Status)
+				require.False(t, own.Node.Can.Apply)
+			}
+			if who == "stranger" {
+				require.Equal(t, "NONE", own.Node.Membership.Status)
+				require.True(t, own.Node.Can.Apply, "a viewer with no standing is offered the application")
+			}
 		}
 	}
 }

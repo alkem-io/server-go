@@ -24,7 +24,7 @@ func forumPageOnly(q app.SubtreeQuery) bool {
 
 func forumSelectionOnly(s app.SpaceSelection) bool {
 	switch {
-	case s.Leads, s.Parents, s.Host, s.MembershipStatus, s.ParentMembershipStatus, s.Account, s.AccountID,
+	case s.Leads, s.Parents, s.Host, s.MembershipStatus, s.AncestorStanding != 0, s.ContentStanding, s.Account, s.AccountID,
 		s.Platform, s.PlatformFields != nil, s.TemplateDocuments != nil, s.Total, len(s.SummaryFields) != 0,
 		len(s.OwnerAccounts)+len(s.Facets)+len(s.ProjectedFacets)+len(s.MembershipRequestFields) != 0:
 		return false

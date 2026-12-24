@@ -610,6 +610,58 @@ func (q *Queries) MembershipInviteTargets(ctx context.Context, arg MembershipInv
 	return items, nil
 }
 
+const MembershipJoinAncestors = `-- name: MembershipJoinAncestors :many
+WITH missing AS MATERIALIZED (
+ SELECT p.id::uuid AS parent,a.id::uuid AS ancestor,a.depth::int AS depth
+ FROM unnest($1::uuid[]) p(id)
+ CROSS JOIN LATERAL entity_ancestors(p.id) a(id,entity_type,depth)
+ JOIN entity_type_config cfg ON cfg.entity_type=a.entity_type
+ WHERE a.entity_type='space' AND NOT EXISTS (
+  SELECT FROM credential c WHERE c.resource_id=a.id AND c.actor_id=$2::uuid
+   AND c.role::public.authz_relation=cfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))
+), verdicts AS MATERIALIZED (
+ SELECT v.target,v.allowed
+ FROM public.authz_evaluate(ARRAY(SELECT DISTINCT ROW(m.ancestor,'JOIN'::public.authz_privilege)::public.authz_demand FROM missing m),false)
+  v(target,privilege,allowed,proofs)
+)
+SELECT m.parent,m.ancestor,COALESCE(v.allowed,false)::boolean AS allowed
+FROM missing m LEFT JOIN verdicts v ON v.target=m.ancestor
+ORDER BY m.depth DESC
+`
+
+type MembershipJoinAncestorsParams struct {
+	Parents []uuid.UUID
+	Actor   uuid.UUID
+}
+
+type MembershipJoinAncestorsRow struct {
+	Parent   uuid.UUID
+	Ancestor uuid.UUID
+	Allowed  bool
+}
+
+// Each parent and its ancestor spaces where the actor holds no live entry role: the spaces a self-join of any of its
+// children would also join, top-down, with the actor's own JOIN verdict on each, in the same statement.
+func (q *Queries) MembershipJoinAncestors(ctx context.Context, arg MembershipJoinAncestorsParams) ([]MembershipJoinAncestorsRow, error) {
+	rows, err := q.db.Query(ctx, MembershipJoinAncestors, arg.Parents, arg.Actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MembershipJoinAncestorsRow
+	for rows.Next() {
+		var i MembershipJoinAncestorsRow
+		if err := rows.Scan(&i.Parent, &i.Ancestor, &i.Allowed); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const MembershipJoinPreview = `-- name: MembershipJoinPreview :many
 WITH admitted AS MATERIALIZED (
  SELECT a.target FROM public.authz_evaluate(
@@ -826,49 +878,6 @@ func (q *Queries) MembershipMissingAncestors(ctx context.Context, arg Membership
 			&i.Handle,
 			&i.DisplayName,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const MembershipMissingJoinAncestors = `-- name: MembershipMissingJoinAncestors :many
-SELECT p.id::uuid AS parent,a.id::uuid AS ancestor
-FROM unnest($1::uuid[]) p(id)
-CROSS JOIN LATERAL entity_ancestors(p.id) a(id,entity_type,depth)
-JOIN entity_type_config cfg ON cfg.entity_type=a.entity_type
-WHERE a.entity_type='space' AND NOT EXISTS (
- SELECT FROM credential c WHERE c.resource_id=a.id AND c.actor_id=$2::uuid
-  AND c.role::public.authz_relation=cfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))
-ORDER BY a.depth DESC
-`
-
-type MembershipMissingJoinAncestorsParams struct {
-	Parents []uuid.UUID
-	Actor   uuid.UUID
-}
-
-type MembershipMissingJoinAncestorsRow struct {
-	Parent   uuid.UUID
-	Ancestor uuid.UUID
-}
-
-// Each parent and its ancestor spaces where the actor holds no live entry role: the spaces a self-join of any of its
-// children would also join.
-func (q *Queries) MembershipMissingJoinAncestors(ctx context.Context, arg MembershipMissingJoinAncestorsParams) ([]MembershipMissingJoinAncestorsRow, error) {
-	rows, err := q.db.Query(ctx, MembershipMissingJoinAncestors, arg.Parents, arg.Actor)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []MembershipMissingJoinAncestorsRow
-	for rows.Next() {
-		var i MembershipMissingJoinAncestorsRow
-		if err := rows.Scan(&i.Parent, &i.Ancestor); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1338,41 +1347,47 @@ func (q *Queries) SetMembershipRequestState(ctx context.Context, arg SetMembersh
 
 const ViewerOpenRequests = `-- name: ViewerOpenRequests :many
 WITH scoped AS MATERIALIZED (
- SELECT id FROM unnest(COALESCE($2::uuid[],ARRAY[$3::uuid])) s(id)
- UNION SELECT e.parent_id FROM entity e WHERE e.id=$3::uuid AND $4::boolean
+ SELECT id FROM unnest(COALESCE($1::uuid[],ARRAY[$2::uuid])) s(id)
+ UNION SELECT e.parent_id FROM entity e WHERE e.id=$2::uuid AND $3::boolean
 ), opened AS MATERIALIZED (
  SELECT DISTINCT ON (re.parent_id) r.id,re.parent_id AS resource,r.kind::text AS kind,
-  (CASE WHEN (re.parent_id=$3::uuid OR re.parent_id=ANY($2::uuid[])) AND 'state'=ANY($5::text[]) THEN r.state::text END)::text AS state,
-  (CASE WHEN (re.parent_id=$3::uuid OR re.parent_id=ANY($2::uuid[])) AND 'message'=ANY($5::text[]) THEN r.message END)::text AS message,
-  (CASE WHEN (re.parent_id=$3::uuid OR re.parent_id=ANY($2::uuid[])) AND 'createdAt'=ANY($5::text[]) THEN re.created_at END)::timestamptz AS created_at,
-  (CASE WHEN (re.parent_id=$3::uuid OR re.parent_id=ANY($2::uuid[])) AND 'createdBy'=ANY($5::text[]) THEN re.created_by END)::uuid AS created_by,
-  (CASE WHEN 'roles'=ANY($5::text[]) THEN r.roles::text[] END)::text[] AS request_roles
+  (CASE WHEN (re.parent_id=$2::uuid OR re.parent_id=ANY($1::uuid[])) AND 'state'=ANY($4::text[]) THEN r.state::text END)::text AS state,
+  (CASE WHEN (re.parent_id=$2::uuid OR re.parent_id=ANY($1::uuid[])) AND 'message'=ANY($4::text[]) THEN r.message END)::text AS message,
+  (CASE WHEN (re.parent_id=$2::uuid OR re.parent_id=ANY($1::uuid[])) AND 'createdAt'=ANY($4::text[]) THEN re.created_at END)::timestamptz AS created_at,
+  (CASE WHEN (re.parent_id=$2::uuid OR re.parent_id=ANY($1::uuid[])) AND 'createdBy'=ANY($4::text[]) THEN re.created_by END)::uuid AS created_by,
+  (CASE WHEN 'roles'=ANY($4::text[]) THEN r.roles::text[] END)::text[] AS request_roles
  FROM membership_request r JOIN entity re ON re.id=r.id
- WHERE r.actor_id=$1::uuid AND ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
+ WHERE r.actor_id=$5::uuid AND ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
   OR (r.kind='membership_application' AND r.state IN ('new','approving')))
  AND EXISTS(SELECT FROM scoped s WHERE s.id IS NULL OR s.id=re.parent_id)
  ORDER BY re.parent_id,re.created_at DESC,r.id DESC
+), held AS MATERIALIZED (
+ -- the roles the viewer holds on the scoped ids, once for all of them (only for a list of ids)
+ SELECT c.resource_id,array_agg(c.role::text ORDER BY c.role::text) AS roles FROM credential c
+ WHERE $1::uuid[] IS NOT NULL AND c.actor_id=$5::uuid AND c.resource_id=ANY($1::uuid[])
+  AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
+ GROUP BY c.resource_id
 ), admitted AS MATERIALIZED (
  SELECT a.target,a.allowed
  FROM (SELECT array_agg(ROW(o.id,$6::public.authz_privilege)::public.authz_demand) AS asks
-  FROM opened o WHERE (o.resource=$3::uuid OR o.resource=ANY($2::uuid[])) AND $6::public.authz_privilege IS NOT NULL HAVING count(*)>0) d
+  FROM opened o WHERE (o.resource=$2::uuid OR o.resource=ANY($1::uuid[])) AND $6::public.authz_privilege IS NOT NULL HAVING count(*)>0) d
  CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) a(target,privilege,allowed,proofs)
 )
 SELECT COALESCE(cfg.membership_entry_role::text,'')::text AS entry_role,o.id,COALESCE(o.resource,s.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS resource,COALESCE(o.kind,'')::text AS kind,
  COALESCE(a.allowed,false)::boolean AS readable,o.state,o.message,o.created_at,o.created_by,o.request_roles,
- ARRAY(SELECT c.role::text FROM credential c WHERE c.resource_id=s.id AND c.actor_id=$1::uuid
-  AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) AND $2::uuid[] IS NOT NULL ORDER BY 1)::text[] AS held_roles
+ COALESCE(h.roles,'{}')::text[] AS held_roles
 FROM scoped s LEFT JOIN LATERAL (SELECT e.entity_type FROM entity e WHERE e.id=s.id OFFSET 0) e ON true
 JOIN entity_type_config cfg ON cfg.entity_type=COALESCE(e.entity_type,'space')
+LEFT JOIN held h ON h.resource_id=s.id
 LEFT JOIN opened o ON s.id IS NULL OR s.id=o.resource LEFT JOIN admitted a ON a.target=o.id
 `
 
 type ViewerOpenRequestsParams struct {
-	Viewer           uuid.UUID
 	ScopeIds         []uuid.UUID
 	ScopeID          *uuid.UUID
 	WithParent       bool
 	Fields           []string
+	Viewer           uuid.UUID
 	SummaryPrivilege NullAuthzPrivilege
 }
 
@@ -1394,11 +1409,11 @@ type ViewerOpenRequestsRow struct {
 // each scoped id's type by key: a join let the NULL scope plan a hash over the whole entity table
 func (q *Queries) ViewerOpenRequests(ctx context.Context, arg ViewerOpenRequestsParams) ([]ViewerOpenRequestsRow, error) {
 	rows, err := q.db.Query(ctx, ViewerOpenRequests,
-		arg.Viewer,
 		arg.ScopeIds,
 		arg.ScopeID,
 		arg.WithParent,
 		arg.Fields,
+		arg.Viewer,
 		arg.SummaryPrivilege,
 	)
 	if err != nil {

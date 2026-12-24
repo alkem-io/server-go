@@ -24,6 +24,7 @@ type PageMembership struct {
 	Status          string
 	Request         *MembershipRequestRecord
 	RequestSelected bool
+	RequestID       uuid.UUID // the viewer's open request on the face, uuid.Nil when it has none
 }
 
 // ViewerMemo holds one read scope's open requests and views for all its spaces.
@@ -66,8 +67,14 @@ func (open *ViewerOpenRequests) Standing(space uuid.UUID, roles []string) string
 	}
 }
 
-// OpenRequest is the viewer's own open request on the space with its view, from the operation's one view batch.
-func (s *MembershipService) OpenRequest(ctx context.Context, space uuid.UUID) (*RequestViews, uuid.UUID, error) {
+// OpenRequest is the viewer's own open request on the space with its view. A page that read the viewer's standing on the
+// space names the request, or that there is none, and only that request's view is loaded; otherwise the view comes from the
+// operation's one view batch.
+func (s *MembershipService) OpenRequest(ctx context.Context, space uuid.UUID, page *PageMembership) (*RequestViews, uuid.UUID, error) {
+	if page != nil {
+		views, err := s.RequestViews(ctx, slices.DeleteFunc([]uuid.UUID{page.RequestID}, func(id uuid.UUID) bool { return id == uuid.Nil }), true)
+		return views, page.RequestID, err
+	}
 	open, err := s.openRequests(ctx)
 	if err != nil {
 		return nil, uuid.Nil, err

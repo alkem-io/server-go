@@ -62,9 +62,15 @@ func spaceFieldReadable(ctx context.Context, node *app.NodeHeader, field graphql
 	if node == nil {
 		return false
 	}
-	return node.CanReadField(field.Name) ||
-		field.Name == "membership" && node.Details.PageMembership != nil && node.CanReadField("membership.status") &&
-			selectsOnly(graphql.GetOperationContext(ctx), field.Selections, "Membership", "status")
+	if node.CanReadField(field.Name) {
+		return true
+	}
+	// A face the page read the viewer's standing for serves the membership fields that standing answers.
+	if field.Name != "membership" || node.Details.PageMembership == nil {
+		return false
+	}
+	_, only := standingSelection(graphql.GetOperationContext(ctx), field.Selections)
+	return only && node.CanReadField("membership.status")
 }
 
 func canField(ctx context.Context, obj any, next graphql.Resolver) (any, error) {

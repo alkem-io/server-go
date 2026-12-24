@@ -36,6 +36,10 @@ selfservice:
         rp:
           id: localhost
           display_name: Alkemio
+    # The settings flow takes no change to the email or the name: an email is changed through the server, which verifies
+    # the new address at once. An address that went unverified and was verified again would run domain auto-join again.
+    profile:
+      enabled: false
 
   flows:
     settings:

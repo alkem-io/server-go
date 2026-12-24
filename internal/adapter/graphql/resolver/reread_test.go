@@ -31,6 +31,10 @@ type headerRepo struct {
 	err     error
 }
 
+func (r headerRepo) ResolveStanding(context.Context, app.BootDocument, app.SpaceSelection) error {
+	return domain.ErrUnavailable
+}
+
 func (r headerRepo) ReadSubtreePage(_ context.Context, query app.SubtreeQuery, _ *uuid.UUID, _ *string, _ int) (*app.SubtreeListing, error) {
 	if r.queries != nil {
 		*r.queries = append(*r.queries, query)
