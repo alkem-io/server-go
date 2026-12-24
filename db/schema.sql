@@ -3600,10 +3600,10 @@ RETURNS TABLE(account uuid, entitlement text, quantity integer, usage integer) L
     ) lp CROSS JOIN LATERAL (
       SELECT p.entitlement,p.quantity FROM plan_entitlement p WHERE p.plan_id=lp.id OFFSET 0
     ) p
-  ), grants AS MATERIALIZED (
-    SELECT a.id,a.entitlement,a.rule,CASE WHEN bool_or(a.quantity IS NULL) THEN NULL ELSE max(a.quantity) END AS quantity
-    FROM assigned a WHERE a.scope='account' AND a.rule->>'scope'='account'
-    GROUP BY a.id,a.entitlement,a.rule
+  ), grants AS MATERIALIZED ( -- like legacy's account licence rows: 0 where no plan grants a counted entitlement
+    SELECT r.id,c.key AS entitlement,c.value AS rule,CASE WHEN count(a.id)>count(a.quantity) THEN NULL ELSE COALESCE(max(a.quantity),0) END AS quantity
+    FROM requested r CROSS JOIN jsonb_each((SELECT rules FROM catalogue)) c LEFT JOIN assigned a ON a.id=r.id AND a.scope='account' AND a.entitlement=c.key
+    WHERE c.value->>'scope'='account' GROUP BY r.id,c.key,c.value HAVING count(a.id)>0 OR c.value#>>'{usage,source}' IN ('hosted_root_spaces','hosted_actors','hosted_catalogs')
   ), flags AS (
     SELECT DISTINCT ON (a.id) a.id,a.entitlement FROM assigned a
     WHERE a.scope='space' AND a.rule->>'scope'='space' AND a.rule ? 'usage_priority'
