@@ -18,6 +18,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 const notificationCardsDocument = `query($first:Int!){notifications(first:$first){edges{node{
@@ -213,4 +214,14 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(without.Data["notifications"], &plain.Notifications))
 	require.Positive(t, without.Extensions.SQLQueries)
 	require.Less(t, without.Extensions.SQLQueries, wholePage, "an unselected reference reads nothing beyond the inbox")
+
+	// the root's budget covers the page that selects all three references
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range cap(samples) {
+		started := time.Now()
+		timed := f.do(t, f.member, notificationCardsDocument, map[string]any{"first": 20})
+		samples = append(samples, testkit.BudgetSample{SQLQueries: timed.Extensions.SQLQueries, SQLControls: timed.Extensions.SQLControls, Elapsed: time.Since(started)})
+		require.Empty(t, timed.Errors)
+	}
+	testkit.AssertBudget(t, notificationCardsDocument, "a page of 17 inbox cards with actor, space and subject", samples)
 }

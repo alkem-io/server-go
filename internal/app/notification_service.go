@@ -66,18 +66,22 @@ type NotificationRefs struct {
 
 func notificationRefs(payload json.RawMessage) (NotificationRefs, error) {
 	var body struct {
-		Refs map[string][]uuid.UUID `json:"refs"`
+		Refs struct {
+			Actors []uuid.UUID `json:"actors"`
+			Spaces []uuid.UUID `json:"spaces"`
+			Posts  []uuid.UUID `json:"posts"`
+		} `json:"refs"`
 	}
 	if err := json.Unmarshal(payload, &body); err != nil {
 		return NotificationRefs{}, fmt.Errorf("notification refs: %w", err)
 	}
-	first := func(kind string) uuid.UUID {
-		if ids := body.Refs[kind]; len(ids) > 0 {
+	first := func(ids []uuid.UUID) uuid.UUID {
+		if len(ids) > 0 {
 			return ids[0]
 		}
 		return uuid.Nil
 	}
-	return NotificationRefs{Actor: first("actors"), Space: first("spaces"), Subject: first("posts")}, nil
+	return NotificationRefs{Actor: first(body.Refs.Actors), Space: first(body.Refs.Spaces), Subject: first(body.Refs.Posts)}, nil
 }
 
 type NotificationItem struct {
