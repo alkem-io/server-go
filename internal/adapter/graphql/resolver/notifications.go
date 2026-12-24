@@ -42,7 +42,7 @@ func (r *queryResolver) Notifications(ctx context.Context, categories []model.No
 		MessageText:      selectsField(operation, nodes, "messageText"),
 		MessageMediaKind: selectsField(operation, nodes, "messageMediaKind"),
 		Payload:          selectsField(operation, nodes, "payload"),
-	})
+	}, referenceSelection(ctx, nodes, "Notification"))
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +50,11 @@ func (r *queryResolver) Notifications(ctx context.Context, categories []model.No
 	for _, row := range page.Rows {
 		node, err := notificationModel(row.NotificationRow)
 		if err != nil {
+			return nil, err
+		}
+		node.Actor = activityActorRef(row.Refs.Actor, page.Headers)
+		node.Space = activitySpaceRef(row.Refs.Space, page.Headers)
+		if node.Subject, err = activitySubjectRef(row.Refs.Subject, page.Headers); err != nil {
 			return nil, err
 		}
 		result.Edges = append(result.Edges, model.NotificationEdge{Node: node, Cursor: row.Cursor})

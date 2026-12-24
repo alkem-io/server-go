@@ -944,6 +944,15 @@ type Notification struct {
 	MessageText *string `json:"messageText,omitempty"`
 	// The attachment kind for a message that carries media.
 	MessageMediaKind *NotificationMessageMediaKind `json:"messageMediaKind,omitempty"`
+	// The first actor the notification names, when the viewer can see it. Read in one batch for the page, and only
+	//   when selected.
+	Actor Actor `json:"actor,omitempty"`
+	// The first post the notification names, when the viewer can read it. Select its content for an inline poll or
+	//   document card. Read in one batch for the page, and only when selected.
+	Subject Node `json:"subject,omitempty"`
+	// The first space the notification names, when the viewer can see it. Read in one batch for the page, and only
+	//   when selected.
+	Space *Space `json:"space,omitempty"`
 }
 
 type NotificationConnection struct {

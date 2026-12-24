@@ -245,7 +245,7 @@ If the source or its sender has been removed or erased by the time intake runs, 
 
 A notice is listed only while its reader still holds the purpose's source privilege on each referenced space and room. A purpose that declares its source privilege uses organization references when the payload has no space reference. A contact-message notice also requires `READ` on the message's scope. Losing the privilege hides the notice without deleting it.
 
-Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page.
+Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page. A notification's `actor`, `space` and `subject` are the first actor, space and post its payload references. When selected, the page reads them once for all its rows, each under the reader's own privileges, so an inline poll or document card needs no read per notification; one the reader cannot see is null.
 
 An inbox keeps the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient). Intake keeps the size: after adding rows, it keeps each of those recipients' newest rows up to the cap. The sweep removes rows past the age and creates partitions ahead of time. The operator command `prune-notifications` applies both limits to every inbox.
 

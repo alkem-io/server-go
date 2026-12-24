@@ -31,7 +31,7 @@ type subscriptionResolver struct{ *Resolver }
 
 func (r *subscriptionResolver) ActivityCreated(ctx context.Context, scope uuid.UUID, types []string) (<-chan *model.Activity, error) {
 	fields := graphql.GetFieldContext(ctx).Field.Selections
-	selection := activitySelection(ctx, fields)
+	selection := referenceSelection(ctx, fields, "Activity")
 	messageText := selectsField(graphql.GetOperationContext(ctx), fields, "messageText")
 	var last uuid.UUID
 	return live(ctx, r, scope, r.created(scope), func(ctx context.Context, payload json.RawMessage) (*model.Activity, bool, error) {

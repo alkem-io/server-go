@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -57,12 +59,35 @@ type NotificationRow struct {
 	ReadAt           *time.Time
 }
 
+// NotificationRefs are the first actor, space and post a notification's payload names. A zero value marks one it does not name.
+type NotificationRefs struct {
+	Actor, Space, Subject uuid.UUID
+}
+
+func notificationRefs(payload json.RawMessage) (NotificationRefs, error) {
+	var body struct {
+		Refs map[string][]uuid.UUID `json:"refs"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil {
+		return NotificationRefs{}, fmt.Errorf("notification refs: %w", err)
+	}
+	first := func(kind string) uuid.UUID {
+		if ids := body.Refs[kind]; len(ids) > 0 {
+			return ids[0]
+		}
+		return uuid.Nil
+	}
+	return NotificationRefs{Actor: first("actors"), Space: first("spaces"), Subject: first("posts")}, nil
+}
+
 type NotificationItem struct {
 	NotificationRow
 	Cursor string
+	Refs   NotificationRefs
 }
 type NotificationPageResult struct {
 	Rows        []NotificationItem
+	Headers     BootDocument // the faces of the refs the selection names, read once for the page
 	HasNext     bool
 	HasPrevious bool
 }
@@ -72,6 +97,7 @@ type NotificationPageResult struct {
 // and setting-kind writes. It ships no producer, consumer or outbox side effect.
 type NotificationService struct {
 	Repo             NotificationRepository
+	Reader           *SubtreeService // faces the actor, space and post refs of a page, when the read selects them
 	Origin           string
 	PreviewCursorKey secretbox.Key
 }
@@ -105,8 +131,9 @@ func clampPage(first, maxFirst int) (int32, error) {
 }
 
 // Notifications returns the viewer's own inbox page. Anonymous viewers
-// have no inbox and get an empty page. Archived rows are hidden.
-func (s *NotificationService) Notifications(ctx context.Context, first int, after *string, query NotificationInboxQuery) (*NotificationPageResult, error) {
+// have no inbox and get an empty page. Archived rows are hidden. A selection that names the actor, space or post
+// reads their faces for the whole page in one batch, in the same read as the rows.
+func (s *NotificationService) Notifications(ctx context.Context, first int, after *string, query NotificationInboxQuery, selection SpaceSelection) (*NotificationPageResult, error) {
 	a := ActorFrom(ctx)
 	if a.Anonymous {
 		return &NotificationPageResult{}, nil
@@ -124,15 +151,53 @@ func (s *NotificationService) Notifications(ctx context.Context, first int, afte
 		}
 		query.AfterCreated, query.AfterID = &cursor.At, &cursor.ID
 	}
-	rows, err := s.Repo.NotificationInbox(ctx, a.Effective, query)
+	out := &NotificationPageResult{HasPrevious: after != nil}
+	read := func(ctx context.Context) error { return s.readPage(ctx, a.Effective, first, query, selection, out) }
+	switch {
+	case selection.Fields == nil:
+		err = read(ctx)
+	case s.Reader == nil:
+		err = fmt.Errorf("notification faces: %w", domain.ErrUnavailable)
+	default:
+		err = s.Reader.Repository.WithReadScope(ctx, read)
+	}
 	if err != nil {
 		return nil, err
 	}
-	out := &NotificationPageResult{HasPrevious: after != nil, HasNext: len(rows) > first}
-	for _, row := range rows[:min(first, len(rows))] {
-		out.Rows = append(out.Rows, NotificationItem{NotificationRow: row, Cursor: encodeJSONCursor(notifCursor{At: row.CreatedAt, ID: row.ID})})
-	}
 	return out, nil
+}
+
+// readPage reads the inbox rows and, when the selection names a ref, faces the distinct refs of the page's rows in one batch.
+func (s *NotificationService) readPage(ctx context.Context, recipient uuid.UUID, first int, query NotificationInboxQuery, selection SpaceSelection, out *NotificationPageResult) error {
+	rows, err := s.Repo.NotificationInbox(ctx, recipient, query)
+	if err != nil {
+		return err
+	}
+	out.HasNext = len(rows) > first
+	ids := map[uuid.UUID]struct{}{}
+	for _, row := range rows[:min(first, len(rows))] {
+		item := NotificationItem{NotificationRow: row, Cursor: encodeJSONCursor(notifCursor{At: row.CreatedAt, ID: row.ID})}
+		if selection.Fields != nil {
+			if item.Refs, err = notificationRefs(row.Payload); err != nil {
+				return err
+			}
+			for _, id := range []uuid.UUID{item.Refs.Actor, item.Refs.Space, item.Refs.Subject} {
+				if id != uuid.Nil {
+					ids[id] = struct{}{}
+				}
+			}
+		}
+		out.Rows = append(out.Rows, item)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	listing, err := s.Reader.Repository.ReadSubtreePage(ctx, SubtreeQuery{IDs: slices.Collect(maps.Keys(ids)), Selection: selection}, nil, nil, len(ids))
+	if err != nil {
+		return err
+	}
+	out.Headers = listing.Headers
+	return s.Reader.loadPageFaces(ctx, listing, selection, nil)
 }
 
 func (s *NotificationService) UnreadNotifications(ctx context.Context) ([]NotificationCategoryCount, error) {

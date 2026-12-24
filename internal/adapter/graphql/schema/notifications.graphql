@@ -52,6 +52,15 @@ type Notification {
   messageText: String
   """The attachment kind for a message that carries media."""
   messageMediaKind: NotificationMessageMediaKind
+  """The first actor the notification names, when the viewer can see it. Read in one batch for the page, and only
+  when selected."""
+  actor: Actor
+  """The first post the notification names, when the viewer can read it. Select its content for an inline poll or
+  document card. Read in one batch for the page, and only when selected."""
+  subject: Node
+  """The first space the notification names, when the viewer can see it. Read in one batch for the page, and only
+  when selected."""
+  space: Space
 }
 
 type Activity {
