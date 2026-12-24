@@ -5,13 +5,24 @@ WITH retained AS MATERIALIZED (
       AND n.created_at>=transaction_timestamp()-make_interval(days=>sqlc.arg(inbox_days)::int)
     ORDER BY n.created_at DESC,n.id DESC
     LIMIT sqlc.arg(inbox_cap)::int
+), purposes AS MATERIALIZED (
+    -- the retained rows' distinct purposes, each read once by its key into one row of arrays that every retained row
+    -- indexes by position: no row reads its purpose again and no plan rescans the retained rows once per purpose
+    SELECT array_agg(purpose.id) AS ids,array_agg(purpose.name) AS names,array_agg(purpose.options) AS options
+    FROM attribute_type purpose
+    WHERE (purpose.id,purpose.kind) IN (SELECT DISTINCT r.type_id,r.type_kind FROM retained r)
 ), sources AS MATERIALIZED (
     SELECT n.id,n.created_at,n.payload,n.state,n.read_at,purpose.name AS type,
            (purpose.options->>'category')::text AS category,
            needed.contact, contact_scope.scope_id AS contact_scope,
            purpose.options ? 'source_privilege' AS has_source_privilege,
            COALESCE((purpose.options->>'source_privilege')::authz_privilege,sqlc.arg(privilege)::authz_privilege) AS privilege
-    FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id AND purpose.kind=n.type_kind
+    FROM retained n
+    CROSS JOIN LATERAL (
+        SELECT ((SELECT p.names FROM purposes p)[x.at])::text AS name,((SELECT p.options FROM purposes p)[x.at])::jsonb AS options
+        FROM (SELECT array_position((SELECT p.ids FROM purposes p),n.type_id) AS at) x WHERE x.at IS NOT NULL
+        OFFSET 0
+    ) purpose
     CROSS JOIN LATERAL (
         SELECT purpose.options->'source_kinds' ? sqlc.arg(contact_source)::text
           AND n.payload#>>'{refs,messages,0}' IS NOT NULL AS contact
