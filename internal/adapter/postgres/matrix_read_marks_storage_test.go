@@ -234,6 +234,21 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 	moved, err := pgx.CollectRows(rows, pgx.RowToStructByPos[current])
 	require.NoError(t, err)
 	require.ElementsMatch(t, expected, moved, "each key keeps exactly its current row, its time and its transaction")
+	type key struct {
+		Reader         uuid.UUID
+		Kind, Category string
+	}
+	winners := make(map[key]uuid.UUID, len(moved))
+	for _, row := range moved {
+		winners[key{row.Reader, row.Kind, row.Category}] = row.Target
+	}
+	require.Equal(t, map[key]uuid.UUID{
+		{viewer, "receipt", "unthreaded"}:         texts[3], // the newest target, not the newest row (texts[2])
+		{viewer, "receipt", "main"}:               texts[4],
+		{viewer, "private_receipt", "unthreaded"}: texts[4],
+		{viewer, "fully_read", "unthreaded"}:      texts[4],
+		{outsider, "receipt", "unthreaded"}:       texts[5],
+	}, winners, "each key moves the target the fixture's history makes current")
 	var messageMarkers int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE relation_kind IN ('receipt','fully_read')`).
 		Scan(&messageMarkers))

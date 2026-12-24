@@ -2522,8 +2522,8 @@ CREATE INDEX idx_message_sender ON message(sender_id) WHERE sender_id IS NOT NUL
 -- WriteMatrixReadMarker. A receipt is public; a private_receipt and the fully_read marker reach only their reader.
 -- The category is unthreaded, main or root:<thread root id> (fully_read is unthreaded). target_ts is the target's
 -- origin_server_ts: a move goes only to a newer target, and unread counts compare it without reading the target.
--- tx is set again on every move, so a sync position sees the move. A conversation reset deletes the room's markers
--- with the timeline they point into.
+-- tx is set again on every move, so a sync position sees the move. A conversation reset keeps them, with the messages
+-- they point at.
 CREATE TABLE read_marker (
   room_id uuid NOT NULL REFERENCES entity(id) ON DELETE CASCADE,
   reader_id uuid NOT NULL,
