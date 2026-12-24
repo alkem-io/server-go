@@ -3418,6 +3418,71 @@ func lateItemsCompleteAsPageRows(t *testing.T, f *documentFixture, space func(an
 		}
 	}
 	require.Equal(t, 2, served, "both late items are listed with their stage defaults")
+	// A reference cycle in the data: the stage default template of both late items has a spaces post body referencing both
+	// of them. A spaces post lists spaces only where it is posted in a live space, and a template body is not, so the body
+	// lists none and the late completion reads no further references: the read ends, at the statements of the same read
+	// with a body that references nothing.
+	var body uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,settings)
+SELECT create_entity_with_profile('post',$1,'b-'||left(gen_random_uuid()::text,8),'Template body',p_created_by=>$2),'spaces',
+ jsonb_build_object('selection',jsonb_build_object('mode','custom'),'card_variant','compact') RETURNING id`, template, f.admin).Scan(&body))
+	const cycle = `query($space:UUID!){activity(space:$space){edges{node{subject{... on Post{content{
+	 ... on SpacesContent{spaces{id stages{defaultTemplate{id body{id ... on Post{content{... on SpacesContent{spaces{id}}}}}}}}}}}}}}}}`
+	read := func() ([]byte, int) {
+		bounded, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		trace := &postPageTrace{statements: map[string]postPageStatement{}}
+		response := f.graphql(t, context.WithValue(bounded, postPageTraceKey{}, trace), f.admin, cycle, map[string]any{"space": host})
+		require.NoError(t, bounded.Err(), "the read ends")
+		total := 0
+		for _, statement := range trace.statements {
+			total += statement.Calls
+		}
+		return response.Body.Bytes(), total
+	}
+	_, acyclic := read()
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO entity_reference(owner_entity_id,target_entity_id,role,sort_order)
+VALUES($1,$2,'item',0),($1,$3,'item',1)`, body, f.space, second)
+	require.NoError(t, err)
+	cyclic, cost := read()
+	require.Equal(t, acyclic, cost, "the body's references to the late items cost no statement")
+	var answer struct {
+		Errors []json.RawMessage
+		Data   struct {
+			Activity struct {
+				Edges []struct {
+					Node struct {
+						Subject struct {
+							Content struct {
+								Spaces []struct {
+									ID     uuid.UUID
+									Stages []struct {
+										DefaultTemplate struct {
+											Body struct {
+												ID      uuid.UUID
+												Content struct{ Spaces []struct{ ID uuid.UUID } }
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(cyclic, &answer))
+	require.Empty(t, answer.Errors, string(cyclic))
+	bodies := 0
+	for _, s := range answer.Data.Activity.Edges[0].Node.Subject.Content.Spaces {
+		for _, st := range s.Stages {
+			require.Equal(t, body, st.DefaultTemplate.Body.ID)
+			require.Empty(t, st.DefaultTemplate.Body.Content.Spaces, "a template body lists no spaces")
+			bodies++
+		}
+	}
+	require.Equal(t, 2, bodies, "both late items answer their stage default's body")
 	_, err = f.pool.Exec(t.Context(), `DELETE FROM entity_reference WHERE owner_entity_id=$1 AND target_entity_id=$2`, post, second)
 	require.NoError(t, err)
 }
