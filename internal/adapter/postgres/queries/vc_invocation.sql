@@ -111,10 +111,11 @@ SELECT agent_id,on_behalf_of,body,persona,config,engine,knowledge_entity_id,exte
 FROM input WHERE after_reset AND (status='running' OR EXISTS (SELECT FROM started));
 
 -- name: ReadVCInvocationHistory :many
--- The engine's history, as legacy sent it: the latest messages of the asking message's reply thread or, in a direct or
--- group conversation, of the room after its reset, up to the asking message, oldest first. The agent's own messages
--- are the assistant's. With entity contents, the commented post's description comes first, as a human turn. Notices,
--- such as the one a reset posts, are no part of it.
+-- The engine's history: the latest messages up to the asking message, oldest first. Outside conversations they are the
+-- asking message's reply thread, as legacy sent (ai.server.service.ts:227-260); in a direct or group conversation they
+-- are the room's, and a direct chat's start after its reset. Only the invoking agent's own messages are the assistant's
+-- (legacy's sender check at ai.server.service.ts:253 never matched an actor id). With entity contents, the commented
+-- post's description comes first, as a human turn. Notices, such as the one a reset posts, are no part of it.
 WITH scope AS MATERIALIZED (
  SELECT m.scope_id AS room,r.kind IN ('direct','group') AS conversation,COALESCE(m.reply_root_id,m.id) AS root,
   m.origin_server_ts AS until,COALESCE(floor(extract(epoch FROM b.reset_at)*1000)::bigint,0) AS since,p.description
@@ -184,7 +185,7 @@ WHERE i.id=sqlc.arg(id)::uuid AND a.id=i.agent_id AND p.id=a.ai_persona_id AND a
 SELECT agent_id,target_id,on_behalf_of,account_id,created_at,status,operation FROM ai_invocation WHERE id=$1;
 
 -- name: EnabledVCSubjects :many
-SELECT name,COALESCE(subject,'')::text AS subject FROM ai_engine WHERE enabled AND subject IS NOT NULL ORDER BY name;
+SELECT name,COALESCE(subject,'')::text AS subject,capabilities FROM ai_engine WHERE enabled AND subject IS NOT NULL ORDER BY name;
 
 -- name: TransitionVCInvocation :one
 -- Use the primary-key arbiter even on a sparse table. The caller rolls back an insert if the known row disappeared.

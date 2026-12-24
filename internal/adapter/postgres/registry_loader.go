@@ -30,6 +30,7 @@ type RegistryData struct {
 	reportingKinds      map[string]bool // producers freeze facts even when the subscription is disabled
 	roomActivity        map[[3]string]kind.RoomActivitySource
 	vcSubjects          map[string]string
+	vcHistory           map[string]bool          // engines whose declared capabilities.history is true
 	OutboxPublishMaxAge map[string]time.Duration // optional per-kind max age from attribute_type.options.publish_max_age_seconds
 	outboxRetention     map[string]outboxPublishedRetention
 	outboxReplay        map[string]map[string]bool
@@ -124,14 +125,8 @@ func loadRegistry(ctx context.Context, q pgscope.Unbound, mirror kind.Mirror, co
 	if err != nil {
 		return RegistryData{}, err
 	}
-	subjects, err := q.EnabledVCSubjects(ctx)
-	if err != nil {
-		return RegistryData{}, fmt.Errorf("registry: load VC engine subjects: %w", err)
-	}
-	registry.vcSubjects = make(map[string]string, len(subjects))
-	for _, engine := range subjects {
-		registry.vcSubjects[engine.Name] = engine.Subject
-		registry.ProducerKinds = append(registry.ProducerKinds, engine.Subject)
+	if err := registry.loadVCEngines(ctx, q); err != nil {
+		return RegistryData{}, err
 	}
 
 	registry.Schemas, registry.notificationPurposes = schemas, purposes
@@ -481,4 +476,26 @@ func compileRegistryAttributes(attrTypes []sqlc.LoadRegistryAttributeTypesRow) (
 	}
 
 	return schemas, purposes, nil
+}
+
+// loadVCEngines reads the enabled engines' subjects and whether each declares capabilities.history.
+func (r *RegistryData) loadVCEngines(ctx context.Context, q pgscope.Unbound) error {
+	engines, err := q.EnabledVCSubjects(ctx)
+	if err != nil {
+		return fmt.Errorf("registry: load VC engine subjects: %w", err)
+	}
+	r.vcSubjects = make(map[string]string, len(engines))
+	r.vcHistory = make(map[string]bool, len(engines))
+	for _, engine := range engines {
+		r.vcSubjects[engine.Name] = engine.Subject
+		r.ProducerKinds = append(r.ProducerKinds, engine.Subject)
+		var declared struct {
+			History bool `json:"history"`
+		}
+		if err := json.Unmarshal(engine.Capabilities, &declared); err != nil {
+			return fmt.Errorf("registry: VC engine %s capabilities: %w", engine.Name, err)
+		}
+		r.vcHistory[engine.Name] = declared.History
+	}
+	return nil
 }

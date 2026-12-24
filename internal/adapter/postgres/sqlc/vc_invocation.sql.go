@@ -108,12 +108,13 @@ func (q *Queries) CreateVCInvocations(ctx context.Context, arg CreateVCInvocatio
 }
 
 const EnabledVCSubjects = `-- name: EnabledVCSubjects :many
-SELECT name,COALESCE(subject,'')::text AS subject FROM ai_engine WHERE enabled AND subject IS NOT NULL ORDER BY name
+SELECT name,COALESCE(subject,'')::text AS subject,capabilities FROM ai_engine WHERE enabled AND subject IS NOT NULL ORDER BY name
 `
 
 type EnabledVCSubjectsRow struct {
-	Name    string
-	Subject string
+	Name         string
+	Subject      string
+	Capabilities []byte
 }
 
 func (q *Queries) EnabledVCSubjects(ctx context.Context) ([]EnabledVCSubjectsRow, error) {
@@ -125,7 +126,7 @@ func (q *Queries) EnabledVCSubjects(ctx context.Context) ([]EnabledVCSubjectsRow
 	var items []EnabledVCSubjectsRow
 	for rows.Next() {
 		var i EnabledVCSubjectsRow
-		if err := rows.Scan(&i.Name, &i.Subject); err != nil {
+		if err := rows.Scan(&i.Name, &i.Subject, &i.Capabilities); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -226,10 +227,11 @@ type ReadVCInvocationHistoryRow struct {
 	Content string
 }
 
-// The engine's history, as legacy sent it: the latest messages of the asking message's reply thread or, in a direct or
-// group conversation, of the room after its reset, up to the asking message, oldest first. The agent's own messages
-// are the assistant's. With entity contents, the commented post's description comes first, as a human turn. Notices,
-// such as the one a reset posts, are no part of it.
+// The engine's history: the latest messages up to the asking message, oldest first. Outside conversations they are the
+// asking message's reply thread, as legacy sent (ai.server.service.ts:227-260); in a direct or group conversation they
+// are the room's, and a direct chat's start after its reset. Only the invoking agent's own messages are the assistant's
+// (legacy's sender check at ai.server.service.ts:253 never matched an actor id). With entity contents, the commented
+// post's description comes first, as a human turn. Notices, such as the one a reset posts, are no part of it.
 func (q *Queries) ReadVCInvocationHistory(ctx context.Context, arg ReadVCInvocationHistoryParams) ([]ReadVCInvocationHistoryRow, error) {
 	rows, err := q.db.Query(ctx, ReadVCInvocationHistory,
 		arg.Agent,

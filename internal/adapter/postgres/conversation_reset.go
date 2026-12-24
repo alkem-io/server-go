@@ -34,10 +34,10 @@ func (s *Store) ResetConversation(ctx context.Context, room uuid.UUID) error {
 		if err != nil {
 			return err
 		}
-		notice, err := bound.q.InsertNativeMessage(ctx, sqlc.InsertNativeMessageParams{Room: room, EventKind: "text", Payload: payload, Sender: &agent})
+		_, origin, err := bound.persistNativeEvent(ctx, &sqlc.InsertNativeMessageParams{Room: room, EventKind: "text", Payload: payload, Sender: &agent})
 		if err != nil {
 			return err
 		}
-		return bound.q.RecordNativeMessageText(ctx, sqlc.RecordNativeMessageTextParams{Room: room, OriginMs: notice.OriginServerTs})
+		return bound.q.RecordNativeMessageText(ctx, sqlc.RecordNativeMessageTextParams{Room: room, OriginMs: origin})
 	}))
 }

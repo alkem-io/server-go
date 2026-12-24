@@ -15,10 +15,11 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// The engine input carries the history legacy sent (ai.server.service.ts:188-290): the latest thirty messages, oldest
-// first, the VC's own as the assistant's. A direct chat's history starts after its reset and leaves out the reset's
-// notice; outside conversations it is the asking message's reply thread, led by the commented post's description for
-// expert and libra-flow. The other engines get none.
+// The engine input carries the history of the engines that declare capabilities.history, legacy's four
+// (ai.server.service.ts:188-290): the latest thirty messages, oldest first, the VC's own as the assistant's. A
+// conversation's history is its room's, a direct chat's after its reset and without the reset's notice; outside
+// conversations it is the asking message's reply thread, led by the commented post's description for expert and
+// libra-flow. The other engines get none.
 func TestVCInvocationHistory(t *testing.T) {
 	// Serial: sets the environment for the test.
 	pool := testkit.RegistryDatabase(t)
