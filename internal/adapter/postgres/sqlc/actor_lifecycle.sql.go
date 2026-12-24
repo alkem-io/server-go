@@ -121,8 +121,8 @@ func (q *Queries) DropAnonymousInvitationAddress(ctx context.Context, address st
 
 const DropParkedActorRows = `-- name: DropParkedActorRows :exec
 WITH grants AS (DELETE FROM credential WHERE resource_id=ANY($1::uuid[]) RETURNING actor_id,resource_id),
- notices AS (DELETE FROM notification n USING attribute_type t WHERE n.recipient_id=ANY(ARRAY(SELECT actor_id FROM grants))
-  AND t.kind=n.type_kind AND t.id=n.type_id AND t.options->>'source_privilege'='GRANT'
+ notices AS (DELETE FROM notification n WHERE n.recipient_id=ANY(ARRAY(SELECT actor_id FROM grants))
+  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT'))
   AND EXISTS(SELECT FROM grants g WHERE g.actor_id=n.recipient_id AND n.payload#>'{refs,organizations}' ? g.resource_id::text)),
  keys AS (DELETE FROM api_key WHERE actor_id=ANY($1::uuid[])),
  labels AS (DELETE FROM label WHERE actor_id=ANY($1::uuid[])),
@@ -140,8 +140,8 @@ func (q *Queries) DropParkedActorRows(ctx context.Context, actors []uuid.UUID) e
 
 const DropPreParkingRows = `-- name: DropPreParkingRows :exec
 WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY($1::uuid[])),
- notices AS (DELETE FROM notification n USING attribute_type t WHERE n.recipient_id=ANY($1::uuid[])
-  AND t.kind=n.type_kind AND t.id=n.type_id AND t.options->>'source_privilege'='GRANT')
+ notices AS (DELETE FROM notification n WHERE n.recipient_id=ANY($1::uuid[])
+  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT')))
 DELETE FROM credential WHERE actor_id=ANY($1::uuid[]) AND resource_id<>ALL($1::uuid[])
 `
 

@@ -107,9 +107,9 @@ func (q *Queries) DirectCandidates(ctx context.Context, arg DirectCandidatesPara
 }
 
 const DropUnreadableOrganizationNotices = `-- name: DropUnreadableOrganizationNotices :exec
-DELETE FROM notification n USING attribute_type t
-WHERE n.recipient_id=$1::uuid AND t.kind=n.type_kind AND t.id=n.type_id
-  AND t.options->>'source_privilege'='GRANT' AND n.payload#>'{refs,organizations}' ? $2::uuid::text
+DELETE FROM notification n
+WHERE n.recipient_id=$1::uuid AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT'))
+  AND n.payload#>'{refs,organizations}' ? $2::uuid::text
   AND NOT (SELECT v.allowed FROM authz_native_check(authz_subject_of($1::uuid,$1::uuid),
            ARRAY[ROW($2::uuid,'GRANT'::authz_privilege)::authz_demand],false) v)
 `
@@ -121,6 +121,7 @@ type DropUnreadableOrganizationNoticesParams struct {
 
 // The target's stored organisation admin notices (source_privilege GRANT) go once it no longer holds GRANT on the
 // organisation, the rule that hides them at read time (#24).
+// The three types are read once by kind, so the delete reads only the target's notices of those types.
 func (q *Queries) DropUnreadableOrganizationNotices(ctx context.Context, arg DropUnreadableOrganizationNoticesParams) error {
 	_, err := q.db.Exec(ctx, DropUnreadableOrganizationNotices, arg.Actor, arg.Organization)
 	return err
