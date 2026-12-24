@@ -201,7 +201,7 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 	associateInvite := pump(requestNoticeFact, org, 0)
 	assertIssuedNotice(t, ctx, f, associateInvite, "user_membership_organization_associate_invitation_received",
 		otherInvitee, "You are invited to associate with Partner organization", "Welcome to the group",
-		`<a class="action-button" style="color:#ffffff"`) // the button's white text is inline, so Gmail keeps it (#365)
+		`<a class="action-button" style="color:#ffffff;background-color:#1d384a"`) // the button's white text is inline, so Gmail keeps it (#365)
 	_, err = f.pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
 		SELECT $1,id,false,false,false FROM attribute_type WHERE kind='notification' AND name='organization_associate_application'`, otherAdmin)
 	require.NoError(t, err)

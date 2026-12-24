@@ -107,7 +107,7 @@ func TestOrganizationMentionReachesOwnersOverHTTP(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2
 		AND purpose='organization_mention' AND channel='email'`, first, owner).Scan(&mail))
 	_, body := issuedEmailText(t, mail)
-	require.Contains(t, html.UnescapeString(body), `<a class="action-button" style="color:#ffffff"`, "the button's white text is inline (#365)")
+	require.Contains(t, html.UnescapeString(body), `<a class="action-button" style="color:#ffffff;background-color:#1d384a"`, "the button's white text is inline (#365)")
 	channels, inbox := told(first, associate)
 	require.Empty(t, channels)
 	require.Zero(t, inbox)
