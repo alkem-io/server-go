@@ -363,7 +363,7 @@ Assignment rules:
 - `audit-reader` cannot be combined with another role that has the same grant privilege.
 - `spaces-reader` requires a service actor or a user marked with the `core.service_profile` attribute.
 - A change writes an audit entry and the fact `platform.role.changed.v1`.
-- A change to a role other than a `feature-*` role notifies every `roles-admin` holder (`platform_admin_user_global_role_changed`, email by default), the admin who made it included, in-app and by email but not by push.
+- A change to a role other than a `feature-*` role notifies every user who holds `roles-admin` and can read the user whose role changed (`platform_admin_user_global_role_changed`; email on by default, in-app and push off), the admin who made it included, except that this admin gets no push about their own change.
 
 Administrative operations and the privilege each one checks:
 
