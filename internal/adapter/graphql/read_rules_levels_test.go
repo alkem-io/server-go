@@ -1942,3 +1942,58 @@ func TestEmptyFormCanFlagsOverHTTP(t *testing.T) {
 	require.True(t, f.answered(t, member, publicChild, "CREATE"))
 	read(t, member, adminOnly, publicChild, true)
 }
+
+// Space.subspaces lists the direct child spaces in legacy's order (subspace.ordering.ts:19-36): pinned first, then
+// sort order, then the name ignoring case; first cuts the list, and a nested subspaces reads one more level (#142).
+func TestSpaceSubspacesFieldOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
+	f := newSpaceDialogFixture(t)
+	var grandchild uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'Grandchild','{"allow_subspaces":false,"allow_callouts":false,
+ "inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false}',NULL,$3)`,
+		f.pinnedFirst, "dialog-"+uuid.NewString(), f.member).Scan(&grandchild))
+	const document = `query($root: UUID!, $first: Int) { node(id: $root) { id ... on Space {
+	 subspaces(first: $first) { id about { displayName } subspaces { id } } } } }`
+	type child struct {
+		ID        uuid.UUID
+		About     struct{ DisplayName string }
+		Subspaces []struct{ ID uuid.UUID }
+	}
+	read := func(actor string, root uuid.UUID, first int) (children []child, statements int64) {
+		t.Helper()
+		var result struct {
+			Data   struct{ Node *struct{ Subspaces []child } }
+			Errors []json.RawMessage
+		}
+		before := f.trace.reads.Load()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			f.handler.ServeHTTP(w, r.WithContext(app.WithActor(r.Context(), f.actors[actor])))
+		}))
+		defer server.Close()
+		body, err := json.Marshal(map[string]any{"query": document, "variables": map[string]any{"root": root, "first": first}})
+		require.NoError(t, err)
+		response, err := server.Client().Post(server.URL, "application/json", bytes.NewReader(body))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, response.Body.Close()) }()
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
+		require.Empty(t, result.Errors)
+		require.NotNil(t, result.Data.Node)
+		return result.Data.Node.Subspaces, f.trace.reads.Load() - before
+	}
+	children, statements := read("member", f.imported, 60)
+	ids := make([]uuid.UUID, len(children))
+	for i, c := range children {
+		ids[i] = c.ID
+	}
+	require.Equal(t, []uuid.UUID{f.pinnedFirst, f.pinnedSecond, f.tieSecond, f.tieFirst, f.unpinnedLowOrder, f.unpinnedAlpha}, ids)
+	require.Equal(t, "Delta", children[0].About.DisplayName)
+	require.Equal(t, []struct{ ID uuid.UUID }{{grandchild}}, children[0].Subspaces)
+	require.Empty(t, children[1].Subspaces)
+	require.EqualValues(t, 3, statements, "the node page, then one read of the children's faces per subspaces level")
+	first, _ := read("visitor", f.imported, 2)
+	require.Len(t, first, 2)
+	require.Equal(t, f.pinnedFirst, first[0].ID)
+	require.Equal(t, f.pinnedSecond, first[1].ID)
+	none, _ := read("member", f.unpinnedAlpha, 60)
+	require.Empty(t, none)
+}

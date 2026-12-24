@@ -85,6 +85,20 @@ func (s *SubtreeService) LoadFaces(ctx context.Context, headers BootDocument, se
 }
 
 func (s *SubtreeService) completeFaces(ctx context.Context, headers BootDocument, selection SpaceSelection, hub *hubPageDetails) error {
+	// Space.subspaces: each nesting reads the listed children by id with their own verdicts; the last lists no more.
+	for round := 1; round <= selection.SubspaceDepth; round++ {
+		children := make([]uuid.UUID, 0, len(headers))
+		for _, header := range headers {
+			children = append(children, slices.DeleteFunc(slices.Clone(header.ChildIDs), func(id uuid.UUID) bool { return headers[id] != nil })...)
+		}
+		next := selection
+		if round == selection.SubspaceDepth {
+			next.Fields = slices.DeleteFunc(slices.Clone(selection.Fields), func(field string) bool { return field == "subspaces" })
+		}
+		if err := s.readFaceNodes(ctx, headers, next, children, nil); err != nil {
+			return err
+		}
+	}
 	if err := s.loadFaces(ctx, headers, selection, hub); err != nil {
 		return err
 	}

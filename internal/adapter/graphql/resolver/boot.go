@@ -180,6 +180,9 @@ func (r *spaceResolver) Subspaces(_ context.Context, obj *model.Space, first *in
 		if len(result) >= limit {
 			break
 		}
+		if header := obj.Document[id]; header == nil || !header.FaceVisible() {
+			continue
+		}
 		child := bootSpace(obj.Document[id], obj.Document)
 		result = append(result, *child)
 	}

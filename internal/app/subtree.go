@@ -65,6 +65,7 @@ type SpaceSelection struct {
 	ChildDepths                              map[string]int32           `json:",omitempty"` // the walk below a root of each type a node document's lists declare: a forum's categories 1 (their posts 2), a category's posts 1
 	OwnerAccounts                            map[string]*SpaceSelection // each actor field's Actor.account of the faces only the page names
 	HostedDepth                              int                        `json:",omitempty"` // how deep Account.hosted and AccountSummary.host nest under the accounts selected here: the rounds of late rows their placement reads
+	SubspaceDepth                            int                        `json:",omitempty"` // how deep Space.subspaces nests: the rounds of child faces completeFaces reads
 	Total                                    bool                       // SpaceConnection.totalCount: exact for a PLATFORM_LIST_SPACES holder, else null
 	PostFields                               PostReadFields             `json:",omitzero"` // keyed post extras prepared from the request's selection
 	PostResponses                            []PostSelection            `json:"-"`
