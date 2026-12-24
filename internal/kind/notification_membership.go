@@ -248,6 +248,18 @@ var membershipDecisionLabels = map[string]struct{ action, outcome string }{
 	"approved": {action: "approved", outcome: "accepted"},
 }
 
+// withheldCopy names the offered roles not given: the e-mail labels every one, and the in-app notice lists their role
+// names on an organization only, as legacy (#392).
+func withheldCopy(withheld []WithheldRole, organization bool) (labels, roles []string) {
+	for _, role := range withheld {
+		labels = append(labels, titleCase(role.Role))
+		if organization {
+			roles = append(roles, role.Role)
+		}
+	}
+	return labels, roles
+}
+
 func decisionCopy(email, suffix string) membershipRender {
 	return func(s membershipNoticeSource, origin string, faces map[uuid.UUID]NotificationFace) (NotificationRenderer, error) {
 		resource, target, fact, source := s.Scope, s.Target, s.membershipNoticeFact, s.MembershipNotificationSource
@@ -267,12 +279,7 @@ func decisionCopy(email, suffix string) membershipRender {
 			// Joining via an approved application also publishes a membership entry fact.
 			content.Outcome = "accepted"
 		}
-		for _, role := range fact.Withheld { // the e-mail names an offered role not given; on an organization the in-app notice too, as legacy (#392)
-			content.Withheld = append(content.Withheld, titleCase(role.Role))
-			if source.ResourceType == "organization" {
-				content.WithheldRoles = append(content.WithheldRoles, role.Role)
-			}
-		}
+		content.Withheld, content.WithheldRoles = withheldCopy(fact.Withheld, source.ResourceType == "organization")
 		refs := map[string][]uuid.UUID{"actors": {fact.Attribution.Effective, target}, source.ResourceType + "s": {resource}}
 		if fact.Request != nil {
 			refs["requests"] = []uuid.UUID{*fact.Request}
