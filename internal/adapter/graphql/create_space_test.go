@@ -986,3 +986,44 @@ func TestCreateInactiveSpaceOverHTTP(t *testing.T) {
 	require.Empty(t, activate(f.outsider))
 	require.Equal(t, "active", status())
 }
+
+// A template's body space is read with the template faces, after the page: its Space.subspaces still lists its children,
+// each nesting one more level (#142).
+func TestTemplateBodySubspacesOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newCreateSpaceFixture(t)
+	template, a1 := f.templateTree(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.handler.ServeHTTP(w, r.WithContext(app.WithActor(r.Context(), app.ActorContext{Requester: f.eco1Admin, Effective: f.eco1Admin})))
+	}))
+	defer server.Close()
+	body, err := json.Marshal(map[string]any{"query": `query($id:UUID!){node(id:$id){... on Template{body{... on Space{id
+	 subspaces{about{displayName} subspaces{id}}}}}}}`, "variables": map[string]any{"id": template}})
+	require.NoError(t, err)
+	response, err := server.Client().Post(server.URL, "application/json", bytes.NewReader(body))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, response.Body.Close()) }()
+	var result struct {
+		Data struct {
+			Node *struct {
+				Body *struct {
+					Subspaces []struct {
+						About     struct{ DisplayName string }
+						Subspaces []struct{ ID uuid.UUID }
+					}
+				}
+			}
+		}
+		Errors []json.RawMessage
+	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
+	require.Empty(t, result.Errors)
+	require.NotNil(t, result.Data.Node)
+	require.NotNil(t, result.Data.Node.Body)
+	children := result.Data.Node.Body.Subspaces
+	require.Len(t, children, 2, "%+v", children)
+	require.Equal(t, "Child A", children[0].About.DisplayName)
+	require.Equal(t, "Child B", children[1].About.DisplayName)
+	require.Equal(t, []struct{ ID uuid.UUID }{{a1}}, children[0].Subspaces)
+	require.Empty(t, children[1].Subspaces)
+}

@@ -85,20 +85,6 @@ func (s *SubtreeService) LoadFaces(ctx context.Context, headers BootDocument, se
 }
 
 func (s *SubtreeService) completeFaces(ctx context.Context, headers BootDocument, selection SpaceSelection, hub *hubPageDetails) error {
-	// Space.subspaces: each nesting reads the listed children by id with their own verdicts; the last lists no more.
-	for round := 1; round <= selection.SubspaceDepth; round++ {
-		children := make([]uuid.UUID, 0, len(headers))
-		for _, header := range headers {
-			children = append(children, slices.DeleteFunc(slices.Clone(header.ChildIDs), func(id uuid.UUID) bool { return headers[id] != nil })...)
-		}
-		next := selection
-		if round == selection.SubspaceDepth {
-			next.Fields = slices.DeleteFunc(slices.Clone(selection.Fields), func(field string) bool { return field == "subspaces" })
-		}
-		if err := s.readFaceNodes(ctx, headers, next, children, nil); err != nil {
-			return err
-		}
-	}
 	if err := s.loadFaces(ctx, headers, selection, hub); err != nil {
 		return err
 	}
@@ -123,9 +109,29 @@ func (s *SubtreeService) completeFaces(ctx context.Context, headers BootDocument
 		}
 	}
 	if s.Posts != nil {
-		return s.Posts.decodeCardColumns(headers)
+		if err := s.Posts.decodeCardColumns(headers); err != nil {
+			return err
+		}
 	}
-	return nil
+	return s.readChildFaces(ctx, headers, selection)
+}
+
+// readChildFaces serves Space.subspaces as the next loader round once the document is complete, so its spaces include the
+// ones its posts reference: the children they list that it does not hold are faced into it like late rows, by id with
+// their own verdicts, each completed one nesting shallower; the last nesting lists no more.
+func (s *SubtreeService) readChildFaces(ctx context.Context, headers BootDocument, selection SpaceSelection) error {
+	if selection.SubspaceDepth == 0 {
+		return nil
+	}
+	children := SubtreeQuery{Selection: selection}
+	children.Selection.SubspaceDepth--
+	if children.Selection.SubspaceDepth == 0 {
+		children.Selection.Fields = slices.DeleteFunc(slices.Clone(selection.Fields), func(field string) bool { return field == "subspaces" })
+	}
+	for _, header := range headers {
+		children.IDs = append(children.IDs, slices.DeleteFunc(slices.Clone(header.ChildIDs), func(id uuid.UUID) bool { return headers[id] != nil })...)
+	}
+	return faceInto(ctx, headers, children, s.lateFaces)
 }
 
 // loadPostFaces finishes a post page after its bound header reads supply the inputs.

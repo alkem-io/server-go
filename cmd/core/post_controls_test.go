@@ -2665,9 +2665,10 @@ SELECT create_entity_with_profile('post',$1,'c-'||left(gen_random_uuid()::text,8
 		HasHiddenSpaces bool
 		SelectedIDs     []uuid.UUID
 		Spaces          []struct {
-			ID     uuid.UUID
-			Pinned bool
-			About  struct{ DisplayName string }
+			ID        uuid.UUID
+			Pinned    bool
+			About     struct{ DisplayName string }
+			Subspaces []struct{ ID uuid.UUID }
 		}
 	}
 	const selected = `content{... on SpacesContent{settings hasHiddenSpaces spaces{id pinned about{displayName}}}}`
@@ -2711,6 +2712,53 @@ SELECT create_entity_with_profile('post',$1,'c-'||left(gen_random_uuid()::text,8
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO entity_reference(owner_entity_id,target_entity_id,role,sort_order)
 VALUES($1,$2,'item',0),($1,$3,'item',1),($1,$4,'item',2),($1,$5,'item',3)`, post, other, f.space, alpha, beta)
 	require.NoError(t, err)
+	// A referenced space read with the post's faces lists its own Space.subspaces too (#142)
+	var alphaChild uuid.UUID
+	space(alpha, "Alpha child", "inherit", nil, f.admin, &alphaChild)
+	nested, _ := read(f.outsider, post, `content{... on SpacesContent{spaces{id subspaces{id}}}}`)
+	listed := map[uuid.UUID][]struct{ ID uuid.UUID }{}
+	for _, s := range nested.Spaces {
+		listed[s.ID] = s.Subspaces
+	}
+	require.Equal(t, []struct{ ID uuid.UUID }{{alphaChild}}, listed[alpha], "%v", ids(nested))
+	var spaceChild uuid.UUID
+	space(f.space, "Documents child", "inherit", nil, f.admin, &spaceChild)
+	// Read through the activity feed, an item space that is not on the page (f.space, another top-level space) is read with
+	// the post's faces after it (readPostFaceReferences); its Space.subspaces still lists its child.
+	_, err = f.pool.Exec(t.Context(), `WITH RECURSIVE up AS (SELECT id,parent_id FROM entity WHERE id=$2
+	 UNION ALL SELECT e.id,e.parent_id FROM up u JOIN entity e ON e.id=u.parent_id WHERE u.parent_id<>u.id AND e.entity_type='space')
+	 INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id)
+	 SELECT 'post-created',$1,$3,$2,(SELECT id FROM up u WHERE (SELECT entity_type FROM entity WHERE id=u.parent_id)='platform')`, f.admin, host, post)
+	require.NoError(t, err)
+	var feed struct {
+		Activity struct {
+			Edges []struct {
+				Node struct {
+					Subject struct {
+						ID      uuid.UUID
+						Content struct {
+							Spaces []struct {
+								ID        uuid.UUID
+								Subspaces *[]struct{ ID uuid.UUID }
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	require.Empty(t, f.call(t, f.admin, `query($space:UUID!){activity(space:$space){edges{node{subject{id ... on Post{content{
+	 ... on SpacesContent{spaces{id subspaces{id}}}}}}}}}}`, map[string]any{"space": host}, &feed))
+	require.Len(t, feed.Activity.Edges, 1)
+	require.Equal(t, post, feed.Activity.Edges[0].Node.Subject.ID)
+	var late *[]struct{ ID uuid.UUID }
+	for _, s := range feed.Activity.Edges[0].Node.Subject.Content.Spaces {
+		if s.ID == f.space {
+			late = s.Subspaces
+		}
+	}
+	require.NotNil(t, late)
+	require.Equal(t, []struct{ ID uuid.UUID }{{spaceChild}}, *late)
 	const selection = `content{... on SpacesContent{selectedIds}}`
 	editor, _ := read(f.admin, post, selection)
 	require.Equal(t, []uuid.UUID{other, f.space, alpha, beta}, editor.SelectedIDs, "the unavailable out-of-account target is editable")
