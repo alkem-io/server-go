@@ -14,7 +14,6 @@ internal/adapter/postgres/file_publication.go:replaceGrantedUpload:UpdateDocumen
 internal/adapter/postgres/matrix_media.go:CompleteMatrixUpload:StageMatrixMediaLocator	Writes a generated MXC upload locator against the bound uploader's staging row.
 internal/adapter/postgres/matrix_media.go:associateMatrixMedia:AssociateMatrixMedia	Uses the typed read and room ownership admission.
 internal/adapter/postgres/matrix_media.go:associateMatrixMedia:InsertMatrixMediaOccurrence	Writes a generated MXC locator for the admitted room-owned file.
-internal/adapter/postgres/matrix_read_marks.go:writeMatrixReadMarker:WriteMatrixReadMarker	Writes typed marker operands only.
 internal/adapter/postgres/matrix_room_avatar.go:attachMatrixRoomAvatar:AdoptMatrixRoomAvatar	Uses the typed avatar admission and a generated MXC locator.
 internal/adapter/postgres/membership_request.go:SeedInvitationLanguage:SeedInvitationLanguage	Writes language preferences from validated locale values.
 internal/adapter/postgres/native_conversation_leave.go:recordConversationMembership:RecordNativeConversationMembership	Writes server-produced membership state.

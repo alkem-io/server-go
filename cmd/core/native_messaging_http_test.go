@@ -1035,7 +1035,7 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 			t.Fatal("admitted sync did not finish")
 		}
 	})
-	t.Run("all three live writers advance a future room tail", func(t *testing.T) {
+	t.Run("live message writers advance a future room tail and a read marker takes no timeline slot", func(t *testing.T) {
 		room := convRoom(t, pool, member, peer, false)
 		future := time.Now().Add(time.Hour).UnixMilli()
 		anchor := convImportedText(t, pool, room, member, future, "future fixture tail")
@@ -1050,8 +1050,12 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		var xids int
 		require.NoError(t, pool.QueryRow(t.Context(), `SELECT array_agg(origin_server_ts ORDER BY origin_server_ts), count(tx)
  FROM message WHERE scope_id=$1`, room).Scan(&times, &xids))
-		require.Equal(t, []int64{future, future + 1, future + 2, future + 3}, times)
-		require.Equal(t, 4, xids)
+		require.Equal(t, []int64{future, future + 1, future + 2}, times)
+		require.Equal(t, 3, xids)
+		var markedAt int64
+		require.NoError(t, pool.QueryRow(t.Context(), `SELECT target_ts FROM read_marker WHERE room_id=$1 AND reader_id=$2
+ AND kind='fully_read'`, room, member).Scan(&markedAt))
+		require.Equal(t, future, markedAt, "the marker holds its target's time")
 	})
 	t.Run("calling state and timeline survive normal and disconnected hangup", func(t *testing.T) {
 		callConfig := *cfg

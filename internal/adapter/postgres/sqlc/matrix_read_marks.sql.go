@@ -12,17 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const MatrixReadMarkerDuplicate = `-- name: MatrixReadMarkerDuplicate :one
-SELECT id FROM message WHERE dedupe_key = $1::bytea
-`
-
-func (q *Queries) MatrixReadMarkerDuplicate(ctx context.Context, dedupe []byte) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, MatrixReadMarkerDuplicate, dedupe)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const MatrixReadMarkerKinds = `-- name: MatrixReadMarkerKinds :many
 SELECT id, name, options
 FROM attribute_type
@@ -57,6 +46,81 @@ func (q *Queries) MatrixReadMarkerKinds(ctx context.Context) ([]MatrixReadMarker
 
 const ReadMatrixRoomMarkers = `-- name: ReadMatrixRoomMarkers :many
 WITH selected AS MATERIALIZED (
+ SELECT id FROM room WHERE id = ANY($2::uuid[])
+), readable AS MATERIALIZED (
+ SELECT id AS room_id FROM selected WHERE $3::boolean
+ UNION ALL
+ SELECT verdict.target FROM (
+  SELECT ARRAY(SELECT ROW(id,'READ'::public.authz_privilege)::public.authz_demand FROM selected) AS requests
+  WHERE NOT $3::boolean
+ ) demands
+ CROSS JOIN LATERAL public.authz_evaluate(demands.requests,false) verdict(target,privilege,allowed,proofs)
+ WHERE verdict.allowed
+)
+SELECT mark.room_id, mark.kind, mark.reader_id, mark.category, mark.target_id, mark.read_at
+FROM readable r
+CROSS JOIN LATERAL (
+ SELECT mark.room_id, mark.kind, mark.reader_id, mark.category, mark.target_id, mark.read_at
+ FROM read_marker mark
+ WHERE NOT $1::boolean AND mark.room_id = r.room_id
+  AND (mark.reader_id = bound_actor() OR mark.kind = 'receipt')
+ UNION ALL
+ SELECT own.room_id, own.kind, own.reader_id, own.category, own.target_id, own.read_at
+ FROM read_marker own
+ WHERE $1::boolean AND own.room_id = r.room_id AND own.reader_id = bound_actor()
+  AND own.kind = 'fully_read' AND own.category = 'unthreaded'
+ OFFSET 0
+) mark
+ORDER BY mark.room_id, mark.kind, mark.reader_id, mark.category
+`
+
+type ReadMatrixRoomMarkersParams struct {
+	FullyReadOnly bool
+	Rooms         []uuid.UUID
+	ReadChecked   bool
+}
+
+type ReadMatrixRoomMarkersRow struct {
+	RoomID   uuid.UUID
+	Kind     string
+	ReaderID uuid.UUID
+	Category string
+	TargetID uuid.UUID
+	ReadAt   time.Time
+}
+
+// Each readable room's current markers: every reader's public receipts and the reader's own private receipts and
+// fully_read marker, one row per key, through the room's key prefix. The fence keeps the read one probe per room. A
+// fully_read-only read looks up the reader's one key, so a generic plan reads no other row of the room.
+func (q *Queries) ReadMatrixRoomMarkers(ctx context.Context, arg ReadMatrixRoomMarkersParams) ([]ReadMatrixRoomMarkersRow, error) {
+	rows, err := q.db.Query(ctx, ReadMatrixRoomMarkers, arg.FullyReadOnly, arg.Rooms, arg.ReadChecked)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadMatrixRoomMarkersRow
+	for rows.Next() {
+		var i ReadMatrixRoomMarkersRow
+		if err := rows.Scan(
+			&i.RoomID,
+			&i.Kind,
+			&i.ReaderID,
+			&i.Category,
+			&i.TargetID,
+			&i.ReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ReadMatrixRoomMarkersSince = `-- name: ReadMatrixRoomMarkersSince :many
+WITH selected AS MATERIALIZED (
  SELECT id FROM room WHERE id = ANY($3::uuid[])
 ), readable AS MATERIALIZED (
  SELECT id AS room_id FROM selected WHERE $4::boolean
@@ -67,77 +131,61 @@ WITH selected AS MATERIALIZED (
  ) demands
  CROSS JOIN LATERAL public.authz_evaluate(demands.requests,false) verdict(target,privilege,allowed,proofs)
  WHERE verdict.allowed
-), current AS (
- SELECT DISTINCT ON (m.scope_id, m.kind_id, m.owner_actor_id, m.state_key)
-        m.id, m.scope_id, m.kind_id, m.tx, t.name AS kind, (t.options->>'channel')::text AS channel,
-        (t.options->>'state')::text AS state, m.sender_id, m.owner_actor_id, m.state_key,
-        m.relation_id, m.payload, m.created_at
- FROM readable r JOIN message m ON m.scope_id = r.room_id
- JOIN attribute_type t ON t.id = m.kind_id
- JOIN message target ON target.scope_id = m.scope_id AND target.id = m.relation_id
- WHERE t.namespace = 'native' AND m.state_key IS NOT NULL
-  AND (t.name = 'fully_read' AND m.owner_actor_id = bound_actor()
-       OR NOT $5::boolean
-        AND (t.name = 'receipt' AND m.owner_actor_id IS NULL AND m.sender_id IS NOT NULL
-             OR t.name = 'private_receipt' AND m.owner_actor_id = bound_actor()))
- ORDER BY m.scope_id, m.kind_id, m.owner_actor_id, m.state_key, target.origin_server_ts DESC, m.origin_server_ts DESC
 )
-SELECT current.id, scope_id, kind, channel, state, sender_id, owner_actor_id, state_key, relation_id, payload, created_at
-FROM current
-WHERE $1::text IS NULL OR scope_id=ANY($2::uuid[])
-   OR NOT pg_visible_in_snapshot(tx, $1::text::pg_snapshot)
-ORDER BY scope_id,kind_id,owner_actor_id,state_key
+SELECT mark.room_id, mark.kind, mark.reader_id, mark.category, mark.target_id, mark.read_at
+FROM readable r
+CROSS JOIN LATERAL (
+ SELECT mark.room_id, mark.kind, mark.reader_id, mark.category, mark.target_id, mark.read_at
+ FROM read_marker mark
+ WHERE mark.room_id = r.room_id AND mark.tx >= pg_snapshot_xmin($1::text::pg_snapshot)
+  AND NOT pg_visible_in_snapshot(mark.tx, $1::text::pg_snapshot)
+  AND (mark.reader_id = bound_actor() AND (mark.kind = 'fully_read' OR NOT $2::boolean)
+       OR mark.kind = 'receipt' AND NOT $2::boolean)
+ OFFSET 0
+) mark
+ORDER BY mark.room_id, mark.kind, mark.reader_id, mark.category
 `
 
-type ReadMatrixRoomMarkersParams struct {
-	SinceSnapshot *string
-	FreshRooms    []uuid.UUID
+type ReadMatrixRoomMarkersSinceParams struct {
+	SinceSnapshot string
+	FullyReadOnly bool
 	Rooms         []uuid.UUID
 	ReadChecked   bool
-	FullyReadOnly bool
 }
 
-type ReadMatrixRoomMarkersRow struct {
-	ID           uuid.UUID
-	ScopeID      uuid.UUID
-	Kind         string
-	Channel      string
-	State        string
-	SenderID     *uuid.UUID
-	OwnerActorID *uuid.UUID
-	StateKey     *string
-	RelationID   *uuid.UUID
-	Payload      []byte
-	CreatedAt    time.Time
+type ReadMatrixRoomMarkersSinceRow struct {
+	RoomID   uuid.UUID
+	Kind     string
+	ReaderID uuid.UUID
+	Category string
+	TargetID uuid.UUID
+	ReadAt   time.Time
 }
 
-func (q *Queries) ReadMatrixRoomMarkers(ctx context.Context, arg ReadMatrixRoomMarkersParams) ([]ReadMatrixRoomMarkersRow, error) {
-	rows, err := q.db.Query(ctx, ReadMatrixRoomMarkers,
+// Each readable room's markers moved after the position: a move sets the row's tx again, so the rows the position does
+// not show are exactly the moved markers, read through the room's (room, tx) index. The caller reads a room fresh to
+// the client in full.
+func (q *Queries) ReadMatrixRoomMarkersSince(ctx context.Context, arg ReadMatrixRoomMarkersSinceParams) ([]ReadMatrixRoomMarkersSinceRow, error) {
+	rows, err := q.db.Query(ctx, ReadMatrixRoomMarkersSince,
 		arg.SinceSnapshot,
-		arg.FreshRooms,
+		arg.FullyReadOnly,
 		arg.Rooms,
 		arg.ReadChecked,
-		arg.FullyReadOnly,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReadMatrixRoomMarkersRow
+	var items []ReadMatrixRoomMarkersSinceRow
 	for rows.Next() {
-		var i ReadMatrixRoomMarkersRow
+		var i ReadMatrixRoomMarkersSinceRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.ScopeID,
+			&i.RoomID,
 			&i.Kind,
-			&i.Channel,
-			&i.State,
-			&i.SenderID,
-			&i.OwnerActorID,
-			&i.StateKey,
-			&i.RelationID,
-			&i.Payload,
-			&i.CreatedAt,
+			&i.ReaderID,
+			&i.Category,
+			&i.TargetID,
+			&i.ReadAt,
 		); err != nil {
 			return nil, err
 		}
@@ -162,85 +210,63 @@ WITH readable AS MATERIALIZED (
  WHERE m.id = $2::uuid AND m.owner_actor_id IS NULL
   AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
   AND CASE
-   WHEN $3::text = 'fully_read' OR $4::jsonb->>'category' = 'unthreaded' THEN true
-   WHEN $4::jsonb->>'category' = 'main' THEN m.reply_root_id IS NULL
-   ELSE (m.id = $5::uuid OR m.reply_root_id = $5::uuid)
+   WHEN $3::text = 'unthreaded' THEN true
+   WHEN $3::text = 'main' THEN m.reply_root_id IS NULL
+   ELSE (m.id = $4::uuid OR m.reply_root_id = $4::uuid)
     AND EXISTS (
      SELECT FROM message root JOIN attribute_type rt ON rt.id = root.kind_id
-     WHERE root.id = $5::uuid AND root.scope_id = r.id
+     WHERE root.id = $4::uuid AND root.scope_id = r.id
       AND root.owner_actor_id IS NULL AND root.reply_root_id IS NULL
       AND COALESCE(root.relation_kind,'reply') = 'reply'
       AND rt.namespace = 'native' AND rt.name IN ('text','media')
     )
   END
-), previous AS MATERIALIZED (
- SELECT current.id
+), written AS (
+ INSERT INTO read_marker AS mark(room_id,reader_id,kind,category,target_id,target_ts)
+ SELECT $1::uuid, bound_actor(), $5::text, $3::text, target.id,
+        target.origin_server_ts
  FROM target
- CROSS JOIN LATERAL (
-  SELECT mark.id
-  FROM message mark JOIN message anchor ON anchor.scope_id = mark.scope_id AND anchor.id = mark.relation_id
-  WHERE mark.scope_id = $1::uuid AND mark.kind_id = $6::uuid AND mark.state_key = $7::text
-   AND mark.owner_actor_id IS NOT DISTINCT FROM $8::uuid
-   AND anchor.origin_server_ts >= target.origin_server_ts
-  ORDER BY anchor.origin_server_ts DESC LIMIT 1
- ) current
-), inserted AS (
- INSERT INTO message(id,scope_id,kind_id,sender_id,owner_actor_id,state_key,relation_id,relation_kind,reply_root_id,
-                     payload,dedupe_key,request_hash,origin_server_ts)
- SELECT $9::uuid, $1::uuid, $6::uuid, bound_actor(), $8::uuid,
-        $7::text, target.id, $3::text, $5::uuid, $4::jsonb,
-        $10::bytea, $10::bytea,
-        greatest(floor(extract(epoch FROM now())*1000)::bigint,
-                 (SELECT max(m.origin_server_ts)+1 FROM message m WHERE m.scope_id=$1::uuid))
- FROM target
- WHERE NOT EXISTS(SELECT FROM previous)
- ON CONFLICT(dedupe_key) DO NOTHING
- RETURNING id
+ ON CONFLICT (room_id,reader_id,kind,category) DO UPDATE
+ SET target_id = excluded.target_id, target_ts = excluded.target_ts, read_at = excluded.read_at,
+     tx = pg_current_xact_id()
+ WHERE mark.target_ts < excluded.target_ts
+ RETURNING CASE WHEN mark.kind = 'receipt' THEN mark.room_id ELSE mark.reader_id END AS woken
+), wake AS MATERIALIZED (
+ SELECT pg_notify($6::text, woken::text) FROM written
 )
 SELECT EXISTS(SELECT FROM readable)::boolean AS allowed, EXISTS(SELECT FROM target)::boolean AS valid,
-       EXISTS(SELECT FROM inserted)::boolean AS inserted,
-       COALESCE((SELECT id FROM inserted),(SELECT id FROM previous),'00000000-0000-0000-0000-000000000000')::uuid AS id
+       ((SELECT count(*) FROM wake) > 0)::boolean AS written
 `
 
 type WriteMatrixReadMarkerParams struct {
-	Room     uuid.UUID
-	Event    uuid.UUID
-	Relation string
-	Payload  []byte
-	Root     *uuid.UUID
-	Kind     uuid.UUID
-	StateKey string
-	Owner    *uuid.UUID
-	ID       uuid.UUID
-	Dedupe   []byte
+	Room        uuid.UUID
+	Event       uuid.UUID
+	Category    string
+	Root        *uuid.UUID
+	Kind        string
+	WakeChannel string
 }
 
 type WriteMatrixReadMarkerRow struct {
-	Allowed  bool
-	Valid    bool
-	Inserted bool
-	ID       uuid.UUID
+	Allowed bool
+	Valid   bool
+	Written bool
 }
 
+// A marker key (room, reader, kind, category) has one row, which only moves forward. A write on a newer target updates
+// it in place and sets tx again, so a sync position sees the move (S21); a write on the same or an older target leaves
+// it. A concurrent write on the same key waits for the first, then moves the row only to a newer target. A written
+// marker wakes its room's syncs, or its reader's for a private marker, as a new message row wakes them.
 func (q *Queries) WriteMatrixReadMarker(ctx context.Context, arg WriteMatrixReadMarkerParams) (WriteMatrixReadMarkerRow, error) {
 	row := q.db.QueryRow(ctx, WriteMatrixReadMarker,
 		arg.Room,
 		arg.Event,
-		arg.Relation,
-		arg.Payload,
+		arg.Category,
 		arg.Root,
 		arg.Kind,
-		arg.StateKey,
-		arg.Owner,
-		arg.ID,
-		arg.Dedupe,
+		arg.WakeChannel,
 	)
 	var i WriteMatrixReadMarkerRow
-	err := row.Scan(
-		&i.Allowed,
-		&i.Valid,
-		&i.Inserted,
-		&i.ID,
-	)
+	err := row.Scan(&i.Allowed, &i.Valid, &i.Written)
 	return i, err
 }

@@ -90,8 +90,9 @@ WHERE m.payload ->> 'membership' IN ('leave', 'ban')
 ORDER BY m.scope_id, m.origin_server_ts DESC;
 
 -- name: NativeSyncChangedRooms :many
--- The rooms with a row the client's snapshot does not show. Timelines and markers after that snapshot come only from
--- such rows, so no other room has any. Another actor's private row is not this reader's.
+-- The rooms with a message or read marker row the client's snapshot does not show. Timelines and markers after that
+-- snapshot come only from such rows, so no other room has any. Another actor's private row or marker is not this
+-- reader's. Each table is probed per room through its (room, tx) index.
 SELECT r.id::uuid AS room_id
 FROM (SELECT DISTINCT unnest(sqlc.arg(rooms)::uuid[]) AS id) r
 WHERE EXISTS (
@@ -99,14 +100,26 @@ WHERE EXISTS (
   WHERE m.scope_id = r.id AND m.tx >= pg_snapshot_xmin(sqlc.arg(previous_snapshot)::text::pg_snapshot)
     AND NOT pg_visible_in_snapshot(m.tx, sqlc.arg(previous_snapshot)::text::pg_snapshot)
     AND (m.owner_actor_id IS NULL OR m.owner_actor_id = bound_actor())
+)
+UNION
+SELECT r.id::uuid AS room_id
+FROM (SELECT DISTINCT unnest(sqlc.arg(rooms)::uuid[]) AS id) r
+WHERE EXISTS (
+  SELECT FROM read_marker mark
+  WHERE mark.room_id = r.id AND mark.tx >= pg_snapshot_xmin(sqlc.arg(previous_snapshot)::text::pg_snapshot)
+    AND NOT pg_visible_in_snapshot(mark.tx, sqlc.arg(previous_snapshot)::text::pg_snapshot)
+    AND (mark.kind = 'receipt' OR mark.reader_id = bound_actor())
 );
 
 -- name: NativeSyncConversationTimeline :many
--- The caller supplies only rooms authorized in this same read transaction.
+-- The caller supplies only rooms authorized in this same read transaction. A write's transaction ID and retry key
+-- leave only for the reader's own rows.
 SELECT event.id, event.scope_id, event.origin_server_ts, event.kind, event.sender_id, event.state_key,
        event.relation_id, event.relation_kind, event.reply_root_id,
        event.redacted, event.payload, event.file_id, event.locator_id,
        event.mime, event.size, event.content_metadata, event.name,
+       COALESCE(CASE WHEN event.sender_id = (SELECT bound_actor()) THEN event.transaction_id END, '')::text AS transaction_id,
+       (CASE WHEN event.sender_id = (SELECT bound_actor()) THEN event.dedupe_key END)::bytea AS retry_key,
        (sqlc.narg(live_snapshot)::text IS NOT NULL
          AND NOT pg_visible_in_snapshot(event.tx, sqlc.narg(live_snapshot)::text::pg_snapshot))::boolean AS live
 FROM ROWS FROM(unnest(sqlc.arg(rooms)::uuid[]),unnest(sqlc.narg(room_limits)::bigint[]),unnest(sqlc.narg(fresh_windows)::boolean[]))
@@ -121,7 +134,8 @@ CROSS JOIN LATERAL (
          COALESCE(media.mime, '')::text AS mime,
          COALESCE(media.size, 0)::bigint AS size,
          media.content_metadata,
-         COALESCE(media.name, '')::text AS name
+         COALESCE(media.name, '')::text AS name,
+         m.transaction_id, m.dedupe_key
   FROM (
     -- After a position, only rows its snapshot does not show: a tx range, not a walk back through the history.
     SELECT * FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
@@ -319,39 +333,23 @@ ORDER BY root.id, reactions.key;
 -- The reader's receipts come first. No row at or before the room-wide receipt can be unread, so each room reads only
 -- its rows after it. The caller supplies rooms admitted in this snapshot, without the reader's muted rooms. Thread
 -- replies count in every room total. Fully-read markers do not change notifications.
-WITH receipts AS MATERIALIZED (
-  SELECT requested.id AS scope_id,
-    CASE WHEN m.payload->>'category'='unthreaded' THEN NULL::uuid
-      WHEN m.payload->>'category'='main' THEN '00000000-0000-0000-0000-000000000000'::uuid
-      ELSE COALESCE(m.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid)
-    END AS lane,
-    anchor.origin_server_ts AS receipt_ts
+-- A receipt is read by its key, the reader's own public or private receipt for a category, never by walking the room's
+-- receipts: the room-wide keys for every room, a lane's keys only for a lane with rows after the room-wide receipt.
+-- Each key holds its target's time.
+WITH whole AS MATERIALIZED (
+  -- Each requested room once, with the reader's room-wide receipt.
+  SELECT requested.id,COALESCE(receipt.ts,0) AS ts
   FROM (SELECT DISTINCT unnest(sqlc.arg(rooms)::uuid[]) AS id) requested
   CROSS JOIN LATERAL (
-    SELECT id,name FROM attribute_type WHERE namespace='native' AND name IN ('receipt','private_receipt') OFFSET 0
-  ) kind
-  CROSS JOIN LATERAL (
-    SELECT relation_id,reply_root_id,payload FROM message
-    WHERE scope_id=requested.id AND kind_id=kind.id AND origin_server_ts>0
-      AND (kind.name='receipt' AND owner_actor_id IS NULL AND sender_id=sqlc.arg(recipient)::uuid
-        OR kind.name='private_receipt' AND owner_actor_id=sqlc.arg(recipient)::uuid)
-      AND (payload->>'category' IN ('main','unthreaded') OR reply_root_id IS NOT NULL)
-    OFFSET 0
-  ) m
-  LEFT JOIN LATERAL (
-    SELECT target.origin_server_ts FROM message target WHERE target.scope_id=requested.id AND target.id=m.relation_id
-    OFFSET 0
-  ) anchor ON true
+    SELECT max(mark.target_ts) AS ts FROM read_marker mark
+    WHERE mark.room_id=requested.id AND mark.reader_id=sqlc.arg(recipient)::uuid
+      AND mark.kind IN ('receipt','private_receipt') AND mark.category='unthreaded'
+  ) receipt
 ), activity AS (
-  -- Each requested room once, with the reader's room-wide receipt, and only its rows after that receipt.
+  -- Each requested room's rows after the reader's room-wide receipt.
   SELECT m.id,m.scope_id,m.reply_root_id,m.payload,m.origin_server_ts,kind.name,
     COALESCE(m.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid) AS lane,whole.ts AS whole
-  FROM (
-    SELECT requested.id,COALESCE(max(r.receipt_ts) FILTER (WHERE r.lane IS NULL),0) AS ts
-    FROM (SELECT DISTINCT unnest(sqlc.arg(rooms)::uuid[]) AS id) requested
-    LEFT JOIN receipts r ON r.scope_id=requested.id
-    GROUP BY requested.id
-  ) whole
+  FROM whole
   CROSS JOIN LATERAL (
     SELECT id,scope_id,kind_id,sender_id,owner_actor_id,reply_root_id,payload,origin_server_ts
     FROM message WHERE scope_id=whole.id AND origin_server_ts>whole.ts OFFSET 0
@@ -364,10 +362,21 @@ WITH receipts AS MATERIALIZED (
     AND (kind.name='call_notify' AND m.payload->>'type'=ANY(sqlc.arg(call_types)::text[])
       OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
         AND m.payload->>'text_type' IS DISTINCT FROM 'notice')
+), lane_receipts AS MATERIALIZED (
+  -- The reader's receipt of each main or thread lane that has a row after the room-wide receipt.
+  SELECT lanes.scope_id,lanes.lane,receipt.ts
+  FROM (SELECT DISTINCT scope_id,lane FROM activity) lanes
+  CROSS JOIN LATERAL (
+    SELECT max(mark.target_ts) AS ts FROM read_marker mark
+    WHERE mark.room_id=lanes.scope_id AND mark.reader_id=sqlc.arg(recipient)::uuid
+      AND mark.kind IN ('receipt','private_receipt')
+      AND mark.category=CASE WHEN lanes.lane='00000000-0000-0000-0000-000000000000'::uuid THEN 'main'
+                             ELSE 'root:'||lanes.lane::text END
+  ) receipt
 ), unread AS MATERIALIZED (
   SELECT a.* FROM activity a
   LEFT JOIN (
-    SELECT scope_id,lane,max(receipt_ts) AS ts FROM receipts WHERE lane IS NOT NULL GROUP BY scope_id,lane
+    SELECT scope_id,lane,max(ts) AS ts FROM lane_receipts GROUP BY scope_id,lane
   ) l ON l.scope_id=a.scope_id AND l.lane=a.lane
   WHERE a.origin_server_ts>greatest(a.whole,l.ts,0)
 ), mentioned AS (

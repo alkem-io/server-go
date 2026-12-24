@@ -172,17 +172,7 @@ func (s *NativeMessageService) QueueState(ctx context.Context, writes []MessageW
 	if len(writes) == 0 {
 		return nil, domain.ErrInvalid
 	}
-	prepared := append([]MessageWrite(nil), writes...)
-	for i := range prepared {
-		if prepared[i].RecordID == uuid.Nil {
-			id, err := uuid.NewV7()
-			if err != nil {
-				return nil, err
-			}
-			prepared[i].RecordID = id
-		}
-	}
-	return s.Controls.QueueNativeState(ctx, prepared)
+	return s.Controls.QueueNativeState(ctx, writes)
 }
 
 func (s *NativeMessageService) write(ctx context.Context, command NativeMessageCommand, transactionID string) (MessageWriteResult, error) {

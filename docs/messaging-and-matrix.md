@@ -123,7 +123,7 @@ Everything that happens in a room is a row in `message`. The table is append-onl
 | `tx` | the writing transaction's `xid8`, used by sync |
 | `relation_id`, `relation_kind` | the message this one refers to, and how |
 | `reply_root_id` | the thread root, for threaded replies |
-| `owner_actor_id`, `state_key` | set for per-actor and keyed records such as receipts and member changes |
+| `owner_actor_id`, `state_key` | set for per-actor and keyed records such as member changes |
 | `media_file_id`, `media_locator_id` | the attachment, when there is one |
 | `payload` | the kind's JSON body, validated against the kind's schema |
 | `dedupe_key`, `request_hash` | idempotency for client retries |
@@ -140,7 +140,7 @@ Order inside a room is `origin_server_ts` alone. Each insert takes `greatest(now
 | `reaction` | emoji reaction to a message | `CREATE_MESSAGE_REACTION` |
 | `redaction` | removal of a `text`, `media` or `reaction` record | `DELETE_MESSAGE`, or none beyond `READ` for the sender's own record; in a direct room only the sender's own record |
 | `member` | `leave` or `ban` membership change in a conversation | written by the leave and moderation paths |
-| `receipt`, `private_receipt`, `fully_read` | read position per actor | `READ` |
+| `receipt`, `private_receipt`, `fully_read` | read position per actor, stored in `read_marker`, not as message rows | `READ` |
 | `call_member`, `call_notify` | call signalling, when calling is configured | `CREATE_MESSAGE` |
 | `contact` | a contact message addressed to a user or organization | not a room record; scope is the recipient |
 
@@ -154,7 +154,7 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 2. The client transaction ID is required. It yields the row's `dedupe_key`, and a hash of the request is stored beside it; a retry with the same request returns the original event ID, and the same transaction ID with a different request is refused.
 3. Admission, insert, room summary update and any outbox rows (notifications, activity) commit together.
 4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`). In comment rooms, user-authored text, captions, replies and edits also have a 2,000-character limit (`M_INVALID_PARAM`). This uses the composer's UTF-16 count and counts each mention by its displayed label.
-5. An insert trigger issues `pg_notify('native_stream', …)` with the room, or with the owner for a private row such as a read marker or private receipt, so waiting syncs wake on commit.
+5. An insert trigger issues `pg_notify('native_stream', …)` with the room, or with the owner for a private row, so waiting syncs wake on commit. A read marker write sends the same notification itself: the room for a public receipt, the reader for a private receipt or `m.fully_read`.
 
 ### Replies, threads and edits
 
@@ -227,13 +227,13 @@ Every session, the platform web client's and a bearer client's alike, syncs one 
 
 The sync position is a PostgreSQL snapshot, not a counter. Each response's `next_batch` seals the database's system identifier, its recovery timeline and `pg_current_snapshot()`. The next request returns the messages whose writing transaction (`message.tx`) was not visible in that snapshot. This is why each message records its `xid8`: a transaction that commits late is still delivered, because visibility, not insertion order, decides what is new. If the token comes from a different database cluster or timeline, the server answers with a full state reset instead of an incremental page.
 
-An incremental read first lists, with one query on the `(scope_id, tx)` index, the rooms that have a row the client's snapshot does not show. Timelines and read markers are read only for those rooms: no other room can have anything new. Unread counts are read for every room, starting at the reader's room-wide receipt.
+An incremental read first lists, with one query on the `(scope_id, tx)` indexes of `message` and `read_marker`, the rooms that have a row the client's snapshot does not show. Timelines and read markers are read only for those rooms: no other room can have anything new. Unread counts are read for every room, starting at the reader's room-wide receipt.
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 
 Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request registers its actor and the rooms of that read, and waits until a hint for one of them arrives or the timeout passes. When the timeout passes with no hint, it answers from the read it already has, and the next request starts from that read's position. Hints come from two sources:
 
-- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger, by grants (the holder's own syncs, whatever its actor type) and by membership and room-profile changes; such a hint reads the snapshot again;
+- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger, by read marker writes, by grants (the holder's own syncs, whatever its actor type) and by membership and room-profile changes; such a hint reads the snapshot again;
 - a Redis channel for typing changes, which names the room; such a hint wakes only the requests waiting on that room, and they read the current typists from Redis while the snapshot they already read stands.
 
 The wait is capped by `MATRIX_SYNC_MAX_WAIT`. A lost notification is harmless: the timeout ends the wait with an empty, well-formed response and the client polls again.
@@ -252,7 +252,7 @@ The one piece of per-connection state the server keeps is a *delivery record* pe
 
 ### Read position, typing and presence
 
-- **Receipts and read markers** are message records (`receipt`, `private_receipt`, `fully_read`) keyed by actor. They are monotone: a marker that would move the position backwards is not written. A receipt can cover the whole room, the main timeline, or one thread.
+- **Receipts and read markers** (`receipt`, `private_receipt`, `fully_read`) are rows of their own table, `read_marker`, one per room, reader, kind and category; its primary key keeps one row per key. A newer position moves that row in place and sets its `tx` again, so a sync position sees the move, and the write wakes the room, or the reader for a private marker. They are monotone: a marker that would move the position backwards, or not at all, leaves the row as it is, and a second tab writing the same key waits for the first, then moves the row only to a newer target. A receipt can cover the whole room (`unthreaded`), the main timeline (`main`), or one thread (`root:<root id>`); `m.fully_read` is room-wide. Each row holds its target's `origin_server_ts`, which unread counts compare without reading the target. A conversation reset keeps the room's markers, with its messages.
 - **Marked unread** (`m.marked_unread`, Matrix v1.12) is the reader's own flag for a room, `{"unread": bool}`, a manual "mark as unread" that the reader's clients share. It is kept beside the room's tags and needs READ on the room. Classic sync and sliding sync's `account_data` extension deliver it as room account data, and a change wakes the reader's own syncs. It does not change the unread counts.
 - **Typing** is ephemeral and never stored in PostgreSQL. It is kept per device: `PUT …/typing/{userId}` writes an expiring entry in Redis for the device of the request's access token, after checking the room's typing policy for the caller, and a stop clears only that device's entry. Sync delivers current typists to readers, each user once while any of their devices types. A request that changes nothing a sync shows is answered from Redis before that check and writes nothing: a stop by a device that is not typing, or a start while the device's stored expiry still lasts half the requested timeout, as a client renewing its typing every few seconds sends. Such a renewal is not re-authorized; the entry it would have refreshed expires by itself. Only a change of whether a user shows as typing publishes the room: their first typing device starting, or their last one stopping. An expiry publishes nothing; a waiting sync wakes itself at the earliest expiry among the typing devices of the typists it showed and reads the typists again from Redis, so a typist who leaves without a stop drops out when its typing expires.
 - **Presence** comes from the delivery records, which all Core replicas share, so it needs no store and no write of its own. A connection counts as online, or as idle with `set_presence=unavailable`, until one minute plus `MATRIX_SYNC_MAX_WAIT` after its record was last written, or until its browser session ends. With `set_presence=offline` it takes no part. An online connection wins over an idle one, and an actor with neither is offline. A record is refreshed about once a minute, so `last_active_ago` is no finer than that.
@@ -370,7 +370,7 @@ A few messaging features are reached through GraphQL instead (`internal/adapter/
 |---|---|
 | `Room` type (`kind`, `messageCount`, `lastMessageAt`, `can { createMessage react deleteAny }`) | room summary and the caller's capabilities, for pages that show a comment count or a composer |
 | `mentionCandidates` | mention autocomplete for a room |
-| `resetConversation` | clears the history and agent context of a direct conversation between a user and a virtual contributor; requires `CONTRIBUTE` |
+| `resetConversation` | restarts a direct conversation between a user and a virtual contributor: the VC forgets it (its engine context goes and its running invocations are cancelled), the messages stay, and in the same transaction the VC posts the `m.notice` "Conversation restarted. I don't remember the messages above."; requires `CONTRIBUTE` |
 | `sendContactMessage` | sends a `contact` message to a user or organization; it is stored in `message` with the recipient as scope and delivered as a notification, not shown in a room |
 | `config.matrix`, `viewer.matrix` | server name, homeserver URL and session details for the web client |
 

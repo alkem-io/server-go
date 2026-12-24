@@ -287,7 +287,7 @@ feature declares what it stores in them.
 | Need | Declaration | Stored in |
 |---|---|---|
 | A JSON section or settings document on an entity | `attribute_type` row of kind `section` or `setting` | `entity_attribute` |
-| State per actor and entity (reactions, read markers, votes) | `attribute_type` row of kind `actor_state` | `entity_actor_attribute` |
+| State per actor and entity (reactions, votes) | `attribute_type` row of kind `actor_state` | `entity_actor_attribute` |
 | A list of options, and which entities carry which option (stages, polls, classifications, task columns) | `attribute_type` row of kind `choice_set` | `choice_set`, `choice`, `label` |
 | A typed value that authorization rules read | `fact_type` row per (fact, entity type) | `entity_fact` |
 | A relation between entities | `entity_reference.role` row | `entity_reference` |

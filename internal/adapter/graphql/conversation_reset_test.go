@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -46,14 +47,12 @@ func TestResetGuidanceConversationInPlace(t *testing.T) {
 	SELECT $1,id,$2,1000,'{"body":"old history"}' FROM attribute_type WHERE namespace='native' AND name='text' RETURNING id`, room, user).Scan(&message))
 	_, err = pool.Exec(ctx, `INSERT INTO room_agent_reply(room_id,reply_root_id,agent_id) VALUES($1,$2,$3)`, room, message, agent)
 	require.NoError(t, err)
-	file, locator := addResetConversationMedia(t, pool, room, user, 2000)
-	secondFile, secondLocator := addResetConversationMedia(t, pool, room, user, 2001)
-	sharedFile, sharedLocator := addResetConversationMedia(t, pool, room, user, 2002)
-	_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,kind_id,sender_id,origin_server_ts,payload,media_file_id,media_locator_id)
-	 SELECT $1,kind_id,sender_id,origin_server_ts,payload,media_file_id,media_locator_id FROM message WHERE media_locator_id=$2`,
-		ordinary, sharedLocator)
+	// The user's read receipt on the history: a reset keeps it, with the messages it points into.
+	_, err = pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts)
+	 VALUES($1,$2,'receipt','unthreaded',$3,1000)`, room, user, message)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `UPDATE room SET message_count=4,last_message_at=to_timestamp(2) WHERE id=$1`, room)
+	file, locator := addResetConversationMedia(t, pool, room, user, 2000)
+	_, err = pool.Exec(ctx, `UPDATE room SET message_count=2,last_message_at=to_timestamp(2) WHERE id=$1`, room)
 	require.NoError(t, err)
 
 	store := postgres.NewStore(pgscope.New(pool), config.CorePolicy{})
@@ -79,8 +78,7 @@ func TestResetGuidanceConversationInPlace(t *testing.T) {
 	require.Contains(t, reset(ctx, resetConversationHandler(store, nil), user, room), `"code":"UNAVAILABLE"`)
 	for _, stage := range []string{
 		"ResetConversationContext", "CancelConversationInvocations", "DeleteConversationReplyContexts",
-		"ClearConversationTimeline", "RetireUnusedMatrixMedia", "ReleaseOwnerFile", "ResetConversationRoomSummary",
-		"ConversationMembershipChanged", "NotifyConversationUpdate",
+		"InsertNativeMessage", "RecordNativeMessageText",
 	} {
 		t.Run("cancel "+stage, func(t *testing.T) {
 			traced, requestCtx, trace := resetInterruptedAt(t, pool, stage)
@@ -90,33 +88,36 @@ func TestResetGuidanceConversationInPlace(t *testing.T) {
 			require.Contains(t, reply, `"errors"`)
 			var rolledBack bool
 			require.NoError(t, pool.QueryRow(t.Context(), `SELECT b.external_ref='previous-context' AND b.reset_at IS NULL
-			 AND i.status='running' AND r.message_count=4 AND EXISTS(SELECT FROM link WHERE id=$3)
+			 AND i.status='running' AND r.message_count=2 AND EXISTS(SELECT FROM link WHERE id=$3)
 			 AND EXISTS(SELECT FROM message WHERE id=$4) AND EXISTS(SELECT FROM room_agent_reply WHERE room_id=b.room_id)
+			 AND EXISTS(SELECT FROM read_marker WHERE room_id=b.room_id)
+			 AND NOT EXISTS(SELECT FROM message WHERE scope_id=b.room_id AND sender_id=b.agent_id)
 			 FROM room_agent b JOIN room r ON r.id=b.room_id JOIN ai_invocation i ON i.id=$2 WHERE b.room_id=$1`,
 				room, original, locator, message).Scan(&rolledBack))
 			require.True(t, rolledBack)
 		})
 	}
-	var before int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE id=$1`, message).Scan(&before))
-	require.Equal(t, 1, before)
-	for range 2 {
+	// Each reset keeps the chat and adds one notice from the VC, counted like any message.
+	for resets := 1; resets <= 2; resets++ {
 		reply := reset(ctx, handler, user, room)
 		require.NotContains(t, reply, `"errors"`)
-		require.Contains(t, reply, `"id":"`+room.String()+`","messageCount":0,"lastMessageAt":null`)
+		require.Contains(t, reply, `"id":"`+room.String()+`","messageCount":`+strconv.Itoa(2+resets)+`,"lastMessageAt":"`)
+		var kept bool
+		var notices int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM message WHERE id=$2)
+		 AND EXISTS(SELECT FROM message WHERE scope_id=$1 AND media_file_id=$4 AND media_locator_id=$5)
+		 AND EXISTS(SELECT FROM file WHERE id=$4) AND EXISTS(SELECT FROM link WHERE id=$5)
+		 AND (SELECT sender_id=$3 FROM message WHERE scope_id=$1 ORDER BY origin_server_ts DESC LIMIT 1),
+		 (SELECT count(*) FROM message WHERE scope_id=$1 AND sender_id=$3 AND payload->>'text_type'='notice'
+		   AND payload->>'body'=$6 AND reply_root_id IS NULL AND relation_id IS NULL)::int`,
+			room, message, agent, file, locator, app.ConversationResetNotice).Scan(&kept, &notices))
+		require.True(t, kept, "the reset keeps the messages and their media, and its notice comes last")
+		require.Equal(t, resets, notices, "each reset posts exactly one notice from the VC")
+		var vcMessages int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE scope_id=$1 AND sender_id=$2`, room, agent).Scan(&vcMessages))
+		require.Equal(t, resets, vcMessages)
 	}
-	assertGuidanceHistoryWasReset(t, pool, room, user, agent, account, original)
-	for _, media := range [][2]uuid.UUID{{file, locator}, {secondFile, secondLocator}} {
-		var released bool
-		require.NoError(t, pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM file WHERE id=$1) AND NOT EXISTS(SELECT FROM link WHERE id=$2)
-		 AND EXISTS(SELECT FROM blob WHERE name=$1::text AND committed)`, media[0], media[1]).Scan(&released))
-		require.True(t, released, "a reset room's media rows and locators go; the blobs stay")
-	}
-	var shared bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT owner_entity_id=$3 AND EXISTS(SELECT FROM link WHERE id=$2 AND file_id=$1)
-	 AND EXISTS(SELECT FROM message WHERE scope_id=$4 AND media_locator_id=$2 AND media_file_id=$1)
-	 FROM file WHERE id=$1`, sharedFile, sharedLocator, room, ordinary).Scan(&shared))
-	require.True(t, shared)
+	assertGuidanceContextWasReset(t, pool, room, user, agent, account, original)
 	t.Run("cancel the result read", func(t *testing.T) {
 		traced, requestCtx, trace := resetInterruptedAt(t, pool, "ReadSubtreePage")
 		handler := resetConversationHandler(traced, &app.ConversationResetService{Repository: traced})
@@ -147,13 +148,14 @@ func resetConversationRoom(t *testing.T, pool *pgxpool.Pool, user, peer uuid.UUI
 	return room
 }
 
-func assertGuidanceHistoryWasReset(t *testing.T, pool *pgxpool.Pool, room, user, agent, account, original uuid.UUID) {
+func assertGuidanceContextWasReset(t *testing.T, pool *pgxpool.Pool, room, user, agent, account, original uuid.UUID) {
 	t.Helper()
 	ctx := t.Context()
 	var cleared bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT b.external_ref IS NULL AND b.reset_at IS NOT NULL AND i.status='failed'
-	 AND i.created_at<=b.reset_at AND NOT EXISTS(SELECT FROM message WHERE scope_id=b.room_id)
+	 AND i.created_at<=b.reset_at
 	 AND NOT EXISTS(SELECT FROM room_agent_reply WHERE room_id=b.room_id)
+	 AND EXISTS(SELECT FROM read_marker WHERE room_id=b.room_id)
 	 FROM room_agent b JOIN ai_invocation i ON i.id=$2 WHERE b.room_id=$1`, room, original).Scan(&cleared))
 	require.True(t, cleared)
 	var lateInvocation, newInvocation uuid.UUID

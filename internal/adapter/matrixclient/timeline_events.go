@@ -50,6 +50,9 @@ func (r eventRender) record(room uuid.UUID, rec app.MessageRecord) (map[string]a
 		faceContent(r.IDs, *rec.MemberFace, ev["content"].(map[string]any))
 	}
 	unsigned := map[string]any{"age": r.now.Sub(rec.OriginServerTS).Milliseconds()}
+	if rec.TransactionID != "" {
+		unsigned["transaction_id"] = rec.TransactionID
+	}
 	if rec.Redacted {
 		unsigned["redacted_because"] = map[string]any{"type": "m.room.redaction", "content": map[string]any{}}
 	}

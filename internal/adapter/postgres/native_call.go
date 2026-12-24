@@ -58,12 +58,10 @@ func (s *BoundStore) writeCallEvent(ctx context.Context, event app.CallEvent) (u
 	input := sqlc.InsertNativeMessageParams{Room: event.Room, EventKind: kind,
 		StateKey: event.StateKey, Payload: payload}
 	if event.Txn != "" {
-		actor := app.ActorFrom(ctx).Effective
 		device, _ := app.MessageIdentityFrom(ctx)
-		key := sha256.Sum256([]byte("matrix-call-notify\x00" + actor.String() + "\x00" + device.DeviceID +
-			"\x00" + event.Room.String() + "\x00" + event.Txn))
+		key := callSignalRetryKey(app.ActorFrom(ctx).Effective, device.DeviceID, event.Room, event.Txn)
 		hash := sha256.Sum256(payload)
-		input.RetryKey, input.RequestHash = key[:], hash[:]
+		input.RetryKey, input.RequestHash, input.TransactionID = key[:], hash[:], &event.Txn
 	}
 	result, _, err := s.persistNativeEvent(ctx, &input)
 	if err != nil {
@@ -75,6 +73,12 @@ func (s *BoundStore) writeCallEvent(ctx context.Context, event app.CallEvent) (u
 		})
 	}
 	return *result.RecordID, err
+}
+
+// callSignalRetryKey is the retry key of a call signal sent through PUT /send: one device's request, named by its
+// transaction ID.
+func callSignalRetryKey(actor uuid.UUID, device string, room uuid.UUID, transaction string) [32]byte {
+	return sha256.Sum256([]byte("matrix-call-notify\x00" + actor.String() + "\x00" + device + "\x00" + room.String() + "\x00" + transaction))
 }
 
 func (s *Store) QueueCallLeave(ctx context.Context, leave app.DelayedCallLeave) (uuid.UUID, error) {

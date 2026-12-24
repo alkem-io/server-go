@@ -61,7 +61,8 @@ const (
 )
 
 // MessageWriteResult is an identity receipt, not permission to read content.
-// RecordID is absent only when an unchanged intent has no existing record.
+// RecordID is absent when an unchanged intent has no existing record, and for a read marker, which is keyed by its
+// reader, room, kind and category rather than by a record of its own.
 type MessageWriteResult struct {
 	RecordID *uuid.UUID
 	ScopeID  uuid.UUID
@@ -114,6 +115,8 @@ type MessageRecord struct {
 	Annotations    []MessageReactionSummary
 	// MemberFace is a join's member as the reader may see them now, read with the record; nil names nobody.
 	MemberFace *SyncProfile
+	// TransactionID is the client transaction ID of the reader's own write, set only when the reading device made it.
+	TransactionID string
 }
 
 type MessageReactionSummary struct {

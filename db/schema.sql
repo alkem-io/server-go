@@ -2483,6 +2483,8 @@ CREATE TABLE message (
   dedupe_key bytea UNIQUE CHECK(dedupe_key IS NULL OR octet_length(dedupe_key)=32),
   request_hash bytea CHECK(request_hash IS NULL OR octet_length(request_hash)=32),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  -- The client's transaction ID of a Matrix write. Only the device whose retry key (dedupe_key) it reproduces is told it.
+  transaction_id text,
   CHECK(dedupe_key IS NULL OR request_hash IS NOT NULL),
   CHECK((relation_id IS NULL)=(relation_kind IS NULL)),
   CHECK((media_file_id IS NULL)=(media_locator_id IS NULL)),
@@ -2509,14 +2511,32 @@ CREATE INDEX idx_message_media_locator ON message(media_locator_id) WHERE media_
 CREATE INDEX idx_message_media_scope ON message(scope_id) WHERE media_locator_id IS NOT NULL;
 -- Sync snapshot token: read an individual room or owner scope by writer transaction.
 CREATE INDEX idx_message_scope_tx ON message(scope_id,tx);
-CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_id,state_key,origin_server_ts DESC)
-  WHERE owner_actor_id IS NOT NULL AND state_key IS NOT NULL;
 CREATE INDEX idx_message_room_state ON message(scope_id,kind_id,state_key,origin_server_ts DESC)
   WHERE owner_actor_id IS NULL AND state_key IS NOT NULL;
 -- A message's newest edit, reactions and redactions are read by (relation, kind), newest first.
 CREATE INDEX idx_message_relation ON message(relation_id,relation_kind,origin_server_ts) WHERE relation_id IS NOT NULL;
 CREATE INDEX idx_message_root ON message(reply_root_id,origin_server_ts) WHERE reply_root_id IS NOT NULL;
 CREATE INDEX idx_message_sender ON message(sender_id) WHERE sender_id IS NOT NULL;
+
+-- A Matrix read marker or receipt (#404): one row per room, reader, kind and category, moved forward in place by
+-- WriteMatrixReadMarker. A receipt is public; a private_receipt and the fully_read marker reach only their reader.
+-- The category is unthreaded, main or root:<thread root id> (fully_read is unthreaded). target_ts is the target's
+-- origin_server_ts: a move goes only to a newer target, and unread counts compare it without reading the target.
+-- tx is set again on every move, so a sync position sees the move. A conversation reset keeps them, with the messages
+-- they point at.
+CREATE TABLE read_marker (
+  room_id uuid NOT NULL REFERENCES entity(id) ON DELETE CASCADE,
+  reader_id uuid NOT NULL,
+  kind text NOT NULL CHECK(kind IN ('receipt','private_receipt','fully_read')),
+  category text NOT NULL,
+  target_id uuid NOT NULL,
+  target_ts bigint NOT NULL,
+  read_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  tx xid8 NOT NULL DEFAULT pg_current_xact_id(),
+  PRIMARY KEY(room_id,reader_id,kind,category)
+);
+-- A sync position reads the room's markers moved after it.
+CREATE INDEX idx_read_marker_room_tx ON read_marker(room_id,tx);
 CREATE INDEX idx_message_actor_refs ON message USING gin ((payload#>'{refs,actors}') jsonb_path_ops);
 
 

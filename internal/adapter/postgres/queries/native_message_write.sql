@@ -78,6 +78,7 @@ SELECT EXISTS (
 )::boolean AS duplicate;
 
 -- name: InsertNativeMessage :one
+-- The sender is the transaction's actor, except the VC whose notice a conversation reset posts.
 WITH candidate AS MATERIALIZED (
  SELECT t.id, (sqlc.narg(invocation)::uuid IS NULL OR EXISTS (
   SELECT FROM (
@@ -90,11 +91,12 @@ WITH candidate AS MATERIALIZED (
  FROM attribute_type t WHERE t.namespace='native' AND t.name=sqlc.arg(event_kind)::text AND t.kind='message'
 ), inserted AS (
 INSERT INTO message(scope_id, kind_id, sender_id, state_key, relation_id, relation_kind, reply_root_id, payload, dedupe_key, request_hash,
-                    media_file_id, media_locator_id, origin_server_ts)
-SELECT sqlc.arg(room)::uuid, t.id, bound_actor(), sqlc.narg(state_key)::text,
+                    transaction_id, media_file_id, media_locator_id, origin_server_ts)
+SELECT sqlc.arg(room)::uuid, t.id, COALESCE(sqlc.narg(sender)::uuid, bound_actor()), sqlc.narg(state_key)::text,
        sqlc.narg(relation_target)::uuid, sqlc.narg(relation_kind)::text, sqlc.narg(thread_root)::uuid,
        sqlc.arg(payload)::jsonb,
-       sqlc.arg(retry_key)::bytea, sqlc.arg(request_hash)::bytea, sqlc.narg(media_file)::uuid, sqlc.narg(media_locator)::uuid,
+       sqlc.arg(retry_key)::bytea, sqlc.arg(request_hash)::bytea, sqlc.narg(transaction_id)::text,
+       sqlc.narg(media_file)::uuid, sqlc.narg(media_locator)::uuid,
        greatest(floor(extract(epoch FROM now())*1000)::bigint,
                 (SELECT max(m.origin_server_ts)+1 FROM message m WHERE m.scope_id=sqlc.arg(room)::uuid))
 FROM candidate t WHERE t.invocation_allowed

@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
@@ -90,7 +92,7 @@ func TestMatrixReadMarkersPersistAtomicallyThroughHTTP(t *testing.T) {
 	marker(outsider, root, root, root, http.StatusForbidden)
 	marker(viewer, root, foreign, root, http.StatusBadRequest)
 	var count int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE scope_id=$1 AND relation_kind IN ('fully_read','receipt')`, room).Scan(&count))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM read_marker WHERE room_id=$1`, room).Scan(&count))
 	require.Zero(t, count, "invalid later marker rolls back an earlier valid mark")
 
 	marker(viewer, root, root, root, http.StatusOK)
@@ -119,21 +121,20 @@ func TestMatrixReadMarkersPersistAtomicallyThroughHTTP(t *testing.T) {
 	}
 
 	type mark struct {
-		Key, Relation  string
-		Sender, Target uuid.UUID
-		Owner, Root    *uuid.UUID
+		Reader         uuid.UUID
+		Kind, Category string
+		Target         uuid.UUID
 	}
-	rows, err := pool.Query(ctx, `SELECT state_key, relation_kind, sender_id, relation_id, owner_actor_id, reply_root_id FROM message
- WHERE scope_id=$1 AND relation_kind IN ('fully_read','receipt')`, room)
+	rows, err := pool.Query(ctx, `SELECT reader_id, kind, category, target_id FROM read_marker WHERE room_id=$1`, room)
 	require.NoError(t, err)
 	actual, err := pgx.CollectRows(rows, pgx.RowToStructByPos[mark])
 	require.NoError(t, err)
 	require.ElementsMatch(t, []mark{
-		{Key: "m.fully_read", Relation: "fully_read", Sender: viewer, Target: root, Owner: &viewer},
-		{Key: viewer.String() + "|m.read|unthreaded", Relation: "receipt", Sender: viewer, Target: root},
-		{Key: viewer.String() + "|m.read|main", Relation: "receipt", Sender: viewer, Target: root},
-		{Key: "m.read.private|unthreaded", Relation: "receipt", Sender: viewer, Target: root, Owner: &viewer},
-		{Key: "m.read.private|root:" + root.String(), Relation: "receipt", Sender: viewer, Target: threadReply, Owner: &viewer, Root: &root},
+		{Reader: viewer, Kind: "fully_read", Category: "unthreaded", Target: root},
+		{Reader: viewer, Kind: "receipt", Category: "unthreaded", Target: root},
+		{Reader: viewer, Kind: "receipt", Category: "main", Target: root},
+		{Reader: viewer, Kind: "private_receipt", Category: "unthreaded", Target: root},
+		{Reader: viewer, Kind: "private_receipt", Category: "root:" + root.String(), Target: threadReply},
 	}, actual)
 
 	viewerCtx := conversationCreateActor(ctx, viewer)
@@ -253,8 +254,8 @@ func TestMatrixFullyReadReceiptSyncsAsReadMarkersDo(t *testing.T) {
 	stored := func() string {
 		t.Helper()
 		var row string
-		require.NoError(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(state_key, relation_kind, sender_id, owner_actor_id,
- reply_root_id, payload)::text FROM message WHERE scope_id=$1 AND relation_kind='fully_read'`, room).Scan(&row))
+		require.NoError(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(count(*), max(reader_id::text), max(category))::text
+ FROM read_marker WHERE room_id=$1 AND kind='fully_read'`, room).Scan(&row))
 		return row
 	}
 	marker := func(target uuid.UUID) string {
@@ -271,4 +272,188 @@ func TestMatrixFullyReadReceiptSyncsAsReadMarkersDo(t *testing.T) {
 	request(http.MethodPost, receipt, `{}`, http.StatusOK)
 	require.JSONEq(t, marker(second), pull(), "the next sync carries the marker the receipt set")
 	require.Equal(t, viaReadMarkers, stored(), "the receipt stores the row read_markers stores")
+}
+
+// With a position, a marker read visits only the markers moved after it, and without one each key's single row: a read
+// costs what moved, or the room's keys, never a marker history. Neither read touches message or the kind declarations.
+func TestMatrixRoomMarkersReadOnlyChangedKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool))
+	author, viewer, outsider := creationTestActors(t, pool)
+	conversations := app.ConversationService{Rooms: store}
+	create := func(peer uuid.UUID) uuid.UUID {
+		t.Helper()
+		room, err := conversations.CreateConversation(conversationCreateActor(ctx, author),
+			app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{peer}})
+		require.NoError(t, err)
+		return room
+	}
+	room, other := create(viewer), create(outsider)
+	// Other rooms hold most markers, as in production: one room's keys are a small share of the table, so the planner
+	// reads them through the room's indexes.
+	_, err := pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts)
+ SELECT $1,gen_random_uuid(),'receipt','unthreaded',gen_random_uuid(),n FROM generate_series(1,30000) n`, other)
+	require.NoError(t, err)
+	const members, texts = 300, 302
+	rows, err := pool.Query(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,n*10,t.id,$2,'{"body":"message","refs":{"actors":[],"subjects":[]}}'
+ FROM generate_series(1,$3::int) n CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='text'
+ RETURNING origin_server_ts,id`, room, author, texts)
+	require.NoError(t, err)
+	type text struct {
+		At int64
+		ID uuid.UUID
+	}
+	inserted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[text])
+	require.NoError(t, err)
+	ids := make([]uuid.UUID, texts+1) // text i is stamped 10*i
+	for _, row := range inserted {
+		ids[row.At/10] = row.ID
+	}
+	// A busy room: every other member's public receipt is a key of its own.
+	_, err = pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts)
+ SELECT $1,gen_random_uuid(),'receipt','unthreaded',target.id,target.origin_server_ts
+ FROM generate_series(1,$2::int) n JOIN message target ON target.scope_id=$1 AND target.origin_server_ts=10*n`, room, members)
+	require.NoError(t, err)
+	controls, kinds, err := store.MatrixReadMarks(conversationCreateActor(ctx, viewer))
+	require.NoError(t, err)
+	service := app.NativeMessageService{Controls: controls}
+	write := func(actor uuid.UUID, wire string, target int) {
+		t.Helper()
+		payload := `{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}`
+		if wire == "m.fully_read" {
+			payload = `{"refs":{"actors":[],"subjects":[]}}`
+		}
+		results, err := service.QueueState(conversationCreateActor(ctx, actor), []app.MessageWrite{{ScopeID: room,
+			KindID: kinds[wire], RelationID: &ids[target], Payload: json.RawMessage(payload)}})
+		require.NoError(t, err)
+		require.Equal(t, app.MessageInserted, results[0].Outcome)
+	}
+	// The reader's markers move forward five times each; a key still has one row.
+	for target := 296; target <= 300; target++ {
+		write(viewer, "m.read", target)
+		write(viewer, "m.read.private", target)
+		write(viewer, "m.fully_read", target)
+	}
+	write(author, "m.read", 300)
+	var since string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT pg_current_snapshot()::text`).Scan(&since))
+	write(viewer, "m.read", texts)
+	var markers int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM read_marker WHERE room_id=$1`, room).Scan(&markers))
+	require.Equal(t, members+4, markers, "one row per key")
+	_, err = pool.Exec(ctx, `ANALYZE read_marker`)
+	require.NoError(t, err)
+
+	viewerCtx := conversationCreateActor(ctx, viewer)
+	delta, err := store.ReadMatrixRoomMarkers(viewerCtx, []uuid.UUID{room}, &since, false)
+	require.NoError(t, err)
+	require.Len(t, delta[room], 1, "only the moved public receipt is new")
+	require.Equal(t, viewer, *delta[room][0].SenderID)
+	require.Equal(t, "m.read", delta[room][0].WireType)
+	require.Equal(t, &ids[texts], delta[room][0].RelationID)
+
+	full, err := store.ReadMatrixRoomMarkers(viewerCtx, []uuid.UUID{room}, nil, false)
+	require.NoError(t, err)
+	require.Len(t, full[room], members+4)
+	type key struct {
+		Kind   string
+		Reader uuid.UUID
+	}
+	current := map[key]uuid.UUID{}
+	for _, rec := range full[room] {
+		current[key{rec.Kind, *rec.SenderID}] = *rec.RelationID
+	}
+	require.Equal(t, ids[texts], current[key{"receipt", viewer}])
+	require.Equal(t, ids[300], current[key{"private_receipt", viewer}])
+	require.Equal(t, ids[300], current[key{"fully_read", viewer}])
+	require.Equal(t, ids[300], current[key{"receipt", author}])
+	fresh, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[uuid.UUID][]app.SyncStateRecord, error) {
+		return bound.readMatrixRoomMarkers(ctx, []uuid.UUID{room}, &since, []uuid.UUID{room}, false, false)
+	})
+	require.NoError(t, err)
+	require.Equal(t, full, fresh, "a room fresh to the client reads every key")
+
+	tx := activityViewerTx(t, pool, viewer, "force_custom_plan")
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	probe := &cardMessagePlan{Tx: tx}
+	// tree prints a plan's nodes; a failing run shows what each read did.
+	tree := func(plan planNode) string {
+		var out strings.Builder
+		var walk func(planNode, int)
+		walk = func(n planNode, depth int) {
+			fmt.Fprintf(&out, "\n%s%s %s %s %s%s cond=%q filter=%q rows=%.0f loops=%.0f removed=%.0f",
+				strings.Repeat("  ", depth), n.Relationship, n.Kind, n.Relation+n.CTE, n.Index, n.Subplan, n.IndexCond, n.Filter,
+				n.Rows, n.loops(), n.Discarded)
+			for _, kid := range n.Children {
+				walk(kid, depth+1)
+			}
+		}
+		walk(plan, 0)
+		return out.String()
+	}
+	// reads counts the read_marker rows a plan read, the rows its scans rejected included. The changed-row scan is the
+	// exception for rejected rows: its range starts at the position's xmin, which any concurrent transaction in the
+	// cluster can hold back, so the rows it rejects as already visible depend on other sessions, not on this statement.
+	// A bitmap scan names its index below. others counts the scans of message and attribute_type.
+	measure := func(plan planNode) (reads, others float64) {
+		var visit func(planNode)
+		visit = func(n planNode) {
+			switch n.Relation {
+			case "read_marker":
+				index := n.Index
+				for _, kid := range n.Children {
+					if kid.Kind == "Bitmap Index Scan" {
+						index = kid.Index
+					}
+				}
+				read := n.Rows
+				if index != "idx_read_marker_room_tx" {
+					read += n.Discarded + n.Rechecked
+				}
+				reads += read * n.loops()
+			case "message", "attribute_type":
+				others += n.loops()
+			}
+			for _, kid := range n.Children {
+				visit(kid)
+			}
+		}
+		visit(plan)
+		return reads, others
+	}
+	everything, err := sqlc.New(probe).ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{Rooms: []uuid.UUID{room}})
+	require.NoError(t, err)
+	require.Len(t, everything, members+4)
+	t.Logf("full read plan:%s", tree(probe.plan))
+	reads, others := measure(probe.plan)
+	require.Zero(t, others, "the full read reads neither message nor the kind declarations")
+	require.LessOrEqual(t, reads, float64(members+4), "the full read reads each key's one row")
+	explained, err := sqlc.New(probe).ReadMatrixRoomMarkersSince(ctx, sqlc.ReadMatrixRoomMarkersSinceParams{
+		Rooms: []uuid.UUID{room}, SinceSnapshot: since,
+	})
+	require.NoError(t, err)
+	require.Len(t, explained, 1)
+	t.Logf("since read plan:%s", tree(probe.plan))
+	reads, others = measure(probe.plan)
+	require.Zero(t, others, "the since read reads neither message nor the kind declarations")
+	require.Less(t, reads, float64(10), "the since read reads the moved marker, not the room's %d keys", members+4)
+
+	// The account-data read asks for the reader's fully_read alone: its one key, in the generic plan a cached statement
+	// runs as well, not the room's markers.
+	only, err := store.ReadMatrixRoomMarkers(viewerCtx, []uuid.UUID{room}, nil, true)
+	require.NoError(t, err)
+	require.Len(t, only[room], 1)
+	require.Equal(t, "fully_read", only[room][0].Kind)
+	require.Equal(t, &ids[300], only[room][0].RelationID)
+	generic, err := explainGeneric(ctx, tx.Conn(), sqlc.ReadMatrixRoomMarkers)
+	require.NoError(t, err)
+	own := generic.matchingScans(scanIdentity{"public", "read_marker", "own"})
+	require.Len(t, own, 1, tree(generic))
+	require.Equal(t, "read_marker_pkey", own[0].Index, tree(generic))
+	for _, column := range []string{"room_id", "reader_id", "kind", "category"} {
+		require.Contains(t, own[0].IndexCond, column, "the fully_read-only read looks its key up:%s", tree(generic))
+	}
 }

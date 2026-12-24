@@ -2,12 +2,13 @@ package postgres
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -78,26 +79,77 @@ func (s *Store) ReadMatrixRoomMarkers(ctx context.Context, rooms []uuid.UUID, si
 	})
 }
 
-// readChecked means the sync reader already admitted every room in this transaction.
+// readChecked means the sync reader already admitted every room in this transaction. Without a position, or for a
+// room fresh to the client, a room's current markers are read in full; otherwise only those changed after the position.
 func (s *BoundStore) readMatrixRoomMarkers(ctx context.Context, rooms []uuid.UUID, sinceSnapshot *string, fresh []uuid.UUID, fullyReadOnly, readChecked bool) (map[uuid.UUID][]app.SyncStateRecord, error) {
 	if len(rooms) == 0 {
 		return nil, nil
 	}
-	rows, err := s.q.ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{
-		Rooms: rooms, SinceSnapshot: sinceSnapshot, FreshRooms: fresh, FullyReadOnly: fullyReadOnly, ReadChecked: readChecked,
-	})
-	if err != nil {
-		return nil, err
+	full, changed := rooms, []uuid.UUID(nil)
+	if sinceSnapshot != nil {
+		full, changed = nil, nil
+		for _, room := range rooms {
+			if slices.Contains(fresh, room) {
+				full = append(full, room)
+			} else {
+				changed = append(changed, room)
+			}
+		}
+	}
+	var rows []sqlc.ReadMatrixRoomMarkersRow
+	if len(full) != 0 {
+		read, err := s.q.ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{
+			Rooms: full, FullyReadOnly: fullyReadOnly, ReadChecked: readChecked,
+		})
+		if err != nil {
+			return nil, err
+		}
+		rows = read
+	}
+	if len(changed) != 0 {
+		read, err := s.q.ReadMatrixRoomMarkersSince(ctx, sqlc.ReadMatrixRoomMarkersSinceParams{
+			Rooms: changed, SinceSnapshot: *sinceSnapshot, FullyReadOnly: fullyReadOnly, ReadChecked: readChecked,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range read {
+			rows = append(rows, sqlc.ReadMatrixRoomMarkersRow(row))
+		}
 	}
 	marks := make(map[uuid.UUID][]app.SyncStateRecord, len(rooms))
 	for _, row := range rows {
-		marks[row.ScopeID] = append(marks[row.ScopeID], app.SyncStateRecord{
-			ID: row.ID, ScopeID: row.ScopeID, Kind: row.Kind, Channel: row.Channel, State: row.State,
-			WireType: matrixReadMarkerWireTypes[row.Kind], SenderID: row.SenderID, OwnerActorID: row.OwnerActorID,
-			StateKey: row.StateKey, RelationID: row.RelationID, Payload: row.Payload, CreatedAt: row.CreatedAt,
-		})
+		record, err := matrixReadMarkerRecord(row)
+		if err != nil {
+			return nil, err
+		}
+		marks[row.RoomID] = append(marks[row.RoomID], record)
 	}
 	return marks, nil
+}
+
+// A read_marker row renders as the sync record of its kind: a receipt on the receipt channel with its category, private
+// to its reader unless public, and fully_read as the reader's room account data named by its wire type.
+func matrixReadMarkerRecord(row sqlc.ReadMatrixRoomMarkersRow) (app.SyncStateRecord, error) {
+	wire := matrixReadMarkerWireTypes[row.Kind]
+	reader, target := row.ReaderID, row.TargetID
+	record := app.SyncStateRecord{ScopeID: row.RoomID, Kind: row.Kind, Channel: "receipt", State: "receipt",
+		WireType: wire, SenderID: &reader, RelationID: &target, CreatedAt: row.ReadAt}
+	if row.Kind != "receipt" {
+		record.OwnerActorID = &reader
+	}
+	if row.Kind == "fully_read" {
+		record.Channel, record.State, record.StateKey = "account_data", "wire_type", &wire
+		return record, nil
+	}
+	payload, err := json.Marshal(struct {
+		Category string `json:"category"`
+	}{row.Category})
+	if err != nil {
+		return app.SyncStateRecord{}, err
+	}
+	record.Payload = payload
+	return record, nil
 }
 
 func (m *matrixReadMarks) QueueNativeState(ctx context.Context, writes []app.MessageWrite) ([]app.MessageWriteResult, error) {
@@ -115,12 +167,18 @@ func (m *matrixReadMarks) QueueNativeState(ctx context.Context, writes []app.Mes
 		if err != nil {
 			return nil, err
 		}
-		key := sha256.Sum256([]byte("matrix-read-marker\x00" + actor.String() + "\x00" + write.ScopeID.String() + "\x00" +
-			write.KindID.String() + "\x00" + *columns.StateKey + "\x00" + write.RelationID.String()))
+		// fully_read is room-wide; a receipt names its category (unthreaded, main or root:<thread root>).
+		body := struct {
+			Category string `json:"category"`
+		}{"unthreaded"}
+		if decl.Name != "fully_read" {
+			if err := json.Unmarshal(columns.Payload, &body); err != nil {
+				return nil, domain.ErrInvalid
+			}
+		}
 		prepared[i] = sqlc.WriteMatrixReadMarkerParams{
-			ID: write.RecordID, Room: write.ScopeID, Kind: write.KindID, Event: *write.RelationID,
-			StateKey: *columns.StateKey, Owner: columns.OwnerActorID, Root: columns.ReplyRootID,
-			Relation: *columns.RelationKind, Payload: columns.Payload, Dedupe: key[:],
+			Room: write.ScopeID, Event: *write.RelationID, Kind: decl.Name, Category: body.Category,
+			Root: columns.ReplyRootID, WakeChannel: pgscope.NativeStreamChannel,
 		}
 	}
 	results := make([]app.MessageWriteResult, len(prepared))
@@ -140,6 +198,7 @@ func (m *matrixReadMarks) QueueNativeState(ctx context.Context, writes []app.Mes
 	return results, nil
 }
 
+// A read marker is keyed by its reader, room, kind and category, so its result names no record of its own.
 func (s *BoundStore) writeMatrixReadMarker(ctx context.Context, mark sqlc.WriteMatrixReadMarkerParams) (app.MessageWriteResult, error) {
 	row, err := s.q.WriteMatrixReadMarker(ctx, mark)
 	if err != nil {
@@ -152,14 +211,8 @@ func (s *BoundStore) writeMatrixReadMarker(ctx context.Context, mark sqlc.WriteM
 		return app.MessageWriteResult{}, domain.ErrInvalid
 	}
 	outcome := app.MessageUnchanged
-	if row.Inserted {
+	if row.Written {
 		outcome = app.MessageInserted
 	}
-	if row.ID == uuid.Nil {
-		row.ID, err = s.q.MatrixReadMarkerDuplicate(ctx, mark.Dedupe)
-		if err != nil {
-			return app.MessageWriteResult{}, err
-		}
-	}
-	return app.MessageWriteResult{RecordID: &row.ID, ScopeID: mark.Room, Outcome: outcome}, nil
+	return app.MessageWriteResult{ScopeID: mark.Room, Outcome: outcome}, nil
 }

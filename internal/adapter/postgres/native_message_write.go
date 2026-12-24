@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -55,7 +56,7 @@ func prepareRoomMessage(command app.NativeMessageCommand) (nativeRoomMessage, er
 			return out, domain.ErrInvalid
 		}
 		out = nativeRoomMessage{
-			room: in.RoomID, transaction: in.TransactionID, path: "send/m.room.message",
+			room: in.RoomID, transaction: in.TransactionID, path: nativeEventPath("text", uuid.Nil),
 			intent: kind.NativeMessageIntent{Action: "send", Body: in.Body, TextType: in.TextType, Format: in.Format, FormattedBody: in.FormattedBody,
 				Mentions: in.Mentions, FallingBack: in.FallingBack, Extra: in.Extra},
 			target: in.ReplyTo, root: in.ThreadRoot, privilege: sqlc.AuthzPrivilegeCREATEMESSAGE,
@@ -71,7 +72,7 @@ func prepareRoomMessage(command app.NativeMessageCommand) (nativeRoomMessage, er
 	case command.Edit != nil:
 		in := command.Edit
 		out = nativeRoomMessage{
-			room: in.RoomID, transaction: in.TransactionID, path: "send/m.room.message",
+			room: in.RoomID, transaction: in.TransactionID, path: nativeEventPath("replace", in.MessageID),
 			intent: kind.NativeMessageIntent{Action: "edit", Body: in.Body, TextType: in.TextType, Format: in.Format, FormattedBody: in.FormattedBody,
 				Mentions: in.Mentions, NewMentions: in.NewMentions, Extra: in.Extra},
 			target: &in.MessageID, relation: new("replace"), privilege: sqlc.AuthzPrivilegeCREATEMESSAGE,
@@ -79,14 +80,14 @@ func prepareRoomMessage(command app.NativeMessageCommand) (nativeRoomMessage, er
 	case command.AddReaction != nil:
 		in := command.AddReaction
 		out = nativeRoomMessage{
-			room: in.RoomID, transaction: in.TransactionID, path: "send/m.reaction",
+			room: in.RoomID, transaction: in.TransactionID, path: nativeEventPath("reaction", in.MessageID),
 			intent: kind.NativeMessageIntent{Action: "reaction", Key: in.Key, Extra: in.Extra},
 			target: &in.MessageID, relation: new("reaction"), privilege: sqlc.AuthzPrivilegeCREATEMESSAGEREACTION,
 		}
 	case command.Redact != nil:
 		in := command.Redact
 		out = nativeRoomMessage{
-			room: in.RoomID, transaction: in.TransactionID, path: "redact/" + in.MessageID.String(),
+			room: in.RoomID, transaction: in.TransactionID, path: nativeEventPath("redaction", in.MessageID),
 			intent: kind.NativeMessageIntent{Action: "redact", Reason: in.Reason},
 			target: &in.MessageID, relation: new("redaction"), privilege: sqlc.AuthzPrivilegeDELETEMESSAGE,
 		}
@@ -117,9 +118,7 @@ func (w *nativeMessageWriter) WriteNativeMessage(ctx context.Context, command ap
 	if in.attachment != nil {
 		kindName = "media"
 	}
-	namespace := actor.Effective.String() + "\x00" + identity.DeviceID +
-		"\x00PUT /rooms/" + in.room.String() + "/" + in.path + "\x00" + in.transaction
-	retryKey := sha256.Sum256([]byte(namespace))
+	retryKey := nativeRetryKey(actor.Effective, identity.DeviceID, in.room, in.path, in.transaction)
 	retryParams := nativeMessageFingerprint(in, payload, retryKey[:])
 	var result app.MessageWriteResult
 	err = w.store.writeRoomMessage(ctx, func(ctx context.Context, tx *BoundStore) error {
@@ -131,6 +130,47 @@ func (w *nativeMessageWriter) WriteNativeMessage(ctx context.Context, command ap
 		return app.MessageWriteResult{}, fmt.Errorf("write native room event: %w", mapErr(err))
 	}
 	return result, nil
+}
+
+// nativeEventPath is the request path, under the room, that writes a native event of the kind; a redaction names its
+// target.
+func nativeEventPath(kind string, target uuid.UUID) string {
+	switch kind {
+	case "reaction":
+		return "send/m.reaction"
+	case "redaction":
+		return "redact/" + target.String()
+	}
+	return "send/m.room.message"
+}
+
+// nativeRetryKey is a write's retry key: one device's request, named by its transaction ID.
+func nativeRetryKey(actor uuid.UUID, device string, room uuid.UUID, path, transaction string) [32]byte {
+	return sha256.Sum256([]byte(actor.String() + "\x00" + device + "\x00PUT /rooms/" + room.String() + "/" + path + "\x00" + transaction))
+}
+
+// ownTransaction is the transaction ID of a write when the reading device made it, else empty. The retry key the
+// write stored names its device, so the read recomputes it for the reader's device and no device is stored.
+func ownTransaction(ctx context.Context, record app.MessageRecord, transaction string, retryKey []byte) string {
+	identity, ok := app.MessageIdentityFrom(ctx)
+	if transaction == "" || !ok || identity.Transport != app.MessageTransportMatrix {
+		return ""
+	}
+	actor, target := app.ActorFrom(ctx).Effective, uuid.Nil
+	if record.RelationID != nil {
+		target = *record.RelationID
+	}
+	var key [32]byte
+	switch record.Kind {
+	case "call_notify":
+		key = callSignalRetryKey(actor, identity.DeviceID, record.ScopeID, transaction)
+	default:
+		key = nativeRetryKey(actor, identity.DeviceID, record.ScopeID, nativeEventPath(record.Kind, target), transaction)
+	}
+	if !bytes.Equal(key[:], retryKey) {
+		return ""
+	}
+	return transaction
 }
 
 func nativeMessageFingerprint(in nativeRoomMessage, payload, key []byte) sqlc.NativeMessageRetryParams {
@@ -247,6 +287,10 @@ func (s *BoundStore) commitNativeMessage(ctx context.Context, in nativeRoomMessa
 		Room: in.room, RelationTarget: in.target, RelationKind: in.relation, ThreadRoot: in.root,
 		EventKind: kindName, Payload: payload, RetryKey: retryParams.RetryKey, RequestHash: retryParams.RequestHash,
 		Invocation: in.invocation,
+	}
+	// Only a Matrix client chose the transaction ID; a server write's is its own, and none is stored.
+	if identity, _ := app.MessageIdentityFrom(ctx); identity.Transport == app.MessageTransportMatrix {
+		params.TransactionID = &in.transaction
 	}
 	var media *app.MessageFileView
 	if in.attachment != nil {

@@ -43,9 +43,8 @@ func TestNativeSlidingSnapshotUsesSelectedTimelineAndActualActivity(t *testing.T
 	oldThird := write(three, author, 4, false)
 	write(hidden, author, 700, false)
 	for room, event := range map[uuid.UUID]uuid.UUID{one: old, three: oldThird} {
-		_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,owner_actor_id,state_key,relation_id,relation_kind,payload)
- SELECT $1,7,id,$2,$2,'m.fully_read',$3,'fully_read','{"refs":{"actors":[],"subjects":[]}}'
- FROM attribute_type WHERE namespace='native' AND kind='message' AND name='fully_read'`, room, viewer, event)
+		_, err := pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts)
+ SELECT $1,$2,'fully_read','unthreaded',id,origin_server_ts FROM message WHERE id=$3`, room, viewer, event)
 		require.NoError(t, err)
 	}
 	viewerCtx := conversationCreateActor(ctx, viewer)
