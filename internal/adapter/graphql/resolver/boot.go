@@ -166,9 +166,8 @@ func curatedItems(header *app.NodeHeader, document app.BootDocument) ([]model.Cu
 	return items, nil
 }
 
+// Subspaces lists the children the reader's faces show, in the listed order, then cuts the list to first.
 func (r *spaceResolver) Subspaces(_ context.Context, obj *model.Space, first *int) ([]model.Space, error) {
-	result := []model.Space{}
-	node := obj.Document[obj.ID]
 	limit := 60
 	if first != nil {
 		limit = *first
@@ -176,17 +175,8 @@ func (r *spaceResolver) Subspaces(_ context.Context, obj *model.Space, first *in
 	if limit < 0 || limit > app.MaxSubspaces {
 		return nil, domain.ErrInvalid
 	}
-	for _, id := range node.ChildIDs {
-		if len(result) >= limit {
-			break
-		}
-		if header := obj.Document[id]; header == nil || !header.FaceVisible() {
-			continue
-		}
-		child := bootSpace(obj.Document[id], obj.Document)
-		result = append(result, *child)
-	}
-	return result, nil
+	children := bootSpaceFaces(obj.Document[obj.ID].ChildIDs, obj.Document)
+	return children[:min(limit, len(children))], nil
 }
 
 func bootNode(n *app.NodeHeader, headers map[uuid.UUID]*app.NodeHeader) (model.Node, error) {
