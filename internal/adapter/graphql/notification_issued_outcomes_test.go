@@ -264,6 +264,11 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 		f.grant(t, actor, entity.PlatformID, "roles-admin")
 	}
 	f.grant(t, f.admin, entity.PlatformID, "users-admin")
+	// both roles-admins turn on every channel of the notice, so the acting admin's missing push is the exclusion's
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+		SELECT u.id,t.id,true,true,true FROM unnest(ARRAY[$1::uuid,$2::uuid]) u(id)
+		CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.name='platform_admin_user_global_role_changed'`, operator, f.admin)
+	require.NoError(t, err)
 	read := &app.SubtreeService{Repository: f.store, Faces: f.store, Accounts: f.store}
 	svc := &app.Services{MembershipRoles: &app.MembershipRoleService{Tx: f.store, Reader: f.store},
 		ActorLifecycle: &app.ActorLifecycle{Repository: f.store},
@@ -284,11 +289,19 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	assertOutcomeRetriedAfterFaceReadFailure(t, ctx, f, "platform.role.changed.v1", target)
 	event := pump("platform.role.changed.v1", target, feature)
-	// Every roles-admin is told, the admin who made the change included (#417).
+	rows := func(query string, params ...any) (n int) {
+		require.NoError(t, f.pool.QueryRow(ctx, query, params...).Scan(&n))
+		return n
+	}
+	// Every roles-admin is told, the admin who made the change included, in-app and by e-mail; only the others by push (#417).
 	for _, recipient := range []uuid.UUID{operator, f.admin} {
 		assertOutcomeEmail(t, ctx, f, event, "platform_admin_user_global_role_changed", recipient,
 			"Global role change on Alkemio: Role recipient - added - Platform Support", "Action carried out by: Ada Admin.")
+		require.Equal(t, 1, rows(`SELECT count(*) FROM notification WHERE outbox_id=$1 AND recipient_id=$2`, event, recipient))
 	}
+	pushes := `SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`
+	require.Equal(t, 1, rows(pushes, event, operator))
+	require.Zero(t, rows(pushes, event, f.admin), "no push to the admin about their own change")
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	args["roles"] = []string{}
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
@@ -297,6 +310,8 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 		assertOutcomeEmail(t, ctx, f, removed, "platform_admin_user_global_role_changed", recipient,
 			"Global role change on Alkemio: Role recipient - removed - Platform Support", "removed - Platform Support")
 	}
+	require.Equal(t, 1, rows(pushes, removed, operator))
+	require.Zero(t, rows(pushes, removed, f.admin))
 	var count int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind='platform.role.changed.v1'`, target).Scan(&count))
 	require.Equal(t, 3, count)
