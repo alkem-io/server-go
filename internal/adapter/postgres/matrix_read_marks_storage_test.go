@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
-	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/testkit"
 	"github.com/alkem-io/server-go/migrations"
@@ -144,13 +143,6 @@ func TestMatrixReadMarkerMovesForwardInPlace(t *testing.T) {
 	authorMarks, err := store.ReadMatrixRoomMarkers(conversationCreateActor(ctx, author), []uuid.UUID{room}, nil, false)
 	require.NoError(t, err)
 	require.Len(t, authorMarks[room], 1, "another member sees only the public receipt")
-
-	// A conversation reset clears the timeline the markers point into, and the markers with it (#409).
-	_, err = sqlc.New(pool).ClearConversationTimeline(ctx, room)
-	require.NoError(t, err)
-	var left int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM read_marker WHERE room_id=$1`, room).Scan(&left))
-	require.Zero(t, left)
 }
 
 // Migration 0046 moves, for each marker key, exactly the row the reads before it returned as current into read_marker:

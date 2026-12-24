@@ -370,7 +370,7 @@ A few messaging features are reached through GraphQL instead (`internal/adapter/
 |---|---|
 | `Room` type (`kind`, `messageCount`, `lastMessageAt`, `can { createMessage react deleteAny }`) | room summary and the caller's capabilities, for pages that show a comment count or a composer |
 | `mentionCandidates` | mention autocomplete for a room |
-| `resetConversation` | clears the history and agent context of a direct conversation between a user and a virtual contributor; requires `CONTRIBUTE` |
+| `resetConversation` | restarts a direct conversation between a user and a virtual contributor: the VC forgets it (its engine context goes and its running invocations are cancelled), the messages stay, and in the same transaction the VC posts the `m.notice` "Conversation restarted. I don't remember the messages above."; requires `CONTRIBUTE` |
 | `sendContactMessage` | sends a `contact` message to a user or organization; it is stored in `message` with the recipient as scope and delivered as a notification, not shown in a room |
 | `config.matrix`, `viewer.matrix` | server name, homeserver URL and session details for the web client |
 

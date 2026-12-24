@@ -78,6 +78,7 @@ SELECT EXISTS (
 )::boolean AS duplicate;
 
 -- name: InsertNativeMessage :one
+-- The sender is the transaction's actor, except the VC whose notice a conversation reset posts.
 WITH candidate AS MATERIALIZED (
  SELECT t.id, (sqlc.narg(invocation)::uuid IS NULL OR EXISTS (
   SELECT FROM (
@@ -91,7 +92,7 @@ WITH candidate AS MATERIALIZED (
 ), inserted AS (
 INSERT INTO message(scope_id, kind_id, sender_id, state_key, relation_id, relation_kind, reply_root_id, payload, dedupe_key, request_hash,
                     transaction_id, media_file_id, media_locator_id, origin_server_ts)
-SELECT sqlc.arg(room)::uuid, t.id, bound_actor(), sqlc.narg(state_key)::text,
+SELECT sqlc.arg(room)::uuid, t.id, COALESCE(sqlc.narg(sender)::uuid, bound_actor()), sqlc.narg(state_key)::text,
        sqlc.narg(relation_target)::uuid, sqlc.narg(relation_kind)::text, sqlc.narg(thread_root)::uuid,
        sqlc.arg(payload)::jsonb,
        sqlc.arg(retry_key)::bytea, sqlc.arg(request_hash)::bytea, sqlc.narg(transaction_id)::text,
