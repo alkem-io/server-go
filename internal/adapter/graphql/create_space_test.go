@@ -87,7 +87,7 @@ func newCreateSpaceFixture(t *testing.T) *createSpaceFixture {
 	reader := &app.SubtreeService{Repository: store, Accounts: store}
 	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
 		Resolvers: &resolver.Resolver{Svc: &app.Services{Subtree: reader, Boot: &app.BootService{Reader: reader, Repository: store},
-			SpaceCreate: &creation}}}), true, false)
+			SpaceCreate: &creation, SpaceWrites: &app.SpaceWriteService{Tx: store}}}}), true, false)
 	return f
 }
 
@@ -931,4 +931,58 @@ func TestCreateSpaceUsesBundledTutorialStagesOverHTTP(t *testing.T) {
 		"🧩 Collaboration tools": "Home", "🧹 Cleaning up": "Home", "🤝 Set up your Community": "Community",
 		"↪️ Subspaces": "Subspaces", "📚 The Knowledge Base": "Knowledge",
 	}, got)
+}
+
+// The user, 2026-12-24 (#273): "a, and make inactive spaces count toward the limit". Whoever may create a top-level
+// space may start it INACTIVE; it takes a hosted-space slot, and only ACCOUNT_LICENSE_MANAGE activates it later.
+func TestCreateInactiveSpaceOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newCreateSpaceFixture(t)
+	account := f.account.String()
+	for _, status := range []string{"DEMO", "ARCHIVED"} {
+		f.refused(t, f.admin, map[string]any{"account": account, "status": status, "blueprint": blueprint("Not a start", nil)}, "VALIDATION")
+	}
+	f.refused(t, f.member, map[string]any{"parent": f.eco1.String(), "status": "INACTIVE", "blueprint": blueprint("Subspace", nil)}, "VALIDATION")
+	created := f.create(t, f.admin, map[string]any{"account": account, "status": "INACTIVE", "blueprint": blueprint("Registered initiative", nil)})
+	require.Empty(t, created.Errors)
+	space := created.Data.CreateSpace.Node.ID
+	status := func() (value string) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (value).string_value FROM entity_fact WHERE entity_id=$1 AND fact_id='visibility'`,
+			space).Scan(&value))
+		return value
+	}
+	require.Equal(t, "inactive", status())
+	require.Equal(t, 1, f.count(t, `SELECT usage FROM account_entitlements(ARRAY[$1::uuid]) WHERE entitlement='account-space-free'`, f.account),
+		"the inactive space takes the account's one free slot")
+	f.refused(t, f.admin, map[string]any{"account": account, "plan": f.freePlan.String(), "blueprint": blueprint("Over the limit", nil)}, "ENTITLEMENT")
+
+	activate := func(actor uuid.UUID) []string {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			f.handler.ServeHTTP(w, r.WithContext(app.WithActor(r.Context(), app.ActorContext{Requester: actor, Effective: actor})))
+		}))
+		defer server.Close()
+		body, err := json.Marshal(map[string]any{"query": `mutation($id:UUID!){setSpaceStatus(id:$id,event:"activate"){id}}`,
+			"variables": map[string]any{"id": space}})
+		require.NoError(t, err)
+		response, err := server.Client().Post(server.URL, "application/json", bytes.NewReader(body))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, response.Body.Close()) }()
+		var result struct {
+			Errors []struct{ Extensions struct{ Code string } }
+		}
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
+		codes := make([]string, 0, len(result.Errors))
+		for _, e := range result.Errors {
+			codes = append(codes, e.Extensions.Code)
+		}
+		return codes
+	}
+	require.Equal(t, []string{"FORBIDDEN"}, activate(f.admin), "its creator holds no ACCOUNT_LICENSE_MANAGE")
+	require.Equal(t, "inactive", status())
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'license-manager')`, f.outsider)
+	require.NoError(t, err)
+	require.Empty(t, activate(f.outsider))
+	require.Equal(t, "active", status())
 }

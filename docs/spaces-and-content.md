@@ -57,7 +57,7 @@ There is no space "kind" column. Knowledge bases, innovation packs, innovation h
 
 ### Status
 
-A top-level space has a status: `active`, `demo`, `archived` or `inactive`. It is stored as an `entity_fact` row (fact `visibility`) and changed only through declared lifecycle transitions (`lifecycle_transition` rows of kind `space`): `archive`, `deactivate`, `demo`, `restore`, `activate`. Every transition requires `ACCOUNT_LICENSE_MANAGE`. The mutation is `setSpaceStatus(id, event)`; it accepts top-level spaces only, a subspace reads its root's status, and each change writes an audit entry (`internal/app/space_write.go`).
+A top-level space has a status: `active`, `demo`, `archived` or `inactive`. It is stored as an `entity_fact` row (fact `visibility`). A new top-level space starts `active`, or `inactive` when `createSpace` is given `status: INACTIVE`, which anyone allowed to create the space may choose; an inactive space takes a hosted-space slot on its account like any other. After creation the status changes only through declared lifecycle transitions (`lifecycle_transition` rows of kind `space`): `archive`, `deactivate`, `demo`, `restore`, `activate`. Every transition requires `ACCOUNT_LICENSE_MANAGE`. The mutation is `setSpaceStatus(id, event)`; it accepts top-level spaces only, a subspace reads its root's status, and each change writes an audit entry (`internal/app/space_write.go`).
 
 ### Settings and facts
 
