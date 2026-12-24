@@ -1,7 +1,9 @@
 package graphql_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -101,6 +103,11 @@ func TestOrganizationMentionReachesOwnersOverHTTP(t *testing.T) {
 		require.Equal(t, map[string]int{"email": 1, "push": 1}, channels)
 		require.Equal(t, 1, inbox)
 	}
+	var mail json.RawMessage
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2
+		AND purpose='organization_mention' AND channel='email'`, first, owner).Scan(&mail))
+	_, body := issuedEmailText(t, mail)
+	require.Contains(t, html.UnescapeString(body), `<a class="action-button" style="color:#ffffff"`, "the button's white text is inline (#365)")
 	channels, inbox := told(first, associate)
 	require.Empty(t, channels)
 	require.Zero(t, inbox)
