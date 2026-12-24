@@ -58,6 +58,7 @@ func (s *Store) SetMatrixPresence(ctx context.Context, mode, text string, wait t
 			}
 			changed, err := bound.q.UpdateMatrixDelivery(ctx, sqlc.UpdateMatrixDeliveryParams{
 				Purpose: purpose, DeliveryKey: row.DeliveryKey, Previous: row.Value, Value: value, IdleSeconds: idle.Seconds(),
+				ResumeSeconds: app.MatrixDeliveryResume.Seconds(),
 			})
 			if err != nil {
 				return err

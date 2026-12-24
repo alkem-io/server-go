@@ -248,7 +248,7 @@ What a sync response contains:
 - read receipts, fully-read markers and unread notification and highlight counts. Thread replies count in the room's numbers in both syncs, and classic sync also gives per-thread counts when the client asks for them. A room the reader muted counts 0, as a Matrix server counts a room under a `dont_notify` override push rule; sliding sync sends the mute at once as the room's tags and the zero with the room's next update;
 - typing notifications and presence of room peers.
 
-The one piece of per-connection state the server keeps is a *delivery record* per device and sync connection: the hashes of the state events already sent, stored as a row of actor state in PostgreSQL. It lets the server send only state that changed, and report a room as left when the actor no longer reaches it. Delivery records expire when idle, and a background sweep removes them.
+The one piece of per-connection state the server keeps is a *delivery record* per device and sync connection: the hashes of the state events already sent, stored as a row of actor state in PostgreSQL. It lets the server send only state that changed, and report a room as left when the actor no longer reaches it. A browser session's record can resume a sync for seven days after its last write and never past the session's fixed end, the only expiry it stores; any other record expires after the device idle time (`device_idle`, 72 hours by default). A refresh of unchanged state writes only the record's timestamp. A sync whose position no longer matches its record gets a new record, which replaces the one the position named, and a background sweep removes expired records.
 
 ### Read position, typing and presence
 

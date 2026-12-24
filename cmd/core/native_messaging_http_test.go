@@ -832,7 +832,7 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 			"NativeSyncConversationSnapshot", "NativeProjectedNodes", "NativeSyncConversationRooms",
 			"NativeSyncConversationTimeline", "NativeMatrixPreferences",
 			"ReadMatrixRoomMarkers", "NativeSyncUnread", "NativeRosterCandidates", "ReadNativeRosterHolders",
-			"CreateMatrixActorState",
+			"CreateMatrixDelivery",
 		} {
 			failRequest(query, "GET", "/v3/sync", "", "next_batch")
 		}
@@ -1846,7 +1846,7 @@ func (f *convStorageFaults) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 			sample.snapshotReads++
 		case strings.HasPrefix(data.SQL, "-- name: NativeMatrixPeerPresence "):
 			sample.presenceReads++
-		case strings.HasPrefix(data.SQL, "-- name: UpdateMatrixDelivery "), strings.HasPrefix(data.SQL, "-- name: CreateMatrixActorState "):
+		case strings.HasPrefix(data.SQL, "-- name: UpdateMatrixDelivery "), strings.HasPrefix(data.SQL, "-- name: CreateMatrixDelivery "):
 			sample.deliveryWrites++
 		}
 	}

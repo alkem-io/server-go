@@ -26,69 +26,55 @@ func TestRegistryLoaderStartup(t *testing.T) {
 	var declared int
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM attribute_type CROSS JOIN LATERAL jsonb_each(options->'bindings') WHERE kind='outbox'`).Scan(&declared))
 	require.Len(t, data.Bindings, declared)
-	require.Equal(t, 604800*time.Second, data.OutboxPublishMaxAge["document.deleted.v1"])
-	require.Equal(t, 604800*time.Second, data.OutboxPublishMaxAge["document.edited.v1"])
-	require.Equal(t, 7*24*time.Hour, data.OutboxPublishMaxAge["access.changed.v1"])
+	require.Equal(t, 604800*time.Second, data.outboxRetention["document.deleted.v1"].maxAge)
+	require.Equal(t, 604800*time.Second, data.outboxRetention["document.edited.v1"].maxAge)
 	require.Equal(t, 7*24*time.Hour, data.outboxRetention["access.changed.v1"].maxAge)
-	const geocoding, reportingOnly = app.AboutLocationChanged, "document.office_created.v1"
-	require.True(t, data.outboxRetention[geocoding].unverified)
-	require.True(t, data.outboxRetention[reportingOnly].unverified)
-	data.DisableOutboxBindings(reporting.Capability)
-	require.True(t, data.outboxRetention[geocoding].unverified)
-	require.False(t, data.outboxRetention[reportingOnly].unverified)
-	require.True(t, data.reportingKinds[reportingOnly], "reporting sources are captured before optional subscriptions are filtered")
+	const reportingOnly = "document.office_created.v1"
 	require.True(t, data.outboxReplay["contact.message.v1"]["notifications"])
+	require.True(t, data.outboxRetention["contact.message.v1"].notificationIntake)
+	require.False(t, data.outboxRetention[reportingOnly].notificationIntake, "only notification intake audits an expiry")
+	data.DisableOutboxBindings(reporting.Capability, app.NotificationCapability)
+	require.False(t, data.outboxRetention["contact.message.v1"].notificationIntake, "disabled intake audits no expiry")
+	require.True(t, data.reportingKinds[reportingOnly], "reporting sources are captured before optional subscriptions are filtered")
 	for _, wire := range []string{
 		"identity.registered.v1", "identity.email_verified.v1", "identity.password_changed.v1",
 		"space.created.v1", "membership.requested.v1", "post.poll_voted.v1", "post.poll_edited.v1",
 	} {
 		require.NotContains(t, data.outboxReplay, wire)
 	}
-	for _, neverExpires := range []string{"identity.deactivate.v1", "identity.delete.v1", "identity.reactivate.v1"} {
-		_, ok := data.OutboxPublishMaxAge[neverExpires]
-		require.False(t, ok, "security command %s must never expire", neverExpires)
+	for _, security := range []string{"identity.deactivate.v1", "identity.delete.v1", "identity.reactivate.v1"} {
+		require.NotContains(t, data.outboxRetention, security, "security command %s never expires", security)
 	}
+	require.Equal(t, 7*24*time.Hour, data.outboxRetention["identity.matrix_device.revoke.v1"].maxAge)
 	_, err = pool.Exec(t.Context(), `UPDATE attribute_type SET options='[1]' WHERE namespace='core' AND name='mention' AND kind='notification'`)
 	require.NoError(t, err)
 	_, err = LoadRegistryDeclarations(t.Context(), pgscope.New(pool), kind.GeneratedMirror())
 	require.ErrorContains(t, err, "registry: notification purpose core.mention")
 }
 
-func TestRegistryLoaderPublishMaxAgeValidation(t *testing.T) {
+// Every outbox kind declares its lifetime, a positive number of seconds or null for a kind that never expires. A kind
+// without a lifetime fails startup (#413).
+func TestRegistryLoaderLifetimeValidation(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	mirror := testkit.DeclareOutbox(t, ctx, pool, "fixture", "fact", false, "fixture.maxage.v1")
-
-	_, err := pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{publish_max_age_seconds}','3600'::jsonb) WHERE namespace='fixture' AND name='maxage.v1'`)
-	require.NoError(t, err)
-	loaded, err := LoadRegistryDeclarations(ctx, pgscope.New(pool), mirror)
-	require.NoError(t, err)
-	require.Equal(t, time.Hour, loaded.OutboxPublishMaxAge["fixture.maxage.v1"])
-
-	for _, bad := range []string{`null`, `0`, `-5`, `"604800"`, `999999999999`} {
-		_, err := pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{publish_max_age_seconds}',$1::jsonb) WHERE namespace='fixture' AND name='maxage.v1'`, bad)
+	load := func(retention string) (RegistryData, error) {
+		_, err := pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{retention}',$1::jsonb)
+WHERE namespace='fixture' AND name='maxage.v1'`, retention)
 		require.NoError(t, err)
-		_, err = LoadRegistryDeclarations(ctx, pgscope.New(pool), mirror)
-		require.ErrorContains(t, err, "publish_max_age_seconds", "raw=%s", bad)
+		return LoadRegistryDeclarations(ctx, pgscope.New(pool), mirror)
 	}
-
-	_, err = pool.Exec(ctx, `UPDATE attribute_type
-		SET options=(options-'publish_max_age_seconds') || '{"retention":{"published_max_age_seconds":-5}}'::jsonb
-		WHERE namespace='fixture' AND name='maxage.v1'`)
+	loaded, err := load(`{"published_max_age_seconds":3600}`)
 	require.NoError(t, err)
-	_, err = LoadRegistryDeclarations(ctx, pgscope.New(pool), mirror)
-	require.ErrorContains(t, err, "published_max_age_seconds")
-
-	for _, options := range []string{
-		`{"retention":{"published_max_age_seconds":3600}}`,
-		`{"publish_max_age_seconds":7200,"retention":{"published_max_age_seconds":3600}}`,
-	} {
-		_, err := pool.Exec(ctx, `UPDATE attribute_type SET options=(options-'publish_max_age_seconds') || $1::jsonb
-			WHERE namespace='fixture' AND name='maxage.v1'`, options)
-		require.NoError(t, err)
-		_, err = LoadRegistryDeclarations(ctx, pgscope.New(pool), mirror)
-		require.ErrorContains(t, err, "published_max_age_seconds requires publish_max_age_seconds")
+	require.Equal(t, time.Hour, loaded.outboxRetention["fixture.maxage.v1"].maxAge)
+	loaded, err = load(`{"published_max_age_seconds":null}`)
+	require.NoError(t, err)
+	require.NotContains(t, loaded.outboxRetention, "fixture.maxage.v1", "null declares a kind that never expires")
+	for _, bad := range []string{`{}`, `{"published_max_age_seconds":0}`, `{"published_max_age_seconds":-5}`,
+		`{"published_max_age_seconds":"604800"}`, `{"published_max_age_seconds":999999999999}`} {
+		_, err := load(bad)
+		require.ErrorContains(t, err, "retention.published_max_age_seconds", "retention=%s", bad)
 	}
 }
 

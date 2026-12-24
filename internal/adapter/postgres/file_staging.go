@@ -36,3 +36,10 @@ func (s *Store) RemoveNeverAttachedFile(ctx context.Context, file app.NeverAttac
 	})
 	return removed, mapErr(err)
 }
+
+// RemoveAbortedBlobs removes the rows of uploads that never committed their blob (#414). The bytes stay.
+func (s *Store) RemoveAbortedBlobs(ctx context.Context) error {
+	return mapErr(writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		return bound.q.RemoveAbortedBlobs(ctx)
+	}))
+}

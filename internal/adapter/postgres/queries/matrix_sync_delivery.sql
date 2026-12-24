@@ -3,10 +3,24 @@ SELECT value, updated_at FROM entity_actor_attribute
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = sqlc.arg(purpose)::uuid
   AND state_key = sqlc.arg(delivery_key)::uuid::text
-  AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
-        updated_at + make_interval(secs => sqlc.arg(idle_seconds)::double precision)) > statement_timestamp();
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN sqlc.arg(resume_seconds)::double precision ELSE sqlc.arg(idle_seconds)::double precision END))
+        > statement_timestamp();
 
 -- name: CreateMatrixActorState :execrows
+INSERT INTO entity_actor_attribute (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
+VALUES (bound_actor(), bound_actor(), sqlc.arg(kind)::uuid, sqlc.arg(key)::uuid::text,
+        sqlc.arg(value)::jsonb, now())
+ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO NOTHING;
+
+-- name: CreateMatrixDelivery :execrows
+-- A sync whose position no longer matches its connection's record gets a new record, which replaces the one the
+-- position named: only that sync loop resumed from it (#411). Browser tabs share a device and keep their own.
+WITH replaced AS (
+    DELETE FROM entity_actor_attribute
+    WHERE entity_id = bound_actor() AND actor_id = bound_actor() AND attribute_type_id = sqlc.arg(kind)::uuid
+      AND state_key = sqlc.arg(replaces)::uuid::text
+)
 INSERT INTO entity_actor_attribute (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
 VALUES (bound_actor(), bound_actor(), sqlc.arg(kind)::uuid, sqlc.arg(key)::uuid::text,
         sqlc.arg(value)::jsonb, now())
@@ -21,10 +35,13 @@ WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = sqlc.arg(purpose)::uuid
   AND state_key = sqlc.arg(delivery_key)::uuid::text
   AND value - 'presence' = sqlc.arg(previous)::jsonb - 'presence'
-  AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
-        updated_at + make_interval(secs => sqlc.arg(idle_seconds)::double precision)) > statement_timestamp();
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN sqlc.arg(resume_seconds)::double precision ELSE sqlc.arg(idle_seconds)::double precision END))
+        > statement_timestamp();
 
 -- name: SweepMatrixDelivery :execrows
+-- A browser session's record goes at its session end or its resume window after the last write (#410); any other
+-- record after the device idle time.
 WITH expired AS (
     (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
      WHERE entity_id = actor_id AND attribute_type_id = sqlc.arg(purpose)::uuid
@@ -36,6 +53,12 @@ WITH expired AS (
      WHERE entity_id = actor_id AND attribute_type_id = sqlc.arg(purpose)::uuid
        AND (value->'expires_at_unix') <= to_jsonb(floor(extract(epoch FROM statement_timestamp()))::bigint)
      ORDER BY (value->'expires_at_unix'), updated_at LIMIT 256)
+    UNION ALL
+    (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
+     WHERE attribute_type_id = sqlc.arg(purpose)::uuid
+       AND updated_at <= statement_timestamp() - make_interval(secs => sqlc.arg(resume_seconds)::double precision)
+       AND entity_id = actor_id AND (value->'expires_at_unix') IS NOT NULL
+     ORDER BY updated_at LIMIT 256)
 )
 DELETE FROM entity_actor_attribute AS stored
 USING expired

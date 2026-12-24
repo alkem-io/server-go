@@ -56,8 +56,7 @@ A kind is a dot-separated lower-case name ending in `.v<n>` (`ValidOutboxKind` i
 |---|---|
 | `class` | `fact`, `command` or `reconcile`. |
 | `bindings.<capability>` | A consumer for this kind: `owner`, `handler`, `class`, `replay`, `deliver_new`, optional `missing_source`. |
-| `publish_max_age_seconds` | An unpublished row older than this is abandoned instead of published. |
-| `retention.published_max_age_seconds` | A published row older than this is deleted by the sweep; also the per-message broker TTL. |
+| `retention.published_max_age_seconds` | Required: the kind's lifetime. A published row lives this long from publication, and its broker message expires this long after the row's creation; an unpublished row older than this is abandoned instead of published. So no message outlives its row. A kind without it fails startup. `null` declares a kind that never expires, only the security commands (identity deletion, deactivation and reactivation): an unpublished row keeps retrying, the broker message has no TTL and waits for its consumer, and the row stays for the consumer's source check. Their acked messages and rows stay too, one per account lifecycle action. |
 | `replay.enabled` | Whether an operator may replay the kind. |
 | `producer.fact_fields` | The payload fields `outbox_event_facts` stamps. |
 
@@ -86,7 +85,7 @@ Each core process runs one relay loop (`runOutboxRelay` in `cmd/core/outbox.go`)
 
 A batch stops at the first publish or write-back error and resumes on the next tick. Because the write-back follows the publish, a crash between the two republishes the row: delivery is at least once. Several core replicas may relay the same row; they send the same message id, which the broker deduplicates within its window.
 
-A row older than its kind's `publish_max_age_seconds` is not published. It is deleted and an `audit_entry` with category `outbox`, action `abandoned` is written in the same transaction, recording the outbox id, kind, subject ids and age.
+A row older than its kind's lifetime is not published; a kind that never expires keeps retrying. It is deleted and an `audit_entry` with category `outbox`, action `abandoned` is written in the same transaction, recording the outbox id, kind, subject ids and age.
 
 ## Stream, subjects and envelope
 
@@ -97,7 +96,7 @@ A row older than its kind's `publish_max_age_seconds` is not published. It is de
 | Storage | File |
 | Retention | Limits policy |
 | Duplicate window | 2 minutes |
-| Per-message TTL | Enabled; set from the kind's published-row retention |
+| Per-message TTL | Enabled; ends the kind's lifetime after the row's creation; none for a kind that never expires |
 | Subject of a message | `alkemio.<kind>.<aggregate_id>` |
 
 The message body is a JSON envelope:
@@ -173,7 +172,7 @@ The `search` consumer runs in coalescing mode. After the first message it keeps 
 
 ### Retention of published rows
 
-A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older than the kind's `published_max_age_seconds` (seven days in the seed), 1,000 at a time. When completion cannot be established for a deleted row — notification intake never completed, or the kind has more than one active consumer — the sweep also writes an `outbox`/`abandoned` audit entry in the same transaction.
+A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older than the kind's lifetime since publication, 1,000 at a time, oldest first per kind. The seed gives every kind seven days, except the security commands, which never expire. The normal expiry of a published event writes no audit entry; only a row whose notification intake never completed is an abandonment, and the sweep writes its `outbox`/`abandoned` audit entry in the same transaction. The same sweep deletes finished AI invocations once the longest lifetime has passed since they finished: their result's message has expired by then.
 
 ## Activity
 
@@ -248,7 +247,7 @@ A notice is listed only while its reader still holds the purpose's source privil
 
 Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page.
 
-The sweep keeps an inbox to the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient) and creates partitions ahead of time.
+An inbox keeps the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient). Intake keeps the size: after adding rows, it keeps each of those recipients' newest rows up to the cap. The sweep removes rows past the age and creates partitions ahead of time. The operator command `prune-notifications` applies both limits to every inbox.
 
 ### Preferences
 
@@ -272,7 +271,7 @@ The delivery worker (`NotificationDeliveryWorker` in `internal/app/notification_
 | `suppressed` | Deliberately not sent: `source_or_actor_erased`, `sender_erased`, `endpoint_gone` or `email_blacklisted` |
 | `dead_letter` | Given up: `exhausted` (attempt limit) or `expired` (too old) |
 
-The platform configuration sets the attempt limit (5) and the maximum delivery age (24 hours). An attempt with no recorded result after 10 minutes is reclaimed as `sent_unknown`. Reaching `sent`, `suppressed` or `dead_letter` clears the stored destination and rendered payload. The transport receives a stable provider key derived from the row key, so a provider that supports idempotency keys can collapse a repeated send.
+The platform configuration sets the attempt limit (5) and the maximum delivery age (24 hours). An attempt with no recorded result after 10 minutes is reclaimed as `sent_unknown`. Reaching `sent`, `suppressed` or `dead_letter` clears the stored destination and rendered payload. A sweep deletes final rows by their own age, in bounded batches: dead letters after `retention.dead_letter_days`, sent push rows after the 30-day iOS badge window, and other sent or suppressed rows once they are older than the longest event lifetime, when no event can still be delivered. The transport receives a stable provider key derived from the row key, so a provider that supports idempotency keys can collapse a repeated send.
 
 Transports are configured per deployment (`cmd/core/notification_transports.go`):
 

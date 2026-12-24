@@ -45,6 +45,27 @@ func (q *Queries) BeginNotificationIntake(ctx context.Context, outboxID int64) (
 	return i, err
 }
 
+const CapNotificationInbox = `-- name: CapNotificationInbox :exec
+DELETE FROM notification n USING unnest($1::uuid[]) r(id)
+CROSS JOIN LATERAL (
+    SELECT o.created_at,o.id FROM notification o WHERE o.recipient_id=r.id
+    ORDER BY o.created_at DESC,o.id DESC OFFSET $2::int
+) old
+WHERE n.created_at=old.created_at AND n.id=old.id
+`
+
+type CapNotificationInboxParams struct {
+	Recipients []uuid.UUID
+	InboxCap   int32
+}
+
+// After intake, in its transaction, each recipient that received rows keeps its newest inbox_cap rows, the new ones
+// ranked among them by their own time (#413).
+func (q *Queries) CapNotificationInbox(ctx context.Context, arg CapNotificationInboxParams) error {
+	_, err := q.db.Exec(ctx, CapNotificationInbox, arg.Recipients, arg.InboxCap)
+	return err
+}
+
 const InsertNotificationRows = `-- name: InsertNotificationRows :many
 WITH drafts AS MATERIALIZED (
     SELECT (v->>'id')::uuid AS id,(v->>'recipient_id')::uuid AS recipient_id,(v->>'type_id')::uuid AS type_id,

@@ -31,7 +31,7 @@ func (s *Store) ReadMatrixDelivery(ctx context.Context, key uuid.UUID) ([]byte, 
 			return sqlc.ReadMatrixDeliveryRow{}, err
 		}
 		row, err := bound.q.ReadMatrixDelivery(ctx, sqlc.ReadMatrixDeliveryParams{
-			Purpose: purpose, DeliveryKey: key, IdleSeconds: idle.Seconds(),
+			Purpose: purpose, DeliveryKey: key, IdleSeconds: idle.Seconds(), ResumeSeconds: app.MatrixDeliveryResume.Seconds(),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return sqlc.ReadMatrixDeliveryRow{}, nil
@@ -43,20 +43,21 @@ func (s *Store) ReadMatrixDelivery(ctx context.Context, key uuid.UUID) ([]byte, 
 }
 
 // SaveMatrixDelivery refreshes the retention timestamp and retains the value if the replacement is nil.
-func (s *Store) SaveMatrixDelivery(ctx context.Context, key uuid.UUID, previous, value []byte) (bool, error) {
+func (s *Store) SaveMatrixDelivery(ctx context.Context, key, replaces uuid.UUID, previous, value []byte) (bool, error) {
 	return writeValue(ctx, s, func(ctx context.Context, bound *BoundStore) (bool, error) {
 		purpose, idle, err := matrixDeliveryPolicy(ctx, bound)
 		if err != nil {
 			return false, err
 		}
 		if previous == nil {
-			changed, err := bound.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{
-				Kind: purpose, Key: key, Value: value,
+			changed, err := bound.q.CreateMatrixDelivery(ctx, sqlc.CreateMatrixDeliveryParams{
+				Kind: purpose, Key: key, Replaces: replaces, Value: value,
 			})
 			return changed != 0, err
 		}
 		changed, err := bound.q.UpdateMatrixDelivery(ctx, sqlc.UpdateMatrixDeliveryParams{
 			Purpose: purpose, DeliveryKey: key, Previous: previous, Value: value, IdleSeconds: idle.Seconds(),
+			ResumeSeconds: app.MatrixDeliveryResume.Seconds(),
 		})
 		return changed != 0, err
 	})
@@ -76,7 +77,8 @@ func (s *Store) SweepMatrixDelivery(ctx context.Context) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		return bound.q.SweepMatrixDelivery(ctx, sqlc.SweepMatrixDeliveryParams{Purpose: purpose, IdleSeconds: idle.Seconds()})
+		return bound.q.SweepMatrixDelivery(ctx, sqlc.SweepMatrixDeliveryParams{Purpose: purpose, IdleSeconds: idle.Seconds(),
+			ResumeSeconds: app.MatrixDeliveryResume.Seconds()})
 	})
 }
 

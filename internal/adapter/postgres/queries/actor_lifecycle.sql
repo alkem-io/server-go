@@ -63,24 +63,24 @@ WHERE actor_id=sqlc.arg(actor)::uuid AND provider='kratos' AND state<>'deleted';
 
 -- name: ReadPendingParkedIdentityDeletion :one
 -- A kept park retires the binding before its provider command runs. On a scrub
--- upgrade, carry the provider ID of that intent if it still needs completion.
+-- upgrade, carry the provider ID of that intent if it still needs completion. The
+-- retired binding is the authority, not the command, which expires with its kind's
+-- lifetime; the park wrote both in one transaction, so both carry its now().
 WITH latest AS (
- SELECT id,category,outcome,payload FROM audit_entry
+ SELECT id,category,outcome,payload,created_at FROM audit_entry
  WHERE subject_id=sqlc.arg(actor)::uuid AND category IN ('actor_parked','actor_restored')
    AND action=category AND correlation_id IS NULL AND outcome IN ('requested','completed')
  ORDER BY recorded_tx DESC,id DESC LIMIT 1
 )
-SELECT COALESCE(o.payload->>'external_id','')::text AS external_id
-FROM latest a JOIN outbox o ON o.aggregate_id=sqlc.arg(actor)::uuid
- AND o.kind='identity.delete.v1' AND o.payload->>'intent_audit_id'=a.id::text
- AND o.payload#>'{refs,actors}' @> jsonb_build_array(sqlc.arg(actor)::uuid)
+SELECT b.external_id
+FROM latest a JOIN identity_binding b ON b.actor_id=sqlc.arg(actor)::uuid AND b.provider='kratos'
+ AND b.state='deleted' AND b.deleted_at=a.created_at
 WHERE a.category='actor_parked' AND a.outcome='requested' AND a.payload->>'mode'='kept'
  AND NOT EXISTS (
   SELECT FROM audit_entry completed
   WHERE completed.subject_id=sqlc.arg(actor)::uuid AND completed.category=a.category
    AND completed.action=a.category AND completed.correlation_id=a.id AND completed.outcome='completed'
- )
-ORDER BY o.id DESC LIMIT 1;
+ );
 
 -- name: RetireParkedIdentity :exec
 UPDATE identity_binding SET state='deleted',deleted_at=now(),provider_confirmed=false,credential_types=NULL,oidc_providers=NULL

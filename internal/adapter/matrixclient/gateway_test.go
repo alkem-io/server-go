@@ -51,7 +51,8 @@ func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 				require.NoError(t, WriteGatewayIdentity(w, r))
 				ctx := app.WithActor(t.Context(), app.ActorFrom(r.Context()))
 				if resolution, ok := app.SessionResolutionFrom(r.Context()); ok {
-					ctx = app.WithSessionResolution(ctx, app.SessionResolution{State: app.SessionValid, ExpiresAt: resolution.ExpiresAt})
+					ctx = app.WithSessionResolution(ctx, app.SessionResolution{State: app.SessionValid, ExpiresAt: resolution.ExpiresAt,
+						AbsoluteExpiresAt: resolution.AbsoluteExpiresAt})
 				}
 				forwarded := r.Clone(ctx)
 				forwarded.Header.Set(GatewayIdentityHeader, w.Header().Get(GatewayIdentityHeader))
@@ -77,7 +78,7 @@ func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 						require.NoError(t, err)
 						var stored expiringDelivery
 						require.NoError(t, json.Unmarshal(delivery.value, &stored))
-						require.Equal(t, resolved.ExpiresAt.Unix(), stored.ExpiresAtUnix)
+						require.Equal(t, resolved.AbsoluteExpiresAt.Unix(), stored.ExpiresAtUnix)
 						require.Empty(t, resolver.renew)
 					}
 					whoami(r.Context(), w, MatrixIDs{Server: "test"})

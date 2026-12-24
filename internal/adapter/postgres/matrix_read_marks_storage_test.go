@@ -153,7 +153,7 @@ func TestMatrixReadMarkerMovesForwardInPlace(t *testing.T) {
 	require.Zero(t, left)
 }
 
-// Migration 0045 moves, for each marker key, exactly the row the reads before it returned as current into read_marker:
+// Migration 0046 moves, for each marker key, exactly the row the reads before it returned as current into read_marker:
 // a row a reader can return, then the newest target, then the newest row, with its time and writing transaction. It
 // leaves no marker in message. A later write moves the copied row.
 func TestMatrixReadMarkerHistoryMovesToItsTable(t *testing.T) {
@@ -167,7 +167,7 @@ func TestMatrixReadMarkerHistoryMovesToItsTable(t *testing.T) {
 		app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{viewer}})
 	require.NoError(t, err)
 	texts := readMarkerTexts(t, pool, room, author, 5)
-	// The schema before 0045, and history as its writer kept it: one row per move, and a concurrent write's newer row on
+	// The schema before 0046, and history as its writer kept it: one row per move, and a concurrent write's newer row on
 	// an older target.
 	_, err = pool.Exec(ctx, `DROP TABLE read_marker;
 CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_id,state_key,origin_server_ts DESC)
@@ -219,7 +219,7 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 		Read           time.Time
 		Tx             string
 	}
-	// The current row per key as the reads before 0045 chose it.
+	// The current row per key as the reads before 0046 chose it.
 	rows, err := pool.Query(ctx, `SELECT DISTINCT ON (m.scope_id,m.kind_id,m.owner_actor_id,m.state_key)
   m.scope_id, COALESCE(m.owner_actor_id,m.sender_id), t.name, COALESCE(m.payload->>'category','unthreaded'),
   m.relation_id, target.origin_server_ts, m.created_at, m.tx::text
@@ -232,7 +232,7 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 	require.NoError(t, err)
 	require.Len(t, expected, 5)
 
-	body, err := migrations.FS.ReadFile("0045_read_markers_one_row_per_key.up.sql")
+	body, err := migrations.FS.ReadFile("0046_read_markers_one_row_per_key.up.sql")
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, string(body))
 	require.NoError(t, err)
@@ -257,7 +257,7 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 		KindID: kinds["m.read"], RelationID: &texts[5],
 		Payload: json.RawMessage(`{"category":"unthreaded","refs":{"actors":[],"subjects":[]}}`)}})
 	require.NoError(t, err)
-	require.Equal(t, app.MessageInserted, results[0].Outcome, "a write after 0045 moves the copied row")
+	require.Equal(t, app.MessageInserted, results[0].Outcome, "a write after 0046 moves the copied row")
 	var count int
 	var target uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)::int, (array_agg(target_id))[1] FROM read_marker
