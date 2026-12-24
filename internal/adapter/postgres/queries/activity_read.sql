@@ -146,8 +146,8 @@ ORDER BY p.created_at DESC,p.row_id DESC;
 -- gathers its newest events as candidates: a first round stops at the first window holding any (at most take of them), a
 -- later round goes on until it holds take. One evaluation decides all the candidates' subjects. A space whose candidates
 -- are all unreadable answers their subjects, the bound to resume from (its candidates are the newest events below the old
--- bound, so nothing above their oldest is left unread) and whether older events may remain; the caller doubles take each
--- round, so the rounds grow with the logarithm of the unreadable events in front, not with their number.
+-- bound, so nothing above their oldest is left unread) and whether older events may remain; the caller takes four times
+-- as many each round, so the rounds grow with the logarithm of the unreadable events in front, not with their number.
 WITH RECURSIVE windows(id,lo,span,born,fill,excluded,n,created,subject) AS (
  SELECT s.id,COALESCE(b.bound,'infinity'),0,date_trunc('month',e.created_at),CASE WHEN b.bound IS NULL THEN 1 ELSE sqlc.arg(take)::integer END,
   (SELECT ARRAY(SELECT t FROM unnest(p.excluded) t) FROM entity_type_config pc

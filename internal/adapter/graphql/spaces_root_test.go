@@ -411,8 +411,8 @@ func TestSpaceShellFieldsOverHTTP(t *testing.T) {
 // Space.lastActivityAt: the newest event in the space's own scope that the feed would show the reader (visible, less the
 // policy's excluded types, on content the reader may READ), at any age back to the month the space was created in; null
 // without one and for a visitor who sees the space only at its face. A subspace's event is its own, not its parent's.
-// Selecting the field adds one statement for the whole page, and one more round, each taking twice the candidates of the
-// one before, only while a space's candidates are all on content the reader may not open.
+// Selecting the field adds one statement for the whole page, and one more round, each taking four times the candidates of
+// the one before, only while a space's candidates are all on content the reader may not open.
 func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceDialogFixture(t)
@@ -557,6 +557,18 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	screened, rounds := read("member", node, f.imported)
 	require.Equal(t, parentLast, *at(screened["node"].(map[string]any)["lastActivityAt"]), "the feed's newest event the member may open")
 	require.Equal(t, parentStatements+1, rounds, "one more round, without the unreadable subjects")
+
+	// 72 more, three in a row on each of 24 posts the member cannot open, between those and the readable event: the rounds
+	// take 8, 32 and 128 candidates, so the readable event is reached in the third
+	_, err = f.pool.Exec(ctx, `WITH posts AS (SELECT n,create_entity_with_profile('post',$2,NULL,'Hidden '||n,NULL,NULL,$3) AS id
+	 FROM generate_series(0,23) n), typed AS (INSERT INTO post(id,content_kind) SELECT id,'text' FROM posts)
+	 INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+	 SELECT 'post-created',$3,p.id,$1,$1,date_trunc('milliseconds',now()-(10+3*p.n+j)*interval '1 minute') FROM posts p CROSS JOIN generate_series(0,2) j`,
+		f.imported, f.privateTop, f.owner)
+	require.NoError(t, err)
+	crowded, crowdedRounds := read("member", node, f.imported)
+	require.Equal(t, parentLast, *at(crowded["node"].(map[string]any)["lastActivityAt"]), "past 24 subjects the member may not open")
+	require.Equal(t, parentStatements+2, crowdedRounds, "three rounds for 72 events over 24 unreadable subjects")
 
 	// the same for an admin's events on a draft post the member cannot open, in front of an event 400 days old
 	var draft uuid.UUID

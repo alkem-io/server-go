@@ -251,8 +251,8 @@ func readPageExtras(ctx context.Context, bound *BoundStore, headers app.BootDocu
 // readSpaceLastActivity answers Space.lastActivityAt for the page spaces it admits: the newest event of a space's own
 // scope that the feed would show the reader (ReadLastVisibleActivity). A space whose candidates were all unreadable, with
 // older events left, is asked again below them and without their subjects, so no round reads what an earlier one read.
-// Each round takes twice the candidates of the one before (8, 16, 32 ...): a space with E unreadable events in front of
-// its newest readable one takes about log2(E/8)+1 rounds.
+// Each round takes four times the candidates of the one before (8, 32, 128 ...): a space with E unreadable events in front
+// of its newest readable one takes at most 1+log4(3E/8) rounds, and E ends at the space's creation month.
 func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
 	var spaces, unreadable []uuid.UUID
 	var before []time.Time // empty on the first round: every space reads from now
@@ -261,7 +261,7 @@ func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.B
 			spaces = append(spaces, id)
 		}
 	}
-	for take := int32(8); len(spaces) != 0; take *= 2 {
+	for take := int32(8); len(spaces) != 0; take *= 4 {
 		rows, err := bound.q.ReadLastVisibleActivity(ctx, sqlc.ReadLastVisibleActivityParams{Spaces: spaces, Before: before,
 			Unreadable: unreadable, Take: take})
 		if err != nil {

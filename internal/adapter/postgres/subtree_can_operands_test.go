@@ -320,7 +320,7 @@ func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) 
 // quiet space stops at its event's window, and a space without events reads every month down to the one it was created
 // in, never before it. Like the feed, it answers only an event whose subject the reader may READ: a round whose
 // candidates are all unreadable names their subjects and the bound below them, and the next round reads on from that
-// bound without them, never again above it, gathering twice the candidates of the round before. The page itself only asks
+// bound without them, never again above it, gathering four times the candidates of the round before. The page itself only asks
 // for activityScore's verdict when the field is selected, and counts no score for it.
 func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 	t.Parallel()
@@ -373,7 +373,7 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 		hiddenAt = append(hiddenAt, event(screened, hidden, "callout-published",
 			fmt.Sprintf("date_trunc('month',now())-interval '2 months'+interval '%d hours'", hours+1)))
 	}
-	// 50 newer events, each on its own post in the stranger's closed space: more than the first two rounds take (8 + 16)
+	// 50 newer events, each on its own post in the stranger's closed space: more than the first two rounds take (8 + 32)
 	crowdedAt := event(crowded, crowded, "callout-published", "date_trunc('month',now())-interval '1 year'")
 	_, err = tx.Exec(ctx, `WITH posts AS (SELECT n,create_entity_with_profile('post',$2,NULL,'Hidden',NULL,NULL,$3) AS id FROM generate_series(1,50) n),
  typed AS (INSERT INTO post(id,content_kind) SELECT id,'text' FROM posts)
@@ -446,17 +446,17 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 	require.True(t, screenedAt.Equal(row.LastActivityAt))
 	require.Equal(t, map[string]bool{"activity_witness_current": false, "activity_witness_recent": true, "activity_witness_old": true},
 		read1, "the next round reads on from the bound, not again from now")
-	// each round gathers twice the candidates of the one before, so 50 unreadable subjects in front take three rounds
+	// each round gathers four times the candidates of the one before, so 50 unreadable subjects in front take three rounds
 	var unreadable []uuid.UUID
 	var bound []time.Time
-	for round, take := range []int32{8, 16} {
+	for round, take := range []int32{8, 32} {
 		row, _ = lastActivity(crowded, take, bound, unreadable...)
 		require.False(t, row.Found, "round %d", round+1)
 		require.True(t, row.More, "round %d", round+1)
 		require.Len(t, row.Unreadable, int(take), "round %d gathers its take across windows", round+1)
 		unreadable, bound = append(unreadable, row.Unreadable...), []time.Time{row.ResumeBefore}
 	}
-	row, _ = lastActivity(crowded, 32, bound, unreadable...)
+	row, _ = lastActivity(crowded, 128, bound, unreadable...)
 	require.True(t, row.Found, "the third round reaches the readable event")
 	require.True(t, crowdedAt.Equal(row.LastActivityAt))
 
