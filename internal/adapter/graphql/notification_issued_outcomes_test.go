@@ -134,6 +134,10 @@ func TestIssuedMembershipOutcomes(t *testing.T) {
 	require.Equal(t, []kind.WithheldRole{{Role: "lead", Reason: "role_limits"}}, storedRoles)
 	assertIssuedNotice(t, ctx, f, withheld, "space_admin_community_invitation_response", f.admin,
 		"Deferred invitee accepted the invitation to Invite space", "accepted the invitation to join")
+	// the in-app notice names withheld roles on an organization only, as legacy (#392)
+	var inApp string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload::text FROM notification WHERE outbox_id=$1 AND recipient_id=$2`, withheld, f.admin).Scan(&inApp))
+	require.NotContains(t, inApp, "withheld_roles")
 	require.Positive(t, deliverIssuedNotices(t, ctx, f)["space_admin_community_invitation_response:email"])
 
 	expired, _ := inviteUser(t, f.pool, "Expired invitee")
