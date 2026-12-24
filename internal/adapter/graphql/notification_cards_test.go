@@ -23,19 +23,27 @@ import (
 const notificationCardsDocument = `query($first:Int!){notifications(first:$first){edges{node{
   id
   actor{id}
-  space{id}
-  subject{id ... on Post{content{
-    ... on PollContent{question status totalVotes myVotes options{id value votes mine}}
-    ... on DocumentContent{document{id docType engine}}}}}
+  space{id url about{displayName}}
+  subject{id ... on Post{url about{displayName} room{id} can{read} content{
+    ... on PollContent{question status deadline totalVotes myVotes options{id value sortOrder votes percentage mine}}
+    ... on DocumentContent{document{id docType engine can{read edit}}}}}}
 }}}}`
 
 type notificationCard struct {
 	ID    uuid.UUID
 	Actor *struct{ ID uuid.UUID }
-	Space *struct{ ID uuid.UUID }
-	// a node's id, and the content arm the card selects
+	Space *struct {
+		ID    uuid.UUID
+		URL   string
+		About struct{ DisplayName string }
+	}
+	// a node's id, and the Post fields a card selects
 	Subject *struct {
 		ID      uuid.UUID
+		URL     string
+		About   struct{ DisplayName string }
+		Room    *struct{ ID uuid.UUID }
+		Can     struct{ Read bool }
 		Content json.RawMessage
 	}
 }
@@ -153,14 +161,34 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	require.Equal(t, f.space, card.Space.ID)
 	require.NotNil(t, card.Subject)
 	require.Equal(t, open, card.Subject.ID)
-	require.JSONEq(t, fmt.Sprintf(`{"question":"Which?","status":"OPEN","totalVotes":2,"myVotes":[%q],"options":[{"id":%q,"value":"Yes","votes":2,"mine":true},{"id":%q,"value":"No","votes":0,"mine":false}]}`,
+	require.Equal(t, "open-poll", card.Subject.About.DisplayName)
+	require.NotEmpty(t, card.Subject.URL)
+	require.NotEmpty(t, card.Space.URL)
+	require.True(t, card.Subject.Can.Read)
+	require.JSONEq(t, fmt.Sprintf(`{"question":"Which?","status":"OPEN","deadline":null,"totalVotes":2,"myVotes":[%q],"options":[
+	 {"id":%q,"value":"Yes","sortOrder":0,"votes":2,"percentage":100,"mine":true},{"id":%q,"value":"No","sortOrder":1,"votes":0,"percentage":0,"mine":false}]}`,
 		yes, yes, no), string(card.Subject.Content), "an inline poll card carries its options and the viewer's votes")
-	for id, document := range map[uuid.UUID]string{
-		memoCard:       fmt.Sprintf(`{"document":{"id":%q,"docType":"RICHTEXT","engine":"yjs"}}`, memoDocument),
-		whiteboardCard: fmt.Sprintf(`{"document":{"id":%q,"docType":"EXCALIDRAW","engine":"yjs"}}`, whiteboardDocument),
-	} {
+	for id, want := range map[uuid.UUID]struct {
+		document uuid.UUID
+		docType  string
+		name     string
+	}{memoCard: {memoDocument, "RICHTEXT", "memo-card"}, whiteboardCard: {whiteboardDocument, "EXCALIDRAW", "whiteboard-card"}} {
 		require.NotNil(t, cards[id].Subject)
-		require.JSONEq(t, document, string(cards[id].Subject.Content), "a document card names its type before it is opened")
+		var content struct {
+			Document struct {
+				ID      uuid.UUID
+				DocType string
+				Engine  string
+				Can     struct{ Read, Edit bool }
+			}
+		}
+		require.NoError(t, json.Unmarshal(cards[id].Subject.Content, &content))
+		require.Equal(t, want.document, content.Document.ID, "a document card names its document before it is opened")
+		require.Equal(t, want.docType, content.Document.DocType)
+		require.Equal(t, "yjs", content.Document.Engine)
+		require.True(t, content.Document.Can.Read)
+		require.Equal(t, want.name, cards[id].Subject.About.DisplayName, "the holding post names the card")
+		require.NotEmpty(t, cards[id].Subject.URL)
 	}
 	require.Nil(t, cards[unreadablePost].Subject, "a post the viewer cannot read is null, with the rest of the card intact")
 	require.NotNil(t, cards[unreadablePost].Actor)
