@@ -260,7 +260,7 @@ func (s *SubtreeService) ownerAccounts(ctx context.Context, headers BootDocument
 // lateFaces reads a page's late rows by id into their own document and loads them with the page's face loader.
 func (s *SubtreeService) lateFaces(ctx context.Context, query SubtreeQuery) (BootDocument, error) {
 	late := BootDocument{}
-	if err := s.readFaceQuery(ctx, late, query, nil); err != nil {
+	if err := s.readFaceQuery(ctx, late, query); err != nil {
 		return nil, err
 	}
 	return late, s.completeFaces(ctx, late, query.Selection, nil)

@@ -2759,57 +2759,7 @@ VALUES($1,$2,'item',0),($1,$3,'item',1),($1,$4,'item',2),($1,$5,'item',3)`, post
 	}
 	require.NotNil(t, late)
 	require.Equal(t, []struct{ ID uuid.UUID }{{spaceChild}}, *late)
-	// Two levels below that late item space: its child's faces and children are read in the same loader step as the child,
-	// as a page space's would be.
-	var spaceGrandchild, template uuid.UUID
-	space(spaceChild, "Documents grandchild", "inherit", nil, f.admin, &spaceGrandchild)
-	// the child's stage names a default template, which the face loader reads for the child as for a page space
-	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO template(id,kind)
- VALUES(create_entity_with_profile('template',$1,NULL,'Stage default',p_created_by=>$2),'post') RETURNING id`, host, f.admin).Scan(&template))
-	_, err = f.pool.Exec(t.Context(), `WITH set AS (INSERT INTO choice_set(owner_entity_id,attribute_type_id)
- SELECT $1,id FROM attribute_type WHERE namespace='core' AND name='stage' RETURNING id),
- stage AS (INSERT INTO choice(choice_set_id,value) SELECT id,'Child stage' FROM set RETURNING id)
- INSERT INTO stage_template_default(stage_id,template_id) SELECT id,$2 FROM stage`, spaceChild, template)
-	require.NoError(t, err)
-	var deep struct {
-		Activity struct {
-			Edges []struct {
-				Node struct {
-					Subject struct {
-						Content struct {
-							Spaces []struct {
-								ID        uuid.UUID
-								Subspaces []struct {
-									ID     uuid.UUID
-									Stages []struct {
-										Name            string
-										DefaultTemplate *struct{ ID uuid.UUID }
-									}
-									Subspaces []struct{ ID uuid.UUID }
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	require.Empty(t, f.call(t, f.admin, `query($space:UUID!){activity(space:$space){edges{node{subject{... on Post{content{
-	 ... on SpacesContent{spaces{id subspaces{id stages{name defaultTemplate{id}} subspaces{id}}}}}}}}}}}`, map[string]any{"space": host}, &deep))
-	require.Len(t, deep.Activity.Edges, 1)
-	var nestings int
-	for _, s := range deep.Activity.Edges[0].Node.Subject.Content.Spaces {
-		if s.ID == f.space {
-			require.Len(t, s.Subspaces, 1)
-			require.Equal(t, spaceChild, s.Subspaces[0].ID)
-			require.Equal(t, []struct{ ID uuid.UUID }{{spaceGrandchild}}, s.Subspaces[0].Subspaces)
-			require.Len(t, s.Subspaces[0].Stages, 1)
-			require.Equal(t, "Child stage", s.Subspaces[0].Stages[0].Name)
-			require.Equal(t, &struct{ ID uuid.UUID }{template}, s.Subspaces[0].Stages[0].DefaultTemplate, "the child's stage default")
-			nestings++
-		}
-	}
-	require.Equal(t, 1, nestings, "f.space is listed once")
+	lateItemsCompleteAsPageRows(t, f, space, host, post, spaceChild)
 	const selection = `content{... on SpacesContent{selectedIds}}`
 	editor, _ := read(f.admin, post, selection)
 	require.Equal(t, []uuid.UUID{other, f.space, alpha, beta}, editor.SelectedIDs, "the unavailable out-of-account target is editable")
@@ -3353,4 +3303,121 @@ func TestFormPresentationLengthLimitsOverHTTP(t *testing.T) {
 	require.Empty(t, f.call(t, f.admin, edit, map[string]any{"id": form, "about": map[string]any{"displayName": "Edited legacy form"}}, &map[string]any{}))
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults->>'title' FROM post WHERE id=$1`, form).Scan(&storedTitle))
 	require.Equal(t, title+"x", storedTitle)
+}
+
+// lateItemsCompleteAsPageRows checks that a space a post's references add late answers exactly as the same space read as a
+// page row, and that the late items complete in one pass.
+func lateItemsCompleteAsPageRows(t *testing.T, f *documentFixture, space func(any, string, string, any, any, *uuid.UUID),
+	host, post, spaceChild uuid.UUID) {
+	t.Helper()
+	var err error
+	// A space a post's references add late answers exactly as the same space read as a page row with the same selection:
+	// its children two levels deep and its own and its child's stage default templates.
+	var spaceGrandchild, template uuid.UUID
+	space(spaceChild, "Documents grandchild", "inherit", nil, f.admin, &spaceGrandchild)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO template(id,kind)
+ VALUES(create_entity_with_profile('template',$1,NULL,'Stage default',p_created_by=>$2),'post') RETURNING id`, host, f.admin).Scan(&template))
+	for _, owner := range []uuid.UUID{f.space, spaceChild} {
+		_, err = f.pool.Exec(t.Context(), `WITH set AS (INSERT INTO choice_set(owner_entity_id,attribute_type_id)
+ SELECT $1,id FROM attribute_type WHERE namespace='core' AND name='stage' RETURNING id),
+ stage AS (INSERT INTO choice(choice_set_id,value) SELECT id,'Stage' FROM set RETURNING id)
+ INSERT INTO stage_template_default(stage_id,template_id) SELECT id,$2 FROM stage`, owner, template)
+		require.NoError(t, err)
+	}
+	const face = `id stages{name defaultTemplate{id}} subspaces{id stages{name defaultTemplate{id}} subspaces{id}}`
+	var page struct{ Node json.RawMessage }
+	require.Empty(t, f.call(t, f.admin, `query($id:UUID!){node(id:$id){... on Space{`+face+`}}}`, map[string]any{"id": f.space}, &page))
+	var lateFeed struct {
+		Activity struct {
+			Edges []struct {
+				Node struct {
+					Subject struct {
+						Content struct{ Spaces []json.RawMessage }
+					}
+				}
+			}
+		}
+	}
+	require.Empty(t, f.call(t, f.admin, `query($space:UUID!){activity(space:$space){edges{node{subject{... on Post{content{
+	 ... on SpacesContent{spaces{`+face+`}}}}}}}}}`, map[string]any{"space": host}, &lateFeed))
+	require.Len(t, lateFeed.Activity.Edges, 1)
+	type stage struct {
+		Name            string
+		DefaultTemplate *struct{ ID uuid.UUID }
+	}
+	var item struct {
+		ID        uuid.UUID
+		Stages    []stage
+		Subspaces []struct {
+			ID        uuid.UUID
+			Stages    []stage
+			Subspaces []struct{ ID uuid.UUID }
+		}
+	}
+	var lateFace json.RawMessage
+	for _, raw := range lateFeed.Activity.Edges[0].Node.Subject.Content.Spaces {
+		require.NoError(t, json.Unmarshal(raw, &item))
+		if item.ID == f.space {
+			lateFace = raw
+			break
+		}
+	}
+	require.NotNil(t, lateFace, "f.space is a late item of the feed's post")
+	require.JSONEq(t, string(page.Node), string(lateFace), "the late item's face equals its page face")
+	bound := []stage{{"Stage", &struct{ ID uuid.UUID }{template}}}
+	require.Equal(t, bound, item.Stages, "its own stage default")
+	require.Len(t, item.Subspaces, 1)
+	require.Equal(t, spaceChild, item.Subspaces[0].ID)
+	require.Equal(t, bound, item.Subspaces[0].Stages, "its child's stage default")
+	require.Equal(t, []struct{ ID uuid.UUID }{{spaceGrandchild}}, item.Subspaces[0].Subspaces)
+	// The late items complete in one pass: a second referenced space with a bound stage costs no further statement.
+	statements := func() int {
+		trace := &postPageTrace{statements: map[string]postPageStatement{}}
+		f.graphql(t, context.WithValue(t.Context(), postPageTraceKey{}, trace), f.admin, `query($space:UUID!){activity(space:$space){edges{
+	 node{subject{... on Post{content{... on SpacesContent{spaces{`+face+`}}}}}}}}}`, map[string]any{"space": host})
+		total := 0
+		for _, statement := range trace.statements {
+			total += statement.Calls
+		}
+		return total
+	}
+	one := statements()
+	var second, itemAccount uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT account_id FROM space WHERE id=$1`, f.space).Scan(&itemAccount))
+	space(entity.PlatformID, "Second late item", "inherit", itemAccount, f.admin, &second)
+	_, err = f.pool.Exec(t.Context(), `WITH set AS (INSERT INTO choice_set(owner_entity_id,attribute_type_id)
+ SELECT $1,id FROM attribute_type WHERE namespace='core' AND name='stage' RETURNING id),
+ stage AS (INSERT INTO choice(choice_set_id,value) SELECT id,'Stage' FROM set RETURNING id),
+ bound AS (INSERT INTO stage_template_default(stage_id,template_id) SELECT id,$2 FROM stage)
+ INSERT INTO entity_reference(owner_entity_id,target_entity_id,role,sort_order) VALUES($3,$1,'item',4)`, second, template, post)
+	require.NoError(t, err)
+	require.Equal(t, one, statements(), "a second late space with a bound stage")
+	var both struct {
+		Activity struct {
+			Edges []struct {
+				Node struct {
+					Subject struct {
+						Content struct {
+							Spaces []struct {
+								ID     uuid.UUID
+								Stages []stage
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	require.Empty(t, f.call(t, f.admin, `query($space:UUID!){activity(space:$space){edges{node{subject{... on Post{content{
+	 ... on SpacesContent{spaces{id stages{name defaultTemplate{id}}}}}}}}}}}`, map[string]any{"space": host}, &both))
+	served := 0
+	for _, s := range both.Activity.Edges[0].Node.Subject.Content.Spaces {
+		if s.ID == second || s.ID == f.space {
+			require.Equal(t, bound, s.Stages, "late item %s", s.ID)
+			served++
+		}
+	}
+	require.Equal(t, 2, served, "both late items are listed with their stage defaults")
+	_, err = f.pool.Exec(t.Context(), `DELETE FROM entity_reference WHERE owner_entity_id=$1 AND target_entity_id=$2`, post, second)
+	require.NoError(t, err)
 }
