@@ -216,6 +216,8 @@ The fifth purpose, `platform_admin_space_created`, reaches platform Support and 
 
 Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. Support fallback for applications still routes to the configured email destination.
 
+A mention of an organization (`organization_mention`) and a message to it (`organization_message`) reach its admins and owners, once per person. The other organization notices go to its admins only.
+
 When an administrator approves a space application or adds a member directly, the member-joined notice goes to the other space admins on their enabled channels. The new member still gets their own welcome according to their notification preferences.
 
 ### Intake

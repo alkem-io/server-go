@@ -31,7 +31,7 @@ func init() {
 		})})
 	RegisterNotification("organization_message", NotificationHandler{Resolve: resolveContactNotice("organization", false,
 		func(f ContactNotificationFact, s ContactNotificationSource) NotificationAudience {
-			return recipientsAt(f.Recipient, "admin").exceptPush(s.Sender)
+			return recipientsAt(f.Recipient, "admin", "owner").exceptPush(s.Sender) // admins and owners, once each (#394)
 		})})
 	RegisterNotification("organization_message_sender", NotificationHandler{Resolve: resolveContactNotice("organization", true,
 		func(_ ContactNotificationFact, s ContactNotificationSource) NotificationAudience {

@@ -182,6 +182,8 @@ func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 	enableIssuedNotificationGraph(t, f, nil)
 	admin, _ := inviteUser(t, f.pool, "Organization decision admin")
 	org := inviteOrganization(t, f.pool, admin, "Decision organization")
+	owner, _ := inviteUser(t, f.pool, "Organization decision owner")
+	f.grant(t, owner, org, "associate", "owner")
 	ctx, pump := issuedNoticePump(t, f, "membership.decided.v1")
 	var last int64
 	for _, decision := range []struct{ action, state, copy string }{
@@ -219,6 +221,11 @@ func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 		require.NotContains(t, string(applicantInbox.Data), `"outcome"`)
 	}
 	require.Positive(t, deliverIssuedNotices(t, ctx, f)["organization_admin_associate_invitation_response:email"])
+	// The invitation response stays with admins: an owner who is not an admin is not told (#394).
+	var owned int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM notification WHERE recipient_id=$1)+
+		(SELECT count(*) FROM notification_delivery WHERE recipient_id=$1)`, owner).Scan(&owned))
+	require.Zero(t, owned)
 }
 
 func pendingOutcomeRequest(t *testing.T, f *inviteFixture, actor, resource uuid.UUID) uuid.UUID {

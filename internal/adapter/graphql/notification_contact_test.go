@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime/quotedprintable"
 	"net/mail"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 func TestContactNotificationOverHTTP(t *testing.T) {
@@ -57,6 +59,15 @@ func TestContactNotificationOverHTTP(t *testing.T) {
 	_, creation, _ := coreCreation(t, f.pool)
 	require.NoError(t, creation.AssignRole(ctx, core, admin, org, "associate"))
 	require.NoError(t, creation.AssignRole(ctx, core, admin, org, "admin"))
+	owner, _ := inviteUser(t, f.pool, "Contact owner")
+	ownerAdmin, _ := inviteUser(t, f.pool, "Contact owner and admin")
+	associate, _ := inviteUser(t, f.pool, "Contact associate")
+	for actor, roles := range map[uuid.UUID][]credential.Role{owner: {"associate", "owner"},
+		ownerAdmin: {"associate", "owner", "admin"}, associate: {"associate"}} {
+		for _, role := range roles {
+			require.NoError(t, creation.AssignRole(ctx, core, actor, org, role))
+		}
+	}
 	_, err = f.pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('outbox','id'), ('x'||substr(md5($1),1,12))::bit(48)::bigint * 1000 + 1, false)`, sender.String())
 	require.NoError(t, err)
 	logCore, logs := observer.New(zap.InfoLevel)
@@ -125,6 +136,14 @@ func TestContactNotificationOverHTTP(t *testing.T) {
 	require.Equal(t, "", email(organization, sender, "organization_message_sender").Header.Get("Reply-To"))
 	require.Equal(t, "Contact sender sent a message to your organization", email(organization, admin, "organization_message").Header.Get("Subject"))
 	require.Contains(t, inbox(admin), "Organization contact body")
+	// Every admin and owner is told, once each; a plain associate is not (#394).
+	for _, recipient := range []uuid.UUID{owner, ownerAdmin} {
+		require.Equal(t, 1, count(`SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2
+			AND purpose='organization_message' AND channel='email'`, organization.ID, recipient))
+		require.Equal(t, 1, strings.Count(inbox(recipient), "Organization contact body"))
+	}
+	require.Zero(t, count(`SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2`, organization.ID, associate))
+	require.NotContains(t, inbox(associate), "Organization contact body")
 	const settings = `mutation($id:UUID!,$prefs:JSON!){setSettings(id:$id,namespace:"core",name:"notification_prefs",value:$prefs){id}}`
 	separate := f.do(t, sender, settings, map[string]any{"id": sender,
 		"prefs": map[string]any{"organization_message_sender": map[string]bool{"email": false}}})

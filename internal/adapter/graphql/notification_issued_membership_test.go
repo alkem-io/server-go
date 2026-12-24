@@ -174,6 +174,8 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 	otherAdmin := makeUser("Other organization administrator")
 	org := inviteOrganization(t, f.pool, orgAdmin, "Partner organization")
 	f.grant(t, otherAdmin, org, "admin")
+	orgOwner := makeUser("Organization owner")
+	f.grant(t, orgOwner, org, "associate", "owner")
 	invitation := invite(f.space, f.admin, org)
 	last = pump(requestNoticeFact, f.space, last)
 	assertIssuedNotice(t, ctx, f, last, "organization_invited_to_space", orgAdmin,
@@ -219,6 +221,10 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 	associateJoined := pump(joinedNoticeFact, org, orgApplication)
 	assertIssuedNotice(t, ctx, f, associateJoined, "organization_admin_associate_joined", otherAdmin,
 		"Applicant has joined Partner organization", "as an associate")
+	// These organisation notices stay with admins: an owner who is not an admin gets none of them (#394).
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM notification WHERE recipient_id=$1)+
+		(SELECT count(*) FROM notification_delivery WHERE recipient_id=$1)`, orgOwner).Scan(&count))
+	require.Zero(t, count)
 
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open"}`)
 	member := makeUser("Joining member")
