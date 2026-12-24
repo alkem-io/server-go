@@ -432,6 +432,12 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	subspaceLast := event(f.pinnedFirst, "callout-published", true, "1 minute")
 	ecoLast := event(f.eco1, "callout-published", true, "400 days") // found only by a deep window
 
+	// the viewer roots (recent spaces, the account's hosted spaces) merge their space selections into the page's
+	store := registeredStore(t, pgscope.New(f.pool))
+	reader := &app.SubtreeService{Repository: store, Accounts: store}
+	handler := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
+		Resolvers: &resolver.Resolver{Svc: &app.Services{Subtree: reader, Boot: &app.BootService{Reader: reader, Repository: store},
+			Viewer: &app.ViewerService{Reader: store, Accounts: store, Subtree: reader}}}}), true, false)
 	read := func(actor, document string, id uuid.UUID) (map[string]any, int64) {
 		var result struct {
 			Data   map[string]any
@@ -443,7 +449,7 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 		request := httptest.NewRequestWithContext(app.WithActor(ctx, f.actors[actor]), http.MethodPost, "/graphql", bytes.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		f.handler.ServeHTTP(response, request)
+		handler.ServeHTTP(response, request)
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result), response.Body.String())
 		require.Empty(t, result.Errors, response.Body.String())
 		return result.Data, f.trace.reads.Load() - before
@@ -492,6 +498,48 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	require.NotNil(t, related[f.eco1])
 	require.Equal(t, ecoLast, *related[f.eco1])
 
+	// every other way a space face is listed carries the field the same way
+	answers := func(caller, document string, id uuid.UUID, path ...string) map[uuid.UUID]*time.Time {
+		data, _ := read(caller, document, id)
+		var walk func(value any, path []string)
+		out := map[uuid.UUID]*time.Time{}
+		walk = func(value any, path []string) {
+			switch v := value.(type) {
+			case []any:
+				for _, item := range v {
+					walk(item, path)
+				}
+			case map[string]any:
+				if len(path) == 0 {
+					out[uuid.MustParse(v["id"].(string))] = at(v["lastActivityAt"])
+					return
+				}
+				walk(v[path[0]], path[1:])
+			}
+		}
+		walk(data, path)
+		return out
+	}
+	for name, c := range map[string]struct {
+		document string
+		path     []string
+		want     map[uuid.UUID]time.Time
+	}{
+		"top level": {`{spaces(filter:{kind:SPACE},first:500){edges{node{id lastActivityAt}}}}`,
+			[]string{"spaces", "edges", "node"}, map[uuid.UUID]time.Time{f.imported: parentLast, f.eco1: ecoLast}},
+		"recent spaces (merged selection)": {`{viewer{recentSpaces(first:10){space{id lastActivityAt}}}}`,
+			[]string{"viewer", "recentSpaces", "space"}, map[uuid.UUID]time.Time{f.imported: parentLast, f.eco1: ecoLast}},
+		"hosted by the viewer's account (merged selection)": {`{viewer{account{hosted{spaces{id lastActivityAt}}}}}`,
+			[]string{"viewer", "account", "hosted", "spaces"}, map[uuid.UUID]time.Time{f.imported: parentLast}},
+	} {
+		got := answers("member", c.document, f.imported, c.path...)
+		for id, want := range c.want {
+			require.Contains(t, got, id, name)
+			require.NotNil(t, got[id], name)
+			require.Equal(t, want, *got[id], name)
+		}
+	}
+
 	event(f.privateTop, "callout-published", true, "1 hour") // so only the gate keeps the visitor's answer null
 	visitorFace, _ := read("visitor", node, f.privateTop)
 	require.Nil(t, visitorFace["node"].(map[string]any)["lastActivityAt"], "null without READ")
@@ -503,6 +551,21 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	screened, rounds := read("member", node, f.imported)
 	require.Equal(t, parentLast, *at(screened["node"].(map[string]any)["lastActivityAt"]), "the feed's newest event the member may open")
 	require.Equal(t, parentStatements+1, rounds, "one more round, without the unreadable subjects")
+
+	// the same for an admin's events on a draft post the member cannot open, in front of an event 400 days old
+	var draft uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) SELECT create_entity_with_profile('post',$1,NULL,'Draft',NULL,NULL,$2),'text'
+	 RETURNING id`, f.eco1, f.owner).Scan(&draft))
+	_, err := f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,'draft')::authz_scalar)
+	 ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, draft)
+	require.NoError(t, err)
+	for minutes := range 9 {
+		on(f.eco1, draft, "post-created", true, fmt.Sprintf("%d minutes", minutes+1))
+	}
+	unopened, _ := read("member", `query($id:UUID!){node(id:$id){id}}`, draft)
+	require.Nil(t, unopened["node"], "the member cannot open the draft")
+	drafted, _ := read("member", node, f.eco1)
+	require.Equal(t, ecoLast, *at(drafted["node"].(map[string]any)["lastActivityAt"]), "a draft the member cannot open is skipped")
 }
 
 // The client's V2DashboardRecentSpaces with the fragments it spreads, verbatim (client-web
