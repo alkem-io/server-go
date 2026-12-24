@@ -229,17 +229,13 @@ func (s *NotificationService) UnreadNotifications(ctx context.Context) (Notifica
 	}
 	categories, spaces := map[string]int{}, map[uuid.UUID]int{}
 	for _, row := range rows {
-		var payload struct {
-			Refs struct {
-				Spaces []uuid.UUID `json:"spaces"`
-			} `json:"refs"`
-		}
-		if err := json.Unmarshal(row.Payload, &payload); err != nil {
+		refs, err := notificationRefs(row.Payload)
+		if err != nil {
 			return NotificationUnreadCounts{}, err
 		}
 		categories[row.Category]++
-		for _, space := range payload.Refs.Spaces {
-			spaces[space]++
+		if refs.Space != uuid.Nil {
+			spaces[refs.Space]++
 		}
 	}
 	result := NotificationUnreadCounts{ByCategory: make([]NotificationCategoryCount, 0, len(categories)), BySpace: make([]NotificationSpaceCount, 0, len(spaces))}
