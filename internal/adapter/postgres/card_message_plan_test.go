@@ -229,6 +229,9 @@ func TestNotificationInboxReadsEachPurposeOnce(t *testing.T) {
 				if scan.Relation == "attribute_type" || scan.CTE == "retained" {
 					reads[scan.Relation+scan.CTE] += scan.loops()
 				}
+				if scan.Relation == "attribute_type" { // by its key: an index or bitmap condition on the purpose id, never a scan of the table
+					require.Contains(t, scan.IndexCond+scan.RecheckCond, "id = ", "%s on attribute_type", scan.Kind)
+				}
 				for _, child := range scan.Children {
 					visit(child)
 				}

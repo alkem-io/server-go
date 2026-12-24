@@ -12,7 +12,7 @@ import (
 )
 
 func viewerFieldsOnly(selection app.SpaceSelection) bool {
-	if selection.ActorFields == nil || selection.Parents || len(selection.Can) != 0 || len(selection.Facets) != 0 {
+	if selection.ActorFields == nil || selection.Parents || selection.LastActivity || len(selection.Can) != 0 || len(selection.Facets) != 0 {
 		return false
 	}
 	for _, field := range selection.Fields {

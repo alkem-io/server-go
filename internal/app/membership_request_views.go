@@ -363,9 +363,10 @@ func MergeSelections(a, b SpaceSelection) SpaceSelection {
 }
 
 // MergeFaces merges into s what another selection asks of the page's faces: its fields, facets and can flags, its actor
-// faces and the owner accounts they name, and the parents, leads, host, curated hub items and reference paths it needs.
-// The account schedule, the relations and the page's own controls stay s's. Both hosted merges (accountRows, selectOwnerAccount) go through it, so a
-// field the faces need cannot be copied at one and missed at the other (TestMergeFacesClassifiesEverySelectionField).
+// faces and the owner accounts they name, the parents, leads, host, curated hub items and reference paths it needs, and
+// the lastActivityAt probe. The account schedule, the relations and the page's own controls stay s's. The hosted merges
+// (accountRows, selectOwnerAccount) and the relation batch (relationQuery) go through it, so a field the faces need
+// cannot be copied at one and missed at another (TestMergeFacesClassifiesEverySelectionField).
 func (s *SpaceSelection) MergeFaces(other SpaceSelection) {
 	merged := MergeSelections(*s, other)
 	s.Fields, s.Facets, s.Can = merged.Fields, merged.Facets, merged.Can

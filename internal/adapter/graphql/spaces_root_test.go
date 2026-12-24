@@ -418,7 +418,7 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 		var at time.Time
 		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
  VALUES($2,$3,$1,$1,$1,$4,date_trunc('milliseconds',now()-$5::interval)) RETURNING created_at`, scope, kind, f.member, visible, age).Scan(&at))
-		return at
+		return at.UTC()
 	}
 	parentLast := event(f.imported, "callout-published", true, "3 days")
 	event(f.imported, "callout-published", true, "40 days")
@@ -449,6 +449,7 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 		}
 		parsed, err := time.Parse(time.RFC3339Nano, value.(string))
 		require.NoError(t, err)
+		parsed = parsed.UTC()
 		return &parsed
 	}
 	const node = `query($id:UUID!){node(id:$id){id ... on Space{lastActivityAt activityScore}}}`
@@ -473,6 +474,20 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 
 	eco, _ := read("member", node, f.eco1)
 	require.Equal(t, ecoLast, *at(eco["node"].(map[string]any)["lastActivityAt"]), "an event older than a year")
+
+	// spaces listed through a relation are read in the relation batch, under the same probe
+	memberOf, _ := read("member", `query($id:UUID!){node(id:$id){... on User{memberships{space{id lastActivityAt}}}}}`, f.member)
+	related := map[uuid.UUID]*time.Time{}
+	for _, membership := range memberOf["node"].(map[string]any)["memberships"].([]any) {
+		face := membership.(map[string]any)["space"].(map[string]any)
+		related[uuid.MustParse(face["id"].(string))] = at(face["lastActivityAt"])
+	}
+	require.NotNil(t, related[f.imported], "a space listed through a relation")
+	require.Equal(t, parentLast, *related[f.imported])
+	require.NotNil(t, related[f.eco1])
+	require.Equal(t, ecoLast, *related[f.eco1])
+
+	event(f.privateTop, "callout-published", true, "1 hour") // so only the gate keeps the visitor's answer null
 	visitorFace, _ := read("visitor", node, f.privateTop)
 	require.Nil(t, visitorFace["node"].(map[string]any)["lastActivityAt"], "null without READ")
 }

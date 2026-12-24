@@ -150,11 +150,14 @@ func (s *Store) fullPageParams(query *app.SubtreeQuery, after *uuid.UUID, order 
 		actors := s.meta.selectFacets(query.Selection.ActorFields, query.Selection.ActorFacets)
 		params.ActorBannerMeta, params.ActorMetaSections, params.ActorMetaChoices, params.ActorMetaLinks = actors.banner, actors.sections, actors.choices, actors.links
 	}
+	if query.Selection.LastActivity { // lastActivityAt answers under activityScore's verdict, which its flag asks of the page
+		fields = append(slices.Clip(fields), "activityScore")
+	}
 	return params, fields
 }
 
 func routeFieldsOnly(selection app.SpaceSelection) bool {
-	return len(selection.Can) == 0 && len(selection.SummaryFields) == 0 && len(selection.ProjectedFacets) == 0 &&
+	return !selection.LastActivity && len(selection.Can) == 0 && len(selection.SummaryFields) == 0 && len(selection.ProjectedFacets) == 0 &&
 		fieldsCovered(selection.Fields, "id", "__typename", "entityType", "actorType", "handle", "url", "kind", "status", "depth", "createdAt",
 			"ancestors", "closestReadable", "space", "settings", "stages", "sortOrder", "about", "displayName", "tagline", "facets", "contentKind", "parentPost") &&
 		fieldsCovered(selection.ActorFields, "id", "__typename", "entityType", "actorType", "handle", "url", "kind", "status", "depth", "createdAt") &&

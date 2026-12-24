@@ -228,11 +228,11 @@
  -- which card extras the request selected, decided once: an unselected extra reads nothing
  SELECT ARRAY['activityScore']&&f AS activity,sqlc.arg(last_activity)::boolean AS last_activity,ARRAY['entitlements']&&f AS entitlements,
   ARRAY['kind','body','provider']&&f AS template,ARRAY['contentKind','stage','sortOrder']&&f AS post,
-  x.host OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
+  x.host OR sqlc.arg(last_activity)::boolean OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
    'settings','guidelines','applicationForm','curated']&&f AS any,
   ARRAY['videoCallUrl']&&f AS video,x.save_template,
   ARRAY['settings']&&f AS facts,ARRAY['guidelines','applicationForm']&&f AS attributes
- FROM (SELECT COALESCE(i.fields::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
+ FROM (SELECT COALESCE(sqlc.arg(fields)::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
   COALESCE('saveAsTemplate'=ANY(i.can),false) AS save_template FROM input i) x
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded

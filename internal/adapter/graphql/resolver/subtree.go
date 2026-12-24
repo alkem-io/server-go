@@ -315,7 +315,7 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.collectCurated(fields, facets, field)
 			continue
 		}
-		*fields = appendSelectionField(*fields, readFieldLabel(field.Name))
+		*fields = appendSelectionField(*fields, field.Name)
 		selection.ReferencePaths = referencePaths(operation, selection.ReferencePaths, field)
 		if c.collectActorField(fields, facets, field) {
 			continue
@@ -496,9 +496,11 @@ func (s contributorSelection) typeFilter() []string {
 }
 
 // appendSelectionField adds a selected field the page reads; ForumCategory.archived is no read field (no stored state,
-// answered by the category's READ).
+// answered by the category's READ), and an aliased field (readFieldLabels) asks for its alias's verdict through its own
+// flag (lastActivityAt: SpaceSelection.LastActivity).
 func appendSelectionField(fields []string, name string) []string {
-	if strings.HasPrefix(name, "__") || name == "archived" || slices.Contains(fields, name) {
+	_, aliased := readFieldLabels[name]
+	if aliased || strings.HasPrefix(name, "__") || name == "archived" || slices.Contains(fields, name) {
 		return fields
 	}
 	return append(fields, name)

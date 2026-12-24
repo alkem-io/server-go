@@ -20,7 +20,9 @@ WITH RECURSIVE route AS MATERIALIZED (
   -- stop descent at these types below the root, listing their faces only if selected
   CASE WHEN v.valid THEN COALESCE(sqlc.narg(stop_at)::text[],'{}')::public.authz_entity_type[] END AS stop_at,
   CASE WHEN v.valid THEN sqlc.narg(kind_types)::text[]::public.authz_entity_type[] END AS kind_types,sqlc.arg(welcome_only)::boolean AS welcome_only,
-  sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.arg(can)::text[] AS can,
+  -- lastActivityAt is read and gated under activityScore's label, so its probe asks for that verdict, not for the score
+  (sqlc.arg(fields)::text[]||CASE WHEN sqlc.arg(last_activity)::boolean THEN '{activityScore}'::text[] ELSE '{}' END)::public.authz_read_field[] AS fields,
+  sqlc.arg(can)::text[] AS can,
   sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,sqlc.arg(parents)::boolean AS parents,sqlc.arg(list)::boolean AS list,sqlc.narg(statuses)::text[] AS statuses,
   sqlc.arg(leads)::boolean AS leads,sqlc.narg(actors)::uuid[] AS actors,sqlc.narg(ids)::uuid[] AS ids,
   sqlc.arg(filter_keys)::text[] AS filter_keys,sqlc.narg(order_name)::text AS order_name,sqlc.arg(host)::boolean AS host,sqlc.arg(total)::boolean AS total,sqlc.arg(membership)::boolean AS membership,sqlc.narg(most_active_days)::bigint AS most_active_days,
@@ -844,11 +846,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  -- which card extras the request selected, decided once: an unselected extra reads nothing
  SELECT ARRAY['activityScore']&&f AS activity,sqlc.arg(last_activity)::boolean AS last_activity,ARRAY['entitlements']&&f AS entitlements,
   ARRAY['kind','body','provider']&&f AS template,ARRAY['contentKind','stage','sortOrder']&&f AS post,
-  x.host OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
+  x.host OR sqlc.arg(last_activity)::boolean OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
    'settings','guidelines','applicationForm','curated']&&f AS any,
   ARRAY['videoCallUrl']&&f AS video,x.save_template,
   ARRAY['settings']&&f AS facts,ARRAY['guidelines','applicationForm']&&f AS attributes
- FROM (SELECT COALESCE(i.fields::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
+ FROM (SELECT COALESCE(sqlc.arg(fields)::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
   COALESCE('saveAsTemplate'=ANY(i.can),false) AS save_template FROM input i) x
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
@@ -1331,7 +1333,9 @@ WITH RECURSIVE route AS MATERIALIZED (
   -- stop descent at these types below the root, listing their faces only if selected
   CASE WHEN v.valid THEN COALESCE(sqlc.narg(stop_at)::text[],'{}')::public.authz_entity_type[] END AS stop_at,
   CASE WHEN v.valid THEN sqlc.narg(kind_types)::text[]::public.authz_entity_type[] END AS kind_types,sqlc.arg(welcome_only)::boolean AS welcome_only,
-  sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.arg(can)::text[] AS can,
+  -- lastActivityAt is read and gated under activityScore's label, so its probe asks for that verdict, not for the score
+  (sqlc.arg(fields)::text[]||CASE WHEN sqlc.arg(last_activity)::boolean THEN '{activityScore}'::text[] ELSE '{}' END)::public.authz_read_field[] AS fields,
+  sqlc.arg(can)::text[] AS can,
   sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,sqlc.arg(parents)::boolean AS parents,sqlc.arg(list)::boolean AS list,sqlc.narg(statuses)::text[] AS statuses,
   sqlc.arg(leads)::boolean AS leads,sqlc.narg(actors)::uuid[] AS actors,sqlc.narg(ids)::uuid[] AS ids,
   sqlc.arg(filter_keys)::text[] AS filter_keys,sqlc.narg(order_name)::text AS order_name,sqlc.arg(host)::boolean AS host,sqlc.arg(total)::boolean AS total,sqlc.arg(membership)::boolean AS membership,sqlc.narg(most_active_days)::bigint AS most_active_days,
@@ -2207,11 +2211,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  -- which card extras the request selected, decided once: an unselected extra reads nothing
  SELECT ARRAY['activityScore']&&f AS activity,sqlc.arg(last_activity)::boolean AS last_activity,ARRAY['entitlements']&&f AS entitlements,
   ARRAY['kind','body','provider']&&f AS template,ARRAY['contentKind','stage','sortOrder']&&f AS post,
-  x.host OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
+  x.host OR sqlc.arg(last_activity)::boolean OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
    'settings','guidelines','applicationForm','curated']&&f AS any,
   ARRAY['videoCallUrl']&&f AS video,x.save_template,
   ARRAY['settings']&&f AS facts,ARRAY['guidelines','applicationForm']&&f AS attributes
- FROM (SELECT COALESCE(i.fields::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
+ FROM (SELECT COALESCE(sqlc.arg(fields)::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
   COALESCE('saveAsTemplate'=ANY(i.can),false) AS save_template FROM input i) x
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded

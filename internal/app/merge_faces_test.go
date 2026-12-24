@@ -8,8 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Every field of SpaceSelection is either a face field MergeFaces copies back from the merge or one it keeps, so the two
-// hosted merges (accountRows, selectOwnerAccount) cannot miss a field: a new field fails this test until it is classified.
+// Every field of SpaceSelection is either a face field MergeFaces copies back from the merge or one it keeps, so its
+// callers (accountRows, selectOwnerAccount, relationQuery) cannot miss a field: a new field fails this test until it is
+// classified.
 func TestMergeFacesClassifiesEverySelectionField(t *testing.T) {
 	faces := []string{"Fields", "Can", "ActorFields", "Facets", "ActorFacets", "ReferencePaths", "Leads", "Parents", "Host", "HubCurated", "OwnerAccounts",
 		"LastActivity"}

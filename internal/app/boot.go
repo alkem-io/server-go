@@ -410,13 +410,8 @@ func relationQuery(ctx context.Context, platform PlatformFieldReader, query *Sub
 		}
 	}
 	query.IDs, query.Actors = append(slices.Clip(query.IDs), spaces...), append(slices.Clip(query.Actors), listed...)
-	targets := MergeSelections(query.Selection, selection.Targets)
-	query.Selection.Fields, query.Selection.Facets, query.Selection.Parents = targets.Fields, targets.Facets, targets.Parents
-	query.Selection.ActorFields, query.Selection.ActorFacets, query.Selection.Can = targets.ActorFields, targets.ActorFacets, targets.Can
-	// the listed spaces' actor fields and their accounts as the targets select them (Space.host, leads)
-	query.Selection.Host, query.Selection.Leads, query.Selection.ReferencePaths = targets.Host, targets.Leads, targets.ReferencePaths
-	query.Selection.HubCurated = targets.HubCurated
-	query.Selection.OwnerAccounts = targets.OwnerAccounts
+	// the listed spaces' faces, actor fields and their accounts as the targets select them (Space.host, leads)
+	query.Selection.MergeFaces(selection.Targets)
 	return public, owners, nil
 }
 

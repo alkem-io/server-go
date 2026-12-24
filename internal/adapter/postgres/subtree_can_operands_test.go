@@ -373,42 +373,51 @@ func TestReadSubtreePageLastActivityReadsBackToTheLastEvent(t *testing.T) {
 		}
 		return counts
 	}
-	lastActivity := func(space uuid.UUID, fields []string, selected bool) (*time.Time, map[string]bool) {
+	lastActivity := func(space uuid.UUID, fields []string, selected bool) (*time.Time, bool, map[string]bool) {
 		before := scans()
 		rows, err := sqlc.New(read).ReadSubtreePage(ctx, sqlc.ReadSubtreePageParams{Root: &space, RequireRoot: true, IncludeRoot: true,
 			First: 1, Fields: fields, LastActivity: selected})
 		require.NoError(t, err)
 		var last *time.Time
+		scored := false
 		for _, row := range rows {
 			if row.ID != nil && *row.ID == space {
-				last = row.LastActivityAt
+				last, scored = row.LastActivityAt, row.ActivityScore != nil
 			}
 		}
 		after, read := scans(), map[string]bool{}
 		for _, partition := range partitions {
 			read[partition] = after[partition] > before[partition]
 		}
-		return last, read
+		return last, scored, read
 	}
-	field := []string{"activityScore"} // the label lastActivityAt is read and gated under
-	last, partitionsRead := lastActivity(active, field, true)
+	// lastActivityAt alone: its probe asks for activityScore's verdict, and counts no score
+	last, scored, partitionsRead := lastActivity(active, nil, true)
 	require.True(t, activeAt.Equal(*last))
+	require.False(t, scored, "the probe alone counts no score")
 	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": false, "activity_witness_old": false},
 		partitionsRead, "a space active this month reads only this month")
-	last, partitionsRead = lastActivity(quiet, field, true)
+	last, scored, partitionsRead = lastActivity(quiet, nil, true)
 	require.True(t, quietAt.Equal(*last), "the excluded newer event is skipped")
+	require.False(t, scored)
 	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": true, "activity_witness_old": false},
 		partitionsRead, "a quiet space stops at its event's window")
-	last, partitionsRead = lastActivity(never, field, true)
+	last, scored, partitionsRead = lastActivity(never, nil, true)
 	require.Nil(t, last)
+	require.False(t, scored)
 	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": true, "activity_witness_old": true},
 		partitionsRead, "a space without events reads each month once")
-	last, partitionsRead = lastActivity(quiet, field, false)
+	last, scored, partitionsRead = lastActivity(quiet, []string{"activityScore"}, false)
 	require.Nil(t, last, "the score alone runs no probe")
+	require.True(t, scored)
 	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": false, "activity_witness_old": false},
 		partitionsRead, "the score alone reads its seven days only")
-	last, partitionsRead = lastActivity(active, []string{"handle"}, false)
+	last, scored, _ = lastActivity(quiet, []string{"activityScore"}, true)
+	require.True(t, quietAt.Equal(*last), "both together")
+	require.True(t, scored)
+	last, scored, partitionsRead = lastActivity(active, []string{"handle"}, false)
 	require.Nil(t, last)
+	require.False(t, scored)
 	require.Equal(t, map[string]bool{"activity_witness_current": false, "activity_witness_recent": false, "activity_witness_old": false},
 		partitionsRead, "an unselected field reads no activity")
 }

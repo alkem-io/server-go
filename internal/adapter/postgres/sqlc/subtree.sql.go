@@ -71,23 +71,25 @@ WITH RECURSIVE route AS MATERIALIZED (
   -- stop descent at these types below the root, listing their faces only if selected
   CASE WHEN v.valid THEN COALESCE($13::text[],'{}')::public.authz_entity_type[] END AS stop_at,
   CASE WHEN v.valid THEN $8::text[]::public.authz_entity_type[] END AS kind_types,$14::boolean AS welcome_only,
-  $15::text[]::public.authz_read_field[] AS fields,$16::text[] AS can,
-  $17::text[]::public.authz_read_field[] AS actor_fields,$18::boolean AS parents,$19::boolean AS list,$20::text[] AS statuses,
-  $21::boolean AS leads,$22::uuid[] AS actors,$23::uuid[] AS ids,
-  $24::text[] AS filter_keys,$25::text AS order_name,$26::boolean AS host,$27::boolean AS total,$28::boolean AS membership,$29::bigint AS most_active_days,
-  $30::boolean AS recent,$31::boolean AS newest,$32::boolean AS list_public,$33::boolean AS include_children,
-  $34::uuid AS list_account,$35::uuid AS account_of,$36::public.authz_privilege AS host_rule,
-  $37::boolean AS parent_membership_status,
-  $38::boolean AS spaces_content,
-  $39::text[] AS reference_paths,
-  $40::boolean AS meta_only,$41::jsonb AS meta_tiers,
-  $42::jsonb AS meta_choice_types,$43::jsonb AS meta_link_tiers,
+  -- lastActivityAt is read and gated under activityScore's label, so its probe asks for that verdict, not for the score
+  ($15::text[]||CASE WHEN $16::boolean THEN '{activityScore}'::text[] ELSE '{}' END)::public.authz_read_field[] AS fields,
+  $17::text[] AS can,
+  $18::text[]::public.authz_read_field[] AS actor_fields,$19::boolean AS parents,$20::boolean AS list,$21::text[] AS statuses,
+  $22::boolean AS leads,$23::uuid[] AS actors,$24::uuid[] AS ids,
+  $25::text[] AS filter_keys,$26::text AS order_name,$27::boolean AS host,$28::boolean AS total,$29::boolean AS membership,$30::bigint AS most_active_days,
+  $31::boolean AS recent,$32::boolean AS newest,$33::boolean AS list_public,$34::boolean AS include_children,
+  $35::uuid AS list_account,$36::uuid AS account_of,$37::public.authz_privilege AS host_rule,
+  $38::boolean AS parent_membership_status,
+  $39::boolean AS spaces_content,
+  $40::text[] AS reference_paths,
+  $41::boolean AS meta_only,$42::jsonb AS meta_tiers,
+  $43::jsonb AS meta_choice_types,$44::jsonb AS meta_link_tiers,
   'READ'::public.authz_privilege AS read_privilege,bound_actor() AS actor,platform_id() AS platform
  FROM (SELECT ($9::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
   AND ($7::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[]) IS NOT FALSE
   AND ($8::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
   AND ($13::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE AS valid,
-  (SELECT ($44::integer[])[array_position($45::text[],e.entity_type::text)]
+  (SELECT ($45::integer[])[array_position($46::text[],e.entity_type::text)]
    FROM entity e WHERE e.id=$3::uuid) AS list_depth) v
 ), walk AS MATERIALIZED (
  SELECT b.rank::bigint AS rank,b.id::uuid AS id,b.parent_id::uuid AS link,b.privileges::public.authz_privilege[] AS held,
@@ -136,8 +138,8 @@ WITH RECURSIVE route AS MATERIALIZED (
 ), participation AS MATERIALIZED (
  -- Prune dated partitions and gate the scan itself, including the default partition.
  SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
-  AND a.created_at>=CASE WHEN $30::boolean THEN '-infinity'::timestamptz END
- WHERE $30::boolean
+  AND a.created_at>=CASE WHEN $31::boolean THEN '-infinity'::timestamptz END
+ WHERE $31::boolean
  GROUP BY a.scope_id
 ), child_scopes AS MATERIALIZED (
  -- Direct children share one candidate path, including the admitted anchor scopes.
@@ -227,7 +229,7 @@ WITH RECURSIVE route AS MATERIALIZED (
   e.entity_type,e.handle,e.created_at,NULL
  FROM input i JOIN list_order o ON o.open JOIN (SELECT a.scope_id,count(*) AS score FROM entity_type_config cfg
    CROSS JOIN LATERAL public.space_activity_policy(cfg.options) p
-   JOIN activity a ON a.created_at>=now()-$29::bigint*interval '1 day' AND a.visibility AND a.type<>ALL(p.excluded)
+   JOIN activity a ON a.created_at>=now()-$30::bigint*interval '1 day' AND a.visibility AND a.type<>ALL(p.excluded)
    WHERE (SELECT x.list AND x.most_active_days IS NOT NULL FROM input x)
     AND cfg.entity_type='platform' GROUP BY a.scope_id) m ON true
   CROSS JOIN LATERAL (SELECT e.id, e.entity_type, e.parent_id, e.handle, e.authoring_scope_id, e.created_by, e.created_at, e.updated_at FROM entity e WHERE e.id=m.scope_id AND e.entity_type='space' OFFSET 0) e
@@ -338,7 +340,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   -- The selected GenericNode.privileges face adds only the addressed non-actor root or its direct knowledge-base child.
   OR NOT cfg.is_actor AND (
     p.id=$3::uuid OR (p.entity_type='knowledge_base' AND p.link=$3::uuid))
-    AND 'privileges'=ANY($15::text[]) AND 'can.privileges'=ANY($16::text[])
+    AND 'privileges'=ANY($15::text[]) AND 'can.privileges'=ANY($17::text[])
 ), lead AS MATERIALIZED (
  -- the page spaces' live lead credentials, read once for the lead references and each card's lead ids
  SELECT c.resource_id,c.actor_id FROM (SELECT c.resource_id,c.actor_id FROM credential c
@@ -382,8 +384,8 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  FROM base h CROSS JOIN input i
  CROSS JOIN LATERAL (SELECT p.id,p.entity_type,p.content_kind,p.sort_order,p.stage_id,p.published_by
   FROM post p WHERE h.entity_type=p.entity_type AND p.id=h.id
-   AND p.content_kind::text=ANY($46::text[]) OFFSET 0) p
- WHERE cardinality($46::text[])>0 AND (h.held IS NULL OR i.read_privilege=ANY(h.held))
+   AND p.content_kind::text=ANY($47::text[]) OFFSET 0) p
+ WHERE cardinality($47::text[])>0 AND (h.held IS NULL OR i.read_privilege=ANY(h.held))
 ), collection_child AS MATERIALIZED (
  -- Selected board roots are page rows. Their direct child posts have no outer page cursor.
  SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
@@ -436,7 +438,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   FROM template_child c WHERE c.id IS NOT NULL
   UNION ALL
   SELECT c.id,'child',c.entity_type,c.parent_id,c.handle,c.created_at,c.created_by
-  FROM collection_child c WHERE $47::boolean
+  FROM collection_child c WHERE $48::boolean
  ) c WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?c.id::text,false)
  UNION ALL
  SELECT e.id,CASE WHEN cfg.is_actor THEN 'actor' ELSE 'ref' END,
@@ -460,9 +462,9 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  WHERE NOT EXISTS(SELECT FROM structural_declaration p WHERE p.entity_type=k.entity_type)
 ), reference_slots AS MATERIALIZED (
  SELECT b.entity_type,b.field,b.table_name,b.column_name
- FROM ROWS FROM (unnest($48::text[]::public.authz_entity_type[]),
-  unnest($49::text[]::public.authz_read_field[]),unnest($50::text[]),
-  unnest($51::text[])) b(entity_type,field,table_name,column_name)
+ FROM ROWS FROM (unnest($49::text[]::public.authz_entity_type[]),
+  unnest($50::text[]::public.authz_read_field[]),unnest($51::text[]),
+  unnest($52::text[])) b(entity_type,field,table_name,column_name)
 ), reference_privileges AS MATERIALIZED (
  -- Expand the selected owners' live tiers once per type, then match the requested physical slots.
  SELECT c.entity_type,unnest(c.read_reference_privileges) AS rule FROM reference_declaration c
@@ -511,13 +513,13 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   WHERE e.id=p.id AND p.created_by IS NULL AND (b.table_name,b.column_name)=('entity','created_by') OFFSET 0) e ON true
  UNION ALL
  -- one keyed comments target for Post.room and the declared can.comment operand on any owner type.
- SELECT p.id,'room',r.id,CASE WHEN $52::boolean THEN i.read_privilege END,false
+ SELECT p.id,'room',r.id,CASE WHEN $53::boolean THEN i.read_privilege END,false
  FROM input i,reference_owners p CROSS JOIN LATERAL (
   SELECT e.id FROM entity e CROSS JOIN LATERAL (
    SELECT r.id FROM room r WHERE r.id=e.id AND r.kind='comments' OFFSET 0
   ) r WHERE e.parent_id=p.id ORDER BY e.id LIMIT 1
  ) r
- WHERE $52::boolean OR 'comment'=ANY(i.can)
+ WHERE $53::boolean OR 'comment'=ANY(i.can)
 ), selected_reference AS MATERIALIZED (
  SELECT DISTINCT k.owner,k.field,k.target,k.privilege,k.is_actor FROM reference_keys k WHERE k.owner IS NOT NULL
 ), poll_target AS MATERIALIZED (
@@ -753,23 +755,23 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   AND NOT (o.target=o.id AND o.privilege IN ('READ','READ_META'))
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE p.id END,f.privilege
  FROM shown p JOIN read_field_type f ON f.entity_type=p.entity_type AND f.page CROSS JOIN input i
- UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY($17::text[])
-  OR r.entity_type='post' AND 'post.can.privileges'=ANY($16::text[])
+ UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY($18::text[])
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY($17::text[])
   THEN enum_range(NULL::public.authz_privilege)
   WHEN r.ref='actor' AND r.id IN (SELECT id FROM poll_only_actor)
    AND NOT EXISTS(SELECT FROM face_declaration d WHERE d.entity_type=r.entity_type AND d.read_meta_fields IS NOT NULL)
   THEN '{READ_META}'::public.authz_privilege[] ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM refs r WHERE r.ref NOT IN ('child','room_ref')
-  OR r.entity_type='post' AND 'post.can.privileges'=ANY($16::text[])
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY($17::text[])
 
  UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
  -- a row read by id holds no walk's privileges: its own READ and READ_META are decided here
  -- Each concrete can selection asks for the privilege sets of its own type.
  UNION SELECT p.id,unnest(CASE WHEN requested.full_set THEN (SELECT enum_range(NULL::public.authz_privilege))
   ELSE '{READ,READ_META}'::public.authz_privilege[] END)
- FROM shown p CROSS JOIN LATERAL (SELECT 'can.privileges'=ANY($16::text[]) OR
-  ('forum.can.privileges'=ANY($16::text[]) AND p.entity_type IN ('forum','forum_category')) OR
-  ('post.can.privileges'=ANY($16::text[]) AND p.entity_type='post') AS full_set) requested
+ FROM shown p CROSS JOIN LATERAL (SELECT 'can.privileges'=ANY($17::text[]) OR
+  ('forum.can.privileges'=ANY($17::text[]) AND p.entity_type IN ('forum','forum_category')) OR
+  ('post.can.privileges'=ANY($17::text[]) AND p.entity_type='post') AS full_set) requested
  WHERE p.held IS NULL OR requested.full_set
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE r.id END,f.privilege
  FROM refs r JOIN read_field_type f ON f.entity_type=r.entity_type AND f.actor=(r.ref='actor') AND f.reference CROSS JOIN input i
@@ -883,15 +885,15 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
  FROM faces h JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
- WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $53::text[] IS NOT NULL FROM input i)
- AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&$53::text[])
+ WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $54::text[] IS NOT NULL FROM input i)
+ AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&$54::text[])
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
 ), tag_set AS MATERIALIZED (
  -- One set of declarations classifies referenced choice sets, with the profile names supplied by Go.
  SELECT s.id,t.name FROM choice_set s CROSS JOIN LATERAL (SELECT name FROM attribute_type
-  WHERE id=s.attribute_type_id AND namespace='core' AND name=ANY(ARRAY['tags']||$53::text[])
+  WHERE id=s.attribute_type_id AND namespace='core' AND name=ANY(ARRAY['tags']||$54::text[])
   AND (name='tags' OR kind='choice_set') OFFSET 0) t
  WHERE s.id=ANY(ARRAY(SELECT DISTINCT v.choice_set_id FROM tag_value v))
 ), face_labels AS MATERIALIZED (
@@ -904,7 +906,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  GROUP BY l.entity_id
 ), root_status AS MATERIALIZED (
  -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.
- SELECT r.root,(CASE WHEN 'status'=ANY($15::text[]||$17::text[]) THEN
+ SELECT r.root,(CASE WHEN 'status'=ANY($15::text[]||$18::text[]) THEN
   COALESCE(max(r.vis),(SELECT (f.value).string_value FROM entity_fact f WHERE f.entity_id=r.root AND f.fact_id='visibility'))
  END)::text AS status
  FROM (SELECT s.root,s.vis FROM shown s UNION ALL SELECT h.root,NULL FROM node h WHERE h.root IS NOT NULL) r GROUP BY r.root
@@ -945,13 +947,13 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   WHERE b.read_privilege IS NULL OR NOT b.allowed_type GROUP BY b.entity_type) b
 ), want AS MATERIALIZED (
  -- which card extras the request selected, decided once: an unselected extra reads nothing
- SELECT ARRAY['activityScore']&&f AS activity,$54::boolean AS last_activity,ARRAY['entitlements']&&f AS entitlements,
+ SELECT ARRAY['activityScore']&&f AS activity,$16::boolean AS last_activity,ARRAY['entitlements']&&f AS entitlements,
   ARRAY['kind','body','provider']&&f AS template,ARRAY['contentKind','stage','sortOrder']&&f AS post,
-  x.host OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
+  x.host OR $16::boolean OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
    'settings','guidelines','applicationForm','curated']&&f AS any,
   ARRAY['videoCallUrl']&&f AS video,x.save_template,
   ARRAY['settings']&&f AS facts,ARRAY['guidelines','applicationForm']&&f AS attributes
- FROM (SELECT COALESCE(i.fields::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
+ FROM (SELECT COALESCE($15::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
   COALESCE('saveAsTemplate'=ANY(i.can),false) AS save_template FROM input i) x
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
@@ -963,7 +965,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   AND x.created_at>=now()-p."window" AND x.visibility AND x.type<>ALL(p.excluded)
   -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score prunes every
   -- activity partition at executor start; when requested it bounds nothing and the policy window applies
-  AND x.created_at>=CASE WHEN 'activityScore'=ANY($15::text[]) OR 'activityScore'=ANY($17::text[])
+  AND x.created_at>=CASE WHEN 'activityScore'=ANY($15::text[]) OR 'activityScore'=ANY($18::text[])
    THEN '-infinity'::timestamptz END OFFSET 0) x
  WHERE (SELECT w.activity FROM want w) AND pc.entity_type='platform'
  GROUP BY x.scope_id
@@ -983,7 +985,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  LEFT JOIN LATERAL (SELECT a.created_at FROM activity a WHERE a.scope_id=w.id AND a.visibility AND a.type<>ALL(w.excluded)
   AND a.created_at>=x.lo AND a.created_at<w.lo
   -- NULL unless lastActivityAt is requested, so an unrequested read prunes every activity partition at executor start
-  AND a.created_at>=CASE WHEN $54::boolean THEN '-infinity'::timestamptz END
+  AND a.created_at>=CASE WHEN $16::boolean THEN '-infinity'::timestamptz END
   ORDER BY a.created_at DESC LIMIT 1) a ON true
  WHERE w.at IS NULL AND w.lo>'-infinity'
 ), last_activity_of AS MATERIALIZED (
@@ -1062,7 +1064,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   (array_agg(v.value) FILTER (WHERE t.name='application_form'))[1] AS application_form
  FROM attribute_type t JOIN entity_attribute v ON v.attribute_type_id=t.id
   AND v.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
-   WHERE h.ref<>'actor' OR 'applicationForm'=ANY($17::text[])))
+   WHERE h.ref<>'actor' OR 'applicationForm'=ANY($18::text[])))
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
  GROUP BY v.entity_id
 ), archived_of AS MATERIALIZED (
@@ -1442,6 +1444,7 @@ type ReadPollPageParams struct {
 	StopAt                 []string
 	WelcomeOnly            bool
 	Fields                 []string
+	LastActivity           bool
 	Can                    []string
 	ActorFields            []string
 	Parents                bool
@@ -1480,7 +1483,6 @@ type ReadPollPageParams struct {
 	RefColumns             []string
 	CommentRooms           bool
 	ProfileLabelNames      []string
-	LastActivity           bool
 	BannerMeta             bool
 	MetaSections           []uuid.UUID
 	MetaChoices            []uuid.UUID
@@ -1611,6 +1613,7 @@ func (q *Queries) ReadPollPage(ctx context.Context, arg ReadPollPageParams) ([]R
 		arg.StopAt,
 		arg.WelcomeOnly,
 		arg.Fields,
+		arg.LastActivity,
 		arg.Can,
 		arg.ActorFields,
 		arg.Parents,
@@ -1649,7 +1652,6 @@ func (q *Queries) ReadPollPage(ctx context.Context, arg ReadPollPageParams) ([]R
 		arg.RefColumns,
 		arg.CommentRooms,
 		arg.ProfileLabelNames,
-		arg.LastActivity,
 		arg.BannerMeta,
 		arg.MetaSections,
 		arg.MetaChoices,
@@ -1793,23 +1795,25 @@ WITH RECURSIVE route AS MATERIALIZED (
   -- stop descent at these types below the root, listing their faces only if selected
   CASE WHEN v.valid THEN COALESCE($13::text[],'{}')::public.authz_entity_type[] END AS stop_at,
   CASE WHEN v.valid THEN $8::text[]::public.authz_entity_type[] END AS kind_types,$14::boolean AS welcome_only,
-  $15::text[]::public.authz_read_field[] AS fields,$16::text[] AS can,
-  $17::text[]::public.authz_read_field[] AS actor_fields,$18::boolean AS parents,$19::boolean AS list,$20::text[] AS statuses,
-  $21::boolean AS leads,$22::uuid[] AS actors,$23::uuid[] AS ids,
-  $24::text[] AS filter_keys,$25::text AS order_name,$26::boolean AS host,$27::boolean AS total,$28::boolean AS membership,$29::bigint AS most_active_days,
-  $30::boolean AS recent,$31::boolean AS newest,$32::boolean AS list_public,$33::boolean AS include_children,
-  $34::uuid AS list_account,$35::uuid AS account_of,$36::public.authz_privilege AS host_rule,
-  $37::boolean AS parent_membership_status,
-  $38::boolean AS spaces_content,
-  $39::text[] AS reference_paths,
-  $40::boolean AS meta_only,$41::jsonb AS meta_tiers,
-  $42::jsonb AS meta_choice_types,$43::jsonb AS meta_link_tiers,
+  -- lastActivityAt is read and gated under activityScore's label, so its probe asks for that verdict, not for the score
+  ($15::text[]||CASE WHEN $16::boolean THEN '{activityScore}'::text[] ELSE '{}' END)::public.authz_read_field[] AS fields,
+  $17::text[] AS can,
+  $18::text[]::public.authz_read_field[] AS actor_fields,$19::boolean AS parents,$20::boolean AS list,$21::text[] AS statuses,
+  $22::boolean AS leads,$23::uuid[] AS actors,$24::uuid[] AS ids,
+  $25::text[] AS filter_keys,$26::text AS order_name,$27::boolean AS host,$28::boolean AS total,$29::boolean AS membership,$30::bigint AS most_active_days,
+  $31::boolean AS recent,$32::boolean AS newest,$33::boolean AS list_public,$34::boolean AS include_children,
+  $35::uuid AS list_account,$36::uuid AS account_of,$37::public.authz_privilege AS host_rule,
+  $38::boolean AS parent_membership_status,
+  $39::boolean AS spaces_content,
+  $40::text[] AS reference_paths,
+  $41::boolean AS meta_only,$42::jsonb AS meta_tiers,
+  $43::jsonb AS meta_choice_types,$44::jsonb AS meta_link_tiers,
   'READ'::public.authz_privilege AS read_privilege,bound_actor() AS actor,platform_id() AS platform
  FROM (SELECT ($9::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
   AND ($7::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[]) IS NOT FALSE
   AND ($8::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
   AND ($13::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE AS valid,
-  (SELECT ($44::integer[])[array_position($45::text[],e.entity_type::text)]
+  (SELECT ($45::integer[])[array_position($46::text[],e.entity_type::text)]
    FROM entity e WHERE e.id=$3::uuid) AS list_depth) v
 ), walk AS MATERIALIZED (
  SELECT b.rank::bigint AS rank,b.id::uuid AS id,b.parent_id::uuid AS link,b.privileges::public.authz_privilege[] AS held,
@@ -1858,8 +1862,8 @@ WITH RECURSIVE route AS MATERIALIZED (
 ), participation AS MATERIALIZED (
  -- Prune dated partitions and gate the scan itself, including the default partition.
  SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
-  AND a.created_at>=CASE WHEN $30::boolean THEN '-infinity'::timestamptz END
- WHERE $30::boolean
+  AND a.created_at>=CASE WHEN $31::boolean THEN '-infinity'::timestamptz END
+ WHERE $31::boolean
  GROUP BY a.scope_id
 ), child_scopes AS MATERIALIZED (
  -- Direct children share one candidate path, including the admitted anchor scopes.
@@ -1949,7 +1953,7 @@ WITH RECURSIVE route AS MATERIALIZED (
   e.entity_type,e.handle,e.created_at,NULL
  FROM input i JOIN list_order o ON o.open JOIN (SELECT a.scope_id,count(*) AS score FROM entity_type_config cfg
    CROSS JOIN LATERAL public.space_activity_policy(cfg.options) p
-   JOIN activity a ON a.created_at>=now()-$29::bigint*interval '1 day' AND a.visibility AND a.type<>ALL(p.excluded)
+   JOIN activity a ON a.created_at>=now()-$30::bigint*interval '1 day' AND a.visibility AND a.type<>ALL(p.excluded)
    WHERE (SELECT x.list AND x.most_active_days IS NOT NULL FROM input x)
     AND cfg.entity_type='platform' GROUP BY a.scope_id) m ON true
   CROSS JOIN LATERAL (SELECT e.id, e.entity_type, e.parent_id, e.handle, e.authoring_scope_id, e.created_by, e.created_at, e.updated_at FROM entity e WHERE e.id=m.scope_id AND e.entity_type='space' OFFSET 0) e
@@ -2060,7 +2064,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   -- The selected GenericNode.privileges face adds only the addressed non-actor root or its direct knowledge-base child.
   OR NOT cfg.is_actor AND (
     p.id=$3::uuid OR (p.entity_type='knowledge_base' AND p.link=$3::uuid))
-    AND 'privileges'=ANY($15::text[]) AND 'can.privileges'=ANY($16::text[])
+    AND 'privileges'=ANY($15::text[]) AND 'can.privileges'=ANY($17::text[])
 ), lead AS MATERIALIZED (
  -- the page spaces' live lead credentials, read once for the lead references and each card's lead ids
  SELECT c.resource_id,c.actor_id FROM (SELECT c.resource_id,c.actor_id FROM credential c
@@ -2104,8 +2108,8 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  FROM base h CROSS JOIN input i
  CROSS JOIN LATERAL (SELECT p.id,p.entity_type,p.content_kind,p.sort_order,p.stage_id,p.published_by
   FROM post p WHERE h.entity_type=p.entity_type AND p.id=h.id
-   AND p.content_kind::text=ANY($46::text[]) OFFSET 0) p
- WHERE cardinality($46::text[])>0 AND (h.held IS NULL OR i.read_privilege=ANY(h.held))
+   AND p.content_kind::text=ANY($47::text[]) OFFSET 0) p
+ WHERE cardinality($47::text[])>0 AND (h.held IS NULL OR i.read_privilege=ANY(h.held))
 ), collection_child AS MATERIALIZED (
  -- Selected board roots are page rows. Their direct child posts have no outer page cursor.
  SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
@@ -2158,7 +2162,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   FROM template_child c WHERE c.id IS NOT NULL
   UNION ALL
   SELECT c.id,'child',c.entity_type,c.parent_id,c.handle,c.created_at,c.created_by
-  FROM collection_child c WHERE $47::boolean
+  FROM collection_child c WHERE $48::boolean
  ) c WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?c.id::text,false)
  UNION ALL
  SELECT e.id,CASE WHEN cfg.is_actor THEN 'actor' ELSE 'ref' END,
@@ -2182,9 +2186,9 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  WHERE NOT EXISTS(SELECT FROM structural_declaration p WHERE p.entity_type=k.entity_type)
 ), reference_slots AS MATERIALIZED (
  SELECT b.entity_type,b.field,b.table_name,b.column_name
- FROM ROWS FROM (unnest($48::text[]::public.authz_entity_type[]),
-  unnest($49::text[]::public.authz_read_field[]),unnest($50::text[]),
-  unnest($51::text[])) b(entity_type,field,table_name,column_name)
+ FROM ROWS FROM (unnest($49::text[]::public.authz_entity_type[]),
+  unnest($50::text[]::public.authz_read_field[]),unnest($51::text[]),
+  unnest($52::text[])) b(entity_type,field,table_name,column_name)
 ), reference_privileges AS MATERIALIZED (
  -- Expand the selected owners' live tiers once per type, then match the requested physical slots.
  SELECT c.entity_type,unnest(c.read_reference_privileges) AS rule FROM reference_declaration c
@@ -2233,13 +2237,13 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   WHERE e.id=p.id AND p.created_by IS NULL AND (b.table_name,b.column_name)=('entity','created_by') OFFSET 0) e ON true
  UNION ALL
  -- one keyed comments target for Post.room and the declared can.comment operand on any owner type.
- SELECT p.id,'room',r.id,CASE WHEN $52::boolean THEN i.read_privilege END,false
+ SELECT p.id,'room',r.id,CASE WHEN $53::boolean THEN i.read_privilege END,false
  FROM input i,reference_owners p CROSS JOIN LATERAL (
   SELECT e.id FROM entity e CROSS JOIN LATERAL (
    SELECT r.id FROM room r WHERE r.id=e.id AND r.kind='comments' OFFSET 0
   ) r WHERE e.parent_id=p.id ORDER BY e.id LIMIT 1
  ) r
- WHERE $52::boolean OR 'comment'=ANY(i.can)
+ WHERE $53::boolean OR 'comment'=ANY(i.can)
 ), selected_reference AS MATERIALIZED (
  SELECT DISTINCT k.owner,k.field,k.target,k.privilege,k.is_actor FROM reference_keys k WHERE k.owner IS NOT NULL
 ), actor_row AS MATERIALIZED (
@@ -2426,20 +2430,20 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   AND NOT (o.target=o.id AND o.privilege IN ('READ','READ_META'))
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE p.id END,f.privilege
  FROM shown p JOIN read_field_type f ON f.entity_type=p.entity_type AND f.page CROSS JOIN input i
- UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY($17::text[])
-  OR r.entity_type='post' AND 'post.can.privileges'=ANY($16::text[])
+ UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY($18::text[])
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY($17::text[])
   THEN enum_range(NULL::public.authz_privilege) ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM refs r WHERE r.ref NOT IN ('child','room_ref')
-  OR r.entity_type='post' AND 'post.can.privileges'=ANY($16::text[])
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY($17::text[])
 
  UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
  -- a row read by id holds no walk's privileges: its own READ and READ_META are decided here
  -- Each concrete can selection asks for the privilege sets of its own type.
  UNION SELECT p.id,unnest(CASE WHEN requested.full_set THEN (SELECT enum_range(NULL::public.authz_privilege))
   ELSE '{READ,READ_META}'::public.authz_privilege[] END)
- FROM shown p CROSS JOIN LATERAL (SELECT 'can.privileges'=ANY($16::text[]) OR
-  ('forum.can.privileges'=ANY($16::text[]) AND p.entity_type IN ('forum','forum_category')) OR
-  ('post.can.privileges'=ANY($16::text[]) AND p.entity_type='post') AS full_set) requested
+ FROM shown p CROSS JOIN LATERAL (SELECT 'can.privileges'=ANY($17::text[]) OR
+  ('forum.can.privileges'=ANY($17::text[]) AND p.entity_type IN ('forum','forum_category')) OR
+  ('post.can.privileges'=ANY($17::text[]) AND p.entity_type='post') AS full_set) requested
  WHERE p.held IS NULL OR requested.full_set
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE r.id END,f.privilege
  FROM refs r JOIN read_field_type f ON f.entity_type=r.entity_type AND f.actor=(r.ref='actor') AND f.reference CROSS JOIN input i
@@ -2553,15 +2557,15 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
  FROM faces h JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
- WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $53::text[] IS NOT NULL FROM input i)
- AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&$53::text[])
+ WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $54::text[] IS NOT NULL FROM input i)
+ AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&$54::text[])
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
 ), tag_set AS MATERIALIZED (
  -- One set of declarations classifies referenced choice sets, with the profile names supplied by Go.
  SELECT s.id,t.name FROM choice_set s CROSS JOIN LATERAL (SELECT name FROM attribute_type
-  WHERE id=s.attribute_type_id AND namespace='core' AND name=ANY(ARRAY['tags']||$53::text[])
+  WHERE id=s.attribute_type_id AND namespace='core' AND name=ANY(ARRAY['tags']||$54::text[])
   AND (name='tags' OR kind='choice_set') OFFSET 0) t
  WHERE s.id=ANY(ARRAY(SELECT DISTINCT v.choice_set_id FROM tag_value v))
 ), face_labels AS MATERIALIZED (
@@ -2574,7 +2578,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  GROUP BY l.entity_id
 ), root_status AS MATERIALIZED (
  -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.
- SELECT r.root,(CASE WHEN 'status'=ANY($15::text[]||$17::text[]) THEN
+ SELECT r.root,(CASE WHEN 'status'=ANY($15::text[]||$18::text[]) THEN
   COALESCE(max(r.vis),(SELECT (f.value).string_value FROM entity_fact f WHERE f.entity_id=r.root AND f.fact_id='visibility'))
  END)::text AS status
  FROM (SELECT s.root,s.vis FROM shown s UNION ALL SELECT h.root,NULL FROM node h WHERE h.root IS NOT NULL) r GROUP BY r.root
@@ -2615,13 +2619,13 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   WHERE b.read_privilege IS NULL OR NOT b.allowed_type GROUP BY b.entity_type) b
 ), want AS MATERIALIZED (
  -- which card extras the request selected, decided once: an unselected extra reads nothing
- SELECT ARRAY['activityScore']&&f AS activity,$54::boolean AS last_activity,ARRAY['entitlements']&&f AS entitlements,
+ SELECT ARRAY['activityScore']&&f AS activity,$16::boolean AS last_activity,ARRAY['entitlements']&&f AS entitlements,
   ARRAY['kind','body','provider']&&f AS template,ARRAY['contentKind','stage','sortOrder']&&f AS post,
-  x.host OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
+  x.host OR $16::boolean OR ARRAY['activityScore','entitlements','kind','body','provider','contentKind','stage','sortOrder',
    'settings','guidelines','applicationForm','curated']&&f AS any,
   ARRAY['videoCallUrl']&&f AS video,x.save_template,
   ARRAY['settings']&&f AS facts,ARRAY['guidelines','applicationForm']&&f AS attributes
- FROM (SELECT COALESCE(i.fields::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
+ FROM (SELECT COALESCE($15::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
   COALESCE('saveAsTemplate'=ANY(i.can),false) AS save_template FROM input i) x
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
@@ -2633,7 +2637,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   AND x.created_at>=now()-p."window" AND x.visibility AND x.type<>ALL(p.excluded)
   -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score prunes every
   -- activity partition at executor start; when requested it bounds nothing and the policy window applies
-  AND x.created_at>=CASE WHEN 'activityScore'=ANY($15::text[]) OR 'activityScore'=ANY($17::text[])
+  AND x.created_at>=CASE WHEN 'activityScore'=ANY($15::text[]) OR 'activityScore'=ANY($18::text[])
    THEN '-infinity'::timestamptz END OFFSET 0) x
  WHERE (SELECT w.activity FROM want w) AND pc.entity_type='platform'
  GROUP BY x.scope_id
@@ -2653,7 +2657,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  LEFT JOIN LATERAL (SELECT a.created_at FROM activity a WHERE a.scope_id=w.id AND a.visibility AND a.type<>ALL(w.excluded)
   AND a.created_at>=x.lo AND a.created_at<w.lo
   -- NULL unless lastActivityAt is requested, so an unrequested read prunes every activity partition at executor start
-  AND a.created_at>=CASE WHEN $54::boolean THEN '-infinity'::timestamptz END
+  AND a.created_at>=CASE WHEN $16::boolean THEN '-infinity'::timestamptz END
   ORDER BY a.created_at DESC LIMIT 1) a ON true
  WHERE w.at IS NULL AND w.lo>'-infinity'
 ), last_activity_of AS MATERIALIZED (
@@ -2732,7 +2736,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   (array_agg(v.value) FILTER (WHERE t.name='application_form'))[1] AS application_form
  FROM attribute_type t JOIN entity_attribute v ON v.attribute_type_id=t.id
   AND v.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
-   WHERE h.ref<>'actor' OR 'applicationForm'=ANY($17::text[])))
+   WHERE h.ref<>'actor' OR 'applicationForm'=ANY($18::text[])))
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
  GROUP BY v.entity_id
 ), archived_of AS MATERIALIZED (
@@ -3103,6 +3107,7 @@ type ReadSubtreePageParams struct {
 	StopAt                 []string
 	WelcomeOnly            bool
 	Fields                 []string
+	LastActivity           bool
 	Can                    []string
 	ActorFields            []string
 	Parents                bool
@@ -3141,7 +3146,6 @@ type ReadSubtreePageParams struct {
 	RefColumns             []string
 	CommentRooms           bool
 	ProfileLabelNames      []string
-	LastActivity           bool
 	BannerMeta             bool
 	MetaSections           []uuid.UUID
 	MetaChoices            []uuid.UUID
@@ -3277,6 +3281,7 @@ func (q *Queries) ReadSubtreePage(ctx context.Context, arg ReadSubtreePageParams
 		arg.StopAt,
 		arg.WelcomeOnly,
 		arg.Fields,
+		arg.LastActivity,
 		arg.Can,
 		arg.ActorFields,
 		arg.Parents,
@@ -3315,7 +3320,6 @@ func (q *Queries) ReadSubtreePage(ctx context.Context, arg ReadSubtreePageParams
 		arg.RefColumns,
 		arg.CommentRooms,
 		arg.ProfileLabelNames,
-		arg.LastActivity,
 		arg.BannerMeta,
 		arg.MetaSections,
 		arg.MetaChoices,
