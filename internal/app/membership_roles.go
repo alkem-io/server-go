@@ -31,6 +31,8 @@ type MembershipRoleRepository interface {
 	// RevokeEntryDependents removes what a removed entry role takes with it (the subtree below, the roles requiring it)
 	// and returns the deleted credentials.
 	RevokeEntryDependents(ctx context.Context, actor, resource uuid.UUID, role string) ([]uuid.UUID, error)
+	// DropUnreadableOrganizationNotices deletes the actor's organisation admin notices once it no longer holds GRANT on it.
+	DropUnreadableOrganizationNotices(ctx context.Context, actor, organization uuid.UUID) error
 	// OffererCanInvite is whether the offering actor still holds INVITE on the resource.
 	OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error)
 	ActorFacts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]ActorFact, error)
@@ -527,6 +529,11 @@ func (c *roleChange) apply(ctx context.Context) error {
 	}
 	if err := c.alignAccountProgram(ctx, issuer, added, removed); err != nil {
 		return err
+	}
+	if c.subject.ResourceType == "organization" && len(c.deleted) > 0 { // admin notices the target can no longer read go too (#24)
+		if err := c.repo.DropUnreadableOrganizationNotices(ctx, c.target, c.resource); err != nil {
+			return err
+		}
 	}
 	return c.recordChange(ctx, added, removed)
 }

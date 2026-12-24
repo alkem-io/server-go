@@ -297,6 +297,7 @@ func TestOrganizationAdminNoticesHideAfterRoleLoss(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, read(), purpose)
 	f.grant(t, admin, org, "admin")
+	// A credential lost outside a role change (a raw delete here, as on expiry) only hides the notice; a role change deletes it (#24).
 	require.Contains(t, read(), purpose, "the notice stays stored and is visible once the admin role returns")
 }
 

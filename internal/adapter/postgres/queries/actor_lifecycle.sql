@@ -91,11 +91,18 @@ UPDATE identity_binding SET sessions_not_before=now()
 WHERE actor_id=sqlc.arg(actor)::uuid;
 
 -- name: DropPreParkingRows :exec
-WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY(sqlc.arg(actors)::uuid[]))
+-- The actors' organisation admin notices go with their credentials: nothing would let them read those again (#24).
+WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY(sqlc.arg(actors)::uuid[])),
+ notices AS (DELETE FROM notification n USING attribute_type t WHERE n.recipient_id=ANY(sqlc.arg(actors)::uuid[])
+  AND t.kind=n.type_kind AND t.id=n.type_id AND t.options->>'source_privilege'='GRANT')
 DELETE FROM credential WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]) AND resource_id<>ALL(sqlc.arg(actors)::uuid[]);
 
 -- name: DropParkedActorRows :exec
-WITH grants AS (DELETE FROM credential WHERE resource_id=ANY(sqlc.arg(actors)::uuid[])),
+-- A parked organisation's admin notices go with the credentials held on it (#24).
+WITH grants AS (DELETE FROM credential WHERE resource_id=ANY(sqlc.arg(actors)::uuid[]) RETURNING actor_id,resource_id),
+ notices AS (DELETE FROM notification n USING attribute_type t WHERE n.recipient_id=ANY(ARRAY(SELECT actor_id FROM grants))
+  AND t.kind=n.type_kind AND t.id=n.type_id AND t.options->>'source_privilege'='GRANT'
+  AND EXISTS(SELECT FROM grants g WHERE g.actor_id=n.recipient_id AND n.payload#>'{refs,organizations}' ? g.resource_id::text)),
  keys AS (DELETE FROM api_key WHERE actor_id=ANY(sqlc.arg(actors)::uuid[])),
  labels AS (DELETE FROM label WHERE actor_id=ANY(sqlc.arg(actors)::uuid[])),
  push AS (UPDATE push_subscription SET status='disabled' WHERE user_id=ANY(sqlc.arg(actors)::uuid[]) AND status='active')
