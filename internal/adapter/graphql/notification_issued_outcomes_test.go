@@ -258,14 +258,19 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	assertOutcomeRetriedAfterFaceReadFailure(t, ctx, f, "platform.role.changed.v1", target)
 	event := pump("platform.role.changed.v1", target, feature)
-	assertOutcomeEmail(t, ctx, f, event, "platform_admin_user_global_role_changed", operator,
-		"Global role change on Alkemio: Role recipient - added - Platform Support", "Action carried out by: Ada Admin.")
+	// Every roles-admin is told, the admin who made the change included (#417).
+	for _, recipient := range []uuid.UUID{operator, f.admin} {
+		assertOutcomeEmail(t, ctx, f, event, "platform_admin_user_global_role_changed", recipient,
+			"Global role change on Alkemio: Role recipient - added - Platform Support", "Action carried out by: Ada Admin.")
+	}
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	args["roles"] = []string{}
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	removed := pump("platform.role.changed.v1", target, event)
-	assertOutcomeEmail(t, ctx, f, removed, "platform_admin_user_global_role_changed", operator,
-		"Global role change on Alkemio: Role recipient - removed - Platform Support", "removed - Platform Support")
+	for _, recipient := range []uuid.UUID{operator, f.admin} {
+		assertOutcomeEmail(t, ctx, f, removed, "platform_admin_user_global_role_changed", recipient,
+			"Global role change on Alkemio: Role recipient - removed - Platform Support", "removed - Platform Support")
+	}
 	var count int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind='platform.role.changed.v1'`, target).Scan(&count))
 	require.Equal(t, 3, count)
