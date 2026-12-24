@@ -530,7 +530,10 @@ func (c *roleChange) apply(ctx context.Context) error {
 	if err := c.alignAccountProgram(ctx, issuer, added, removed); err != nil {
 		return err
 	}
-	if c.subject.ResourceType == "organization" && len(c.deleted) > 0 { // admin notices the target can no longer read go too (#24)
+	// Admin notices the target can no longer read go too (#24). Only a change that deleted credentials can take GRANT
+	// away, and the notices this rule keeps (source_privilege GRANT) are read through refs.organizations alone, so on any
+	// other resource the statement would delete nothing: the check skips a no-op, it is not a rule of its own.
+	if c.subject.ResourceType == "organization" && len(c.deleted) > 0 {
 		if err := c.repo.DropUnreadableOrganizationNotices(ctx, c.target, c.resource); err != nil {
 			return err
 		}
