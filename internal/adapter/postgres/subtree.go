@@ -248,14 +248,11 @@ func readPageExtras(ctx context.Context, bound *BoundStore, headers app.BootDocu
 	return readSpaceStorage(ctx, bound, headers, fields)
 }
 
-// lastActivityTakes are the rounds of ReadLastVisibleActivity: the newest 8 events, then the newest 256 below them, then
-// everything left down to the space's creation month (nil), so a page takes at most three statements however many
-// unreadable subjects stand in front of its spaces' newest readable events.
-var lastActivityTakes = []*int32{new(int32(8)), new(int32(256)), nil}
-
 // readSpaceLastActivity answers Space.lastActivityAt for the page spaces it admits: the newest event of a space's own
-// scope that the feed would show the reader (ReadLastVisibleActivity). A space whose candidates were all unreadable is
-// asked again below them and without their subjects, so no round reads what an earlier one read.
+// scope that the feed would show the reader (ReadLastVisibleActivity). A space whose candidates were all unreadable, with
+// older events left, is asked again below them and without their subjects, so no round reads what an earlier one read.
+// Each round takes twice the candidates of the one before (8, 16, 32 ...): a space with E unreadable events in front of
+// its newest readable one takes about log2(E/8)+1 rounds.
 func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
 	var spaces, unreadable []uuid.UUID
 	var before []time.Time // empty on the first round: every space reads from now
@@ -264,10 +261,7 @@ func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.B
 			spaces = append(spaces, id)
 		}
 	}
-	for _, take := range lastActivityTakes {
-		if len(spaces) == 0 {
-			break
-		}
+	for take := int32(8); len(spaces) != 0; take *= 2 {
 		rows, err := bound.q.ReadLastVisibleActivity(ctx, sqlc.ReadLastVisibleActivityParams{Spaces: spaces, Before: before,
 			Unreadable: unreadable, Take: take})
 		if err != nil {
@@ -278,7 +272,7 @@ func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.B
 			switch {
 			case row.Found:
 				headers[row.SpaceID].Details.LastActivityAt = &row.LastActivityAt
-			case len(row.Unreadable) != 0:
+			case row.More:
 				spaces, before = append(spaces, row.SpaceID), append(before, row.ResumeBefore)
 				unreadable = append(unreadable, row.Unreadable...)
 			}

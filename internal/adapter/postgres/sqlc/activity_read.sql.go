@@ -232,34 +232,31 @@ func (q *Queries) ReadActivityPage(ctx context.Context, arg ReadActivityPagePara
 }
 
 const ReadLastVisibleActivity = `-- name: ReadLastVisibleActivity :many
-WITH RECURSIVE windows(id,lo,span,born,excluded,created,subject) AS (
- SELECT s.id,COALESCE(($1::timestamptz[])[s.ord],'infinity'),0,date_trunc('month',e.created_at),
+WITH RECURSIVE windows(id,lo,span,born,fill,excluded,n,created,subject) AS (
+ SELECT s.id,COALESCE(b.bound,'infinity'),0,date_trunc('month',e.created_at),CASE WHEN b.bound IS NULL THEN 1 ELSE $1::integer END,
   (SELECT ARRAY(SELECT t FROM unnest(p.excluded) t) FROM entity_type_config pc
   CROSS JOIN LATERAL public.space_activity_policy(pc.options) p WHERE pc.entity_type='platform')::text[],
-  '{}'::timestamptz[],'{}'::uuid[]
+  0,'{}'::timestamptz[],'{}'::uuid[]
  FROM unnest($2::uuid[]) WITH ORDINALITY s(id,ord) JOIN entity e ON e.id=s.id AND e.id=ANY($2::uuid[])
+ CROSS JOIN LATERAL (SELECT ($3::timestamptz[])[s.ord] AS bound) b
  UNION ALL
- SELECT w.id,x.lo,CASE WHEN w.span=0 THEN 1 ELSE w.span*2 END,w.born,w.excluded,COALESCE(k.created,'{}'),COALESCE(k.subject,'{}')
+ SELECT w.id,x.lo,CASE WHEN w.span=0 THEN 1 ELSE w.span*2 END,w.born,w.fill,w.excluded,w.n+COALESCE(cardinality(k.created),0),
+  w.created||COALESCE(k.created,'{}'),w.subject||COALESCE(k.subject,'{}')
  FROM windows w
- -- no window reaches below the month the space was created in; the last round's one window reaches down to it
- CROSS JOIN LATERAL (SELECT CASE WHEN $3::int IS NULL THEN w.born
-  ELSE GREATEST(CASE WHEN w.span=0 THEN date_trunc('month',LEAST(w.lo,now())) ELSE w.lo-w.span*interval '1 month' END,w.born)
-  END AS lo) x
+ -- no window reaches below the month the space was created in
+ CROSS JOIN LATERAL (SELECT GREATEST(CASE WHEN w.span=0 THEN date_trunc('month',LEAST(w.lo,now()))
+  ELSE w.lo-w.span*interval '1 month' END,w.born) AS lo) x
  CROSS JOIN LATERAL (SELECT array_agg(a.created_at) AS created,array_agg(a.subject_id) AS subject FROM (
-  (SELECT a.created_at,a.subject_id FROM activity a WHERE $3::int IS NOT NULL AND a.scope_id=w.id AND a.visibility
-    AND a.type<>ALL(w.excluded) AND a.subject_id<>ALL(COALESCE($4::uuid[],'{}'))
-    AND a.created_at>=x.lo AND a.created_at<w.lo
-   ORDER BY a.created_at DESC LIMIT $3::int)
-  UNION ALL
-  SELECT max(a.created_at),a.subject_id FROM activity a WHERE $3::int IS NULL AND a.scope_id=w.id AND a.visibility
-   AND a.type<>ALL(w.excluded) AND a.subject_id<>ALL(COALESCE($4::uuid[],'{}'))
-   AND a.created_at>=x.lo AND a.created_at<w.lo
-  GROUP BY a.subject_id) a) k
- WHERE cardinality(w.created)=0 AND w.lo>w.born
+  SELECT a.created_at,a.subject_id FROM activity a WHERE a.scope_id=w.id AND a.visibility AND a.type<>ALL(w.excluded)
+   AND a.subject_id<>ALL(COALESCE($4::uuid[],'{}')) AND a.created_at>=x.lo AND a.created_at<w.lo
+  ORDER BY a.created_at DESC LIMIT $1::integer-w.n) a) k
+ WHERE w.n<w.fill AND w.lo>w.born
 ), candidates AS MATERIALIZED (
- -- each space's deepest window holds its candidates; the trailing NULL keeps a space without any
- SELECT d.id,unnest(d.created||NULL::timestamptz) AS created_at,unnest(d.subject||NULL::uuid) AS subject_id
- FROM (SELECT DISTINCT ON (w.id) w.id,w.created,w.subject FROM windows w ORDER BY w.id,w.lo) d
+ -- each space's deepest window holds all its candidates; the trailing NULL keeps a space without any. Older events may
+ -- remain when the round stopped above the creation month or its last window may have held more than it took.
+ SELECT d.id,d.lo>d.born OR d.n>=$1::integer AS more,
+  unnest(d.created||NULL::timestamptz) AS created_at,unnest(d.subject||NULL::uuid) AS subject_id
+ FROM (SELECT DISTINCT ON (w.id) w.id,w.lo,w.born,w.n,w.created,w.subject FROM windows w ORDER BY w.id,w.lo) d
 ), readable AS MATERIALIZED (
  SELECT ARRAY(SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT DISTINCT ROW(c.subject_id,'READ')::public.authz_demand
   FROM candidates c WHERE c.subject_id IS NOT NULL),false) v(target,privilege,allowed,proofs) WHERE v.allowed) AS ids
@@ -269,14 +266,15 @@ SELECT c.id::uuid AS space_id,COALESCE(bool_or(c.subject_id=ANY((SELECT r.ids FR
  COALESCE(array_agg(DISTINCT c.subject_id) FILTER (WHERE c.subject_id IS NOT NULL
   AND NOT c.subject_id=ANY((SELECT r.ids FROM readable r)::uuid[])),'{}')::uuid[] AS unreadable,
  -- the oldest candidate, inclusive: timestamps are microseconds, so below the next one is at or below it
- (COALESCE(min(c.created_at),'epoch')+interval '1 microsecond')::timestamptz AS resume_before
+ (COALESCE(min(c.created_at),'epoch')+interval '1 microsecond')::timestamptz AS resume_before,
+ bool_and(c.more)::boolean AS more
 FROM candidates c GROUP BY c.id
 `
 
 type ReadLastVisibleActivityParams struct {
-	Before     []time.Time
+	Take       int32
 	Spaces     []uuid.UUID
-	Take       *int32
+	Before     []time.Time
 	Unreadable []uuid.UUID
 }
 
@@ -286,22 +284,23 @@ type ReadLastVisibleActivityRow struct {
 	LastActivityAt time.Time
 	Unreadable     []uuid.UUID
 	ResumeBefore   time.Time
+	More           bool
 }
 
 // Space.lastActivityAt of the admitted page spaces: each one's newest event of its own scope that the feed would show,
 // visible and less the activity policy's excluded types, whose subject the reader may READ. Each space walks windows back
-// from its bound (from now on the first round; the bound's month, then 1, 2, 4 ... months; the activity partitions are
-// months) to the month the space was created in, skipping the subjects an earlier round found unreadable, to the first
-// window holding any of its keys, and takes that window's newest take events; one evaluation decides all the candidates'
-// subjects. A space whose candidates are all unreadable answers their subjects and the bound to resume from (its
-// candidates are the newest events below the old bound, so nothing above their oldest is left unread). The last round
-// (take NULL) reads everything left down to the creation month at once, each remaining subject's newest event, so a
-// page takes as many rounds as the caller passes takes.
+// from its bound (from now on its first round; the bound's month, then 1, 2, 4 ... months; the activity partitions are
+// months), never below the month the space was created in, skipping the subjects an earlier round found unreadable, and
+// gathers its newest events as candidates: a first round stops at the first window holding any (at most take of them), a
+// later round goes on until it holds take. One evaluation decides all the candidates' subjects. A space whose candidates
+// are all unreadable answers their subjects, the bound to resume from (its candidates are the newest events below the old
+// bound, so nothing above their oldest is left unread) and whether older events may remain; the caller doubles take each
+// round, so the rounds grow with the logarithm of the unreadable events in front, not with their number.
 func (q *Queries) ReadLastVisibleActivity(ctx context.Context, arg ReadLastVisibleActivityParams) ([]ReadLastVisibleActivityRow, error) {
 	rows, err := q.db.Query(ctx, ReadLastVisibleActivity,
-		arg.Before,
-		arg.Spaces,
 		arg.Take,
+		arg.Spaces,
+		arg.Before,
 		arg.Unreadable,
 	)
 	if err != nil {
@@ -317,6 +316,7 @@ func (q *Queries) ReadLastVisibleActivity(ctx context.Context, arg ReadLastVisib
 			&i.LastActivityAt,
 			&i.Unreadable,
 			&i.ResumeBefore,
+			&i.More,
 		); err != nil {
 			return nil, err
 		}
