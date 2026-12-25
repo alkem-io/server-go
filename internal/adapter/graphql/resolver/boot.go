@@ -53,14 +53,14 @@ func (r *queryResolver) Node(ctx context.Context, id uuid.UUID) (model.Node, err
 func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.ResolveResult, error) {
 	field := graphql.GetFieldContext(ctx).Field
 	operation := graphql.GetOperationContext(ctx)
-	var nodes, actorNodes, rowNodes ast.SelectionSet
+	var nodes, actorNodes ast.SelectionSet
 	var gated []string
 	nodeFields := map[string]ast.SelectionSet{}
 	for _, part := range graphql.CollectFields(operation, field.Selections, nil) {
 		switch part.Name {
 		case "homepage":
 			nodeFields[part.Name] = part.Selections
-			nodes, rowNodes = append(nodes, part.Selections...), append(rowNodes, part.Selections...)
+			nodes = append(nodes, part.Selections...)
 		case "space":
 			nodeFields[part.Name] = part.Selections
 			nodes, gated = append(nodes, part.Selections...), append(gated, part.Name)
@@ -71,16 +71,9 @@ func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.Resolve
 			nodes = append(nodes, part.Selections...)
 			actorNodes = append(actorNodes, part.Selections...)
 			nodeFields[part.Name] = append(nodeFields[part.Name], part.Selections...)
-			if part.Name == "node" {
-				rowNodes = append(rowNodes, part.Selections...)
-			}
 		}
 	}
 	selection := spaceSelection(operation, nodes)
-	// the path decides who asks: the resolved node's own selection asks of the page faces, an ancestors selection of every
-	// ancestor above them, and closestReadable and space of the one face each picks out of the chain
-	composeResolved(&selection, standingAsks(operation, rowNodes), standingAsks(operation, nodeFields["ancestors"]),
-		standingAsks(operation, nodeFields["closestReadable"]), standingAsks(operation, nodeFields["space"]))
 	selectActorFace(operation, actorNodes, &selection)
 	selectPageMembership(operation, actorNodes, &selection) // an organization's flags need its standing, as node(id) reads them
 	if err := selectCardResponses(ctx, nodeFields["node"], &selection); err != nil {
@@ -819,38 +812,4 @@ func (r *mutationResolver) InspectAccess(ctx context.Context, actor, target uuid
 		result.SubjectReason = &reason
 	}
 	return result, nil
-}
-
-// composeResolved sets a resolved path's asks from the selections of its parts: the resolved node's own selection asks of the page
-// faces, an ancestors selection of every ancestor above them, and closestReadable and space of the one face each picks out of
-// the chain, each with the asks it makes through paths of its own.
-func composeResolved(selection *app.SpaceSelection, rows, ancestors, closest, containing app.SpaceSelection) {
-	selection.MembershipStatus, selection.AncestorStanding, selection.SpaceStanding = rows.MembershipStatus, rows.AncestorStanding, rows.SpaceStanding
-	selection.ContentStanding, selection.RefStanding, selection.Requested = rows.ContentStanding, rows.RefStanding, rows.Requested
-	selection.SubspaceStanding = rows.SubspaceStanding
-	if rowStanding(ancestors) != 0 { // the ancestors' own faces, not the structural faces they reach
-		selection.AncestorStanding |= app.AllAncestors
-		if rowRequests(ancestors) != 0 {
-			selection.Requested.Ancestors |= app.AllAncestors
-		}
-	}
-	mergeNested(selection, ancestors)
-	selection.ClosestStanding |= rowStanding(closest)
-	selection.Requested.Closest |= rowRequests(closest)
-	mergeNested(selection, closest)
-	selection.SpaceStanding |= rowStanding(containing)
-	selection.Requested.Space |= rowRequests(containing)
-	mergeNested(selection, containing)
-}
-
-// mergeNested adds the asks that a selection under closestReadable or space makes through paths of its own.
-func mergeNested(selection *app.SpaceSelection, under app.SpaceSelection) {
-	selection.SpaceStanding |= under.SpaceStanding
-	selection.ContentStanding |= under.ContentStanding
-	selection.RefStanding |= under.RefStanding
-	selection.SubspaceStanding |= under.SubspaceStanding
-	selection.Requested.Subspaces |= under.Requested.Subspaces
-	selection.Requested.Space |= under.Requested.Space
-	selection.Requested.Content |= under.Requested.Content
-	selection.Requested.Ref |= under.Requested.Ref
 }

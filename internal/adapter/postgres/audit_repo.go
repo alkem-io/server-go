@@ -69,6 +69,16 @@ func (r *auditRepo) FindCorrelated(ctx context.Context, subject uuid.UUID, categ
 	})
 }
 
+func (r *auditRepo) FindLatestEmailChangeSettlement(ctx context.Context, subject uuid.UUID) (*audit.Entry, error) {
+	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (*audit.Entry, error) {
+		row, err := bound.q.AuditLatestEmailChangeSettlement(ctx, &subject)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return auditEntry(row), nil
+	})
+}
+
 func auditEntry(row sqlc.AuditEntry) *audit.Entry {
 	e := &audit.Entry{Write: audit.Write{ID: row.ID, Category: audit.Category(row.Category), Action: row.Action,
 		SubjectID: row.SubjectID, CorrelationID: row.CorrelationID,

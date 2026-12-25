@@ -130,38 +130,26 @@ func (s *EmailChangeService) observeAuthority(ctx context.Context, command *emai
 	return current
 }
 
-const emailChangeHistoryPage = 20
-
-// startingAddress is the address the change starts from: the provider's, unless an earlier attempt left its new
-// address there unverified. That attempt took the original address with it, and its failed outcome names it.
+// startingAddress is the address the change starts from: the provider's, unless an earlier attempt left its new address
+// there unverified. That attempt took the original address with it, and its failed outcome, the subject's newest
+// settlement of an email change, names it.
 func (s *EmailChangeService) startingAddress(ctx context.Context, subject uuid.UUID, current *identity.Identity) (string, error) {
 	if current.EmailVerified {
 		return current.Email, nil
 	}
-	var before *time.Time
-	for {
-		page, err := s.Audit.FindBySubject(ctx, subject, audit.CategoryEmailChange, before, emailChangeHistoryPage)
-		if err != nil {
-			return "", err
-		}
-		for _, entry := range page {
-			var details EmailChangeDetails
-			if entry.Action != "email_change" || json.Unmarshal(entry.Payload, &details) != nil {
-				continue
-			}
-			switch {
-			case entry.Outcome == audit.OutcomeCompleted:
-				return current.Email, nil // a completed change leaves the provider's address confirmed
-			case entry.Outcome == audit.OutcomeFailed && details.OutcomeDetail == "provider_address_unverified" &&
-				details.NewEmail == current.Email && details.OldEmail != "":
-				return details.OldEmail, nil
-			}
-		}
-		if len(page) < emailChangeHistoryPage {
-			return current.Email, nil
-		}
-		before = &page[len(page)-1].CreatedAt
+	settled, err := s.Audit.FindLatestEmailChangeSettlement(ctx, subject)
+	if errors.Is(err, domain.ErrNotFound) {
+		return current.Email, nil
 	}
+	if err != nil {
+		return "", err
+	}
+	var details EmailChangeDetails
+	if settled.Outcome == audit.OutcomeFailed && json.Unmarshal(settled.Payload, &details) == nil &&
+		details.NewEmail == current.Email && details.OldEmail != "" {
+		return details.OldEmail, nil
+	}
+	return current.Email, nil // the newest settlement completed a change: the provider's address is confirmed
 }
 
 func (s *EmailChangeService) begin(ctx context.Context, subject uuid.UUID, command *emailCommand) error {

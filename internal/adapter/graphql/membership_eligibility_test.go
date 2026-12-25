@@ -443,9 +443,10 @@ func (a *argTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 
 func (a *argTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// The views of the requests that a page's faces carry are loaded for the faces whose own selection asks the request or the
-// joining preview, and for no other: a parent that asks only its status is not keyed beside a space that asks the preview.
-func TestRequestViewsAreKeyedOnlyForFacesThatAskThemOverHTTP(t *testing.T) {
+// The views of the requests that a page's faces carry are one batch, read when a request or a joining preview is asked, and keyed by
+// the requests the space faces the page resolved carry: a parent that asks only its status is keyed beside a space that asks the
+// preview, and a document that asks no request or preview reads no view.
+func TestRequestViewsAreOneBatchOfTheRequestsTheFacesCarryOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
@@ -473,8 +474,8 @@ func TestRequestViewsAreKeyedOnlyForFacesThatAskThemOverHTTP(t *testing.T) {
 	const preview = `query($id:UUID!){node(id:$id){... on Space{membership{wouldJoin{displayName}}`
 	f.do(t, viewer, preview+`}}}`, map[string]any{"id": sub}) // warm the handler
 	require.Equal(t, 1, keyed(preview+`}}}`), "the space asks its preview")
-	require.Equal(t, 1, keyed(preview+` parent{membership{status}}}}}`), "the parent asks only its status, so only the space's request is keyed")
-	require.Equal(t, 2, keyed(preview+` parent{membership{status request{id}}}}}}`), "a parent that asks its request is keyed too")
+	require.Equal(t, 2, keyed(preview+` parent{membership{status}}}}}`), "the parent carries its standing, so its request is in the batch")
+	require.Equal(t, 2, keyed(preview+` parent{membership{status request{id}}}}}}`), "a parent that asks its request is in the same batch")
 	require.Zero(t, keyed(`query($id:UUID!){node(id:$id){... on Space{membership{status} parent{membership{status}}}}}`), "a status asks no request")
 }
 
@@ -854,6 +855,152 @@ func TestSubspacesReadTheViewersStandingOnceOverHTTP(t *testing.T) {
 		require.Equal(t, "MEMBER", both.Node.Membership.Status, "%s page", name)
 		require.Len(t, both.Node.Subspaces, 1, name)
 		require.Equal(t, map[string]string{"member": "MEMBER", "applicant": "APPLIED", "stranger": "NONE"}[name], both.Node.Subspaces[0].Membership.Status, "%s child", name)
+	}
+}
+
+// spaceFlags is a space as a standing selection reads it.
+type spaceFlags struct {
+	ID         uuid.UUID
+	Can        *struct{ Join, Apply bool }
+	Membership *struct{ Status string }
+}
+
+// combineFixture is a space with two subspaces, and three viewers who are members of the space: one also of the first
+// subspace, one with an application on the second, one with no standing on either.
+type combineFixture struct {
+	*inviteFixture
+	viewers        map[string]uuid.UUID
+	child, sibling uuid.UUID
+}
+
+// want is the standing each viewer reads on each subspace: its status, and whether it is offered apply.
+func (c *combineFixture) want(viewer string, space uuid.UUID) (status string, apply bool) {
+	switch viewer + map[uuid.UUID]string{c.child: " child", c.sibling: " sibling"}[space] {
+	case "member child":
+		return "MEMBER", false
+	case "applicant sibling":
+		return "APPLIED", false
+	}
+	return "NONE", true
+}
+
+func newCombineFixture(t *testing.T) *combineFixture {
+	t.Helper()
+	f := newInviteFixture(t)
+	const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true,"allow_subspaces":true}`)
+	c := &combineFixture{inviteFixture: f, viewers: map[string]uuid.UUID{}, child: f.subspace(t), sibling: f.subspace(t)}
+	for _, space := range []uuid.UUID{c.child, c.sibling} {
+		membershipSpaceFacts(t, f, space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+	}
+	for _, name := range []string{"member", "applicant", "stranger"} {
+		c.viewers[name], _ = inviteUser(t, f.pool, "Combine "+name)
+		f.grant(t, c.viewers[name], f.space, "member")
+	}
+	f.grant(t, c.viewers["member"], c.child, "member")
+	applied := f.do(t, c.viewers["applicant"], apply, map[string]any{"actor": c.viewers["applicant"], "target": c.sibling})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	f.do(t, c.viewers["stranger"], `query($id:UUID!){node(id:$id){id}}`, map[string]any{"id": f.space}) // warm the handler
+	return c
+}
+
+// read decodes a viewer's answer to a document into its shape, and returns the reads of the viewer's open requests it took.
+func (c *combineFixture) read(t *testing.T, viewer, document string, variables map[string]any, into any) int {
+	t.Helper()
+	trace := &statementCounter{names: map[string]int{}}
+	c.tracer.delegate = trace
+	answer := c.do(t, c.viewers[viewer], document, variables)
+	c.tracer.delegate = nil
+	require.Empty(t, answer.Errors, "%s: %+v", viewer, answer.Errors)
+	require.NoError(t, json.Unmarshal(answer.Data, into))
+	return trace.names["ViewerOpenRequests"]
+}
+
+// Space.subspaces and Space.parent reach the faces their steps name, in whichever order they come: the standing of every space
+// face the page resolved is read once, by id, so the parent of a child is the page face itself, and the parent's subspaces are
+// the page face and its siblings, each with the standing the viewer holds there.
+func TestSubspacesAndParentCombineOverHTTP(t *testing.T) {
+	t.Parallel()
+	c := newCombineFixture(t)
+	const downUp = `query($id:UUID!){node(id:$id){... on Space{subspaces{id parent{id can{join apply} membership{status}}}}}}`
+	const upDown = `query($id:UUID!){node(id:$id){... on Space{parent{subspaces{id can{join apply} membership{status}}}}}}`
+	const upDownUp = `query($id:UUID!){node(id:$id){... on Space{parent{subspaces{id parent{id can{join apply} membership{status}}}}}}}`
+	for name := range c.viewers {
+		// down, then up: each child's parent is the page face
+		var down struct {
+			Node struct{ Subspaces []struct{ Parent spaceFlags } }
+		}
+		require.Equal(t, 1, c.read(t, name, downUp, map[string]any{"id": c.space}, &down), "%s: down, then up", name)
+		require.Len(t, down.Node.Subspaces, 2, name)
+		for _, listed := range down.Node.Subspaces {
+			require.Equal(t, c.space, listed.Parent.ID, name)
+			require.Equal(t, "MEMBER", listed.Parent.Membership.Status, "%s: the page face is a member of itself", name)
+			require.False(t, listed.Parent.Can.Join || listed.Parent.Can.Apply, "%s: a member is offered neither join nor apply", name)
+		}
+
+		// up, then down: the parent's subspaces are the page face and its siblings
+		var up struct {
+			Node struct {
+				Parent struct{ Subspaces []spaceFlags }
+			}
+		}
+		require.Equal(t, 1, c.read(t, name, upDown, map[string]any{"id": c.child}, &up), "%s: up, then down", name)
+		require.Len(t, up.Node.Parent.Subspaces, 2, name)
+		for _, listed := range up.Node.Parent.Subspaces {
+			status, apply := c.want(name, listed.ID)
+			require.Equal(t, status, listed.Membership.Status, "%s %s", name, listed.ID)
+			require.Equal(t, apply, listed.Can.Apply, "%s %s apply", name, listed.ID)
+			require.False(t, listed.Can.Join, "%s %s join", name, listed.ID)
+		}
+
+		// up, down, then up: the parents of the parent's children are the parent again
+		var around struct {
+			Node struct {
+				Parent struct{ Subspaces []struct{ Parent spaceFlags } }
+			}
+		}
+		require.Equal(t, 1, c.read(t, name, upDownUp, map[string]any{"id": c.child}, &around), "%s: up, down, up", name)
+		require.Len(t, around.Node.Parent.Subspaces, 2, name)
+		for _, listed := range around.Node.Parent.Subspaces {
+			require.Equal(t, c.space, listed.Parent.ID, name)
+			require.Equal(t, "MEMBER", listed.Parent.Membership.Status, name)
+			require.False(t, listed.Parent.Can.Join || listed.Parent.Can.Apply, "%s: a member is offered neither join nor apply", name)
+		}
+	}
+}
+
+// A resolved path asks the same: the standing of every space face its document resolved is read once, whichever part of the path
+// selects it, the resolved node or its ancestors.
+func TestSubspacesAndParentCombineThroughAResolvedPathOverHTTP(t *testing.T) {
+	t.Parallel()
+	c := newCombineFixture(t)
+	var located struct{ Node struct{ URL string } }
+	require.NoError(t, json.Unmarshal(c.do(t, c.admin, `query($id:UUID!){node(id:$id){... on Space{url}}}`, map[string]any{"id": c.child}).Data, &located))
+	require.NotEmpty(t, located.Node.URL)
+	variables := map[string]any{"url": located.Node.URL}
+	const node = `query($url:String!){resolve(url:$url){node{... on Space{parent{subspaces{id can{join apply} membership{status}}}}}}}`
+	const ancestors = `query($url:String!){resolve(url:$url){ancestors{... on Space{subspaces{id can{join apply} membership{status}}}}}}`
+	for name := range c.viewers {
+		var resolved struct {
+			Resolve struct {
+				Node struct {
+					Parent struct{ Subspaces []spaceFlags }
+				}
+				Ancestors []struct{ Subspaces []spaceFlags }
+			}
+		}
+		require.Equal(t, 1, c.read(t, name, node, variables, &resolved), "%s: the resolved node", name)
+		listed := resolved.Resolve.Node.Parent.Subspaces
+		require.Equal(t, 1, c.read(t, name, ancestors, variables, &resolved), "%s: its ancestors", name)
+		for _, ancestor := range resolved.Resolve.Ancestors {
+			listed = append(listed, ancestor.Subspaces...)
+		}
+		require.Len(t, listed, 4, name)
+		for _, space := range listed {
+			status, apply := c.want(name, space.ID)
+			require.Equal(t, status, space.Membership.Status, "%s %s", name, space.ID)
+			require.Equal(t, apply, space.Can.Apply, "%s %s apply", name, space.ID)
+		}
 	}
 }
 

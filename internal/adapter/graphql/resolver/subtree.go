@@ -211,31 +211,6 @@ func referencePaths(operation *graphql.OperationContext, paths []string, field g
 // pageRowTypes are the types a node or subtree row may be.
 var pageRowTypes = []string{"Space", "Node", "Template", "Post", "Document", "Room", "GenericNode", "InnovationPack", "InnovationHub", "Forum", "ForumCategory"}
 
-// standingAsks is the collector's record of which faces the given selections ask the viewer's standing of, for a document that
-// reads its faces through several paths (resolve).
-func standingAsks(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
-	var selection app.SpaceSelection
-	collector := spaceSelectionCollector{operation: operation, selection: &selection}
-	collector.collect(&selection.Fields, &selection.Facets, selections, pageRowTypes...)
-	return selection
-}
-
-// rowStanding is a collected selection's own asks as a mask over a face and its ancestors: bit 0 the face, bit d its d-th ancestor.
-func rowStanding(selection app.SpaceSelection) uint64 {
-	if selection.MembershipStatus {
-		return selection.AncestorStanding | 1
-	}
-	return selection.AncestorStanding
-}
-
-// rowRequests is the same for the faces among them whose selection asks the request or the joining preview.
-func rowRequests(selection app.SpaceSelection) uint64 {
-	if selection.Requested.Page {
-		return selection.Requested.Ancestors | 1
-	}
-	return selection.Requested.Ancestors
-}
-
 func spaceSelection(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
 	selection := app.SpaceSelection{Fields: []string{}, Can: []string{}}
 	collector := spaceSelectionCollector{operation: operation, selection: &selection}
@@ -307,10 +282,6 @@ type spaceSelectionCollector struct {
 	subspaces  int    // the Space.subspaces nesting being collected
 	// classificationBody: a template body selection names Classification, so the core/classification facet is folded.
 	classificationBody bool
-	depth              int  // how many parent selections deep the collection is: 0 for the page's own faces
-	content            int  // a post's spaces content is being collected: its faces are loaded after the page, so the page resolves their standing late (ContentStanding)
-	nested             int  // a nested node read (a template's body, a curated list) is being collected: its structural faces are asked apart from the page's
-	chain              bool // the space containing a node is being collected: a face of the page face's chain, picked out by what it is
 }
 
 // forumListRoots names the one type declaring each forum list: only a node of that type walks for it.
@@ -345,9 +316,7 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.room = append(c.room, field.Selections...)
 			continue
 		case "curated":
-			c.nested++
 			c.collectCurated(fields, facets, field)
-			c.nested--
 			continue
 		}
 		*fields = appendSelectionField(*fields, field.Name)
@@ -373,24 +342,22 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "DocumentContent", "document"), "Document", "Node")
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "TaskBoardContent", "tasks"), "Post", "Node")
 			c.collectContributorFaces(c.actorReferences(fields, facets, field))
-			c.collectContent(fields, facets, contentArmSelection(operation, field.Selections, "SpacesContent", "spaces"))
+			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "SpacesContent", "spaces"), "Space", "Node")
 		case "documents": // only Template declares this node field
 			c.documents = append(c.documents, field.Selections...)
 		case "body", "scope", "parentPost", "space", "stages", "currentStage", "stage", "defaultTemplate":
 			c.noteClassificationBody(field)
-			c.collectNested(fields, facets, field)
+			c.collect(fields, facets, field.Selections, nestedNodeReads[field.Name]...)
 		}
 	}
 }
 
-// collectRelatedSpaces joins the fields of the spaces a space relates to the page's: its parent's, which are asked a level up
-// (depth), and its children's, each nesting of which is one more round of their faces.
+// collectRelatedSpaces joins the fields of the spaces a space relates to the page's: its parent's, and its children's, each
+// nesting of which is one more round of their faces.
 func (c *spaceSelectionCollector) collectRelatedSpaces(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) {
 	if field.Name == "parent" {
 		c.selection.Parents = true
-		c.depth++
 		c.collect(&c.selection.Fields, &c.selection.Facets, field.Selections, "Space", "Node")
-		c.depth--
 		return
 	}
 	c.subspaces++
@@ -460,78 +427,27 @@ func (c *spaceSelectionCollector) collectCan(fields *[]string, field graphql.Col
 			c.selection.Can = appendSelectionField(c.selection.Can, app.PagePrivilegeSet)
 		default:
 			c.selection.Can = appendSelectionField(c.selection.Can, name)
-			c.noteStanding((name == "join" || name == "apply") && field.Definition.Type.Name() == "SpaceCan", false)
+			c.noteStanding((name == "join" || name == "apply") && field.Definition.Type.Name() == "SpaceCan")
 		}
 	}
-}
-
-// collectNested collects a nested node read. A node's containing space is a face of its chain, picked out by what it is; the
-// others reach structural faces of their own.
-func (c *spaceSelectionCollector) collectNested(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) {
-	outerDepth, outerChain := c.depth, c.chain
-	c.depth = 0 // an ancestor asked beneath this path is the face's own ancestor, not the page face's
-	if field.Name == "space" {
-		c.chain = true
-	} else {
-		c.nested++
-	}
-	c.collect(fields, facets, field.Selections, nestedNodeReads[field.Name]...)
-	c.depth, c.chain = outerDepth, outerChain
-	if field.Name != "space" {
-		c.nested--
-	}
-}
-
-// collectContent collects the spaces a post's content lists; their depth starts at each of those spaces.
-func (c *spaceSelectionCollector) collectContent(fields *[]string, facets *app.FacetFilters, selections ast.SelectionSet) {
-	outer := c.depth
-	c.depth = 0
-	c.content++
-	c.collect(fields, facets, selections, "Space", "Node")
-	c.content--
-	c.depth = outer
 }
 
 // collectMembership notes a Space's membership selection that asks the viewer's standing; an actor face's is its own selection's.
 func (c *spaceSelectionCollector) collectMembership(field graphql.CollectedField) {
 	space := field.ObjectDefinition != nil && field.ObjectDefinition.Name == "Space"
-	c.noteStanding(space && selectsStandingField(c.operation, field.Selections), space && selectsRequestField(c.operation, field.Selections))
+	c.noteStanding(space && selectsStandingField(c.operation, field.Selections))
 }
 
-// noteStanding records that a face of the page selects the viewer's standing (a status, request or joining preview, or a join or
-// apply flag), by the path that reached it: a page face, or the ancestor that many levels above one. The page reads the standing
-// of the faces the selection asks about, and of no other.
-func (c *spaceSelectionCollector) noteStanding(asked, requested bool) {
+// noteStanding records that a space face of the document selects the viewer's standing (a status, request or joining preview, or
+// a join or apply flag), wherever the selection reaches it. The document then reads the standing of every space face it
+// resolves, once, by their ids: nothing counts levels or steps from a face.
+func (c *spaceSelectionCollector) noteStanding(asked bool) {
 	if !asked {
 		return
 	}
-	bit := uint64(1) << min(c.depth, 63) // bit 0 the face the path reaches, bit d its d-th ancestor
-	var asks, requests *uint64
-	switch {
-	case c.subspaces > 0 && c.depth == 0 && c.content == 0 && !c.chain && c.nested == 0: // the children's own faces, loaded after the page
-		asks, requests, bit = &c.selection.SubspaceStanding, &c.selection.Requested.Subspaces, uint64(1)<<min(c.subspaces-1, 63)
-	case c.content > 0:
-		asks, requests = &c.selection.ContentStanding, &c.selection.Requested.Content
-	case c.chain:
-		asks, requests = &c.selection.SpaceStanding, &c.selection.Requested.Space
-	case c.nested > 0:
-		asks, requests = &c.selection.RefStanding, &c.selection.Requested.Ref
-	case c.depth == 0:
-		c.selection.MembershipStatus = true
-		c.selection.Requested.Page = c.selection.Requested.Page || requested
-	default:
-		asks, requests = &c.selection.AncestorStanding, &c.selection.Requested.Ancestors
-	}
-	if asks != nil {
-		*asks |= bit
-		if requested {
-			*requests |= bit
-		}
-	}
+	c.selection.MembershipStatus = true
 	c.selection.Fields = appendSelectionField(c.selection.Fields, "membership.status")
-	if c.depth <= 1 {
-		c.selection.Fields = appendSelectionField(c.selection.Fields, "membership") // the face then carries the viewer's own roles
-	}
+	c.selection.Fields = appendSelectionField(c.selection.Fields, "membership") // the faces then carry the viewer's own roles
 }
 
 func linkFileSelection(operation *graphql.OperationContext, selections ast.SelectionSet, fields []string) []string {
@@ -737,9 +653,6 @@ func selectPageMembership(operation *graphql.OperationContext, selections ast.Se
 	if selectsFlag(selection.ActorFields) && !slices.Contains(selection.ActorFields, "membership") {
 		selection.ActorFields = append(selection.ActorFields, "membership")
 	}
-	if selectsRequestField(operation, member) {
-		selection.Requested.Page = true // the page's faces, an actor's among them, select their request or joining preview
-	}
 	// A joining preview or wider request takes the standing the page reads, as a status or the flags do, so a face's standing
 	// has one source whichever of them are selected; the request's view is then loaded for its own id.
 	if len(request) != 0 && fields != nil && !selectsField(operation, member, "wouldJoin") {
@@ -778,11 +691,6 @@ func standingSelection(operation *graphql.OperationContext, selections ast.Selec
 func selectsStandingField(operation *graphql.OperationContext, selections ast.SelectionSet) bool {
 	asked, _ := standingSelection(operation, selections)
 	return asked
-}
-
-// selectsRequestField is whether a membership selection asks the open request or the joining preview of a face.
-func selectsRequestField(operation *graphql.OperationContext, selections ast.SelectionSet) bool {
-	return selectsField(operation, selections, "request") || selectsField(operation, selections, "wouldJoin")
 }
 
 func requestSummarySelection(operation *graphql.OperationContext, selections ast.SelectionSet) ([]string, ast.SelectionSet) {

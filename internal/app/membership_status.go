@@ -25,7 +25,6 @@ type PageMembership struct {
 	Request         *MembershipRequestRecord
 	RequestSelected bool
 	RequestID       uuid.UUID // the viewer's open request on the face, uuid.Nil when it has none
-	Views           bool      // the face's selection asks its request or joining preview: its view is loaded with those of its page's other faces
 }
 
 // ViewerMemo holds one read scope's open requests and views for all its spaces.

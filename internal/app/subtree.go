@@ -30,8 +30,9 @@ type SubtreePage struct {
 type SubtreeRepository interface {
 	ReadScope
 	ReadSubtreePage(ctx context.Context, query SubtreeQuery, after *uuid.UUID, order *string, first int) (*SubtreeListing, error)
-	// ResolveStanding reads the viewer's standing once for the faces of a loaded page whose selection asks for it: the page
-	// whose faces are still loading when its own read ends (ContentStanding) resolves it here, after they are loaded.
+	// ResolveStanding reads the viewer's standing once for every space face of a loaded page whose selection asks for it: the
+	// page whose faces are still loading when its own read ends (SpaceSelection.LateStanding) resolves it here, after they are
+	// loaded.
 	ResolveStanding(ctx context.Context, headers BootDocument, selection SpaceSelection) error
 	HubHostID(ctx context.Context, host string) (*uuid.UUID, error)
 }
@@ -74,14 +75,7 @@ type SpaceSelection struct {
 	PostResponses            []PostSelection            `json:"-"`
 	ResponseFields           PostReadFields             `json:"-"`
 	TemplateDocuments        *SpaceSelection            `json:",omitempty"` // the separate document projection of one template
-	MembershipStatus         bool                       `json:",omitempty"` // the page's own faces select the viewer's standing: a flag, status, request or joining preview
-	AncestorStanding         uint64                     `json:",omitempty"` // bit d is set when the selection asks the viewer's standing of the ancestor d levels above a page face (1 is the parent)
-	ClosestStanding          uint64                     `json:",omitempty"` // as AncestorStanding, for the closest readable face of a resolved path: bit 0 that face, bit d its d-th ancestor
-	SpaceStanding            uint64                     `json:",omitempty"` // the same for the space containing a node (a post's space)
-	ContentStanding          uint64                     `json:",omitempty"` // the same for each space a post's content lists, whose faces are loaded after the page: the page resolves their standing late
-	RefStanding              uint64                     `json:",omitempty"` // the same for the structural faces (template children, curated items) a nested selection reaches
-	SubspaceStanding         uint64                     `json:",omitempty"` // the same for Space.subspaces: bit n-1 the children n nestings below the page, whose faces each round loads after the page
-	Requested                StandingRequests           `json:",omitzero"`  // among the faces the masks above ask about, those whose selection also asks the request or the joining preview
+	MembershipStatus         bool                       `json:",omitempty"` // a space face the page resolves selects the viewer's standing (a status, request, joining preview, or a join or apply flag): the page reads it once, keyed by the id of every space face it resolves
 	MembershipRequestFields  []string                   `json:",omitempty"` // nil when the request summary is not selected
 }
 
@@ -252,7 +246,7 @@ func (s *SubtreeService) loadPageFaces(ctx context.Context, listing *SubtreeList
 			return err
 		}
 	}
-	if selection.ContentStanding != 0 {
+	if selection.LateStanding() {
 		if err := s.Repository.ResolveStanding(ctx, listing.Headers, selection); err != nil {
 			return err
 		}
@@ -321,32 +315,17 @@ func (s *SubtreeService) page(ctx context.Context, query SubtreeQuery, first int
 	return page, nil
 }
 
-// StandingRequests marks, per path and as the masks beside it, the faces whose selection asks the viewer's open request or its
-// joining preview: only their requests are loaded.
-type StandingRequests struct {
-	Page                                               bool   // the page's own faces
-	Ancestors, Closest, Space, Content, Ref, Subspaces uint64 // bit 0 the face a path reaches, bit d its d-th ancestor
+// LateStanding is whether the page resolves the viewer's standing after its faces are loaded: some of its space faces load
+// after its own read (the spaces a post's content lists, the children of Space.subspaces in rounds), and the standing of every
+// space face is read once, together.
+func (s SpaceSelection) LateStanding() bool {
+	return s.MembershipStatus && (s.SubspaceDepth > 0 || s.PostFields.Spaces)
 }
 
-// AllAncestors asks the standing of every ancestor above a page face, as a resolved path's ancestors do.
-const AllAncestors = ^uint64(1)
-
-// AsksAncestor is whether the selection asks the viewer's standing of the ancestor depth levels above a page face.
-func (s SpaceSelection) AsksAncestor(depth int) bool {
-	return depth > 0 && depth < 64 && s.AncestorStanding>>depth&1 == 1
-}
-
-// childRound is the selection one more nesting of Space.subspaces is read with: its faces ask their own standing as the page's
-// faces do, and none of the page's paths, which the page's own read resolved.
+// childRound is the selection one more nesting of Space.subspaces is read with: the page resolves the standing of every face
+// once all its rounds are loaded, so a round asks none.
 func (s SpaceSelection) childRound() SpaceSelection {
 	s.SubspaceDepth--
-	s.MembershipStatus = s.SubspaceStanding&1 == 1
-	s.Requested = StandingRequests{Page: s.Requested.Subspaces&1 == 1, Subspaces: s.Requested.Subspaces >> 1}
-	s.AncestorStanding, s.ClosestStanding, s.SpaceStanding, s.ContentStanding, s.RefStanding = 0, 0, 0, 0, 0
-	s.SubspaceStanding >>= 1
+	s.MembershipStatus = false
 	return s
 }
-
-// ParentStanding is whether the parent is the only ancestor asked about: the page's own read of the viewer's standing then
-// covers it with the root's.
-func (s SpaceSelection) ParentStanding() bool { return s.AncestorStanding == 1<<1 }
