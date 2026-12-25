@@ -73,9 +73,11 @@ type NotificationRow struct {
 	ReadAt           *time.Time
 }
 
-// NotificationRefs are the first actor, space and post a notification's payload names. A zero value marks one it does not name.
+// NotificationRefs are the first actor, space and post a notification's payload names, which its card faces, and every space
+// it names, which the unread counts count as the space filter matches any of them. A zero value marks one it does not name.
 type NotificationRefs struct {
 	Actor, Space, Subject uuid.UUID
+	Spaces                []uuid.UUID
 }
 
 func notificationRefs(payload json.RawMessage) (NotificationRefs, error) {
@@ -95,7 +97,8 @@ func notificationRefs(payload json.RawMessage) (NotificationRefs, error) {
 		}
 		return uuid.Nil
 	}
-	return NotificationRefs{Actor: first(body.Refs.Actors), Space: first(body.Refs.Spaces), Subject: first(body.Refs.Posts)}, nil
+	return NotificationRefs{Actor: first(body.Refs.Actors), Space: first(body.Refs.Spaces), Subject: first(body.Refs.Posts),
+		Spaces: body.Refs.Spaces}, nil
 }
 
 type NotificationItem struct {
@@ -234,8 +237,8 @@ func (s *NotificationService) UnreadNotifications(ctx context.Context) (Notifica
 			return NotificationUnreadCounts{}, err
 		}
 		categories[row.Category]++
-		if refs.Space != uuid.Nil {
-			spaces[refs.Space]++
+		for _, space := range refs.Spaces {
+			spaces[space]++
 		}
 	}
 	result := NotificationUnreadCounts{ByCategory: make([]NotificationCategoryCount, 0, len(categories)), BySpace: make([]NotificationSpaceCount, 0, len(spaces))}

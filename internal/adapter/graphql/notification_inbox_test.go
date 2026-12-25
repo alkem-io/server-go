@@ -2,6 +2,7 @@ package graphql_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -163,11 +164,13 @@ func TestNotificationSpaceAndStateFiltersOverHTTP(t *testing.T) {
 	a, b, hidden := spaces[0], spaces[1], spaces[2]
 
 	now := time.Now().UTC()
-	insert := func(recipient uuid.UUID, n int, purpose, state string, space *uuid.UUID) uuid.UUID {
+	insert := func(recipient uuid.UUID, n int, purpose, state string, spaces ...uuid.UUID) uuid.UUID {
 		id := uuid.NewSHA1(recipient, []byte(fmt.Sprintf("%d:%s", n, purpose)))
 		payload := `{}`
-		if space != nil {
-			payload = fmt.Sprintf(`{"refs":{"spaces":[%q]}}`, space.String())
+		if len(spaces) != 0 {
+			named, err := json.Marshal(map[string]any{"refs": map[string]any{"spaces": spaces}})
+			require.NoError(t, err)
+			payload = string(named)
 		}
 		_, err := f.pool.Exec(ctx, `INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,state,created_at)
 SELECT $1,$2,$3,id,$4,$5,$6 FROM attribute_type WHERE namespace='core' AND name=$7`,
@@ -175,14 +178,15 @@ SELECT $1,$2,$3,id,$4,$5,$6 FROM attribute_type WHERE namespace='core' AND name=
 		require.NoError(t, err)
 		return id
 	}
-	aUnread := insert(owner, 1, "mention", "unread", &a)
-	aPlatform := insert(owner, 2, "forum_discussion", "unread", &a)
-	aRead := insert(owner, 3, "mention", "read", &a)
-	aArchived := insert(owner, 4, "mention", "archived", &a)
-	bUnread := insert(owner, 5, "mention", "unread", &b)
-	noSpace := insert(owner, 6, "mention", "unread", nil)
-	insert(owner, 7, "mention", "unread", &hidden)
-	insert(other, 8, "mention", "unread", &a)
+	aUnread := insert(owner, 1, "mention", "unread", a)
+	aPlatform := insert(owner, 2, "forum_discussion", "unread", a)
+	aRead := insert(owner, 3, "mention", "read", a)
+	aArchived := insert(owner, 4, "mention", "archived", a)
+	bUnread := insert(owner, 5, "mention", "unread", b)
+	noSpace := insert(owner, 6, "mention", "unread")
+	insert(owner, 7, "mention", "unread", hidden)
+	insert(other, 8, "mention", "unread", a)
+	both := insert(owner, 9, "mention", "unread", a, b) // a notice naming both spaces counts under each, as either filter lists it
 
 	const listQuery = `query($space:UUID,$states:[NotificationState!],$categories:[NotificationCategory!],$first:Int,$after:String){
  notifications(space:$space,states:$states,categories:$categories,first:$first,after:$after){edges{node{id}} pageInfo{hasNextPage endCursor}}}`
@@ -208,12 +212,13 @@ SELECT $1,$2,$3,id,$4,$5,$6 FROM attribute_type WHERE namespace='core' AND name=
 		vars map[string]any
 		want []uuid.UUID
 	}{
-		{"no filter hides archived rows and the unreadable space", nil, []uuid.UUID{aUnread, aPlatform, aRead, bUnread, noSpace}},
-		{"space hides archived rows", map[string]any{"space": a}, []uuid.UUID{aUnread, aPlatform, aRead}},
-		{"space and unread", map[string]any{"space": a, "states": []string{"UNREAD"}}, []uuid.UUID{aUnread, aPlatform}},
+		{"no filter hides archived rows and the unreadable space", nil, []uuid.UUID{aUnread, aPlatform, aRead, bUnread, noSpace, both}},
+		{"space hides archived rows", map[string]any{"space": a}, []uuid.UUID{aUnread, aPlatform, aRead, both}},
+		{"space and unread", map[string]any{"space": a, "states": []string{"UNREAD"}}, []uuid.UUID{aUnread, aPlatform, both}},
+		{"the other space lists the notice naming both", map[string]any{"space": b}, []uuid.UUID{bUnread, both}},
 		{"space, unread and category", map[string]any{"space": a, "states": []string{"UNREAD"}, "categories": []string{"PLATFORM"}}, []uuid.UUID{aPlatform}},
 		{"archived named", map[string]any{"states": []string{"ARCHIVED"}}, []uuid.UUID{aArchived}},
-		{"every state named", map[string]any{"space": a, "states": []string{"UNREAD", "READ", "ARCHIVED"}}, []uuid.UUID{aUnread, aPlatform, aRead, aArchived}},
+		{"every state named", map[string]any{"space": a, "states": []string{"UNREAD", "READ", "ARCHIVED"}}, []uuid.UUID{aUnread, aPlatform, aRead, aArchived, both}},
 		{"a space the owner cannot read", map[string]any{"space": hidden}, []uuid.UUID{}},
 		{"a space without notifications", map[string]any{"space": uuid.New()}, []uuid.UUID{}},
 	} {
@@ -241,10 +246,10 @@ SELECT $1,$2,$3,id,$4,$5,$6 FROM attribute_type WHERE namespace='core' AND name=
 	}
 	var badge struct{ Unread counts }
 	f.request(t, owner, `{viewer{unread{notifications byCategory{category count} bySpace{spaceId count}}}}`, nil).read(t, "viewer", &badge)
-	require.Equal(t, counts{Notifications: 4,
-		ByCategory: []model.CategoryCount{{Category: model.NotificationCategoryMessages, Count: 3}, {Category: model.NotificationCategoryPlatform, Count: 1}},
-		BySpace:    ordered(model.SpaceUnreadCount{SpaceID: a, Count: 2}, model.SpaceUnreadCount{SpaceID: b, Count: 1}),
-	}, badge.Unread, "the row without a space counts in the total only; the unreadable space not at all")
+	require.Equal(t, counts{Notifications: 5,
+		ByCategory: []model.CategoryCount{{Category: model.NotificationCategoryMessages, Count: 4}, {Category: model.NotificationCategoryPlatform, Count: 1}},
+		BySpace:    ordered(model.SpaceUnreadCount{SpaceID: a, Count: 3}, model.SpaceUnreadCount{SpaceID: b, Count: 2}),
+	}, badge.Unread, "the row without a space counts in the total only, the unreadable space not at all, the row naming both under each")
 	for _, entry := range badge.Unread.BySpace {
 		ids, _ := list(owner, map[string]any{"space": entry.SpaceID, "states": []string{"UNREAD"}})
 		require.Len(t, ids, entry.Count, "bySpace equals the space's unread list")
@@ -253,7 +258,7 @@ SELECT $1,$2,$3,id,$4,$5,$6 FROM attribute_type WHERE namespace='core' AND name=
 	var marked struct{ Unread counts }
 	f.request(t, owner, `mutation($ids:[UUID!]){markNotifications(ids:$ids,state:READ){unread{notifications bySpace{spaceId count}}}}`,
 		map[string]any{"ids": []uuid.UUID{aUnread}}).read(t, "markNotifications", &marked)
-	require.Equal(t, counts{Notifications: 3, BySpace: ordered(model.SpaceUnreadCount{SpaceID: a, Count: 1}, model.SpaceUnreadCount{SpaceID: b, Count: 1})}, marked.Unread)
+	require.Equal(t, counts{Notifications: 4, BySpace: ordered(model.SpaceUnreadCount{SpaceID: a, Count: 2}, model.SpaceUnreadCount{SpaceID: b, Count: 2})}, marked.Unread)
 	var anonymous struct{ Unread counts }
 	f.request(t, uuid.Nil, `{viewer{unread{notifications bySpace{spaceId count}}}}`, nil).read(t, "viewer", &anonymous)
 	require.Equal(t, counts{BySpace: []model.SpaceUnreadCount{}}, anonymous.Unread)

@@ -675,6 +675,11 @@ func actorFieldsAndFacets(operation *graphql.OperationContext, selections ast.Se
 	var collect func(prefix string, selections ast.SelectionSet, satisfies ...string)
 	collect = func(prefix string, selections ast.SelectionSet, satisfies ...string) {
 		for _, field := range graphql.CollectFields(operation, selections, satisfies) {
+			// CollectFields keeps every field selected without a type condition; one declared on another type (a Space's own
+			// fields, its can included, under a Space or Node selection) belongs to that type's face, not the actor's
+			if field.ObjectDefinition != nil && !slices.Contains(satisfies, field.ObjectDefinition.Name) {
+				continue
+			}
 			if field.Name == "can" {
 				for _, capability := range graphql.CollectFields(operation, field.Selections, []string{"ActorCan"}) {
 					if capability.Name != "__typename" {

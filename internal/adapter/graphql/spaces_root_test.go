@@ -492,7 +492,9 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	eco, _ := read("member", node, f.eco1)
 	require.Equal(t, ecoLast, *at(eco["node"].(map[string]any)["lastActivityAt"]), "an event older than a year")
 
-	// spaces listed through a relation are read in the relation batch, under the same probe
+	// spaces listed through a relation come through the actor-face collector, which casts the selected field names to the
+	// read-field enum: before the field had its own label this read failed INTERNAL ("invalid input value for enum
+	// authz_read_field: lastActivityAt"), and read() refuses any error
 	memberOf, _ := read("member", `query($id:UUID!){node(id:$id){... on User{memberships{space{id lastActivityAt}}}}}`, f.member)
 	related := map[uuid.UUID]*time.Time{}
 	for _, membership := range memberOf["node"].(map[string]any)["memberships"].([]any) {
