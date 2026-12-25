@@ -120,6 +120,8 @@ type PushMessage struct {
 	Title string `json:"title"`
 	Body  string `json:"body"`
 	URL   string `json:"url"`
+	// Tag names what the push is about. On Android a newer push with the same tag takes the place of the one in the tray.
+	Tag   string `json:"tag,omitempty"`
 	Badge *int64 `json:"badge,omitempty"`
 }
 

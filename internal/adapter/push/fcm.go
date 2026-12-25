@@ -36,10 +36,14 @@ func FCMServiceAccount(ctx context.Context, credentials []byte) (oauth2.TokenSou
 func (s FCM) Send(ctx context.Context, device, _ string, _, content json.RawMessage) error {
 	var message app.PushMessage
 	_ = json.Unmarshal(content, &message)
-	payload := map[string]any{"message": map[string]any{
+	fcm := map[string]any{
 		"token": device, "notification": map[string]string{"title": message.Title, "body": message.Body},
 		"data": map[string]string{"url": message.URL},
-	}}
+	}
+	if message.Tag != "" {
+		fcm["android"] = map[string]any{"notification": map[string]string{"tag": message.Tag}}
+	}
+	payload := map[string]any{"message": fcm}
 	endpoint := s.Endpoint + "/v1/projects/" + url.PathEscape(s.Project) + "/messages:send"
 	client := nativePushClient{s.Client, s.Tokens, "Bearer", fcmRequestTimeout}
 	return client.send(ctx, endpoint, payload, nil, nil)
