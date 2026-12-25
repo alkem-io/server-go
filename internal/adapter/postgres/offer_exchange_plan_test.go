@@ -53,6 +53,29 @@ func TestOfferExchangeReadsTheEntryRoleAndTheIssuerStanding(t *testing.T) {
 		require.True(t, state.CanInvite, "the issuer is an admin of the organization and holds INVITE on it")
 		require.Equal(t, app.OfferRoleCapacity{Admitted: true, Usage: app.MembershipRoleUsage{Limit: 6, Limited: true, Usage: 1}}, state.Offered)
 		require.True(t, state.Entry.Admitted)
+
+		// The issuer redeeming their own link gets the entry role alone: the offered role's capacity is not read.
+		own, err := tx.OfferGrantState(ctx, issuer, offer, "invite", admission.EntryRole, false)
+		require.NoError(t, err)
+		require.Equal(t, app.OfferRoleCapacity{}, own.Offered)
+		require.True(t, own.Entry.Admitted)
+
+		// A bearer who already holds the link's grant is answered without reading any capacity, as develop's first read did.
+		db := tx.(*offerTransaction).db
+		_, err = db.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role,granted_via) VALUES($1,$2,'admin',$3)`, bearer, org, offer.ID)
+		require.NoError(t, err)
+		_, err = db.Exec(ctx, `SET LOCAL track_functions='all'`)
+		require.NoError(t, err)
+		selections := func() (calls int64) {
+			require.NoError(t, db.QueryRow(ctx, `SELECT COALESCE(sum(calls),0)::bigint FROM pg_stat_xact_user_functions
+ WHERE funcname='authz_credential_role_selection'`).Scan(&calls))
+			return calls
+		}
+		before := selections()
+		again, err := tx.OfferGrantState(ctx, bearer, offer, "invite", admission.EntryRole, true)
+		require.NoError(t, err)
+		require.True(t, again.Held)
+		require.Equal(t, before, selections(), "a held grant reads no capacity")
 		return nil
 	}))
 }

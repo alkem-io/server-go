@@ -231,10 +231,12 @@ WITH uses AS MATERIALIZED (
  FROM public.authz_credential_role_selection(ARRAY(
   SELECT ROW($2::uuid,g.role::public.authz_credential_role,
    ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
-  FROM entity a CROSS JOIN unnest(ARRAY[$6::text,nullif($3::text,'')]) g(role)
+  FROM entity a CROSS JOIN unnest(ARRAY[CASE WHEN $3::text='' OR $4::boolean THEN $6::text END,
+   nullif($3::text,'')]) g(role)
   WHERE a.id=$1::uuid AND g.role IS NOT NULL AND actor_active(a.id)
  ),false,false) k
  WHERE k.admits AND ($8::text='' OR $8::text=ANY((k.policy).entry_modes::text[]))
+  AND (SELECT NOT (u.held OR u.used_up) FROM uses u) -- a one-time filter: nothing above is read once the grant is held
 )
 SELECT u.held::boolean AS held,u.used_up::boolean AS used_up,
  EXISTS(SELECT FROM credential h WHERE h.actor_id=$1::uuid AND h.resource_id=$2::uuid
@@ -279,7 +281,8 @@ type OfferGrantStateRow struct {
 // What a redemption decides on, read once before it writes: the bearer's use of the offer (a use is a bearer, so a link
 // that also gives the entry role counts each bearer once), whether the bearer holds the entry role, the admission and
 // capacity of the offered role and of the entry role, and, when asked, whether the issuer still holds INVITE on the target.
-// The holders check runs only for a grant still to be made, under the bound identity the caller sets.
+// The capacity and the holders check are read only for a grant still to be made, the holders check under the bound identity
+// the caller sets; the offered role's capacity only when it can be granted: no entry role, or the issuer's standing asked.
 func (q *Queries) OfferGrantState(ctx context.Context, arg OfferGrantStateParams) (OfferGrantStateRow, error) {
 	row := q.db.QueryRow(ctx, OfferGrantState,
 		arg.Actor,

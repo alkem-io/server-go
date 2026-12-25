@@ -58,7 +58,8 @@ ORDER BY r.id LIMIT 1;
 -- What a redemption decides on, read once before it writes: the bearer's use of the offer (a use is a bearer, so a link
 -- that also gives the entry role counts each bearer once), whether the bearer holds the entry role, the admission and
 -- capacity of the offered role and of the entry role, and, when asked, whether the issuer still holds INVITE on the target.
--- The holders check runs only for a grant still to be made, under the bound identity the caller sets.
+-- The capacity and the holders check are read only for a grant still to be made, the holders check under the bound identity
+-- the caller sets; the offered role's capacity only when it can be granted: no entry role, or the issuer's standing asked.
 WITH uses AS MATERIALIZED (
  SELECT count(c.id) FILTER (WHERE c.actor_id=sqlc.arg(actor)::uuid
   AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
@@ -73,10 +74,12 @@ WITH uses AS MATERIALIZED (
  FROM public.authz_credential_role_selection(ARRAY(
   SELECT ROW(sqlc.arg(target)::uuid,g.role::public.authz_credential_role,
    ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
-  FROM entity a CROSS JOIN unnest(ARRAY[sqlc.arg(role)::text,nullif(sqlc.arg(entry_role)::text,'')]) g(role)
+  FROM entity a CROSS JOIN unnest(ARRAY[CASE WHEN sqlc.arg(entry_role)::text='' OR sqlc.arg(standing)::boolean THEN sqlc.arg(role)::text END,
+   nullif(sqlc.arg(entry_role)::text,'')]) g(role)
   WHERE a.id=sqlc.arg(actor)::uuid AND g.role IS NOT NULL AND actor_active(a.id)
  ),false,false) k
  WHERE k.admits AND (sqlc.arg(mode)::text='' OR sqlc.arg(mode)::text=ANY((k.policy).entry_modes::text[]))
+  AND (SELECT NOT (u.held OR u.used_up) FROM uses u) -- a one-time filter: nothing above is read once the grant is held
 )
 SELECT u.held::boolean AS held,u.used_up::boolean AS used_up,
  EXISTS(SELECT FROM credential h WHERE h.actor_id=sqlc.arg(actor)::uuid AND h.resource_id=sqlc.arg(target)::uuid
