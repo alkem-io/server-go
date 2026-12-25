@@ -141,12 +141,8 @@ const activityOlder = `SELECT x.s,now()-interval '1 day'-g*interval '1 minute'-x
  FROM unnest(ARRAY[$2::uuid,$3::uuid,$4::uuid]) WITH ORDINALITY x(s,o) CROSS JOIN generate_series(1,2*{L}) g`
 
 // activityRead is one read of a cell: the activity index entries and buffers it read, its probes (index scans), the
-// sequential scans of a month, the primary key's entries, the invariant's bound on its entries, and its executed
-// activity scans, which a failure prints.
-type activityRead struct {
-	keys, buffers, probes, seq, pkey, bound int64
-	scans                                   []string
-}
+// sequential scans of a month, the primary key's entries, and the invariant's bound on its entries.
+type activityRead struct{ keys, buffers, probes, seq, pkey, bound int64 }
 
 // The invariant over the whole matrix: {first page, cursor page} x {space
 // feed, membership feed} x {total off, on} x the five shapes, each read under the generic and the custom plan, before
@@ -173,11 +169,7 @@ func TestActivityPageInvariantMatrix(t *testing.T) {
 					[]string{"space", "membership"}[f], []string{"off", "on"}[w], []string{"generic", "custom"}[k],
 					r[0].keys, r[0].buffers, r[0].probes, r[1].keys, r[1].buffers, r[2].keys, r[2].buffers, r[0].bound, verdict)
 				t.Log("matrix\t" + line)
-				if verdict[0] == 'N' { // with the plans the counts came from, this cell's and its twin's under the other plan mode
-					for s, stage := range []string{"start", "unrelated", "newer"} {
-						twin := reads[s][f][p][w][1-k]
-						line += fmt.Sprintf("\n  %s: %s\n  %s twin: %s", stage, strings.Join(r[s].scans, "; "), stage, strings.Join(twin.scans, "; "))
-					}
+				if verdict[0] == 'N' {
 					failed = append(failed, line)
 				}
 			}
@@ -314,17 +306,6 @@ func activityScanBuffers(n planNode) int64 {
 	return total
 }
 
-// activityScans lists the executed activity scans of a plan: node, partition, index, buffers and heap fetches.
-func activityScans(n planNode) (out []string) {
-	if n.Schema == "public" && (n.Relation == "activity" || strings.HasPrefix(n.Relation, "activity_")) && n.loops() > 0 {
-		out = append(out, fmt.Sprintf("%s %s %s buffers=%d heap_fetches=%g", n.Kind, n.Relation, n.Index, n.SharedHit+n.SharedRead, n.HeapFetches))
-	}
-	for _, child := range n.Children {
-		out = append(out, activityScans(child)...)
-	}
-	return out
-}
-
 // activityMatrixStage reads the 16 cells of one shape at one stage: feed f, page p, total w and plan k.
 func activityMatrixStage(t *testing.T, reader *pgx.Conn, measured *planNode, viewer uuid.UUID, space *uuid.UUID,
 	cursors [2]sqlc.ReadActivityPageRow) (out [2][2][2][2]activityRead) {
@@ -362,7 +343,7 @@ func activityCellRead(t *testing.T, reader *pgx.Conn, measured *planNode, viewer
 	}
 	require.NotEmpty(t, measured.Kind, "the measured activity read must report its execution plan")
 	r := activityRead{keys: keys, probes: probes, seq: steps["heap"][1], pkey: steps["activity_pkey"][0],
-		bound: 2*scopes*activityL + 2*activityL, buffers: activityScanBuffers(*measured), scans: activityScans(*measured)}
+		bound: 2*scopes*activityL + 2*activityL, buffers: activityScanBuffers(*measured)}
 	if params.WithTotal {
 		r.bound = rows[0].Total + activityL
 	}
