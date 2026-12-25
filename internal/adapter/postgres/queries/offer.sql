@@ -1,15 +1,21 @@
 -- name: OfferAdmission :one
-WITH offered_role AS (
- SELECT e.id,min(r.grant_privilege::text)::text AS privilege,e.entity_type::text AS target_type,
+WITH target AS MATERIALIZED (
+ SELECT e.id,e.entity_type,p.entity_type AS parent_type,
+  EXISTS(SELECT FROM document d WHERE d.id=e.id AND d.draft_expires_at IS NOT NULL) AS draft
+ FROM entity e JOIN entity p ON p.id=e.parent_id WHERE e.id=sqlc.arg(target)::uuid
+), declared AS MATERIALIZED (
+ -- The role's rows for the target's type, read by their key; a name that is no role finds none.
+ SELECT r.grant_privilege,r.actor_type,r.requires_entry_role,r.entry_modes,r.parent_types,r.blocked_settings
+ FROM credential_allowed_role r
+ WHERE r.resource_type=(SELECT entity_type FROM target) AND r.resource_id IS NULL
+  AND r.role::public.authz_relation=(SELECT l FROM unnest(enum_range(NULL::public.authz_relation)) l WHERE l::text=sqlc.arg(role)::text)
+), offered_role AS (
+ SELECT (SELECT id FROM target) AS id,min(r.grant_privilege::text)::text AS privilege,(SELECT entity_type FROM target)::text AS target_type,
   COALESCE(bool_and((r.actor_type).entity_type IS NOT DISTINCT FROM 'guest'),false)::boolean AS guest_only,
   COALESCE(max(r.requires_entry_role::text),'')::text AS entry_role -- the entry role the offered role requires, as declared on its rows
- FROM entity e JOIN entity p ON p.id=e.parent_id
- JOIN credential_allowed_role r ON r.resource_type=e.entity_type AND r.resource_id IS NULL
- WHERE e.id=sqlc.arg(target)::uuid AND r.role::text=sqlc.arg(role)::text AND 'invite'=ANY(r.entry_modes)
-  AND (r.parent_types IS NULL OR p.entity_type=ANY(r.parent_types))
-  AND NOT (r.blocked_settings && ARRAY['document_draft']::authz_content_marker[]
-   AND EXISTS(SELECT FROM document d WHERE d.id=e.id AND d.draft_expires_at IS NOT NULL))
- GROUP BY e.id
+ FROM declared r
+ WHERE 'invite'=ANY(r.entry_modes) AND (r.parent_types IS NULL OR (SELECT parent_type FROM target)=ANY(r.parent_types))
+  AND NOT (r.blocked_settings && ARRAY['document_draft']::authz_content_marker[] AND (SELECT draft FROM target))
  HAVING count(DISTINCT r.grant_privilege)=1
 )
 SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only,offered_role.entry_role

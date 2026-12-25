@@ -306,9 +306,11 @@ type planNotice struct {
 
 type scanIdentity struct{ schema, relation, alias string }
 
+// An index's key columns and the unique keys of its relation: a probe that binds every column of any of them reads at
+// most one row, whichever of the relation's equivalent indexes the planner picked.
 type indexKeyInfo struct {
 	columns []string
-	unique  bool
+	unique  [][]string
 }
 
 type indexKeyLookup func(schema, index string) indexKeyInfo
@@ -367,8 +369,12 @@ func planConjuncts(expr string) []string {
 	return append(terms, expr[start:len(expr)-1])
 }
 
+// A domain column compared as its base type, (r.role)::authz_relation, is still the indexed column.
+var planRelabel = regexp.MustCompile(`^\((` + planIdent + `\.` + planIdent + `)\)` + planCast + `$`)
+
 func indexComparison(term, alias string) (column, operator, value string) {
 	left, right, _ := strings.Cut(strings.TrimPrefix(strings.TrimSuffix(term, ")"), "("), " ")
+	left = planRelabel.ReplaceAllString(left, "$1")
 	name := planOperand.FindStringSubmatch(left)
 	if len(name) == 0 || name[0] != left || planIdentifier(name[1]) != alias {
 		return "", "", ""
@@ -381,21 +387,29 @@ func (n planNode) bindsUniqueKeys(alias string, keys []string) bool {
 	bound := map[string]bool{}
 	for _, cond := range planConjuncts(n.IndexCond) {
 		column, operator, right := indexComparison(cond, alias)
-		if operator != "=" {
-			continue
-		}
-		if array, ok := strings.CutPrefix(right, "ANY ("); ok {
-			right = strings.TrimSuffix(array, ")")
-		}
-		value := planOperand.FindStringSubmatch(right)
-		if len(value) != 0 && (requestOperand(value, alias) || pointLiteral.MatchString(value[0])) {
-			rest := strings.Trim(strings.Replace(right, value[0], "", 1), "()")
-			if rest == "" || pointCast.MatchString(rest) {
-				bound[column] = true
-			}
+		if request, constant := pointValue(operator, right, alias); request || constant {
+			bound[column] = true
 		}
 	}
 	return len(keys) != 0 && !slices.ContainsFunc(keys, func(key string) bool { return !bound[key] })
+}
+
+// pointValue tells whether an equality or ANY binds its column to one request value or one constant.
+func pointValue(operator, right, alias string) (request, constant bool) {
+	if operator != "=" {
+		return false, false
+	}
+	if array, ok := strings.CutPrefix(right, "ANY ("); ok {
+		right = strings.TrimSuffix(array, ")")
+	}
+	value := planOperand.FindStringSubmatch(right)
+	if len(value) == 0 {
+		return false, false
+	}
+	if rest := strings.Trim(strings.Replace(right, value[0], "", 1), "()"); rest != "" && !pointCast.MatchString(rest) {
+		return false, false
+	}
+	return requestOperand(value, alias), pointLiteral.MatchString(value[0])
 }
 
 func planIdentifier(ident string) string {
@@ -405,18 +419,31 @@ func planIdentifier(ident string) string {
 	return ident
 }
 
-func (n planNode) bindsLeadingRequest(alias, key string, allowRange bool) bool {
-	for _, cond := range planConjuncts(n.IndexCond) {
-		column, op, value := indexComparison(cond, alias)
-		if column == key && (op == "=" || allowRange && slices.Contains([]string{"<", "<=", ">", ">="}, op)) && hasRequestOperand(value, alias) {
-			return true
+// bindsLeadingRequest walks the index keys in order: constants (equality or IS NULL) may bind a prefix, and the first
+// key not bound by a constant must be bound by a request value. Range comparisons bind only a single-key index.
+func (n planNode) bindsLeadingRequest(alias string, keys []string) bool {
+	for _, key := range keys {
+		constant := false
+		for _, cond := range planConjuncts(n.IndexCond) {
+			column, op, value := indexComparison(cond, alias)
+			if column != key {
+				continue
+			}
+			if (op == "=" || len(keys) == 1 && slices.Contains([]string{"<", "<=", ">", ">="}, op)) && hasRequestOperand(value, alias) {
+				return true
+			}
+			_, literal := pointValue(op, value, alias)
+			constant = constant || literal || op == "IS" && value == "NULL"
+		}
+		if !constant {
+			return false
 		}
 	}
 	return false
 }
 
 // A bounded proof uses a plain B-tree index scan or one bitmap index leaf.
-// An unfiltered scan may bind the leading key with request equality or ANY.
+// An unfiltered scan may bind the leading key with request equality or ANY, after a prefix of keys bound to constants.
 // Range comparisons still require a single-key index.
 // A unique probe may retain a filter when equality or ANY binds every key,
 // including the leading one. All other shapes are offenders by design.
@@ -445,10 +472,10 @@ func (n planNode) provesKey(keys indexKeyLookup) bool {
 	if len(info.columns) == 0 {
 		return false
 	}
-	if n.Filter == "" && index.bindsLeadingRequest(n.Alias, info.columns[0], len(info.columns) == 1) {
+	if n.Filter == "" && index.bindsLeadingRequest(n.Alias, info.columns) {
 		return true
 	}
-	return info.unique && index.bindsUniqueKeys(n.Alias, info.columns)
+	return slices.ContainsFunc(info.unique, func(keys []string) bool { return index.bindsUniqueKeys(n.Alias, keys) })
 }
 
 func (n planNode) matchingScans(id scanIdentity) []planNode {
@@ -796,14 +823,18 @@ func catalogIndexKeys(ctx context.Context, c *pgx.Conn) indexKeyLookup {
 			return info
 		}
 		var info indexKeyInfo
-		err := c.QueryRow(ctx, `SELECT i.indisunique, ARRAY(SELECT COALESCE(a.attname::text,'')
- FROM unnest(i.indkey) WITH ORDINALITY AS k(num,ord)
- LEFT JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.num
- WHERE k.ord<=i.indnkeyatts ORDER BY k.ord)
- FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_namespace n ON n.oid=x.relnamespace
- JOIN pg_am am ON am.oid=x.relam
- WHERE (n.nspname=$1 OR ($1='pg_temp' AND n.oid=pg_my_temp_schema()))
- AND x.relname=$2 AND i.indisvalid AND am.amname='btree'`, schema, index).Scan(&info.unique, &info.columns)
+		var unique []string
+		// An expression key column has no name, so no condition binds it.
+		err := c.QueryRow(ctx, `WITH keys AS (SELECT i.indexrelid,i.indrelid,i.indisunique AND i.indpred IS NULL AND i.indisvalid AS unique,
+  ARRAY(SELECT COALESCE(a.attname::text,'') FROM unnest(i.indkey) WITH ORDINALITY AS k(num,ord)
+   LEFT JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.num WHERE k.ord<=i.indnkeyatts ORDER BY k.ord) AS columns
+ FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_am am ON am.oid=x.relam WHERE am.amname='btree')
+ SELECT k.columns,ARRAY(SELECT array_to_string(u.columns,',') FROM keys u WHERE u.indrelid=k.indrelid AND u.unique)
+ FROM keys k JOIN pg_index i ON i.indexrelid=k.indexrelid JOIN pg_class x ON x.oid=k.indexrelid JOIN pg_namespace n ON n.oid=x.relnamespace
+ WHERE (n.nspname=$1 OR ($1='pg_temp' AND n.oid=pg_my_temp_schema())) AND x.relname=$2 AND i.indisvalid`, schema, index).Scan(&info.columns, &unique)
+		for _, key := range unique {
+			info.unique = append(info.unique, strings.Split(key, ","))
+		}
 		if err != nil {
 			info = indexKeyInfo{}
 		}
@@ -991,6 +1022,20 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 	leading.IndexCond, leadingSet.IndexCond = tenant, "(w.tenant_id = ANY ($1))"
 	leadingResidual := leading
 	leadingResidual.Filter = event
+	// A constant-bound prefix (credential_allowed_role's resource type and null resource) before the requested key.
+	constantPrefix := keyed
+	constantPrefix.Index, constantPrefix.IndexCond = "widgets_kind_parent_tenant", "((w.kind = 'board'::text) AND (w.parent_id IS NULL) AND "+tenant+")"
+	constantOnly, constantResidual, constantGap := constantPrefix, constantPrefix, constantPrefix
+	constantOnly.IndexCond = "((w.kind = 'board'::text) AND (w.parent_id IS NULL))"
+	constantResidual.Filter = event
+	constantGap.IndexCond = "((w.kind = 'board'::text) AND " + tenant + ")"
+	// fact_type's (fact_id, entity_type, value_kind) unique index probed by its primary key's (fact_id, entity_type).
+	peerUnique := keyed
+	peerUnique.Index, peerUnique.IndexCond, peerUnique.Filter = "widgets_tenant_event_kind", "("+tenant+" AND "+event+")", "(w.active = true)"
+	peerPartial := peerUnique
+	peerPartial.IndexCond = tenant
+	relabeled := constantPrefix
+	relabeled.IndexCond = "((w.kind = 'board'::text) AND (w.parent_id IS NULL) AND ((w.tenant_id)::tenant_key = (InitPlan 2).col1))"
 	trailing.IndexCond = event
 	compositeRange.IndexCond = "((w.tenant_id >= $1) AND " + event + ")"
 	unique.Index, unique.IndexCond, unique.Filter = "widgets_pkey", "(w.id = $1)", event
@@ -1026,15 +1071,19 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 	keys := func(_, index string) indexKeyInfo {
 		switch index {
 		case "widgets_pkey":
-			return indexKeyInfo{columns: []string{"id"}, unique: true}
+			return indexKeyInfo{columns: []string{"id"}, unique: [][]string{{"id"}}}
 		case "entity_type_config_pkey":
-			return indexKeyInfo{columns: []string{"entity_type"}, unique: true}
+			return indexKeyInfo{columns: []string{"entity_type"}, unique: [][]string{{"entity_type"}}}
 		case "idx_license_plan_scope":
 			return indexKeyInfo{columns: []string{"scope"}}
 		case "widgets_tenant":
 			return indexKeyInfo{columns: []string{"tenant_id"}}
 		case "widgets_tenant_event":
-			return indexKeyInfo{columns: []string{"tenant_id", "event_name"}, unique: true}
+			return indexKeyInfo{columns: []string{"tenant_id", "event_name"}, unique: [][]string{{"tenant_id", "event_name"}}}
+		case "widgets_kind_parent_tenant":
+			return indexKeyInfo{columns: []string{"kind", "parent_id", "tenant_id"}}
+		case "widgets_tenant_event_kind":
+			return indexKeyInfo{columns: []string{"tenant_id", "event_name", "kind"}, unique: [][]string{{"tenant_id", "event_name", "kind"}, {"tenant_id", "event_name"}}}
 		}
 		return indexKeyInfo{}
 	}
@@ -1050,6 +1099,10 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 		{"AND with unbounded sibling", and, false}, {"single keyed bitmap leaf", single, true}, {"trailing composite key only", trailing, false},
 		{"leading composite equality", leading, true}, {"leading composite set", leadingSet, true},
 		{"leading composite key with residual filter", leadingResidual, false},
+		{"constant prefix then requested key", constantPrefix, true}, {"constant prefix only", constantOnly, false},
+		{"constant prefix with residual filter", constantResidual, false}, {"requested key after an unbound key", constantGap, false},
+		{"domain key compared as its base type", relabeled, true},
+		{"relation's unique key bound through a wider index", peerUnique, true}, {"part of the relation's unique key", peerPartial, false},
 		{"composite range with trailing equality", compositeRange, false},
 		{"GetPlans scope range", getPlans, true}, {"CheckConversationCreation bitmap", conversation, true}, {"MaterializeActivity bitmap", activity, true},
 		{"write with one keyed scan", write, true},
@@ -1130,6 +1183,12 @@ func TestSQLPlanStructuralKeyOverPostgres(t *testing.T) {
 	plan, err = explainGeneric(ctx, c.Conn(), `SELECT * FROM guard_key_fixture w WHERE tenant=ANY($1)`)
 	require.NoError(t, err)
 	require.True(t, plan.provesKey(keys))
+	// A wider index knows its relation's unique keys, so binding the primary key through it is a unique probe.
+	_, err = c.Exec(ctx, `CREATE INDEX guard_key_fixture_wide ON guard_key_fixture (id,tenant) WHERE event>0`)
+	require.NoError(t, err)
+	wide := catalogIndexKeys(ctx, c.Conn())("pg_temp", "guard_key_fixture_wide")
+	require.Equal(t, []string{"id", "tenant"}, wide.columns)
+	require.ElementsMatch(t, [][]string{{"id"}, {"tenant", "event"}}, wide.unique, "the partial index itself is no unique key")
 }
 
 func TestSQLPlanGenericGapFailsAudit(t *testing.T) {
