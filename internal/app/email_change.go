@@ -44,6 +44,7 @@ type emailCommand struct {
 	result     EmailChangeResult
 	identityID uuid.UUID
 	failure    error
+	basis      uuid.UUID // the settlement the starting address was taken from, uuid.Nil when it is the provider's own
 }
 
 func validEmail(email string) bool {
@@ -122,7 +123,7 @@ func (s *EmailChangeService) observeAuthority(ctx context.Context, command *emai
 		err = domain.ErrInvalid
 	}
 	if err == nil {
-		command.details.OldEmail, err = s.startingAddress(ctx, *command.entry.SubjectID, current)
+		command.details.OldEmail, command.basis, err = s.startingAddress(ctx, *command.entry.SubjectID, current)
 	}
 	if err != nil {
 		command.failure, command.details.OutcomeDetail = err, "identity_unavailable"
@@ -132,24 +133,25 @@ func (s *EmailChangeService) observeAuthority(ctx context.Context, command *emai
 
 // startingAddress is the address the change starts from: the provider's, unless an earlier attempt left its new address
 // there unverified. That attempt took the original address with it, and its failed outcome, the subject's newest
-// settlement of an email change, names it.
-func (s *EmailChangeService) startingAddress(ctx context.Context, subject uuid.UUID, current *identity.Identity) (string, error) {
+// settlement of an email change, names it; the settlement is returned with the address, for begin to check it still is the
+// newest inside its own transaction.
+func (s *EmailChangeService) startingAddress(ctx context.Context, subject uuid.UUID, current *identity.Identity) (string, uuid.UUID, error) {
 	if current.EmailVerified {
-		return current.Email, nil
+		return current.Email, uuid.Nil, nil
 	}
 	settled, err := s.Audit.FindLatestEmailChangeSettlement(ctx, subject)
 	if errors.Is(err, domain.ErrNotFound) {
-		return current.Email, nil
+		return current.Email, uuid.Nil, nil
 	}
 	if err != nil {
-		return "", err
+		return "", uuid.Nil, err
 	}
 	var details EmailChangeDetails
 	if settled.Outcome == audit.OutcomeFailed && json.Unmarshal(settled.Payload, &details) == nil &&
 		details.NewEmail == current.Email && details.OldEmail != "" {
-		return details.OldEmail, nil
+		return details.OldEmail, settled.ID, nil
 	}
-	return current.Email, nil // the newest settlement completed a change: the provider's address is confirmed
+	return current.Email, uuid.Nil, nil // the newest settlement completed a change: the provider's address is confirmed
 }
 
 func (s *EmailChangeService) begin(ctx context.Context, subject uuid.UUID, command *emailCommand) error {
@@ -172,6 +174,15 @@ func (s *EmailChangeService) begin(ctx context.Context, subject uuid.UUID, comma
 		}
 		if unfinished != nil {
 			return fmt.Errorf("an email change is already unfinished: %w", domain.ErrConflict)
+		}
+		if command.basis != uuid.Nil { // the starting address came from a settlement: another change that settled since makes it stale
+			latest, err := tx.Audit().FindLatestEmailChangeSettlement(ctx, subject)
+			if err != nil {
+				return err
+			}
+			if latest.ID != command.basis {
+				return fmt.Errorf("the email change this one continues was settled meanwhile: %w", domain.ErrConflict)
+			}
 		}
 		return tx.Audit().BeginIntent(ctx, command.entry)
 	})
