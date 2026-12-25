@@ -3410,14 +3410,14 @@ func lateItemsCompleteAsPageRows(t *testing.T, f *documentFixture, space func(an
 	}
 	require.Empty(t, f.call(t, f.admin, `query($space:UUID!){activity(space:$space){edges{node{subject{... on Post{content{
 	 ... on SpacesContent{spaces{id stages{name defaultTemplate{id}}}}}}}}}}}`, map[string]any{"space": host}, &both))
-	served := 0
+	var served []uuid.UUID
 	for _, s := range both.Activity.Edges[0].Node.Subject.Content.Spaces {
 		if s.ID == second || s.ID == f.space {
 			require.Equal(t, bound, s.Stages, "late item %s", s.ID)
-			served++
+			served = append(served, s.ID)
 		}
 	}
-	require.Equal(t, 2, served, "both late items are listed with their stage defaults")
+	require.ElementsMatch(t, []uuid.UUID{f.space, second}, served, "both late items are listed once, with their stage defaults")
 	// A reference cycle in the data: the stage default template of both late items has a spaces post body referencing both
 	// of them. A spaces post lists spaces only where it is posted in a live space, and a template body is not, so the body
 	// lists none and the late completion reads no further references: the read ends, at the statements of the same read
@@ -3474,15 +3474,15 @@ VALUES($1,$2,'item',0),($1,$3,'item',1)`, body, f.space, second)
 	}
 	require.NoError(t, json.Unmarshal(cyclic, &answer))
 	require.Empty(t, answer.Errors, string(cyclic))
-	bodies := 0
+	var answered []uuid.UUID
 	for _, s := range answer.Data.Activity.Edges[0].Node.Subject.Content.Spaces {
 		for _, st := range s.Stages {
 			require.Equal(t, body, st.DefaultTemplate.Body.ID)
 			require.Empty(t, st.DefaultTemplate.Body.Content.Spaces, "a template body lists no spaces")
-			bodies++
+			answered = append(answered, s.ID)
 		}
 	}
-	require.Equal(t, 2, bodies, "both late items answer their stage default's body")
+	require.ElementsMatch(t, []uuid.UUID{f.space, second}, answered, "both late items answer their stage default's body, once each")
 	_, err = f.pool.Exec(t.Context(), `DELETE FROM entity_reference WHERE owner_entity_id=$1 AND target_entity_id=$2`, post, second)
 	require.NoError(t, err)
 }
