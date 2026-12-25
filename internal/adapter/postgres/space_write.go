@@ -105,7 +105,7 @@ func (r spaceWrites) Update(ctx context.Context, id uuid.UUID, u app.SpaceUpdate
 		return nil, mapErr(err)
 	}
 	steps := []func(context.Context) error{
-		func(ctx context.Context) error { return renameActor(ctx, r.db, id, u.Handle) },
+		func(ctx context.Context) error { return spaceHandleTaken(renameActor(ctx, r.db, id, u.Handle)) },
 		func(ctx context.Context) error { return replaceTags(ctx, r.db, id, u.Tags) },
 		func(ctx context.Context) error { return r.facts(ctx, id, u.Facts) },
 		func(ctx context.Context) error {

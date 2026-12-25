@@ -24,6 +24,7 @@ type CreateSpaceInput struct {
 	Handle                          *string
 	Blueprint                       json.RawMessage
 	Tutorials                       bool
+	Status                          string // a top-level space's starting status: "" (active), active or inactive
 }
 
 // SpaceAdmission is what a space creation reads.
@@ -59,7 +60,7 @@ func (s Creation) CreateSpaceIntent(ctx context.Context, in CreateSpaceInput) (*
 	if in.Parent != nil {
 		parent = *in.Parent
 	}
-	input := NewSpace{Handle: in.Handle, Account: in.Account, Template: in.Template, Plan: in.Plan, Tags: tags, Public: true, Blueprint: in.Blueprint}
+	input := NewSpace{Handle: in.Handle, Account: in.Account, Template: in.Template, Plan: in.Plan, Tags: tags, Public: true, Blueprint: in.Blueprint, Status: in.Status}
 	if err := json.Unmarshal(root["profile"], &input.Profile); err != nil {
 		return nil, &ValidationError{Message: "blueprint.nodes/profile", Cause: ErrValidation}
 	}

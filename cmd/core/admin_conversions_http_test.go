@@ -295,7 +295,14 @@ func TestAdminSpaceMovePreservesSpineAndHosting(t *testing.T) {
 		 SELECT FROM entity_reference WHERE owner_entity_id=$1 AND role='host') FROM space WHERE id=$1`, child).Scan(&hosted))
 		require.False(t, hosted)
 	}
+	// Top-level spaces hold the promoted handle and its first number: the promotion takes the next free one (#176).
+	for _, handle := range []string{"move-origin", "move-origin-1"} {
+		_, err = f.pool.Exec(ctx, `SELECT create_space_graph(platform_id(),$1,$1,$2,
+		 (SELECT id FROM entity WHERE parent_id=$3 AND entity_type='account'),$3)`, handle, settings, f.admin)
+		require.NoError(t, err)
+	}
 	require.Empty(t, f.call(t, f.admin, promote, promotion, &result))
+	require.True(t, strings.HasSuffix(result.MoveSpace.URL, "/move-origin-2"), result.MoveSpace.URL)
 	var promotedAccount, promotedHost uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT e.parent_id,s.account_id,h.target_entity_id
 	 FROM entity e JOIN space s ON s.id=e.id JOIN entity_reference h ON h.owner_entity_id=e.id AND h.role='host'

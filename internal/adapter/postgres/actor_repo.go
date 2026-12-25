@@ -48,7 +48,13 @@ func (r *actorRepo) UpdateActor(ctx context.Context, in app.UpdateActorInput) er
 		}
 		for _, step := range []func(context.Context) error{
 			func(ctx context.Context) error { return updateIdentity(ctx, tx, in.ID, kind, in.Fields) },
-			func(ctx context.Context) error { return renameActor(ctx, tx, in.ID, in.Handle) },
+			func(ctx context.Context) error {
+				err := renameActor(ctx, tx, in.ID, in.Handle)
+				if kind.EntityType == sqlc.AuthzEntityTypeSpace { // a space answers a taken handle as updateSpace does
+					return spaceHandleTaken(err)
+				}
+				return err
+			},
 			func(ctx context.Context) error { return replaceTags(ctx, tx, in.ID, in.Tags) },
 			func(ctx context.Context) error {
 				return bound.writeAttributes(ctx, in.ID, in.Author, in.Facets)

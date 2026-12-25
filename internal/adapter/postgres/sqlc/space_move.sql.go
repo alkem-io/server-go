@@ -106,7 +106,8 @@ func (q *Queries) ReadAgentKnowledge(ctx context.Context, id uuid.UUID) (ReadAge
 
 const ReparentSpace = `-- name: ReparentSpace :execrows
 WITH moved AS (
- UPDATE entity SET parent_id=$1::uuid,updated_at=now()
+ UPDATE entity SET parent_id=$1::uuid,updated_at=now(),
+  handle=CASE WHEN $1::uuid=platform_id() THEN mint_handle('space',platform_id(),handle) ELSE handle END
  WHERE id=$2::uuid AND entity_type='space' AND parent_id=$3::uuid RETURNING id
 )
 UPDATE space SET updated_at=now(),sort_order=CASE WHEN $1::uuid=platform_id() THEN 0
@@ -121,6 +122,8 @@ type ReparentSpaceParams struct {
 	ExpectedParent uuid.UUID
 }
 
+// A promotion keeps the handle unless a top-level space holds it or it is reserved there; then the handle gets the
+// first free number, as legacy's conversion did (conversion.service.ts:167-176 at 29f3090c8).
 func (q *Queries) ReparentSpace(ctx context.Context, arg ReparentSpaceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, ReparentSpace, arg.Parent, arg.Space, arg.ExpectedParent)
 	if err != nil {
