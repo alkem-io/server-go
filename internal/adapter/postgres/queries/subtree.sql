@@ -32,10 +32,11 @@ WITH RECURSIVE route AS MATERIALIZED (
   sqlc.arg(meta_only)::boolean AS meta_only,sqlc.narg(meta_tiers)::jsonb AS meta_tiers,
   sqlc.narg(meta_choice_types)::jsonb AS meta_choice_types,sqlc.narg(meta_link_tiers)::jsonb AS meta_link_tiers,
   'READ'::public.authz_privilege AS read_privilege,bound_actor() AS actor,platform_id() AS platform
- FROM (SELECT (sqlc.narg(types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND (sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[]) IS NOT FALSE
-  AND (sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND (sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE AS valid,
+ -- an absent filter is valid without reading its enum's labels from the catalog
+ FROM (SELECT (sqlc.narg(types)::text[] IS NULL OR sqlc.narg(types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND (sqlc.narg(kinds)::text[] IS NULL OR sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[])
+  AND (sqlc.narg(kind_types)::text[] IS NULL OR sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND (sqlc.narg(stop_at)::text[] IS NULL OR sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) AS valid,
   (SELECT (sqlc.narg(depths)::integer[])[array_position(sqlc.narg(depth_types)::text[],e.entity_type::text)]
    FROM entity e WHERE e.id=sqlc.narg(root)::uuid) AS list_depth) v
 ), walk AS MATERIALIZED (
@@ -1321,10 +1322,11 @@ WITH RECURSIVE route AS MATERIALIZED (
   sqlc.arg(meta_only)::boolean AS meta_only,sqlc.narg(meta_tiers)::jsonb AS meta_tiers,
   sqlc.narg(meta_choice_types)::jsonb AS meta_choice_types,sqlc.narg(meta_link_tiers)::jsonb AS meta_link_tiers,
   'READ'::public.authz_privilege AS read_privilege,bound_actor() AS actor,platform_id() AS platform
- FROM (SELECT (sqlc.narg(types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND (sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[]) IS NOT FALSE
-  AND (sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND (sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE AS valid,
+ -- an absent filter is valid without reading its enum's labels from the catalog
+ FROM (SELECT (sqlc.narg(types)::text[] IS NULL OR sqlc.narg(types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND (sqlc.narg(kinds)::text[] IS NULL OR sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[])
+  AND (sqlc.narg(kind_types)::text[] IS NULL OR sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND (sqlc.narg(stop_at)::text[] IS NULL OR sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) AS valid,
   (SELECT (sqlc.narg(depths)::integer[])[array_position(sqlc.narg(depth_types)::text[],e.entity_type::text)]
    FROM entity e WHERE e.id=sqlc.narg(root)::uuid) AS list_depth) v
 ), walk AS MATERIALIZED (

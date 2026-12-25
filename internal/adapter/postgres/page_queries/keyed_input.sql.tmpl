@@ -1,10 +1,10 @@
 -- Route and explicit-key reads do not need a cursor, list candidates or a subtree walk.
-), route_verdict AS MATERIALIZED (
+), route_verdict AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- Admit only the deepest match. A hidden terminal never discloses a shorter match.
  SELECT r.id,ARRAY(SELECT v.privilege
   FROM public.authz_evaluate(ARRAY[ROW(r.id,'READ')::public.authz_demand,ROW(r.id,'READ_META')::public.authz_demand],false) v(target,privilege,allowed,proofs)
   WHERE v.allowed ORDER BY v.privilege) AS held
- FROM route r JOIN input i ON i.filters_valid AND i.include_root WHERE r.id IS NOT NULL
+ FROM route r JOIN input i ON i.filters_valid AND i.include_root WHERE r.id IS NOT NULL{{template "off_tail.sql.tmpl" .}}
 ), status AS (
  SELECT true AS cursor_valid,true AS ended,NULL::text AS order_name,(SELECT held FROM route_verdict)::text[] AS root_privileges
 ), total AS (

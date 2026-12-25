@@ -294,7 +294,7 @@ func TestPrepareConnectionPlansHotStatementsWithoutExecuting(t *testing.T) {
 		return out
 	}
 	before := plans()
-	for _, name := range []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadForumPage", "ReadSpaceNavigation", "ReadSpaceEventWindow",
+	for _, name := range []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadCardFaces", "ReadForumPage", "ReadSpaceNavigation", "ReadSpaceEventWindow",
 		"ReadManualPostFeed", "ReadPlainPostFace", "ReadViewerFace", "ReadSubtreePage", "ReadActorAccounts",
 		"ReadActorSettingFacts", "ReadActorAdmission", "NotificationInbox", "MembershipRequestRows", "MembershipTransitions",
 		"MembershipJoiningSpaces", "ViewerOpenRequests", "GraphSpacePlans", "GraphSpaceBodies", "ReadSpaceStages",

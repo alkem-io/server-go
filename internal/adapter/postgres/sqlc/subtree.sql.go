@@ -83,10 +83,11 @@ WITH RECURSIVE route AS MATERIALIZED (
   $40::boolean AS meta_only,$41::jsonb AS meta_tiers,
   $42::jsonb AS meta_choice_types,$43::jsonb AS meta_link_tiers,
   'READ'::public.authz_privilege AS read_privilege,bound_actor() AS actor,platform_id() AS platform
- FROM (SELECT ($9::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND ($7::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[]) IS NOT FALSE
-  AND ($8::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND ($13::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE AS valid,
+ -- an absent filter is valid without reading its enum's labels from the catalog
+ FROM (SELECT ($9::text[] IS NULL OR $9::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND ($7::text[] IS NULL OR $7::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[])
+  AND ($8::text[] IS NULL OR $8::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND ($13::text[] IS NULL OR $13::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) AS valid,
   (SELECT ($44::integer[])[array_position($45::text[],e.entity_type::text)]
    FROM entity e WHERE e.id=$3::uuid) AS list_depth) v
 ), walk AS MATERIALIZED (
@@ -1779,10 +1780,11 @@ WITH RECURSIVE route AS MATERIALIZED (
   $40::boolean AS meta_only,$41::jsonb AS meta_tiers,
   $42::jsonb AS meta_choice_types,$43::jsonb AS meta_link_tiers,
   'READ'::public.authz_privilege AS read_privilege,bound_actor() AS actor,platform_id() AS platform
- FROM (SELECT ($9::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND ($7::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[]) IS NOT FALSE
-  AND ($8::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND ($13::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE AS valid,
+ -- an absent filter is valid without reading its enum's labels from the catalog
+ FROM (SELECT ($9::text[] IS NULL OR $9::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND ($7::text[] IS NULL OR $7::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[])
+  AND ($8::text[] IS NULL OR $8::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND ($13::text[] IS NULL OR $13::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) AS valid,
   (SELECT ($44::integer[])[array_position($45::text[],e.entity_type::text)]
    FROM entity e WHERE e.id=$3::uuid) AS list_depth) v
 ), walk AS MATERIALIZED (

@@ -584,6 +584,7 @@ func assertPollVoterBudget(t *testing.T, f *spaceWritesFixture, poll, option uui
 	require.Equal(t, 3, without.Extensions.SQLQueries)
 	require.Equal(t, without.Extensions.SQLQueries, known.Extensions.SQLQueries)
 	require.NotContains(t, baseline, "ReadKeyedFaces")
+	require.NotContains(t, baseline, "ReadCardFaces")
 	require.Contains(t, baseline, "ReadPlainPostFace")
 	require.Zero(t, baseline["ReadPlainPostFace"])
 	baseline["ReadPollPage"] = baseline["ReadSubtreePage"] + 1 // the shared platform READ_USERS demand
@@ -654,6 +655,7 @@ func assertParentReactionFaceBudget(t *testing.T, f *spaceWritesFixture, trace *
 	baseline := trace.demands(t, f.pool, f.subAdmin)
 	require.Equal(t, 5, without.Extensions.SQLQueries)
 	require.NotContains(t, baseline, "ReadKeyedFaces")
+	require.NotContains(t, baseline, "ReadCardFaces")
 	require.Zero(t, baseline["ReadPlainPostFace"])
 	known := request(true)
 	checkActors(known, []uuid.UUID{f.admin})
@@ -665,7 +667,7 @@ func assertParentReactionFaceBudget(t *testing.T, f *spaceWritesFixture, trace *
 	late := request(true)
 	checkActors(late, []uuid.UUID{f.admin, f.stranger})
 	require.Equal(t, without.Extensions.SQLQueries+1, late.Extensions.SQLQueries)
-	baseline["ReadKeyedFaces"] = 1 // the missing actor contributes one READ_META
+	baseline["ReadCardFaces"] = 1 // the missing actor contributes one READ_META, in the keyed face read of the cards profile
 	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
 	assertPollFaceReadBudget(t, f, document, "late parent reactors", late.Extensions.SQLQueries, request)
 }
@@ -701,7 +703,7 @@ func (p *pollFaceTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, dat
 
 func (p *pollFaceTrace) capture(data pgx.TraceQueryStartData) {
 	switch pgscope.StatementName(data.SQL) {
-	case "ReadSubtreePage", "ReadPollPage", "ReadPlainPostFace", "ReadPostFace", "ReadKeyedFaces":
+	case "ReadSubtreePage", "ReadPollPage", "ReadPlainPostFace", "ReadPostFace", "ReadKeyedFaces", "ReadCardFaces":
 		p.statements = append(p.statements, data)
 	}
 }

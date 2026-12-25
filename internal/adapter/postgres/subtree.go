@@ -57,6 +57,13 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		}
 		var rows []sqlc.ReadSubtreePageRow
 		switch {
+		case query.Keyed && cardFaces(params):
+			var cards []sqlc.ReadCardFacesRow
+			cards, err = bound.q.ReadCardFaces(ctx, sqlc.ReadCardFacesParams(params))
+			rows = make([]sqlc.ReadSubtreePageRow, len(cards))
+			for i, row := range cards {
+				rows[i] = sqlc.ReadSubtreePageRow(row)
+			}
 		case query.Keyed:
 			var keyed []sqlc.ReadKeyedFacesRow
 			keyed, err = bound.q.ReadKeyedFaces(ctx, sqlc.ReadKeyedFacesParams(params))
@@ -90,6 +97,19 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		}
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
+}
+
+// cardGateFields are the selected fields that open an arm the cards profile compiles out (projection.sql.tmpl).
+var cardGateFields = []string{"activityScore", "applicationForm", "body", "curated", "entitlements", "guidelines", "host", "kind",
+	"listed", "membership", "notificationPrefs", "promote", "provider", "scope", "searchVisibility", "settings", "subdomain",
+	"tags", "templateCount"}
+
+// cardFaces reports a keyed read whose parameters and fields leave every arm of the cards profile empty, so ReadCardFaces
+// answers exactly as ReadKeyedFaces with the smaller plan.
+func cardFaces(p sqlc.ReadSubtreePageParams) bool {
+	return p.Handles == nil && len(p.ChildOwnerKinds) == 0 && !p.ChildFaces && !p.Leads && p.RefOwnerTypes == nil &&
+		!p.BannerMeta && !p.ActorBannerMeta && p.ProfileLabelNames == nil && !slices.Contains(p.Can, "saveAsTemplate") &&
+		!slices.ContainsFunc(slices.Concat(p.Fields, p.ActorFields), func(f string) bool { return slices.Contains(cardGateFields, f) })
 }
 
 func viewerFaceQuery(query app.SubtreeQuery, after *uuid.UUID, actor uuid.UUID) bool {

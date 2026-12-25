@@ -109,6 +109,7 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 var hotStatements = []string{
 	sqlc.ReadRouteResolution,
 	sqlc.ReadKeyedFaces,
+	sqlc.ReadCardFaces,
 	sqlc.ReadForumPage,
 	sqlc.ReadSpaceNavigation,
 	sqlc.ReadSpaceEventWindow,

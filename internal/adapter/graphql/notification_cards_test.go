@@ -1,12 +1,16 @@
 package graphql_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -47,6 +51,33 @@ type notificationCard struct {
 		Can     struct{ Read bool }
 		Content json.RawMessage
 	}
+}
+
+// statementCapture keeps the SQL text and arguments of each named statement a request ran, beside the product tracer.
+type statementCapture struct {
+	postgres.SQLTracer
+	mu   sync.Mutex
+	seen map[string]capturedStatement
+}
+
+type capturedStatement struct {
+	sql  string
+	args []any
+}
+
+func (c *statementCapture) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.mu.Lock()
+	c.seen[pgscope.StatementName(data.SQL)] = capturedStatement{data.SQL, data.Args}
+	c.mu.Unlock()
+	return c.SQLTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func (c *statementCapture) take(name string) (capturedStatement, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	statement, ok := c.seen[name]
+	delete(c.seen, name)
+	return statement, ok
 }
 
 // Notification.actor, space and subject face the page's refs in one batch and only where the viewer may see them: an
@@ -91,6 +122,16 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	hiddenPoll, _, _ := poll(hidden, "hidden-poll", f.admin)
 	memo, memoDocument := document(f.space, "memo-card", "richtext")
 	whiteboard, whiteboardDocument := document(f.space, "whiteboard-card", "excalidraw")
+	// data the cards profile's compiled-out arms would read if the page selected them: tags here, and the space's lead, its
+	// creator
+	for _, owner := range []uuid.UUID{f.space, open} {
+		_, err := f.pool.Exec(ctx, `WITH tagset AS (
+ INSERT INTO choice_set(owner_entity_id,attribute_type_id,name)
+ SELECT $1,id,COALESCE(options->>'instance_name','default') FROM attribute_type WHERE namespace='core' AND name='tags' RETURNING id
+ ), added AS (INSERT INTO choice(choice_set_id,value) SELECT id,'urgent' FROM tagset RETURNING id)
+ INSERT INTO label(entity_id,value_id) SELECT $1,id FROM added`, owner)
+		require.NoError(t, err)
+	}
 
 	now := time.Now().UTC()
 	seeded := map[uuid.UUID]string{}
@@ -125,7 +166,8 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 
 	// count the page's SQL statements
 	cfg := f.pool.Config().Copy()
-	cfg.ConnConfig.Tracer = postgres.QueryTracer(false)
+	capture := &statementCapture{seen: map[string]capturedStatement{}}
+	cfg.ConnConfig.Tracer = capture
 	traced, err := pgxpool.NewWithConfig(ctx, cfg)
 	require.NoError(t, err)
 	t.Cleanup(traced.Close)
@@ -214,6 +256,44 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(without.Data["notifications"], &plain.Notifications))
 	require.Positive(t, without.Extensions.SQLQueries)
 	require.Less(t, without.Extensions.SQLQueries, wholePage, "an unselected reference reads nothing beyond the inbox")
+
+	// the card page reads the cards profile, and ReadKeyedFaces answers the page's own parameters with the same rows: the
+	// arms the profile compiles out are empty for them; a card selecting one of their fields reads ReadKeyedFaces
+	_, _ = capture.take("ReadKeyedFaces")
+	read(f.member, 20)
+	cardRead, ok := capture.take("ReadCardFaces")
+	require.True(t, ok, "the card page reads the cards profile")
+	_, ok = capture.take("ReadKeyedFaces")
+	require.False(t, ok, "the card page reads no ReadKeyedFaces")
+	tagged := strings.Replace(notificationCardsDocument, "space{id url about{displayName}}", "space{id url about{displayName} tags}", 1)
+	require.NotEqual(t, notificationCardsDocument, tagged)
+	response := f.do(t, f.member, tagged, map[string]any{"first": 20})
+	require.Empty(t, response.Errors, "%+v", response.Errors)
+	keyedRead, ok := capture.take("ReadKeyedFaces")
+	require.True(t, ok, "a card selecting a gated field reads ReadKeyedFaces")
+	_, ok = capture.take("ReadCardFaces")
+	require.False(t, ok, "a card selecting a gated field reads no cards profile")
+	rowsOf := func(sql string) [][]any {
+		tx, err := f.pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		_, err = tx.Exec(ctx, `SELECT set_config('app.actor',$1,true),set_config('app.requester',$1,true)`, f.member.String())
+		require.NoError(t, err)
+		rows, err := tx.Query(ctx, sql, cardRead.args...)
+		require.NoError(t, err)
+		defer rows.Close()
+		var out [][]any
+		for rows.Next() {
+			values, err := rows.Values()
+			require.NoError(t, err)
+			out = append(out, values)
+		}
+		require.NoError(t, rows.Err())
+		return out
+	}
+	faced := rowsOf(cardRead.sql)
+	require.NotEmpty(t, faced, "the page's faces")
+	require.Equal(t, rowsOf(keyedRead.sql), faced, "the cards profile answers as ReadKeyedFaces")
 
 	// the root's budget covers the page that selects all three references
 	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
