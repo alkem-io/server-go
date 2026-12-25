@@ -60,9 +60,9 @@ type MembershipTx interface {
 	// SetRequestState moves the request from the state the flow read; a request that moved meanwhile is a conflict.
 	SetRequestState(ctx context.Context, id uuid.UUID, from, state string, decidedBy *uuid.UUID, withheld []byte) error
 	MissingAncestors(ctx context.Context, resource, actor uuid.UUID, entryRole string, requireOpen bool) ([]uuid.UUID, error)
-	// RefusedJoinTargets is the self-join's one ancestor check (admission, preview, can.join), keyed by the joined
-	// space's parent: the parent and its ancestor spaces the actor is not a member of, top-down, and the parents with a
-	// denied JOIN verdict on one.
+	// RefusedJoinTargets is the self-join's one ancestor check (admission, preview, and can.join, which reads it with the
+	// standing in the same statement), keyed by the joined space's parent: the parent and its ancestor spaces the actor is
+	// not a member of, top-down, and the parents with a denied JOIN verdict on one.
 	RefusedJoinTargets(ctx context.Context, actor uuid.UUID, parents []uuid.UUID) (map[uuid.UUID][]uuid.UUID, map[uuid.UUID]bool, error)
 	MembershipGrantAdmission
 	HeldRoles(context.Context, uuid.UUID, uuid.UUID) ([]string, error)

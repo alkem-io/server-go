@@ -133,6 +133,40 @@ func TestSpaceJoinAndApplyFollowTheViewersStandingOverHTTP(t *testing.T) {
 	}
 }
 
+// A face the viewer already stands on, which the point page read before its statement for the request it selects, is offered no
+// join: its parent is not asked for the ancestor check, so the page costs the one early read. A viewer with no standing on the
+// face asks the parent once, with the standing of the faces the early read did not cover.
+func TestPointPageOfAMemberAsksNoAncestorCheckOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":true}`)
+	membershipSpaceFacts(t, f, sub, `{"membership_policy":"open","parent_rights_policy":"inherit"}`)
+	member, _ := inviteUser(t, f.pool, "Point member")
+	stranger, _ := inviteUser(t, f.pool, "Point stranger")
+	f.grant(t, member, f.space, "member")
+	f.grant(t, member, sub, "member")
+	const document = `query($id:UUID!){node(id:$id){... on Space{id can{join apply} membership{status request{id state}}}}}`
+	read := func(viewer uuid.UUID) (reads int, joinParents []uuid.UUID) {
+		trace := &argTrace{name: "ViewerOpenRequests"}
+		f.tracer.delegate = trace
+		answer := f.do(t, viewer, document, map[string]any{"id": sub})
+		f.tracer.delegate = nil
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		for _, args := range trace.args {
+			joinParents = append(joinParents, args[7].([]uuid.UUID)...)
+		}
+		return len(trace.args), joinParents
+	}
+	read(member) // warm the handler
+	reads, passed := read(member)
+	require.Equal(t, 1, reads, "the early read is the only read of the standing")
+	require.Empty(t, passed, "a member's parent is not asked for the ancestor check")
+	reads, passed = read(stranger)
+	require.Equal(t, 2, reads, "the early read, then the parent's check")
+	require.Equal(t, []uuid.UUID{f.space}, passed)
+}
+
 // The subspace join check is one statement, with its evaluator call, wherever the flag is read (server-go#355): the
 // ancestor check reads the missing ancestors and their JOIN verdicts together, for the join flag on a subspace page, the
 // join preview and joinSpace alike. A page that already read the viewer's standing for membership { status } takes it
@@ -186,7 +220,8 @@ func TestSubspaceJoinCheckIsOneStatementOverHTTP(t *testing.T) {
 	joined := f.do(t, actor, join, map[string]any{"actor": actor, "space": sub})
 	f.tracer.delegate = nil
 	require.Empty(t, joined.Errors, "%+v", joined.Errors)
-	require.Equal(t, 1, trace.names["MembershipJoinAncestors"], "joinSpace runs the ancestor check once")
+	require.Equal(t, 1, trace.names["ViewerOpenRequests"], "joinSpace runs the ancestor check once, the one statement the page flags read it with")
+	require.Zero(t, trace.names["MembershipJoinAncestors"], "the statement exists once")
 	require.Equal(t, []string{"member"}, f.roles(t, actor)[:1], "the join also placed the actor on the parent")
 }
 
