@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -35,8 +36,18 @@ func TestStandingFacesAreEverySpaceFaceTheDocumentResolved(t *testing.T) {
 	organization := face("organization", "actor", nil)
 	organization.Details.IsActor = true
 	organization.Privileges = append(organization.Privileges, "READ")
-	headers := app.BootDocument{}
-	spaces := []*app.NodeHeader{top, middle, page, sibling, kid, grandkid, ref}
+	// an organization read as a resource and as an actor holds its actor face in its node's details; a space acting as itself too
+	nestedOrganization := face("organization", "page", nil)
+	nestedActor := face("organization", "actor", nil)
+	nestedActor.ID, nestedActor.Details.IsActor = nestedOrganization.ID, true
+	nestedActor.Privileges = append(nestedActor.Privileges, "READ")
+	nestedOrganization.Details.ActorFace = nestedActor
+	actingSpace := face("space", "page", top)
+	actingSpace.Details.ActorFace = face("space", "actor", nil)
+	actingSpace.Details.ActorFace.ID, actingSpace.Details.ActorFace.Details.IsActor = actingSpace.ID, true
+	headers := app.BootDocument{nestedOrganization.ID: nestedOrganization, actingSpace.ID: actingSpace}
+	spaces := []*app.NodeHeader{top, middle, page, sibling, kid, grandkid, ref, actingSpace}
+	actorFaces := []*app.NodeHeader{organization, nestedActor} // the nested actor face of a space acting as itself is no organization's
 	for _, h := range append([]*app.NodeHeader{post, organization}, spaces...) {
 		headers[h.ID] = h
 	}
@@ -53,8 +64,8 @@ func TestStandingFacesAreEverySpaceFaceTheDocumentResolved(t *testing.T) {
 	}{
 		"nothing asked":                  {app.SpaceSelection{}, nil},
 		"some space face asks":           {app.SpaceSelection{MembershipStatus: true}, spaces},
-		"the actor faces' membership":    {app.SpaceSelection{ActorFields: []string{"membership"}}, []*app.NodeHeader{organization}},
-		"actors' membership and a space": {app.SpaceSelection{MembershipStatus: true, ActorFields: []string{"membership"}}, append([]*app.NodeHeader{organization}, spaces...)},
+		"the actor faces' membership":    {app.SpaceSelection{ActorFields: []string{"membership"}}, actorFaces},
+		"actors' membership and a space": {app.SpaceSelection{MembershipStatus: true, ActorFields: []string{"membership"}}, append(slices.Clone(actorFaces), spaces...)},
 		"another actor field":            {app.SpaceSelection{ActorFields: []string{"displayName"}}, nil},
 		"an account's hosted spaces ask": {app.SpaceSelection{Hosted: &app.SpaceSelection{MembershipStatus: true}}, spaces},
 		"an owner's hosted spaces ask":   {app.SpaceSelection{OwnerAccounts: map[string]*app.SpaceSelection{"host": {Hosted: &app.SpaceSelection{MembershipStatus: true}}}}, spaces},

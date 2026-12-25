@@ -644,8 +644,9 @@ func readJoinFlags(ctx context.Context, bound *BoundStore, documents []standingD
 
 // standingFaces are the faces whose standing the document reads when some face of it selects the viewer's standing: every space
 // face the document resolved, wherever it sits (a page row, an ancestor, a child, a space a post lists, an account's hosted
-// space), and the actor faces that select their membership. Nothing counts levels from a face: a face is read by its id, or
-// not at all when nothing asks.
+// space), and the actor faces that select their membership, an organization's among them when the document holds it as a
+// node as well and nests its actor face. Nothing counts levels from a face: a face is read by its id, or not at all when
+// nothing asks.
 func standingFaces(headers app.BootDocument, selection app.SpaceSelection) []*app.NodeHeader {
 	actors := slices.Contains(selection.ActorFields, "membership")
 	var faces []*app.NodeHeader
@@ -657,6 +658,10 @@ func standingFaces(headers app.BootDocument, selection app.SpaceSelection) []*ap
 			}
 		case selection.AsksSpaceStanding() && face.Type == "space":
 			faces = append(faces, face)
+		}
+		// an organization read as a resource and as an actor in the same page holds its actor face in its node's details
+		if nested := face.Details.ActorFace; actors && nested != nil && nested != face && nested.Type == "organization" && joinFlagFace(nested) {
+			faces = append(faces, nested)
 		}
 	}
 	return faces
