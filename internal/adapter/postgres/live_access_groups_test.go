@@ -19,10 +19,14 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// holdersTracer records the holders evaluations a pool sends: how many statements and how many pairs each carried.
+// holdersStatement is one holders evaluation a pool sent: the pairs it carried, and the combinations the evaluation
+// weighs, which are its distinct documents times its distinct actors.
+type holdersStatement struct{ pairs, weighed int }
+
+// holdersTracer records the holders evaluations a pool sends.
 type holdersTracer struct {
-	mu    sync.Mutex
-	pairs []int
+	mu         sync.Mutex
+	statements []holdersStatement
 }
 
 func (h *holdersTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -39,18 +43,27 @@ func (h *holdersTracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx
 	if !strings.Contains(data.SQL, "authz_holders") {
 		return
 	}
+	documents, actors := data.Args[0].([]uuid.UUID), data.Args[1].([]uuid.UUID)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.pairs = append(h.pairs, len(data.Args[0].([]uuid.UUID)))
+	h.statements = append(h.statements, holdersStatement{len(documents), distinctIDs(documents) * distinctIDs(actors)})
+}
+
+func distinctIDs(ids []uuid.UUID) int {
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	for _, id := range ids {
+		seen[id] = struct{}{}
+	}
+	return len(seen)
 }
 
 func (h *holdersTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-func (h *holdersTracer) take() []int {
+func (h *holdersTracer) take() []holdersStatement {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	taken := h.pairs
-	h.pairs = nil
+	taken := h.statements
+	h.statements = nil
 	return taken
 }
 
@@ -103,7 +116,8 @@ func TestLiveAccessSharesAStatementAmongDocumentsAskedAboutTheSameActors(t *test
 	}
 	verdicts, err := store.LiveAccess(ctx, domain.LiveAccessRequest{Scope: domain.AccessScope{Kind: "subtree", ID: space}, Pairs: asked})
 	require.NoError(t, err)
-	require.ElementsMatch(t, []int{6, 2, 1, 100}, tracer.take(), "four statements, carrying 109 pairs in all: nothing else is weighed")
+	require.ElementsMatch(t, []holdersStatement{{6, 6}, {2, 2}, {1, 1}, {100, 100}}, tracer.take(),
+		"four statements, carrying 109 pairs in all, and each weighs exactly the combinations it carries: no pair nobody asked")
 
 	levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
 	for _, verdict := range verdicts {
