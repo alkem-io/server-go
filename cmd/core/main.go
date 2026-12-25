@@ -162,14 +162,11 @@ type routerDeps struct {
 
 func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 	r := chi.NewRouter()
-	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "unsupported_endpoint", http.StatusNotImplemented)
-	})
+	// Every path this listener does not serve, internal routes included, is not found (FR-016, #305).
+	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "not_found", http.StatusNotFound) })
 	r.Use(func(next http.Handler) http.Handler { return middleware.RequestID(d.logger, next) })
 	// The one place the client address is derived: everything below reads it from the request context.
 	r.Use(middleware.NewClientIP(d.cfg.Proxy).Middleware)
-	// Internal routes are served only on the internal listener; the public mux answers 404 for them.
-	r.HandleFunc("/internal/*", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "not_found", http.StatusNotFound) })
 	boundary := entryCORS(d.cfg.Identity)
 	const privateGraphQL = "/api/private/graphql"
 	r.With(boundary).Handle(privateGraphQL, d.private)
@@ -184,7 +181,7 @@ func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 	// The stripped public mount must never become the private GraphQL surface.
 	r.With(boundary).Handle("/graphql", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("X-Forwarded-Prefix") == "/api/public" {
-			http.Error(w, "unsupported_endpoint", http.StatusNotImplemented)
+			r.NotFoundHandler().ServeHTTP(w, req)
 			return
 		}
 		d.private.ServeHTTP(w, req)
