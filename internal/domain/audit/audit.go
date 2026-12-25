@@ -76,6 +76,9 @@ type Repository interface {
 	HasOutcome(ctx context.Context, category Category, action string, correlation uuid.UUID, outcome Outcome) (bool, error)
 	// FindBySubject pages newest-first; before = nil starts at the newest.
 	FindBySubject(ctx context.Context, subjectID uuid.UUID, category Category, before *time.Time, limit int32) ([]*Entry, error)
+	// FindLatestEmailChangeSettlement is the subject's newest email change that completed, or that failed with the
+	// provider holding the new address unverified; domain.ErrNotFound when there is none.
+	FindLatestEmailChangeSettlement(ctx context.Context, subject uuid.UUID) (*Entry, error)
 	// FindCorrelated is the earliest entry for the subject in the category with the correlation; domain.ErrNotFound
 	// when there is none.
 	FindCorrelated(ctx context.Context, subject uuid.UUID, category Category, correlation uuid.UUID) (*Entry, error)

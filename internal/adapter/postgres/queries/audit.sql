@@ -36,6 +36,15 @@ WHERE subject_id = sqlc.arg('subject') AND category = sqlc.arg('category')
 ORDER BY created_at DESC
 LIMIT sqlc.arg('limit');
 
+-- name: AuditLatestEmailChangeSettlement :one
+-- the subject's newest email change that completed, or that failed with the provider holding the new address unverified
+SELECT *
+FROM audit_entry
+WHERE subject_id = sqlc.arg('subject') AND category = 'email_change' AND action = 'email_change'
+  AND (outcome = 'completed' OR outcome = 'failed' AND payload->>'outcome_detail' = 'provider_address_unverified')
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
+
 -- name: AuditHeldPlatformRole :one
 SELECT COALESCE((
   SELECT c.role::text

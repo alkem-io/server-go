@@ -33,6 +33,8 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/identity"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -186,6 +188,125 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 		require.Equal(t, 1, notifyCount)
 	})
 
+	// The address and its verification are one provider write. A provider that writes only the address, as the proxy
+	// makes this one do, leaves it unverified, and the change fails instead of leaving that to a later verification.
+	leftUnverified := func(t *testing.T, before, after string) (uuid.UUID, uuid.UUID) {
+		var subject uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_user_graph($1,$2,'Unverified','Profile','Unverified Profile')->>'user_id')::uuid`,
+			"email-"+strings.TrimSuffix(before, "@example.test"), before).Scan(&subject))
+		external := runtimeProviderIdentity(t, capture.AdminURL, before)
+		_, err := f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
+ VALUES($1,'kratos',$2,'bound',now())`, subject, external.String())
+		require.NoError(t, err)
+		svc.EmailChange.Identities = addressOnlyProvider(t, capture.AdminURL, capture.PublicURL)
+		codes := f.call(t, f.admin, mutation, map[string]any{"id": subject, "email": after}, &result)
+		require.Equal(t, []string{"CONFLICT"}, codes)
+		var failed, facts int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM audit_entry WHERE subject_id=$1 AND category='email_change' AND action='email_change' AND outcome='failed'
+  AND payload->>'outcome_detail'='provider_address_unverified'),
+ (SELECT count(*) FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1)`, subject).Scan(&failed, &facts))
+		require.Equal(t, 1, failed)
+		require.Zero(t, facts, "no confirmed change is announced")
+		svc.EmailChange.Identities = provider
+		return subject, external
+	}
+	completedFrom := func(t *testing.T, subject uuid.UUID) (oldEmail, newEmail string, facts int) {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*), coalesce(max(payload->'actor_facts'->$1::text->>'old_email'),''),
+ coalesce(max(payload->'actor_facts'->$1::text->>'new_email'),'') FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1::text::uuid`,
+			subject.String()).Scan(&facts, &oldEmail, &newEmail))
+		return oldEmail, newEmail, facts
+	}
+
+	t.Run("a retried change keeps the address it started from", func(t *testing.T) {
+		subject, external := leftUnverified(t, "unverified-before@example.test", "unverified-after@example.test")
+		// the provider now holds the new address unverified, and holds nothing of the original: the same change, retried
+		// through the real provider, writes it again with its verification and completes with the address verified at the
+		// provider, where the address alone would have answered that nothing changes
+		require.Empty(t, f.call(t, f.admin, mutation, map[string]any{"id": subject, "email": "unverified-after@example.test"}, &result))
+		require.Equal(t, "COMPLETED", result.AdminChangeEmail.Status)
+		var email string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT email FROM "user" WHERE id=$1`, subject).Scan(&email))
+		require.Equal(t, "unverified-after@example.test", email, "the projection follows the completed change")
+		old, now, facts := completedFrom(t, subject)
+		require.Equal(t, 1, facts, "the completed change is announced once")
+		require.Equal(t, "unverified-before@example.test", old, "the announcement, and the notice to the old address, name the address the change started from")
+		require.Equal(t, "unverified-after@example.test", now)
+		held, err := provider.Identity(ctx, external)
+		require.NoError(t, err)
+		require.Equal(t, "unverified-after@example.test", held.Email)
+		require.True(t, held.EmailVerified, "the completed change leaves the provider holding the new address verified")
+	})
+
+	t.Run("a change to another address starts from the original, not from the address an attempt left unverified", func(t *testing.T) {
+		subject, _ := leftUnverified(t, "leftover-before@example.test", "leftover-abandoned@example.test")
+		require.Empty(t, f.call(t, f.admin, mutation, map[string]any{"id": subject, "email": "leftover-after@example.test"}, &result))
+		require.Equal(t, "COMPLETED", result.AdminChangeEmail.Status)
+		old, now, facts := completedFrom(t, subject)
+		require.Equal(t, 1, facts)
+		require.Equal(t, "leftover-before@example.test", old)
+		require.Equal(t, "leftover-after@example.test", now)
+	})
+
+	t.Run("a retry that started from a settled attempt is refused when another change settled first", func(t *testing.T) {
+		// The retry takes its starting address from the attempt that left the address unverified; a same-address retry that
+		// completes before it begins makes that address stale, and the begin transaction refuses it instead of announcing
+		// the stale address as the previous one.
+		subject, external := leftUnverified(t, "stale-before@example.test", "stale-b@example.test")
+		raced := &settledHook{Repository: svc.EmailChange.Audit, after: func() {
+			var inner = result
+			require.Empty(t, f.call(t, f.admin, mutation, map[string]any{"id": subject, "email": "stale-b@example.test"}, &inner))
+			require.Equal(t, "COMPLETED", inner.AdminChangeEmail.Status)
+		}}
+		svc.EmailChange.Audit = raced
+		t.Cleanup(func() { svc.EmailChange.Audit = raced.Repository })
+		require.Equal(t, []string{"CONFLICT"}, f.call(t, f.admin, mutation, map[string]any{"id": subject, "email": "stale-c@example.test"}, &result))
+		old, now, facts := completedFrom(t, subject)
+		require.Equal(t, 1, facts, "only the retry that completed first is announced")
+		require.Equal(t, "stale-before@example.test", old)
+		require.Equal(t, "stale-b@example.test", now)
+		held, err := provider.Identity(ctx, external)
+		require.NoError(t, err)
+		require.Equal(t, "stale-b@example.test", held.Email, "the refused change wrote nothing")
+		require.True(t, held.EmailVerified)
+	})
+
+	t.Run("completion refuses an address the provider holds unverified", func(t *testing.T) {
+		var correlation uuid.UUID
+		actor := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})
+		unfinished := &audit.Write{Category: audit.CategoryEmailChange, Action: "email_change", SubjectID: &f.outsider, InitiatorRole: audit.InitiatorPlatformAdmin,
+			Payload: json.RawMessage(`{"old_email":"completion-before@example.test","new_email":"completion-after@example.test","reason":"r","approver":{"name":"n","role":"r"}}`)}
+		require.NoError(t, store.WithIdentityWrite(actor, f.outsider, func(ctx context.Context, tx app.IdentityProjectionTx) error {
+			require.NoError(t, tx.Audit().BeginIntent(ctx, unfinished))
+			correlation = *unfinished.CorrelationID
+			return nil
+		}))
+		var before int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1`, f.outsider).Scan(&before))
+		observed := &identity.Identity{Email: "completion-after@example.test", EmailVerified: false, UpdatedAt: time.Now()}
+		var completed bool
+		var refused error
+		require.NoError(t, store.WithIdentityWrite(actor, f.outsider, func(ctx context.Context, tx app.IdentityProjectionTx) error {
+			completed, refused = app.CompleteEmailChangeLocked(ctx, tx, correlation, func(context.Context) (*identity.Identity, error) { return observed, nil })
+			return nil
+		}))
+		require.ErrorIs(t, refused, domain.ErrConflict)
+		require.False(t, completed)
+		var after int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1`, f.outsider).Scan(&after))
+		require.Equal(t, before, after, "no change is announced for an address the provider holds unverified")
+		var stored string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT email FROM "user" WHERE id=$1`, f.outsider).Scan(&stored))
+		require.Equal(t, replacement, stored, "the projection keeps the address it held")
+		// verified, the same observation completes
+		observed.EmailVerified = true
+		require.NoError(t, store.WithIdentityWrite(actor, f.outsider, func(ctx context.Context, tx app.IdentityProjectionTx) error {
+			completed, refused = app.CompleteEmailChangeLocked(ctx, tx, correlation, func(context.Context) (*identity.Identity, error) { return observed, nil })
+			return refused
+		}))
+		require.True(t, completed)
+	})
+
 	t.Run("address receipts follow current membership and erasure", func(t *testing.T) {
 		const before = "discarded-before@example.test"
 		var subject uuid.UUID
@@ -219,6 +340,43 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 		require.True(t, complete)
 		require.Zero(t, copies)
 	})
+}
+
+// settledHook runs a callback right after the first read of an email change's newest settlement: a change that settles between
+// that read and the begin transaction, as a concurrent request would.
+type settledHook struct {
+	audit.Repository
+	fired atomic.Bool
+	after func()
+}
+
+func (h *settledHook) FindLatestEmailChangeSettlement(ctx context.Context, subject uuid.UUID) (*audit.Entry, error) {
+	entry, err := h.Repository.FindLatestEmailChangeSettlement(ctx, subject)
+	if h.fired.CompareAndSwap(false, true) { // the callback's own change reads the settlement too, and must not run it again
+		h.after()
+	}
+	return entry, err
+}
+
+// addressOnlyProvider is the provider with the verification left out of every patch it receives.
+func addressOnlyProvider(t *testing.T, adminURL, publicURL string) *kratos.Client {
+	t.Helper()
+	providerURL, err := url.Parse(adminURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(providerURL)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			var operations []map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&operations))
+			operations = slices.DeleteFunc(operations, func(operation map[string]any) bool { return operation["path"] == "/verifiable_addresses" })
+			body, err := json.Marshal(operations)
+			require.NoError(t, err)
+			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return kratos.NewClient(server.URL, publicURL)
 }
 
 func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *documentFixture, store *postgres.Store, cfg *config.Config, previous, replacement string) {

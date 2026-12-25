@@ -1003,7 +1003,7 @@ func TestEmailInvitationClaimSkipsAParkedOrganizationsInvitation(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `UPDATE "user" SET email=$2,email_verified=true WHERE id=$1`, f.outsider, email)
 	require.NoError(t, err)
 	consumer := consumers.Core(ctx, t, f.store)[app.InvitationClaimHandlerName]
-	require.NoError(t, consumer.Handle(ctx, app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: f.outsider}))
+	require.NoError(t, consumer.Handle(ctx, app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: f.outsider, Payload: json.RawMessage(`{"became_verified":true}`)}))
 	var converted []uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT array_agg(e.parent_id) FROM membership_request r JOIN entity e USING(id)
  WHERE r.actor_id=$1 AND r.kind='membership_invitation'`, f.outsider).Scan(&converted))

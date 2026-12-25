@@ -62,6 +62,7 @@ func TestPrivateSpaceJoinPreviewAndMembershipOverHTTP(t *testing.T) {
 		f.tracer.delegate = nil
 		require.Empty(t, joinPreview.Errors)
 		require.Contains(t, string(joinPreview.Data), `"wouldJoin":[{"displayName":"`+entry.name+`","url":"/`)
+		// the flags' one keyed read of the standing serves the status, the request and the preview as well
 		require.Equal(t, 1, counter.names["ViewerOpenRequests"], "%v", counter.names)
 		require.Equal(t, 1, counter.names["MembershipJoinPreview"], "%v", counter.names)
 		require.Zero(t, counter.names["MembershipInviteTargets"]+counter.names["MembershipMissingAncestors"]+
