@@ -107,13 +107,15 @@ WITH RECURSIVE roots AS (
  WHERE (NOT sqlc.arg(require_space_read)::boolean OR EXISTS(SELECT FROM readable WHERE id=sqlc.narg(space)::uuid))
   AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
 ), positions AS (
- SELECT page.*,row_number() OVER (ORDER BY created_at DESC,row_id DESC) AS position FROM page
+ -- the page is planned as one row (two key arrays of unknown length), so a join would scan readable once for each page
+ -- row; an uncorrelated IN reads it once into a hash table, whatever the estimate
+ SELECT page.*,row_number() OVER (ORDER BY created_at DESC,row_id DESC) AS position,
+  COALESCE(page.scope_id IN (SELECT id FROM readable) AND page.subject_id IN (SELECT id FROM readable),false) AS visible FROM page
 )
 SELECT p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.scope_id,p.payload,p.created_at,
- (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
+ COALESCE(p.visible,false)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
  COALESCE(msg.media_type,'')::text AS message_media_type,COALESCE(msg.filename,'')::text AS message_filename
 FROM total t LEFT JOIN positions p ON true
-LEFT JOIN readable scope ON scope.id=p.scope_id LEFT JOIN readable subject ON subject.id=p.subject_id
 LEFT JOIN LATERAL (
  SELECT COALESCE(edit.body,m.payload->>'body')::text AS body,m.payload->>'media_type' AS media_type,m.payload->>'filename' AS filename
  FROM message m
@@ -128,7 +130,7 @@ LEFT JOIN LATERAL (
   ORDER BY e.origin_server_ts DESC LIMIT 1
  ) edit ON true
  WHERE sqlc.arg(with_message_text)::boolean AND p.position<sqlc.arg(page_limit)::int
-   AND scope.id IS NOT NULL AND subject.id IS NOT NULL AND p.type IN ('discussion-comment','post-comment','update-sent')
+   AND p.visible AND p.type IN ('discussion-comment','post-comment','update-sent')
    AND m.id=(p.payload->>'message_id')::uuid AND m.owner_actor_id IS NULL AND m.payload ? 'body'
    AND NOT message_redacted(m.id)
  OFFSET 0
