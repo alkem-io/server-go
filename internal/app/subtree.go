@@ -30,10 +30,6 @@ type SubtreePage struct {
 type SubtreeRepository interface {
 	ReadScope
 	ReadSubtreePage(ctx context.Context, query SubtreeQuery, after *uuid.UUID, order *string, first int) (*SubtreeListing, error)
-	// ResolveStanding reads the viewer's standing once for every space face of a document whose selection asks for it, after its
-	// last face has loaded, keeps the selected join and apply flags only where the viewer may still take the action, and carries
-	// the standing on each face.
-	ResolveStanding(ctx context.Context, headers BootDocument, selection SpaceSelection) error
 	HubHostID(ctx context.Context, host string) (*uuid.UUID, error)
 }
 type SubtreeService struct {
@@ -246,10 +242,7 @@ func (s *SubtreeService) loadPageFaces(ctx context.Context, listing *SubtreeList
 			return err
 		}
 	}
-	if err := s.ownerAccounts(ctx, listing.Headers, listing.Rows, selection, reads); err != nil {
-		return err
-	}
-	return resolveStanding(ctx, s.Repository, listing.Headers, selection)
+	return s.ownerAccounts(ctx, listing.Headers, listing.Rows, selection, reads)
 }
 
 // ownerAccounts is D0 step 2 after a page, its faces loaded, in its read scope: what the root read before it (reads, nil
@@ -331,14 +324,4 @@ func (s SpaceSelection) AsksSpaceStanding() bool {
 // membership.
 func (s SpaceSelection) AsksStanding() bool {
 	return s.AsksSpaceStanding() || slices.Contains(s.ActorFields, "membership")
-}
-
-// resolveStanding reads the viewer's standing of every space face of a document, once, when its last face has loaded: the
-// standing is keyed by the ids of the faces, so no face is read before it is there, and none is read twice. Every entry point
-// that reads a document's faces ends with it.
-func resolveStanding(ctx context.Context, repository SubtreeRepository, headers BootDocument, selection SpaceSelection) error {
-	if !selection.AsksStanding() {
-		return nil
-	}
-	return repository.ResolveStanding(ctx, headers, selection)
 }

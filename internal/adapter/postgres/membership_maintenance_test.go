@@ -46,19 +46,17 @@ func TestMembershipMaintenanceReads(t *testing.T) {
 	scans := func(n int) (delta int64) {
 		actor := app.WithActor(ctx, app.ActorContext{Requester: joiner, Effective: joiner})
 		require.NoError(t, pgscope.New(pool).Read(actor, time.Minute, pgx.TxOptions{}, func(ctx context.Context, view *pgscope.View) error {
-			headers := app.BootDocument{}
-			faces := make([]uuid.UUID, 0, n)
+			faces := make([]*app.NodeHeader, 0, n)
 			for _, id := range children[:n] {
-				headers[id] = &app.NodeHeader{ID: id, Type: "space", ParentID: &top,
-					Details: app.NodeDetails{Depth: &depth, ReadFieldVerdicts: map[string]bool{"can.join": true}}}
-				faces = append(faces, id)
+				faces = append(faces, &app.NodeHeader{ID: id, Type: "space", ParentID: &top,
+					Details: app.NodeDetails{Depth: &depth, ReadFieldVerdicts: map[string]bool{"can.join": true}}})
 			}
 			const count = `SELECT COALESCE(sum(idx_scan),0)::bigint FROM pg_stat_xact_user_tables WHERE relname='entity'`
 			var before int64
 			if err := view.QueryRow(ctx, count).Scan(&before); err != nil {
 				return err
 			}
-			if _, _, err := store.BindView(view).joinChecks(ctx, headers, faces, map[uuid.UUID]bool{}); err != nil {
+			if _, _, err := store.BindView(view).joinChecks(ctx, faces, map[uuid.UUID]bool{}); err != nil {
 				return err
 			}
 			if err := view.QueryRow(ctx, count).Scan(&delta); err != nil {
@@ -99,15 +97,15 @@ func TestMembershipMaintenanceReads(t *testing.T) {
 	// every face the keyed read covered carries the standing it read, for its status, request and preview
 	actor := app.WithActor(ctx, app.ActorContext{Requester: joiner, Effective: joiner})
 	require.NoError(t, pgscope.New(pool).Read(actor, time.Minute, pgx.TxOptions{}, func(ctx context.Context, view *pgscope.View) error {
-		headers := app.BootDocument{}
+		faces := make([]*app.NodeHeader, 0, len(children))
 		for _, id := range children {
-			headers[id] = &app.NodeHeader{ID: id, Type: "space", ParentID: &top, Details: app.NodeDetails{Depth: &depth}}
+			faces = append(faces, &app.NodeHeader{ID: id, Type: "space", ParentID: &top, Details: app.NodeDetails{Depth: &depth}})
 		}
-		held, err := store.BindView(view).heldFaces(ctx, headers, children)
+		held, err := store.BindView(view).heldFaces(ctx, faces)
 		require.NoError(t, err)
-		for _, id := range children {
-			require.False(t, held[id])
-			require.Equal(t, &app.PageMembership{Status: "NONE"}, headers[id].Details.PageMembership)
+		for _, face := range faces {
+			require.False(t, held[face.ID])
+			require.Equal(t, &app.PageMembership{Status: "NONE"}, face.Details.PageMembership)
 		}
 		return nil
 	}))

@@ -1039,6 +1039,55 @@ func TestAnAccountsHostedSpacesReadTheViewersStandingOnceOverHTTP(t *testing.T) 
 	require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%v", trace.names)
 }
 
+// The viewer document reads its own account's hosted spaces after its page, like any document that completes late: their standing
+// is read with the document's other faces, once, and equals what each space's own page gives the viewer.
+func TestTheViewersHostedSpacesReadTheStandingOnceOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newProfileFixture(t)
+	var hosted uuid.UUID
+	located, _ := f.ask(t, &f.admin, `query{viewer{account{id}}}`, nil)
+	require.Empty(t, located.Errors)
+	var own struct {
+		Viewer struct{ Account struct{ ID uuid.UUID } }
+	}
+	require.NoError(t, json.Unmarshal(located.Data, &own))
+	account := own.Viewer.Account.ID // the viewer's own account
+	require.NotEqual(t, uuid.Nil, account)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph(platform_id(),$1,'Hosted by the viewer',$2::jsonb,$3,$4)`,
+		"h-"+uuid.NewString()[:8], inviteSpaceFacts, account, f.admin).Scan(&hosted))
+	setSpaceFacts(t, f.pool, hosted, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+	type answer struct {
+		Can        *struct{ Join, Apply bool }
+		Membership *struct{ Status string }
+	}
+	page, _ := f.ask(t, &f.admin, `query($id:UUID!){node(id:$id){... on Space{can{join apply} membership{status}}}}`, map[string]any{"id": hosted})
+	oracle := nodeOf[answer](t, page)
+	require.Equal(t, "MEMBER", oracle.Membership.Status, "the viewer is a member of the space its account hosts")
+	require.False(t, oracle.Can.Apply, "a member is offered no apply")
+	const viewerHosted = `query{viewer{account{hosted{spaces{id can{join apply} membership{status}}}}}}`
+	before := f.trace.standingReads.Load()
+	result, _ := f.ask(t, &f.admin, viewerHosted, nil)
+	require.Empty(t, result.Errors)
+	var data struct {
+		Viewer struct {
+			Account struct{ Hosted struct{ Spaces []spaceFlags } }
+		}
+	}
+	require.NoError(t, json.Unmarshal(result.Data, &data))
+	var found bool
+	for _, space := range data.Viewer.Account.Hosted.Spaces {
+		if space.ID != hosted {
+			continue
+		}
+		found = true
+		require.Equal(t, oracle.Membership.Status, space.Membership.Status)
+		require.Equal(t, oracle.Can.Join, space.Can.Join, "join, as the space's own page gives it")
+		require.Equal(t, oracle.Can.Apply, space.Can.Apply, "apply, as the space's own page gives it")
+	}
+	require.True(t, found, "the viewer's account hosts the space")
+	require.EqualValues(t, 2, f.trace.standingReads.Load()-before, "the viewer's open requests are read once per request (ask runs the document twice)")
+}
+
 // The parent of a point page, with its flags and its membership status, request and joining preview, is read once for its standing: the field
 // gate serves a reference face's membership for what the carried standing holds, so the parent answers its status and its
 // request, as the page's own face does, and no second source answers for the parent.

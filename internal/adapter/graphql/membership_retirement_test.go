@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/validator/rules"
@@ -43,7 +44,12 @@ func TestJoinNamesItsActor(t *testing.T) {
 
 func membershipSpaceFacts(t *testing.T, f *inviteFixture, space uuid.UUID, facts string) {
 	t.Helper()
-	_, err := f.pool.Exec(t.Context(), setRolesSpaceFacts+` ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=excluded.value`, space, facts)
+	setSpaceFacts(t, f.pool, space, facts)
+}
+
+func setSpaceFacts(t *testing.T, pool *pgxpool.Pool, space uuid.UUID, facts string) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), setRolesSpaceFacts+` ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=excluded.value`, space, facts)
 	require.NoError(t, err)
 }
 

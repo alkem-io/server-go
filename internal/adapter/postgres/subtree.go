@@ -80,19 +80,10 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		if err != nil {
 			return nil, err
 		}
-		membership.apply(listing.Headers) // the standing of every space face is read once its document's last face has loaded (ResolveStanding)
+		membership.apply(listing.Headers)                       // the standing the page read before its statement: a point page's request, the actor faces
+		registerStanding(ctx, listing.Headers, query.Selection) // the rest is read with the document's other faces, when its read scope ends
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
-}
-
-// ResolveStanding reads the viewer's standing once for the faces of a loaded page whose selection asks for it, as the page's
-// own read does for a page whose faces it holds, after the document's last face has loaded: the standing of its rows, its
-// ancestors, the children and the spaces it lists, an account's hosted spaces, all come from this one read.
-func (s *Store) ResolveStanding(ctx context.Context, headers app.BootDocument, selection app.SpaceSelection) error {
-	_, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (struct{}, error) {
-		return struct{}{}, readJoinFlags(ctx, bound, headers, selection)
-	})
-	return err
 }
 
 func viewerFaceQuery(query app.SubtreeQuery, after *uuid.UUID, actor uuid.UUID) bool {

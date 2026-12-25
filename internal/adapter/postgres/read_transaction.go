@@ -30,7 +30,7 @@ func (s *Store) WithQueryRead(ctx context.Context, read func(context.Context) er
 // serialization: its page, views and faces agree.
 func (s *Store) WithReadScope(ctx context.Context, read func(context.Context) error) error {
 	return s.WithReadTransactionOptions(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, scoped *BoundStore) error {
-		return read(context.WithValue(ctx, readScopeKey{}, readScope{source: s.source, store: scoped}))
+		return withStandingBatch(context.WithValue(ctx, readScopeKey{}, readScope{source: s.source, store: scoped}), scoped, read)
 	})
 }
 

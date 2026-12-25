@@ -68,10 +68,6 @@ func (r *mountedReadRepository) WithReadScope(ctx context.Context, read func(con
 	return read(ctx)
 }
 
-func (r *mountedReadRepository) ResolveStanding(context.Context, app.BootDocument, app.SpaceSelection) error {
-	return domain.ErrForbidden
-}
-
 func (r *mountedReadRepository) ReadSubtreePage(ctx context.Context, query app.SubtreeQuery, _ *uuid.UUID, _ *string, _ int) (*app.SubtreeListing, error) {
 	r.actor, r.ids = app.ActorFrom(ctx).Effective, []uuid.UUID{query.Root}
 	r.calls++

@@ -60,6 +60,6 @@ func TestStandingFacesAreEverySpaceFaceTheDocumentResolved(t *testing.T) {
 		"an owner's hosted spaces ask":   {app.SpaceSelection{OwnerAccounts: map[string]*app.SpaceSelection{"host": {Hosted: &app.SpaceSelection{MembershipStatus: true}}}}, spaces},
 		"hosted spaces that ask nothing": {app.SpaceSelection{Hosted: &app.SpaceSelection{}}, nil},
 	} {
-		require.ElementsMatch(t, ids(tc.want...), standingFaces(headers, tc.selection), name)
+		require.ElementsMatch(t, ids(tc.want...), ids(standingFaces(headers, tc.selection)...), name)
 	}
 }

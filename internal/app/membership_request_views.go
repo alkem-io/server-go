@@ -283,12 +283,9 @@ func faceBatch(ctx context.Context, platform PlatformFieldReader, reader Subtree
 		return nil, err
 	}
 	placeRelations(headers, public)
-	if err := accounts.place(ctx, platform, headers, query.Selection, func(ctx context.Context, late SubtreeQuery) (BootDocument, error) {
+	return headers, accounts.place(ctx, platform, headers, query.Selection, func(ctx context.Context, late SubtreeQuery) (BootDocument, error) {
 		return readNamedFaces(ctx, reader, late) // as the batch reads its page; place faces the hosts its packs and hubs name
-	}); err != nil {
-		return nil, err
-	}
-	return headers, resolveStanding(ctx, reader, headers, selection)
+	})
 }
 
 func readNamedFaces(ctx context.Context, repository SubtreeRepository, query SubtreeQuery) (BootDocument, error) {
