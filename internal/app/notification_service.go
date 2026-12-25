@@ -213,7 +213,8 @@ func (s *NotificationService) readPage(ctx context.Context, recipient uuid.UUID,
 	if len(ids) == 0 {
 		return nil
 	}
-	listing, err := s.Reader.Repository.ReadSubtreePage(ctx, SubtreeQuery{IDs: slices.Collect(maps.Keys(ids)), Selection: selection}, nil, nil, len(ids))
+	// the refs are explicit keys with no subtree or list to page: the keyed statement faces them without the walk and list arms
+	listing, err := s.Reader.Repository.ReadSubtreePage(ctx, SubtreeQuery{IDs: slices.Collect(maps.Keys(ids)), Keyed: true, Selection: selection}, nil, nil, len(ids))
 	if err != nil {
 		return err
 	}

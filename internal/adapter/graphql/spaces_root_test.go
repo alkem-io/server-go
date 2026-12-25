@@ -409,7 +409,7 @@ func TestSpaceShellFieldsOverHTTP(t *testing.T) {
 }
 
 // Space.lastActivityAt: the newest event in the space's own scope that the feed would show the reader (visible, less the
-// policy's excluded types, on content the reader may READ), at any age back to the month the space was created in; null
+// policy's excluded types, on content the reader may READ), at any age; null
 // without one and for a visitor who sees the space only at its face. A subspace's event is its own, not its parent's.
 // Selecting the field adds one statement for the whole page, and one more round, each taking twice the candidates of the
 // one before, only while a space's candidates are all on content the reader may not open.

@@ -379,6 +379,21 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 		crowded, hidden, stranger)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
+	// the candidates meet the readable subjects in one hash join on the subject, not an array search for each candidate
+	explainConn, err := owner.Acquire(ctx)
+	require.NoError(t, err)
+	explained, err := explainConn.Conn().PgConn().Exec(ctx,
+		"SET plan_cache_mode=force_generic_plan; EXPLAIN (GENERIC_PLAN, COSTS OFF) "+sqlc.ReadLastVisibleActivity).ReadAll()
+	explainConn.Release()
+	require.NoError(t, err)
+	require.Len(t, explained, 2)
+	var shape strings.Builder
+	for _, line := range explained[1].Rows {
+		shape.Write(line[0])
+		shape.WriteByte('\n')
+	}
+	require.Regexp(t, `Hash Left Join\n\s+Hash Cond: \(c\.subject_id = r\.id\)`, shape.String())
+	require.Contains(t, shape.String(), "CTE Scan on readable r")
 
 	read, err := owner.Begin(ctx)
 	require.NoError(t, err)

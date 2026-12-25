@@ -257,17 +257,17 @@ WITH RECURSIVE windows(id,lo,span,fill,excluded,n,created,subject) AS (
   unnest(d.created||NULL::timestamptz) AS created_at,unnest(d.subject||NULL::uuid) AS subject_id
  FROM (SELECT DISTINCT ON (w.id) w.id,w.lo,w.n,w.created,w.subject FROM windows w ORDER BY w.id,w.lo) d
 ), readable AS MATERIALIZED (
- SELECT ARRAY(SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT DISTINCT ROW(c.subject_id,'READ')::public.authz_demand
-  FROM candidates c WHERE c.subject_id IS NOT NULL),false) v(target,privilege,allowed,proofs) WHERE v.allowed) AS ids
+ -- the readable subjects as a set, joined to the candidates by key once, not searched as an array for each candidate
+ SELECT v.target AS id FROM public.authz_evaluate(ARRAY(SELECT DISTINCT ROW(c.subject_id,'READ')::public.authz_demand
+  FROM candidates c WHERE c.subject_id IS NOT NULL),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 )
-SELECT c.id::uuid AS space_id,COALESCE(bool_or(c.subject_id=ANY((SELECT r.ids FROM readable r)::uuid[])),false)::boolean AS found,
- COALESCE(max(c.created_at) FILTER (WHERE c.subject_id=ANY((SELECT r.ids FROM readable r)::uuid[])),'epoch')::timestamptz AS last_activity_at,
- COALESCE(array_agg(DISTINCT c.subject_id) FILTER (WHERE c.subject_id IS NOT NULL
-  AND NOT c.subject_id=ANY((SELECT r.ids FROM readable r)::uuid[])),'{}')::uuid[] AS unreadable,
+SELECT c.id::uuid AS space_id,bool_or(r.id IS NOT NULL)::boolean AS found,
+ COALESCE(max(c.created_at) FILTER (WHERE r.id IS NOT NULL),'epoch')::timestamptz AS last_activity_at,
+ COALESCE(array_agg(DISTINCT c.subject_id) FILTER (WHERE c.subject_id IS NOT NULL AND r.id IS NULL),'{}')::uuid[] AS unreadable,
  -- the oldest candidate, inclusive: timestamps are microseconds, so below the next one is at or below it
  (COALESCE(min(c.created_at),'epoch')+interval '1 microsecond')::timestamptz AS resume_before,
  bool_and(c.more)::boolean AS more
-FROM candidates c GROUP BY c.id
+FROM candidates c LEFT JOIN readable r ON r.id=c.subject_id GROUP BY c.id
 `
 
 type ReadLastVisibleActivityParams struct {
