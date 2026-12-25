@@ -61,6 +61,7 @@ func TestMatrixGatewayAdmitsRegisteredHubOrigins(t *testing.T) {
 		{"grafana.platform.test", "", http.StatusForbidden},
 		{"grafana.platform.test", "https://grafana.platform.test", http.StatusForbidden},
 		{"identity.platform.test", "", http.StatusForbidden},
+		{"identity.platform.test", "https://identity.platform.test", http.StatusForbidden},
 	} {
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/sync", nil)
 		req.Header.Set("X-Forwarded-Host", tc.host)

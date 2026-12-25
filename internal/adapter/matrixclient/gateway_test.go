@@ -101,6 +101,7 @@ func TestGatewayAdmitsThePlatformAndRegisteredHubAddresses(t *testing.T) {
 		{"dashboard host, same origin", "grafana.platform.test", "https://grafana.platform.test", http.StatusForbidden},
 		{"dashboard host from the platform page", "grafana.platform.test", "https://platform.test", http.StatusForbidden},
 		{"identity host without an Origin", "identity.platform.test", "", http.StatusForbidden},
+		{"identity host, same origin", "identity.platform.test", "https://identity.platform.test", http.StatusForbidden},
 		{"hub address from another origin", "hub.platform.test", "https://app.element.io", http.StatusForbidden},
 		{"address outside the platform domain", "core.internal", "", http.StatusOK},
 	} {
