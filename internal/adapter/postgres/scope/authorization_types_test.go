@@ -2,6 +2,7 @@ package scope_test
 
 import (
 	"context"
+	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -259,9 +260,29 @@ func (q *pageQueries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 }
 func (*pageQueries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// wire counts what a connection writes to and reads from the server.
+type wire struct {
+	net.Conn
+	read, written, writes *atomic.Int64
+}
+
+func (w wire) Read(b []byte) (int, error) {
+	n, err := w.Conn.Read(b)
+	w.read.Add(int64(n))
+	return n, err
+}
+
+func (w wire) Write(b []byte) (int, error) {
+	n, err := w.Conn.Write(b)
+	w.written.Add(int64(n))
+	w.writes.Add(1)
+	return n, err
+}
+
 // The pool's AfterConnect plans the hot statements without executing them: before any
 // request each is registered by SQL text and holds its generic plan. The planning identity ends before the
 // connection enters the pool. A request's page statement then reuses the prepared statement and its plan.
+// Planning shares one round trip and returns no plan text (#57).
 func TestPrepareConnectionPlansHotStatementsWithoutExecuting(t *testing.T) {
 	base := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -271,10 +292,21 @@ func TestPrepareConnectionPlansHotStatementsWithoutExecuting(t *testing.T) {
 	pages := &pageQueries{}
 	configuration.ConnConfig.Tracer = pages
 	configuration.AfterConnect = scope.PrepareConnection
+	var read, written, writes atomic.Int64
+	configuration.ConnConfig.AfterNetConnect = func(_ context.Context, _ *pgconn.Config, conn net.Conn) (net.Conn, error) {
+		return wire{conn, &read, &written, &writes}, nil
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, configuration)
 	require.NoError(t, err)
 	defer pool.Close()
 	require.Eventually(t, func() bool { return pool.Stat().IdleConns() == 1 }, 10*time.Second, 20*time.Millisecond)
+	hot := []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadForumPage", "ReadSpaceNavigation", "ReadSpaceEventWindow",
+		"ReadManualPostFeed", "ReadPlainPostFace", "ReadViewerFace", "ReadSubtreePage", "ReadActorAccounts",
+		"ReadActorSettingFacts", "ReadActorAdmission", "NotificationInbox", "MembershipRequestRows", "MembershipTransitions",
+		"MembershipJoiningSpaces", "ViewerOpenRequests", "GraphSpacePlans", "GraphSpaceBodies", "ReadSpaceStages",
+		"ReadUploadAuthorization", "MembershipInviteDirectory"}
+	require.Less(t, read.Load(), written.Load(), "connecting read back no plan text, only less than the statement text it sent")
+	require.Less(t, writes.Load(), int64(2*len(hot)), "one round trip to prepare each statement, one shared to plan them all")
 	var unbound bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT nullif(current_setting('app.actor',true),'') IS NULL
  AND nullif(current_setting('app.requester',true),'') IS NULL`).Scan(&unbound))
@@ -294,11 +326,7 @@ func TestPrepareConnectionPlansHotStatementsWithoutExecuting(t *testing.T) {
 		return out
 	}
 	before := plans()
-	for _, name := range []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadForumPage", "ReadSpaceNavigation", "ReadSpaceEventWindow",
-		"ReadManualPostFeed", "ReadPlainPostFace", "ReadViewerFace", "ReadSubtreePage", "ReadActorAccounts",
-		"ReadActorSettingFacts", "ReadActorAdmission", "NotificationInbox", "MembershipRequestRows", "MembershipTransitions",
-		"MembershipJoiningSpaces", "ViewerOpenRequests", "GraphSpacePlans", "GraphSpaceBodies", "ReadSpaceStages",
-		"ReadUploadAuthorization", "MembershipInviteDirectory"} {
+	for _, name := range hot {
 		require.Contains(t, before, name, "prepared on connect")
 		require.Positive(t, before[name][0], "%s holds its generic plan", name)
 		require.Zero(t, before[name][1], "%s planned no custom plan", name)
