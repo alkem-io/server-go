@@ -168,7 +168,10 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1241: the stored posts drop the collection parents through one hashed set instead of an anti-join per post.
 // 1248: the faces' archived facts, read once by the requested keys of the types that declare the fact, add four, and
 // their hash join into the output three.
-const sharedStatementPlanNodes = 1248
+// 1243: a face's set of a declared choice attribute is found by the face's own selected attributes, with the bound
+// declarations tested in place instead of expanded per type, and a face finds its label tier in a map of the tiers built
+// once instead of a join that rescans the faces per tier.
+const sharedStatementPlanNodes = 1243
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.

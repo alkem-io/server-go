@@ -258,7 +258,7 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	require.Less(t, without.Extensions.SQLQueries, wholePage, "an unselected reference reads nothing beyond the inbox")
 
 	// the card page reads the cards profile, and ReadKeyedFaces answers the page's own parameters with the same rows: the
-	// arms the profile compiles out are empty for them; a card selecting one of their fields reads ReadKeyedFaces
+	// arms the profile compiles out are empty for them; a card selecting a field outside the card envelope reads ReadKeyedFaces
 	_, _ = capture.take("ReadKeyedFaces")
 	read(f.member, 20)
 	cardRead, ok := capture.take("ReadCardFaces")
@@ -270,9 +270,9 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	response := f.do(t, f.member, tagged, map[string]any{"first": 20})
 	require.Empty(t, response.Errors, "%+v", response.Errors)
 	keyedRead, ok := capture.take("ReadKeyedFaces")
-	require.True(t, ok, "a card selecting a gated field reads ReadKeyedFaces")
+	require.True(t, ok, "a card selecting a field outside the card envelope reads ReadKeyedFaces")
 	_, ok = capture.take("ReadCardFaces")
-	require.False(t, ok, "a card selecting a gated field reads no cards profile")
+	require.False(t, ok, "a card selecting a field outside the card envelope reads no cards profile")
 	rowsOf := func(sql string) [][]any {
 		tx, err := f.pool.Begin(ctx)
 		require.NoError(t, err)

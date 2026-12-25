@@ -667,7 +667,8 @@ func assertParentReactionFaceBudget(t *testing.T, f *spaceWritesFixture, trace *
 	late := request(true)
 	checkActors(late, []uuid.UUID{f.admin, f.stranger})
 	require.Equal(t, without.Extensions.SQLQueries+1, late.Extensions.SQLQueries)
-	baseline["ReadCardFaces"] = 1 // the missing actor contributes one READ_META, in the keyed face read of the cards profile
+	// the missing actor contributes one READ_META, in the keyed face read: its actor fields lie outside the card envelope
+	baseline["ReadKeyedFaces"] = 1
 	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
 	assertPollFaceReadBudget(t, f, document, "late parent reactors", late.Extensions.SQLQueries, request)
 }

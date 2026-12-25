@@ -50,12 +50,16 @@
  -- Reuse the disclosed set for every face carrier. Undisclosed references keep their identity only.
  SELECT n.* FROM node n WHERE n.ref='page' OR 'READ'=ANY(n.privileges) OR n.ref<>'child' AND 'READ_META'=ANY(n.privileges)
 {{template "tiers.sql.tmpl"}}), tag_label AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
- -- Only disclosed faces with a selected label field supply owner keys for the label read.
+ -- Only disclosed faces with a selected label field supply owner keys for the label read. The tiers that allow one are
+ -- mapped once for the statement, and each face looks its tier up.
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
- FROM faces h JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
+ FROM faces h CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(concat_ws(' ',a.lead,a.entity_type,a.privileges),a.allowed_fields)
+   FROM tier a WHERE a.privileges IS NOT NULL
+    AND ('tags'=ANY(a.allowed_fields) OR a.lead AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[]))
+  ->concat_ws(' ',h.ref='actor',h.entity_type,h.privileges) AS allowed_fields OFFSET 0) a
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR sqlc.narg(profile_label_names)::text[] IS NOT NULL FROM input i)
- AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[]){{template "off_tail.sql.tmpl" .}}
+ AND a.allowed_fields IS NOT NULL{{template "off_tail.sql.tmpl" .}}
 ), tag_value AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l)){{template "off_tail.sql.tmpl" .}}
@@ -71,7 +75,7 @@
   array_agg(s.name ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_names,
   array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_values
  FROM tag_label l JOIN tag_value v ON v.id=l.value_id JOIN tag_set s ON s.id=v.choice_set_id
- WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
+ WHERE l.allowed_fields?s.name AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
  GROUP BY l.entity_id{{template "off_tail.sql.tmpl" .}}
 {{template "root_status.sql.tmpl" .}}), own_role AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- the viewer's own live roles on the page spaces, one read of the viewer's credentials

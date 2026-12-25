@@ -94,17 +94,31 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 	})
 }
 
-// cardGateFields are the selected fields that open an arm the cards profile compiles out (projection.sql.tmpl).
-var cardGateFields = []string{"activityScore", "applicationForm", "body", "curated", "entitlements", "guidelines", "host", "kind",
-	"listed", "membership", "notificationPrefs", "promote", "provider", "scope", "searchVisibility", "settings", "subdomain",
-	"tags", "templateCount"}
+// The card envelope: the fields, actor fields and capabilities the #419 card inbox selects (notificationCardsDocument).
+var (
+	cardFields      = []string{"about", "can", "content", "contentKind", "displayName", "docType", "engine", "facets", "handle", "id", "room", "url"}
+	cardActorFields = []string{"id"}
+	cardCan         = []string{"edit", "read"}
+	noPageParams, _ = json.Marshal(sqlc.ReadSubtreePageParams{})
+)
 
-// cardFaces reports a keyed read whose parameters and fields leave every arm of the cards profile empty, so ReadCardFaces
-// answers exactly as ReadKeyedFaces with the smaller plan.
+// cardFaces reports a keyed read inside the card envelope: its selection is within the card inbox's own lists and it sets
+// no parameter beyond those a card read sets (its keys, row bound, selection and the registry's meta and reference
+// declarations). ReadCardFaces compiles out the arms such a read leaves empty; any other read, including one that sets a
+// parameter or selects a field added later, stays on ReadKeyedFaces.
 func cardFaces(p sqlc.ReadSubtreePageParams) bool {
-	return p.Handles == nil && len(p.ChildOwnerKinds) == 0 && !p.ChildFaces && !p.Leads && p.RefOwnerTypes == nil &&
-		!p.BannerMeta && !p.ActorBannerMeta && p.ProfileLabelNames == nil && !slices.Contains(p.Can, "saveAsTemplate") &&
-		!slices.ContainsFunc(slices.Concat(p.Fields, p.ActorFields), func(f string) bool { return slices.Contains(cardGateFields, f) })
+	within := func(have, allowed []string) bool {
+		return !slices.ContainsFunc(have, func(name string) bool { return !slices.Contains(allowed, name) })
+	}
+	if !within(p.Fields, cardFields) || !within(p.ActorFields, cardActorFields) || !within(p.Can, cardCan) {
+		return false
+	}
+	rest := p
+	rest.Ids, rest.First, rest.Fields, rest.ActorFields, rest.Can, rest.Parents, rest.CommentRooms = nil, 0, nil, nil, nil, false, false
+	rest.ReferencePaths, rest.MetaTiers, rest.MetaChoiceTypes, rest.MetaLinkTiers = nil, nil, nil, nil
+	rest.MetaSections, rest.MetaChoices, rest.MetaLinks, rest.VideoCallBaseUrl = nil, nil, nil, ""
+	set, err := json.Marshal(rest)
+	return err == nil && string(set) == string(noPageParams)
 }
 
 func viewerFaceQuery(query app.SubtreeQuery, after *uuid.UUID, actor uuid.UUID) bool {

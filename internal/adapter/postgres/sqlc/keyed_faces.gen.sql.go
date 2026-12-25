@@ -578,12 +578,16 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  FROM tier_input t LEFT JOIN selected_fields f ON f.lead=t.lead
  GROUP BY t.lead,t.entity_type,t.privileges,t.handle_policy,t.settings_attribute
 ), tag_label AS MATERIALIZED (SELECT entity_id, value_id, sort_order, actor_id, allowed_fields, profile FROM (
- -- Only disclosed faces with a selected label field supply owner keys for the label read.
+ -- Only disclosed faces with a selected label field supply owner keys for the label read. The tiers that allow one are
+ -- mapped once for the statement, and each face looks its tier up.
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
- FROM faces h JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
+ FROM faces h CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(concat_ws(' ',a.lead,a.entity_type,a.privileges),a.allowed_fields)
+   FROM tier a WHERE a.privileges IS NOT NULL
+    AND ('tags'=ANY(a.allowed_fields) OR a.lead AND a.allowed_fields&&$53::text[]))
+  ->concat_ws(' ',h.ref='actor',h.entity_type,h.privileges) AS allowed_fields OFFSET 0) a
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $53::text[] IS NOT NULL FROM input i)
- AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&$53::text[])) off WHERE false
+ AND a.allowed_fields IS NOT NULL) off WHERE false
 ), tag_value AS MATERIALIZED (SELECT id, value, choice_set_id FROM (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))) off WHERE false
@@ -599,7 +603,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   array_agg(s.name ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_names,
   array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_values
  FROM tag_label l JOIN tag_value v ON v.id=l.value_id JOIN tag_set s ON s.id=v.choice_set_id
- WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
+ WHERE l.allowed_fields?s.name AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
  GROUP BY l.entity_id) off WHERE false
 ), root_status AS MATERIALIZED (
  -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.
@@ -767,16 +771,13 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
 ), facet_target AS MATERIALIZED (
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
-), meta_choice_type AS MATERIALIZED (
- SELECT t.entity_type,k.attribute_id::uuid AS attribute_id
- FROM (SELECT DISTINCT entity_type FROM facet_target WHERE cardinality(choices)>0) t CROSS JOIN input i
- CROSS JOIN LATERAL jsonb_array_elements_text(i.meta_choice_types->t.entity_type::text) k(attribute_id)
 ), meta_set AS MATERIALIZED (
+ -- the owner's sets of the selected choice attributes its type declares; the bound declarations are read once
  SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
- FROM facet_target h JOIN meta_choice_type k ON k.entity_type=h.entity_type AND k.attribute_id=ANY(h.choices)
- CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
-  WHERE s.attribute_type_id=k.attribute_id
-   AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id OFFSET 0) s
+ FROM facet_target h CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
+  WHERE s.attribute_type_id=ANY(h.choices)
+   AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id
+   AND ((SELECT i.meta_choice_types FROM input i)->h.entity_type::text)?s.attribute_type_id::text OFFSET 0) s
 ), meta_choice AS MATERIALIZED (
  SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
@@ -2008,12 +2009,16 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  FROM tier_input t LEFT JOIN selected_fields f ON f.lead=t.lead
  GROUP BY t.lead,t.entity_type,t.privileges,t.handle_policy,t.settings_attribute
 ), tag_label AS MATERIALIZED (
- -- Only disclosed faces with a selected label field supply owner keys for the label read.
+ -- Only disclosed faces with a selected label field supply owner keys for the label read. The tiers that allow one are
+ -- mapped once for the statement, and each face looks its tier up.
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
- FROM faces h JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
+ FROM faces h CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(concat_ws(' ',a.lead,a.entity_type,a.privileges),a.allowed_fields)
+   FROM tier a WHERE a.privileges IS NOT NULL
+    AND ('tags'=ANY(a.allowed_fields) OR a.lead AND a.allowed_fields&&$53::text[]))
+  ->concat_ws(' ',h.ref='actor',h.entity_type,h.privileges) AS allowed_fields OFFSET 0) a
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $53::text[] IS NOT NULL FROM input i)
- AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&$53::text[])
+ AND a.allowed_fields IS NOT NULL
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
@@ -2029,7 +2034,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   array_agg(s.name ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_names,
   array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_values
  FROM tag_label l JOIN tag_value v ON v.id=l.value_id JOIN tag_set s ON s.id=v.choice_set_id
- WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
+ WHERE l.allowed_fields?s.name AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
  GROUP BY l.entity_id
 ), root_status AS MATERIALIZED (
  -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.
@@ -2197,16 +2202,13 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
 ), facet_target AS MATERIALIZED (
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
-), meta_choice_type AS MATERIALIZED (
- SELECT t.entity_type,k.attribute_id::uuid AS attribute_id
- FROM (SELECT DISTINCT entity_type FROM facet_target WHERE cardinality(choices)>0) t CROSS JOIN input i
- CROSS JOIN LATERAL jsonb_array_elements_text(i.meta_choice_types->t.entity_type::text) k(attribute_id)
 ), meta_set AS MATERIALIZED (
+ -- the owner's sets of the selected choice attributes its type declares; the bound declarations are read once
  SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
- FROM facet_target h JOIN meta_choice_type k ON k.entity_type=h.entity_type AND k.attribute_id=ANY(h.choices)
- CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
-  WHERE s.attribute_type_id=k.attribute_id
-   AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id OFFSET 0) s
+ FROM facet_target h CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
+  WHERE s.attribute_type_id=ANY(h.choices)
+   AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id
+   AND ((SELECT i.meta_choice_types FROM input i)->h.entity_type::text)?s.attribute_type_id::text OFFSET 0) s
 ), meta_choice AS MATERIALIZED (
  SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
