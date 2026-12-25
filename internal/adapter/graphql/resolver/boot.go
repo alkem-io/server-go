@@ -80,17 +80,22 @@ func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.Resolve
 	// the path decides who asks: the resolved node's own selection asks of the page faces, an ancestors selection of every
 	// ancestor above them, and closestReadable and space of the one face each picks out of the chain
 	asked := standingAsks(operation, rowNodes)
-	selection.MembershipStatus, selection.AncestorStanding, selection.ChainStanding, selection.RefStanding = asked.MembershipStatus, asked.AncestorStanding, asked.ChainStanding, asked.RefStanding
+	selection.MembershipStatus, selection.AncestorStanding, selection.SpaceStanding = asked.MembershipStatus, asked.AncestorStanding, asked.SpaceStanding
+	selection.ContentStanding, selection.RefStanding = asked.ContentStanding, asked.RefStanding
 	if asksStanding(standingAsks(operation, nodeFields["ancestors"])) {
 		selection.AncestorStanding |= app.AllAncestors
 	}
-	if asksStanding(standingAsks(operation, nodeFields["closestReadable"])) {
-		selection.ChainStanding |= app.StandingClosestReadable
-	}
-	if asksStanding(standingAsks(operation, nodeFields["space"])) {
-		selection.ChainStanding |= app.StandingContainingSpace
-	}
+	closest := standingAsks(operation, nodeFields["closestReadable"])
+	selection.ClosestStanding |= rowStanding(closest)
+	selection.SpaceStanding |= closest.SpaceStanding
+	selection.ContentStanding |= closest.ContentStanding
+	selection.RefStanding |= closest.RefStanding
+	containing := standingAsks(operation, nodeFields["space"])
+	selection.SpaceStanding |= rowStanding(containing) | containing.SpaceStanding
+	selection.ContentStanding |= containing.ContentStanding
+	selection.RefStanding |= containing.RefStanding
 	selectActorFace(operation, actorNodes, &selection)
+	selectPageMembership(operation, actorNodes, &selection) // an organization's flags need its standing, as node(id) reads them
 	if err := selectCardResponses(ctx, nodeFields["node"], &selection); err != nil {
 		return nil, err
 	}

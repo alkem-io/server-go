@@ -82,7 +82,7 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		}
 		membership.apply(listing.Headers)
 		// a page whose faces are still loading when this read ends resolves the standing after them (ResolveStanding)
-		if !query.Selection.ContentStanding {
+		if query.Selection.ContentStanding == 0 {
 			if err := readJoinFlags(ctx, bound, listing.Headers, membership, query.Selection); err != nil {
 				return nil, err
 			}

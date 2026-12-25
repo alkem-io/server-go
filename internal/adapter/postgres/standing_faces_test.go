@@ -50,17 +50,21 @@ func TestStandingFacesFollowTheSelectionPath(t *testing.T) {
 		selection app.SpaceSelection
 		want      []*app.NodeHeader
 	}{
-		"nothing asked":    {app.SpaceSelection{}, nil},
-		"page faces ask":   {app.SpaceSelection{MembershipStatus: true}, []*app.NodeHeader{page, sibling, postRow}},
-		"parent asks":      {app.SpaceSelection{AncestorStanding: 1 << 1}, []*app.NodeHeader{middle}},
-		"grandparent asks": {app.SpaceSelection{AncestorStanding: 1 << 2}, []*app.NodeHeader{top}},
-		"parent and above": {app.SpaceSelection{AncestorStanding: app.AllAncestors}, []*app.NodeHeader{middle, top}},
-		"closest readable": {app.SpaceSelection{ChainStanding: app.StandingClosestReadable}, []*app.NodeHeader{middle}},
-		"containing space": {app.SpaceSelection{ChainStanding: app.StandingContainingSpace}, []*app.NodeHeader{page, sibling, postRow, middle}},
-		"structural faces": {app.SpaceSelection{RefStanding: true}, []*app.NodeHeader{ref, child}},
-		"spaces content":   {app.SpaceSelection{ContentStanding: true}, []*app.NodeHeader{ref, sibling}},
-		"actor faces":      {app.SpaceSelection{ActorFields: []string{"membership"}}, []*app.NodeHeader{organization}},
-		"page faces only":  {app.SpaceSelection{MembershipStatus: true, AncestorStanding: 1 << 1}, []*app.NodeHeader{page, sibling, postRow, middle}},
+		"nothing asked":                       {app.SpaceSelection{}, nil},
+		"page faces ask":                      {app.SpaceSelection{MembershipStatus: true}, []*app.NodeHeader{page, sibling, postRow}},
+		"parent asks":                         {app.SpaceSelection{AncestorStanding: 1 << 1}, []*app.NodeHeader{middle}},
+		"grandparent asks":                    {app.SpaceSelection{AncestorStanding: 1 << 2}, []*app.NodeHeader{top}},
+		"parent and above":                    {app.SpaceSelection{AncestorStanding: app.AllAncestors}, []*app.NodeHeader{middle, top}},
+		"closest readable":                    {app.SpaceSelection{ClosestStanding: 1}, []*app.NodeHeader{middle}},
+		"containing space":                    {app.SpaceSelection{SpaceStanding: 1}, []*app.NodeHeader{page, sibling, postRow, middle}},
+		"structural faces":                    {app.SpaceSelection{RefStanding: 1}, []*app.NodeHeader{ref, child}},
+		"spaces content":                      {app.SpaceSelection{ContentStanding: 1}, []*app.NodeHeader{ref, sibling}},
+		"parent of the closest readable face": {app.SpaceSelection{ClosestStanding: 1 << 1}, []*app.NodeHeader{top, middle}},
+		"parent of the containing space":      {app.SpaceSelection{SpaceStanding: 1 << 1}, []*app.NodeHeader{middle, top}},
+		"parent of a content space":           {app.SpaceSelection{ContentStanding: 1 << 1}, []*app.NodeHeader{middle}},
+		"parent of a structural face":         {app.SpaceSelection{RefStanding: 1 << 1}, nil},
+		"actor faces":                         {app.SpaceSelection{ActorFields: []string{"membership"}}, []*app.NodeHeader{organization}},
+		"page faces only":                     {app.SpaceSelection{MembershipStatus: true, AncestorStanding: 1 << 1}, []*app.NodeHeader{page, sibling, postRow, middle}},
 	} {
 		got := standingFaces(headers, tc.selection)
 		want := ids(tc.want...)

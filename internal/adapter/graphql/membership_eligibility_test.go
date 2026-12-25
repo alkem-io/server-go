@@ -2,6 +2,7 @@ package graphql_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -216,7 +217,8 @@ func TestJoinPreviewDocumentReadsTheStandingOnceOverHTTP(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(answer.Data, &result))
 			require.Equal(t, want.status, result.Node.Membership.Status, "%s, %s", label, name)
-			if result.Node.Can != nil {
+			if strings.Contains(document, "can{") {
+				require.NotNil(t, result.Node.Can, "%s, %s: the selected flags are served", label, name)
 				require.Equal(t, want.apply, result.Node.Can.Apply, "%s, %s apply", label, name)
 				require.False(t, result.Node.Can.Join, "%s, %s join", label, name)
 			}
@@ -323,6 +325,100 @@ func TestOrganizationListReadsTheStandingOnceOverHTTP(t *testing.T) {
 		}
 		require.True(t, found, name)
 	}
+}
+
+// A URL that resolves to an organization serves the flags as node(id) does: an associate, an applicant and an invitee are
+// offered neither action, and a viewer with a verified address on its domain is offered join, whether or not membership is
+// selected beside the flags.
+func TestResolvedOrganizationFlagsFollowTheViewersStandingOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	org := f.domainOrganization(t, "Resolved organization")
+	viewers := map[string]uuid.UUID{}
+	for _, name := range []string{"associate", "applicant", "invitee", "stranger"} {
+		viewers[name], _ = inviteUser(t, f.pool, "Resolved organization "+name)
+		f.setAddress(t, viewers[name], name+"@example.test", true)
+	}
+	f.grant(t, viewers["associate"], org, "associate")
+	applied := f.do(t, viewers["applicant"], `mutation($actor:UUID!,$org:UUID!){apply(actor:$actor,target:$org,answers:[]){request{id}}}`, map[string]any{"actor": viewers["applicant"], "org": org})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	invited := f.do(t, f.admin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{viewers["invitee"]}}})
+	require.Empty(t, invited.Errors, "%+v", invited.Errors)
+	var located struct{ Node struct{ URL string } }
+	require.NoError(t, json.Unmarshal(f.do(t, f.admin, `query($id:UUID!){node(id:$id){... on Organization{url}}}`, map[string]any{"id": org}).Data, &located))
+	require.NotEmpty(t, located.Node.URL)
+	type flags struct{ Join, Apply bool }
+	for name, viewer := range viewers {
+		var own struct {
+			Node struct{ Can *flags }
+		}
+		require.NoError(t, json.Unmarshal(f.do(t, viewer, `query($id:UUID!){node(id:$id){... on Organization{can{join apply}}}}`, map[string]any{"id": org}).Data, &own))
+		require.NotNil(t, own.Node.Can, name)
+		for label, document := range map[string]string{
+			"flags alone":          `query($url:String!){resolve(url:$url){node{... on Organization{can{join apply}}}}}`,
+			"flags and membership": `query($url:String!){resolve(url:$url){node{... on Organization{can{join apply} membership{status}}}}}`,
+		} {
+			answer := f.do(t, viewer, document, map[string]any{"url": located.Node.URL})
+			require.Empty(t, answer.Errors, "%s %s: %+v", name, label, answer.Errors)
+			var resolved struct {
+				Resolve struct{ Node *struct{ Can *flags } }
+			}
+			require.NoError(t, json.Unmarshal(answer.Data, &resolved))
+			require.NotNil(t, resolved.Resolve.Node, "%s %s: the URL resolves to the organization", name, label)
+			require.NotNil(t, resolved.Resolve.Node.Can, "%s %s: the selected flags are served", name, label)
+			require.Equal(t, *own.Node.Can, *resolved.Resolve.Node.Can, "%s %s: flags follow node(id)", name, label)
+		}
+		if name == "stranger" {
+			require.True(t, own.Node.Can.Join, "a viewer with a verified address on the domain may join")
+		} else {
+			require.Equal(t, flags{}, *own.Node.Can, "%s is offered neither action", name)
+		}
+	}
+}
+
+// The requests that the faces of a list carry are loaded as one batch, however many faces select their request and their
+// joining preview, and for each of the two resolvers: a list of invited spaces reads the request rows and the previews once.
+func TestRequestViewsOfAListAreOneBatchOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	viewer, _ := inviteUser(t, f.pool, "Views viewer")
+	for range 3 {
+		sub := f.subspace(t)
+		membershipSpaceFacts(t, f, sub, `{"membership_policy":"open","parent_rights_policy":"inherit"}`)
+		invited := f.do(t, f.admin, inviteMutation, map[string]any{"resource": sub, "input": map[string]any{"actors": []uuid.UUID{viewer}}})
+		require.Empty(t, invited.Errors, "%+v", invited.Errors)
+	}
+	const list = `query($id:UUID!){subtree(root:$id,maxDepth:1,types:["space"],first:50){edges{node{id ... on Space{membership{status request{id state} wouldJoin{displayName}}}}}}}`
+	f.do(t, viewer, list, map[string]any{"id": f.space}) // warm the handler
+	trace := &statementCounter{names: map[string]int{}}
+	f.tracer.delegate = trace
+	answer := f.do(t, viewer, list, map[string]any{"id": f.space})
+	f.tracer.delegate = nil
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var result struct {
+		Subtree struct {
+			Edges []struct {
+				Node struct {
+					Membership *struct {
+						Status    string
+						Request   *struct{ ID uuid.UUID }
+						WouldJoin []struct{ DisplayName string }
+					}
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(answer.Data, &result))
+	require.Len(t, result.Subtree.Edges, 3)
+	for _, edge := range result.Subtree.Edges {
+		require.NotNil(t, edge.Node.Membership)
+		require.Equal(t, "INVITED", edge.Node.Membership.Status)
+		require.NotNil(t, edge.Node.Membership.Request, "each invited space names its request")
+		require.NotEmpty(t, edge.Node.Membership.WouldJoin, "and previews what accepting it joins")
+	}
+	require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%v", trace.names)
+	require.Equal(t, 1, trace.names["MembershipRequestRows"], "the faces' requests are one batch: %v", trace.names)
+	require.Equal(t, 1, trace.names["MembershipJoiningSpaces"], "and so are their previews: %v", trace.names)
 }
 
 // domainOrganization is an organization administered by f.admin that lets people on EXAMPLE.test join by domain and
@@ -732,6 +828,12 @@ func TestAncestorStandingFollowsTheSelectionPathOverHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(f.do(t, f.admin, `query($id:UUID!){node(id:$id){... on Space{url}}}`, map[string]any{"id": closed}).Data, &located))
 	closedURL := located.Node.URL
 	require.NotEmpty(t, closedURL)
+	// a subspace of the middle space, closed to its members: its closest readable face is the middle space, whose parent is the top
+	deep := f.subspaceOf(t, sub)
+	membershipSpaceFacts(t, f, deep, `{"membership_policy":"applications","parent_rights_policy":"closed"}`)
+	require.NoError(t, json.Unmarshal(f.do(t, f.admin, `query($id:UUID!){node(id:$id){... on Space{url}}}`, map[string]any{"id": deep}).Data, &located))
+	deepURL := located.Node.URL
+	require.NotEmpty(t, deepURL)
 
 	// read decodes a document's answer into the shape of its reads, counting the statements that read the viewer's requests
 	read := func(viewer uuid.UUID, query string, variables map[string]any, into any) int {
@@ -776,10 +878,12 @@ func TestAncestorStandingFollowsTheSelectionPathOverHTTP(t *testing.T) {
 			require.Equal(t, 1, read(viewer, document, map[string]any{"id": subsub}, &page), "%s %s", name, label)
 			require.NotNil(t, page.Node.Parent, label)
 			require.Equal(t, sub, page.Node.Parent.ID, label)
-			if page.Node.Parent.Can != nil {
+			if strings.Contains(document, "can{") {
+				require.NotNil(t, page.Node.Parent.Can, "%s %s: the selected flags are served", name, label)
 				require.Equal(t, *middle.Can, *page.Node.Parent.Can, "%s %s: flags follow the parent's own page", name, label)
 			}
-			if page.Node.Parent.Membership != nil {
+			if strings.Contains(document, "membership{") {
+				require.NotNil(t, page.Node.Parent.Membership, "%s %s: the selected standing is served", name, label)
 				require.Equal(t, middle.Membership.Status, page.Node.Parent.Membership.Status, "%s %s", name, label)
 				require.Equal(t, middle.Membership.Request, page.Node.Parent.Membership.Request, "%s %s", name, label)
 			}
@@ -797,7 +901,7 @@ func TestAncestorStandingFollowsTheSelectionPathOverHTTP(t *testing.T) {
 			require.Equal(t, 1, read(viewer, document, map[string]any{"id": subsub}, &page), "%s %s", name, label)
 			require.NotNil(t, page.Node.Parent, label)
 			same(name+" "+label+": grandparent", page.Node.Parent.Parent, top)
-			if page.Node.Parent.Can != nil {
+			if label == "both ask" {
 				same(name+" "+label+": parent", page.Node.Parent, middle)
 			}
 		}
@@ -841,6 +945,24 @@ func TestAncestorStandingFollowsTheSelectionPathOverHTTP(t *testing.T) {
 		}
 		same(name+" closest readable", closest.Resolve.ClosestReadable, own(viewer, closest.Resolve.ClosestReadable.ID))
 
+		// the parent of the closest readable face is asked through that face's own path, not the page face's
+		var above struct {
+			Resolve struct {
+				ClosestReadable *struct {
+					ID     uuid.UUID
+					Parent *standingFace
+				}
+			}
+		}
+		require.Equal(t, 1, read(viewer, `query($url:String!){resolve(url:$url){closestReadable{... on Space{id parent{`+standingSelectionFields+`}}}}}`, map[string]any{"url": deepURL}, &above), "%s: parent of the closest readable face", name)
+		if name == "member" {
+			require.NotNil(t, above.Resolve.ClosestReadable, name)
+			require.Equal(t, sub, above.Resolve.ClosestReadable.ID, "the member reads the closed subspace's parent")
+		}
+		if closestFace := above.Resolve.ClosestReadable; closestFace != nil && closestFace.ID == sub {
+			same(name+" parent of the closest readable face", closestFace.Parent, top)
+		}
+
 		// the parent of each row of a list
 		var listed struct {
 			Subtree struct{ Edges []struct{ Node standingFace } }
@@ -849,7 +971,7 @@ func TestAncestorStandingFollowsTheSelectionPathOverHTTP(t *testing.T) {
 			map[string]any{"id": f.space}, &listed), "%s: list", name)
 		require.NotEmpty(t, listed.Subtree.Edges, name)
 		for _, edge := range listed.Subtree.Edges {
-			want := map[uuid.UUID]standingFace{sub: top, closed: top, subsub: middle}[edge.Node.ID]
+			want := map[uuid.UUID]standingFace{sub: top, closed: top, subsub: middle, deep: middle}[edge.Node.ID]
 			same(name+" list row parent", edge.Node.Parent, want)
 		}
 	}

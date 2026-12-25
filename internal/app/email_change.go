@@ -81,7 +81,7 @@ func (s *EmailChangeService) Change(ctx context.Context, subject uuid.UUID, emai
 	providerContext, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	current := s.observeAuthority(providerContext, command)
-	if command.failure == nil && strings.EqualFold(current.Email, command.details.NewEmail) {
+	if command.failure == nil && strings.EqualFold(current.Email, command.details.NewEmail) && current.EmailVerified {
 		command.details.OutcomeDetail = "no_change"
 		correlation := uuid.New()
 		command.entry.CorrelationID = &correlation
@@ -212,7 +212,7 @@ func emailChangeIdentity(ctx context.Context, tx IdentityProjectionTx) (uuid.UUI
 }
 
 func (s *EmailChangeService) confirmAndObserve(ctx context.Context, c *emailCommand, current *identity.Identity) (*identity.Identity, error) {
-	if current.Email != c.details.NewEmail {
+	if current.Email != c.details.NewEmail || !current.EmailVerified { // an address the provider holds unverified is written again
 		current, c.failure = s.Identities.ChangeEmail(ctx, c.identityID, c.details.OldEmail, c.details.NewEmail)
 		if c.failure != nil {
 			current, c.failure = s.settle(ctx, c.identityID, c.details.OldEmail, c.details.NewEmail, c.failure)

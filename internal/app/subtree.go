@@ -75,9 +75,10 @@ type SpaceSelection struct {
 	TemplateDocuments        *SpaceSelection            `json:",omitempty"` // the separate document projection of one template
 	MembershipStatus         bool                       `json:",omitempty"` // the page's own faces select the viewer's standing: a flag, status, request or joining preview
 	AncestorStanding         uint64                     `json:",omitempty"` // bit d is set when the selection asks the viewer's standing of the ancestor d levels above a page face (1 is the parent)
-	ChainStanding            uint8                      `json:",omitempty"` // the StandingClosestReadable and StandingContainingSpace bits: faces of a page face's chain picked out by what they are
-	ContentStanding          bool                       `json:",omitempty"` // a post's spaces content asks the standing of its faces, which are loaded after the page: the page resolves the standing late
-	RefStanding              bool                       `json:",omitempty"` // a nested selection asks the standing of the structural faces (template children, curated items) it reaches
+	ClosestStanding          uint64                     `json:",omitempty"` // as AncestorStanding, for the closest readable face of a resolved path: bit 0 that face, bit d its d-th ancestor
+	SpaceStanding            uint64                     `json:",omitempty"` // the same for the space containing a node (a post's space)
+	ContentStanding          uint64                     `json:",omitempty"` // the same for each space a post's content lists, whose faces are loaded after the page: the page resolves their standing late
+	RefStanding              uint64                     `json:",omitempty"` // the same for the structural faces (template children, curated items) a nested selection reaches
 	MembershipRequestFields  []string                   `json:",omitempty"` // nil when the request summary is not selected
 }
 
@@ -248,7 +249,7 @@ func (s *SubtreeService) loadPageFaces(ctx context.Context, listing *SubtreeList
 			return err
 		}
 	}
-	if selection.ContentStanding {
+	if selection.ContentStanding != 0 {
 		if err := s.Repository.ResolveStanding(ctx, listing.Headers, selection); err != nil {
 			return err
 		}
@@ -316,13 +317,6 @@ func (s *SubtreeService) page(ctx context.Context, query SubtreeQuery, first int
 	}
 	return page, nil
 }
-
-// The chain paths a selection asks the standing of: the closest readable face of a resolved path, and the space containing a
-// node.
-const (
-	StandingClosestReadable uint8 = 1 << iota
-	StandingContainingSpace
-)
 
 // AllAncestors asks the standing of every ancestor above a page face, as a resolved path's ancestors do.
 const AllAncestors = ^uint64(1)

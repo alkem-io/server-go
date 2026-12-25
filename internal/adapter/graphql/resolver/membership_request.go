@@ -319,6 +319,17 @@ func (r *membershipResolver) carried(obj *model.Membership) *app.PageMembership 
 	return obj.Header.Details.PageMembership
 }
 
+// carriedRequests are the ids of the open requests that the faces of a page carry: their views are one batch.
+func carriedRequests(document app.BootDocument) []uuid.UUID {
+	var ids []uuid.UUID
+	for _, face := range document {
+		if page := face.Details.PageMembership; page != nil && page.RequestID != uuid.Nil {
+			ids = append(ids, page.RequestID)
+		}
+	}
+	return ids
+}
+
 func (r *membershipResolver) Request(ctx context.Context, obj *model.Membership) (*model.MembershipRequest, error) {
 	selections := graphql.GetFieldContext(ctx).Field.Selections
 	if fields, _ := requestSummarySelection(graphql.GetOperationContext(ctx), selections); obj.Header != nil && fields != nil {
@@ -329,7 +340,7 @@ func (r *membershipResolver) Request(ctx context.Context, obj *model.Membership)
 			return membershipRequestModel(&app.RequestView{Record: page.Request}, obj.Document)
 		}
 	}
-	views, id, err := r.Svc.Membership.OpenRequest(ctx, obj.SpaceID, r.carried(obj))
+	views, id, err := r.Svc.Membership.OpenRequest(ctx, obj.SpaceID, r.carried(obj), carriedRequests(obj.Document))
 	if err != nil || id == uuid.Nil {
 		return nil, err
 	}
@@ -351,7 +362,7 @@ func (r *membershipResolver) WouldJoin(ctx context.Context, obj *model.Membershi
 	if err != nil || status == "MEMBER" {
 		return []model.JoiningSpace{}, err
 	}
-	views, id, err := r.Svc.Membership.OpenRequest(ctx, obj.SpaceID, r.carried(obj))
+	views, id, err := r.Svc.Membership.OpenRequest(ctx, obj.SpaceID, r.carried(obj), carriedRequests(obj.Document))
 	if err != nil {
 		return nil, err
 	}

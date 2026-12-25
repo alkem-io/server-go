@@ -650,9 +650,9 @@ func standingFaces(headers app.BootDocument, selection app.SpaceSelection) []uui
 
 // markStanding marks the faces the selection asks the standing of by the path that starts at one face of the page.
 func markStanding(headers app.BootDocument, face *app.NodeHeader, selection app.SpaceSelection, ask func(*app.NodeHeader)) {
-	if content, ok := face.Details.Content.(app.PostSpacesContent); ok && selection.ContentStanding {
+	if content, ok := face.Details.Content.(app.PostSpacesContent); ok && selection.ContentStanding != 0 {
 		for _, id := range content.Spaces {
-			ask(headers[id])
+			markPath(headers, headers[id], selection.ContentStanding, ask)
 		}
 	}
 	switch {
@@ -661,31 +661,36 @@ func markStanding(headers app.BootDocument, face *app.NodeHeader, selection app.
 			ask(face)
 		}
 	case face.Details.Ref == "page":
+		rows := selection.AncestorStanding
 		if selection.MembershipStatus {
-			ask(face)
+			rows |= 1
 		}
-		markAncestors(headers, face, selection, ask)
-		if selection.ChainStanding&app.StandingClosestReadable != 0 {
-			ask(headers.ClosestReadable(face))
+		markPath(headers, face, rows, ask)
+		if selection.ClosestStanding != 0 {
+			markPath(headers, headers.ClosestReadable(face), selection.ClosestStanding, ask)
 		}
-		if selection.ChainStanding&app.StandingContainingSpace != 0 {
-			ask(headers.ContainingSpace(face))
+		if selection.SpaceStanding != 0 {
+			markPath(headers, headers.ContainingSpace(face), selection.SpaceStanding, ask)
 		}
 	case face.Details.Ref != "" && face.Details.Ref != "parent": // a structural face; an ancestor is reached from a page face
-		if selection.RefStanding {
-			ask(face)
-		}
+		markPath(headers, face, selection.RefStanding, ask)
 	}
 }
 
-// markAncestors marks the ancestors of a page face that the selection asks the standing of, by their depth above it.
-func markAncestors(headers app.BootDocument, face *app.NodeHeader, selection app.SpaceSelection, ask func(*app.NodeHeader)) {
-	for depth, up := 1, face.ParentID; up != nil && selection.AncestorStanding != 0 && depth < 64; depth++ {
+// markPath marks a face the mask asks about: bit 0 is the face, bit d its ancestor d levels above it.
+func markPath(headers app.BootDocument, face *app.NodeHeader, mask uint64, ask func(*app.NodeHeader)) {
+	if face == nil || mask == 0 {
+		return
+	}
+	if mask&1 != 0 {
+		ask(face)
+	}
+	for depth, up := 1, face.ParentID; up != nil && depth < 64; depth++ {
 		ancestor := headers[*up]
 		if ancestor == nil {
 			return
 		}
-		if selection.AsksAncestor(depth) {
+		if mask>>depth&1 != 0 {
 			ask(ancestor)
 		}
 		up = ancestor.ParentID

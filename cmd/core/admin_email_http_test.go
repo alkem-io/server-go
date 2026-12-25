@@ -221,7 +221,16 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
  (SELECT count(*) FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1)`, subject).Scan(&failed, &facts))
 		require.Equal(t, 1, failed)
 		require.Zero(t, facts, "no confirmed change is announced")
+		// the provider now holds the address unverified: the same change, retried through the real provider, writes it again
+		// with its verification and completes, where the address alone would have answered that nothing changes
 		svc.EmailChange.Identities = provider
+		require.Empty(t, f.call(t, f.admin, mutation, map[string]any{"id": subject, "email": "unverified-after@example.test"}, &result))
+		require.Equal(t, "COMPLETED", result.AdminChangeEmail.Status)
+		var email string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT email FROM "user" WHERE id=$1`, subject).Scan(&email))
+		require.Equal(t, "unverified-after@example.test", email, "the projection follows the completed change")
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1`, subject).Scan(&facts))
+		require.Equal(t, 1, facts, "the completed change is announced once")
 	})
 
 	t.Run("address receipts follow current membership and erasure", func(t *testing.T) {

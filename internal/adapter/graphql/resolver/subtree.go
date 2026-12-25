@@ -220,9 +220,17 @@ func standingAsks(operation *graphql.OperationContext, selections ast.SelectionS
 	return selection
 }
 
+// rowStanding is a collected selection's own asks as a mask over a face and its ancestors: bit 0 the face, bit d its d-th ancestor.
+func rowStanding(selection app.SpaceSelection) uint64 {
+	if selection.MembershipStatus {
+		return selection.AncestorStanding | 1
+	}
+	return selection.AncestorStanding
+}
+
 // asksStanding is whether a collected selection asks the standing of any face.
 func asksStanding(selection app.SpaceSelection) bool {
-	return selection.MembershipStatus || selection.AncestorStanding != 0 || selection.ChainStanding != 0 || selection.RefStanding
+	return selection.MembershipStatus || selection.AncestorStanding|selection.ClosestStanding|selection.SpaceStanding|selection.ContentStanding|selection.RefStanding != 0
 }
 
 func spaceSelection(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
@@ -295,10 +303,10 @@ type spaceSelectionCollector struct {
 	forumRoot  string // the entity type declaring the outermost list being collected
 	// classificationBody: a template body selection names Classification, so the core/classification facet is folded.
 	classificationBody bool
-	depth              int   // how many parent selections deep the collection is: 0 for the page's own faces
-	content            int   // a post's spaces content is being collected: its faces are loaded after the page, so the page resolves their standing late (ContentStanding)
-	nested             int   // a nested node read (a template's body, a curated list) is being collected: its structural faces are asked apart from the page's
-	chain              uint8 // the chain path being collected, an app.Standing bit: a faces picked out of the page face's chain by what it is
+	depth              int  // how many parent selections deep the collection is: 0 for the page's own faces
+	content            int  // a post's spaces content is being collected: its faces are loaded after the page, so the page resolves their standing late (ContentStanding)
+	nested             int  // a nested node read (a template's body, a curated list) is being collected: its structural faces are asked apart from the page's
+	chain              bool // the space containing a node is being collected: a face of the page face's chain, picked out by what it is
 }
 
 // forumListRoots names the one type declaring each forum list: only a node of that type walks for it.
@@ -364,9 +372,7 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "DocumentContent", "document"), "Document", "Node")
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "TaskBoardContent", "tasks"), "Post", "Node")
 			c.collectContributorFaces(c.actorReferences(fields, facets, field))
-			c.content++
-			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "SpacesContent", "spaces"), "Space", "Node")
-			c.content--
+			c.collectContent(fields, facets, contentArmSelection(operation, field.Selections, "SpacesContent", "spaces"))
 		case "documents": // only Template declares this node field
 			c.documents = append(c.documents, field.Selections...)
 		case "body", "scope", "parentPost", "space", "stages", "currentStage", "stage", "defaultTemplate":
@@ -445,15 +451,28 @@ func (c *spaceSelectionCollector) collectCan(fields *[]string, field graphql.Col
 // collectNested collects a nested node read. A node's containing space is a face of its chain, picked out by what it is; the
 // others reach structural faces of their own.
 func (c *spaceSelectionCollector) collectNested(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) {
+	outerDepth, outerChain := c.depth, c.chain
+	c.depth = 0 // an ancestor asked beneath this path is the face's own ancestor, not the page face's
 	if field.Name == "space" {
-		outer := c.chain
-		c.chain |= app.StandingContainingSpace
-		defer func() { c.chain = outer }()
+		c.chain = true
 	} else {
 		c.nested++
-		defer func() { c.nested-- }()
 	}
 	c.collect(fields, facets, field.Selections, nestedNodeReads[field.Name]...)
+	c.depth, c.chain = outerDepth, outerChain
+	if field.Name != "space" {
+		c.nested--
+	}
+}
+
+// collectContent collects the spaces a post's content lists; their depth starts at each of those spaces.
+func (c *spaceSelectionCollector) collectContent(fields *[]string, facets *app.FacetFilters, selections ast.SelectionSet) {
+	outer := c.depth
+	c.depth = 0
+	c.content++
+	c.collect(fields, facets, selections, "Space", "Node")
+	c.content--
+	c.depth = outer
 }
 
 // collectMembership notes a Space's membership selection that asks the viewer's standing; an actor face's is its own selection's.
@@ -469,17 +488,18 @@ func (c *spaceSelectionCollector) noteStanding(asked bool) {
 	if !asked {
 		return
 	}
+	bit := uint64(1) << min(c.depth, 63) // bit 0 the face the path reaches, bit d its d-th ancestor
 	switch {
 	case c.content > 0:
-		c.selection.ContentStanding = true
-	case c.chain != 0:
-		c.selection.ChainStanding |= c.chain
+		c.selection.ContentStanding |= bit
+	case c.chain:
+		c.selection.SpaceStanding |= bit
 	case c.nested > 0:
-		c.selection.RefStanding = true
+		c.selection.RefStanding |= bit
 	case c.depth == 0:
 		c.selection.MembershipStatus = true
 	default:
-		c.selection.AncestorStanding |= 1 << min(c.depth, 63)
+		c.selection.AncestorStanding |= bit
 	}
 	c.selection.Fields = appendSelectionField(c.selection.Fields, "membership.status")
 	if c.depth <= 1 {
