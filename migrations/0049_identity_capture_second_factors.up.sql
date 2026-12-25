@@ -1,0 +1,5 @@
+-- alkem-io/server-go#395: an identity's credential types now carry its second factors (totp, webauthn, lookup_secret).
+-- Removing the capture bootstrap mark makes the next Core start re-project every identity once, as at its first start,
+-- so a user who set up a second factor before this release shows it without waiting for an identity change.
+DELETE FROM public.entity_attribute WHERE entity_id=public.platform_id() AND attribute_type_id=(SELECT id FROM public.attribute_type
+ WHERE namespace='identity.capture' AND name='bootstrapped_at' AND kind='setting' AND governs='value');

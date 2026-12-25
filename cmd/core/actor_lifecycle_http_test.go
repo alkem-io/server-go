@@ -222,6 +222,7 @@ func TestActorLifecycleKeptUserSignsUpAgain(t *testing.T) {
 	t.Cleanup(stopWorker) // registered after runtime.close, so the worker stops before the runtime closes
 	registered := registerParkingEmail(t, capture.PublicURL, email)
 	require.NotEqual(t, id, registered)
+	verifyKratosEmail(t, capture, email) // a password sign-up becomes a user when its address is verified
 	var actor uuid.UUID
 	require.Eventually(t, func() bool {
 		err := f.pool.QueryRow(ctx, `SELECT u.id FROM "user" u JOIN identity_binding b ON b.actor_id=u.id

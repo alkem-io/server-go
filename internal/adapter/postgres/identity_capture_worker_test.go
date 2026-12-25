@@ -305,7 +305,8 @@ updated_at=now() WHERE id=$1`, older)
 func createCaptureProviderSubject(t *testing.T, adminURL, email, state string) uuid.UUID {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, adminURL+"/admin/identities", strings.NewReader(
-		fmt.Sprintf(`{"schema_id":"default","state":%q,"traits":{"email":%q,"accepted_terms":true,"name":{"first":"Capture","last":"Subject"}}}`, state, email)))
+		fmt.Sprintf(`{"schema_id":"default","state":%q,"traits":{"email":%q,"accepted_terms":true,"name":{"first":"Capture","last":"Subject"}},
+ "verifiable_addresses":[{"value":%[2]q,"via":"email","verified":true,"status":"completed"}]}`, state, email)))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -320,10 +321,15 @@ func createCaptureProviderSubject(t *testing.T, adminURL, email, state string) u
 	return created.ID
 }
 
+// patchCaptureProviderSubject changes one provider field; a changed address arrives verified, as a provisioned subject's does.
 func patchCaptureProviderSubject(t *testing.T, adminURL string, subject uuid.UUID, path, value string) {
 	t.Helper()
+	ops := fmt.Sprintf(`{"op":"replace","path":%q,"value":%q}`, path, value)
+	if path == "/traits/email" {
+		ops += fmt.Sprintf(`,{"op":"replace","path":"/verifiable_addresses","value":[{"value":%q,"via":"email","verified":true,"status":"completed"}]}`, value)
+	}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, adminURL+"/admin/identities/"+subject.String(),
-		strings.NewReader(fmt.Sprintf(`[{"op":"replace","path":%q,"value":%q}]`, path, value)))
+		strings.NewReader("["+ops+"]"))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json-patch+json")
 	client := &http.Client{Timeout: 5 * time.Second}

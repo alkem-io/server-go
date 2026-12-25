@@ -137,7 +137,7 @@ func newRevocationIdentity(t *testing.T, client *http.Client, kratos *testkit.Kr
 	const email, password = "revocation-user@example.test", "synthetic revocation witness password"
 	var subject struct{ ID uuid.UUID }
 	create := fmt.Sprintf(`{"schema_id":"default","traits":{"email":%q,"accepted_terms":true,"name":{"first":"Revocation","last":"User"}},
- "credentials":{"password":{"config":{"password":%q}}}}`, email, password)
+ "credentials":{"password":{"config":{"password":%q}}},"verifiable_addresses":[{"value":%[1]q,"via":"email","verified":true,"status":"completed"}]}`, email, password)
 	revocationRequest(t, client, http.MethodPost, kratos.AdminURL+"/admin/identities", create, nil, nil, http.StatusCreated, &subject)
 	var flow struct{ ID uuid.UUID }
 	revocationRequest(t, client, http.MethodGet, kratos.PublicURL+"/self-service/login/api", "", nil, nil, http.StatusOK, &flow)

@@ -404,8 +404,9 @@ var restrictedScopeCallers = map[string]struct {
 	"FileOccurrence":          {[]string{"document_files.go:Store.FileOccurrenceAccess"}, "one-trip file verdict outside the file verdict path"},
 	"CurrentActorLifecycleIntent": {[]string{"actor_lifecycle.go:Store.IsCurrentLifecycleCommand"},
 		"actor-free lifecycle intent read outside the provider command consumer"},
-	"ReadActorAdmission": {[]string{"credential_repo.go:Store.readAdmission", "credential_repo.go:Store.ReadSecondFactorSettings"},
+	"ReadActorAdmission": {[]string{"credential_repo.go:Store.AdmitActor", "credential_repo.go:Store.ReadSecondFactorSettings"},
 		"actor admission read outside the signed-session admission and status paths"},
+	"ReadLinkedAdmission": {[]string{"credential_repo.go:Store.AdmitLinkedActor"}, "actor admission read outside the sign-in admission path"},
 }
 
 func inspectScopeReference(p *packages.Package, name string, obj types.Object, observed map[string][]string) []string {

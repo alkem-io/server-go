@@ -23,12 +23,11 @@ func (s *Store) WithIdentityProvision(ctx context.Context, fn func(context.Conte
 	err := s.source.PlatformWrite(ctx, s.transactionBound, func(ctx context.Context, view *pgscope.View) error {
 		return fn(ctx, &identityProvisionTx{&graphCreationTx{&transaction{BoundStore: s.BindView(view)}}})
 	})
+	// Only the same identity provisioned twice at once collides here: a minted handle is minted again on a concurrent
+	// commit (create_entity_with_profile), so two people with the same name never do.
 	var conflict *pgconn.PgError
-	if errors.As(err, &conflict) && conflict.Code == "23505" {
-		switch conflict.ConstraintName {
-		case "user_email_key", "uq_entity_handle":
-			return app.ErrIdentityProvisionRetry
-		}
+	if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.ConstraintName == "user_email_key" {
+		return app.ErrIdentityProvisionRetry
 	}
 	return mapErr(err)
 }
@@ -49,7 +48,7 @@ func (t *identityProvisionTx) BindIdentity(ctx context.Context, actor, external 
 	return err
 }
 
-func (t *identityProvisionTx) ProjectRegistration(ctx context.Context, actor uuid.UUID, observed *identity.Identity) error {
+func (t *identityProvisionTx) ProjectRegistration(ctx context.Context, actor uuid.UUID, observed *identity.Identity, initial bool) error {
 	reader := &identityProjectionTx{transaction: t.transaction, subject: actor}
 	projection, err := reader.IdentityProjection(ctx)
 	if err != nil {
@@ -57,7 +56,7 @@ func (t *identityProvisionTx) ProjectRegistration(ctx context.Context, actor uui
 	}
 	capture := &identityCaptureTx{store: t.BoundStore, projection: projection, live: true,
 		binding: app.IdentityCaptureBinding{ActorID: actor, IdentityID: observed.ID, State: "bound", EntityType: "user"}}
-	return capture.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, true)
+	return capture.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, initial)
 }
 
 func (t *identityProvisionTx) AppendAudit(ctx context.Context, author uuid.UUID, entry *audit.Write) error {

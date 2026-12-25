@@ -15,6 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/identity"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type Source struct {
@@ -57,18 +58,18 @@ func (s *Source) Close(ctx context.Context) error {
 func (s *Source) Check(ctx context.Context) (time.Time, error) {
 	var mismatch string
 	if err := s.pool.QueryRow(ctx, verifySQL, functionBody, identity.KratosCaptureShapeJSON()).Scan(&mismatch); err != nil {
-		return time.Time{}, fmt.Errorf("inspect capture presence: %w", err)
+		return time.Time{}, logging.Diagnostic("inspect capture presence").Wrap(err)
 	}
 	if mismatch != "" {
-		return time.Time{}, fmt.Errorf("capture is missing or mismatched: %s", mismatch)
+		return time.Time{}, logging.Diagnostic("capture is missing or mismatched").Wrap(errors.New(mismatch))
 	}
 	var installed time.Time
 	var version string
 	if err := s.pool.QueryRow(ctx, `SELECT value::timestamptz,(SELECT value FROM `+s.state+` WHERE key='shape') FROM `+s.state+` WHERE key='installed_at' AND isfinite(value::timestamptz)`).Scan(&installed, &version); err != nil {
-		return time.Time{}, fmt.Errorf("inspect capture presence: %w", err)
+		return time.Time{}, logging.Diagnostic("inspect capture state").Wrap(err)
 	}
 	if version != s.shape.Version {
-		return time.Time{}, fmt.Errorf("capture shape version is mismatched")
+		return time.Time{}, logging.Diagnostic("capture shape version is mismatched")
 	}
 	return installed, nil
 }
