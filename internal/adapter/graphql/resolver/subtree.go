@@ -228,6 +228,14 @@ func rowStanding(selection app.SpaceSelection) uint64 {
 	return selection.AncestorStanding
 }
 
+// rowRequests is the same for the faces among them whose selection asks the request or the joining preview.
+func rowRequests(selection app.SpaceSelection) uint64 {
+	if selection.Requested.Page {
+		return selection.Requested.Ancestors | 1
+	}
+	return selection.Requested.Ancestors
+}
+
 // asksStanding is whether a collected selection asks the standing of any face.
 func asksStanding(selection app.SpaceSelection) bool {
 	return selection.MembershipStatus || selection.AncestorStanding|selection.ClosestStanding|selection.SpaceStanding|selection.ContentStanding|selection.RefStanding != 0
@@ -443,7 +451,7 @@ func (c *spaceSelectionCollector) collectCan(fields *[]string, field graphql.Col
 			c.selection.Can = appendSelectionField(c.selection.Can, app.PagePrivilegeSet)
 		default:
 			c.selection.Can = appendSelectionField(c.selection.Can, name)
-			c.noteStanding((name == "join" || name == "apply") && field.Definition.Type.Name() == "SpaceCan")
+			c.noteStanding((name == "join" || name == "apply") && field.Definition.Type.Name() == "SpaceCan", false)
 		}
 	}
 }
@@ -478,28 +486,36 @@ func (c *spaceSelectionCollector) collectContent(fields *[]string, facets *app.F
 // collectMembership notes a Space's membership selection that asks the viewer's standing; an actor face's is its own selection's.
 func (c *spaceSelectionCollector) collectMembership(field graphql.CollectedField) {
 	space := field.ObjectDefinition != nil && field.ObjectDefinition.Name == "Space"
-	c.noteStanding(space && selectsStandingField(c.operation, field.Selections))
+	c.noteStanding(space && selectsStandingField(c.operation, field.Selections), space && selectsRequestField(c.operation, field.Selections))
 }
 
 // noteStanding records that a face of the page selects the viewer's standing (a status, request or joining preview, or a join or
 // apply flag), by the path that reached it: a page face, or the ancestor that many levels above one. The page reads the standing
 // of the faces the selection asks about, and of no other.
-func (c *spaceSelectionCollector) noteStanding(asked bool) {
+func (c *spaceSelectionCollector) noteStanding(asked, requested bool) {
 	if !asked {
 		return
 	}
 	bit := uint64(1) << min(c.depth, 63) // bit 0 the face the path reaches, bit d its d-th ancestor
+	var asks, requests *uint64
 	switch {
 	case c.content > 0:
-		c.selection.ContentStanding |= bit
+		asks, requests = &c.selection.ContentStanding, &c.selection.Requested.Content
 	case c.chain:
-		c.selection.SpaceStanding |= bit
+		asks, requests = &c.selection.SpaceStanding, &c.selection.Requested.Space
 	case c.nested > 0:
-		c.selection.RefStanding |= bit
+		asks, requests = &c.selection.RefStanding, &c.selection.Requested.Ref
 	case c.depth == 0:
 		c.selection.MembershipStatus = true
+		c.selection.Requested.Page = c.selection.Requested.Page || requested
 	default:
-		c.selection.AncestorStanding |= bit
+		asks, requests = &c.selection.AncestorStanding, &c.selection.Requested.Ancestors
+	}
+	if asks != nil {
+		*asks |= bit
+		if requested {
+			*requests |= bit
+		}
 	}
 	c.selection.Fields = appendSelectionField(c.selection.Fields, "membership.status")
 	if c.depth <= 1 {
@@ -710,6 +726,9 @@ func selectPageMembership(operation *graphql.OperationContext, selections ast.Se
 	if selectsFlag(selection.ActorFields) && !slices.Contains(selection.ActorFields, "membership") {
 		selection.ActorFields = append(selection.ActorFields, "membership")
 	}
+	if selectsRequestField(operation, member) {
+		selection.Requested.Page = true // the page's faces, an actor's among them, select their request or joining preview
+	}
 	// A joining preview or wider request takes the standing the page reads, as a status or the flags do, so a face's standing
 	// has one source whichever of them are selected; the request's view is then loaded for its own id.
 	if len(request) != 0 && fields != nil && !selectsField(operation, member, "wouldJoin") {
@@ -748,6 +767,11 @@ func standingSelection(operation *graphql.OperationContext, selections ast.Selec
 func selectsStandingField(operation *graphql.OperationContext, selections ast.SelectionSet) bool {
 	asked, _ := standingSelection(operation, selections)
 	return asked
+}
+
+// selectsRequestField is whether a membership selection asks the open request or the joining preview of a face.
+func selectsRequestField(operation *graphql.OperationContext, selections ast.SelectionSet) bool {
+	return selectsField(operation, selections, "request") || selectsField(operation, selections, "wouldJoin")
 }
 
 func requestSummarySelection(operation *graphql.OperationContext, selections ast.SelectionSet) ([]string, ast.SelectionSet) {

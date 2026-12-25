@@ -66,8 +66,25 @@ func TestStandingFacesFollowTheSelectionPath(t *testing.T) {
 		"actor faces":                         {app.SpaceSelection{ActorFields: []string{"membership"}}, []*app.NodeHeader{organization}},
 		"page faces only":                     {app.SpaceSelection{MembershipStatus: true, AncestorStanding: 1 << 1}, []*app.NodeHeader{page, sibling, postRow, middle}},
 	} {
-		got := standingFaces(headers, tc.selection)
+		got, _ := standingFaces(headers, tc.selection)
 		want := ids(tc.want...)
 		require.ElementsMatch(t, want, got, name)
 	}
+
+	// among the faces asked, only those whose own path also asks the request or the preview are named for their views
+	requested := func(selection app.SpaceSelection) []uuid.UUID {
+		_, requests := standingFaces(headers, selection)
+		var named []uuid.UUID
+		for id, ok := range requests {
+			if ok {
+				named = append(named, id)
+			}
+		}
+		return named
+	}
+	require.Empty(t, requested(app.SpaceSelection{MembershipStatus: true, AncestorStanding: 1 << 1}), "a status asks no request")
+	require.ElementsMatch(t, ids(page, sibling, postRow), requested(app.SpaceSelection{MembershipStatus: true, AncestorStanding: 1 << 1, Requested: app.StandingRequests{Page: true}}),
+		"the page faces ask their request, the parent only its status")
+	require.ElementsMatch(t, ids(middle), requested(app.SpaceSelection{MembershipStatus: true, AncestorStanding: 1 << 1, Requested: app.StandingRequests{Ancestors: 1 << 1}}),
+		"the parent asks its request, the page faces only their status")
 }

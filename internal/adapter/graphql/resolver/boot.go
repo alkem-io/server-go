@@ -81,19 +81,22 @@ func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.Resolve
 	// ancestor above them, and closestReadable and space of the one face each picks out of the chain
 	asked := standingAsks(operation, rowNodes)
 	selection.MembershipStatus, selection.AncestorStanding, selection.SpaceStanding = asked.MembershipStatus, asked.AncestorStanding, asked.SpaceStanding
-	selection.ContentStanding, selection.RefStanding = asked.ContentStanding, asked.RefStanding
-	if asksStanding(standingAsks(operation, nodeFields["ancestors"])) {
+	selection.ContentStanding, selection.RefStanding, selection.Requested = asked.ContentStanding, asked.RefStanding, asked.Requested
+	ancestors := standingAsks(operation, nodeFields["ancestors"])
+	if asksStanding(ancestors) {
 		selection.AncestorStanding |= app.AllAncestors
+		if rowRequests(ancestors) != 0 {
+			selection.Requested.Ancestors |= app.AllAncestors
+		}
 	}
 	closest := standingAsks(operation, nodeFields["closestReadable"])
 	selection.ClosestStanding |= rowStanding(closest)
-	selection.SpaceStanding |= closest.SpaceStanding
-	selection.ContentStanding |= closest.ContentStanding
-	selection.RefStanding |= closest.RefStanding
+	selection.Requested.Closest |= rowRequests(closest)
+	mergeNested(&selection, closest)
 	containing := standingAsks(operation, nodeFields["space"])
-	selection.SpaceStanding |= rowStanding(containing) | containing.SpaceStanding
-	selection.ContentStanding |= containing.ContentStanding
-	selection.RefStanding |= containing.RefStanding
+	selection.SpaceStanding |= rowStanding(containing)
+	selection.Requested.Space |= rowRequests(containing)
+	mergeNested(&selection, containing)
 	selectActorFace(operation, actorNodes, &selection)
 	selectPageMembership(operation, actorNodes, &selection) // an organization's flags need its standing, as node(id) reads them
 	if err := selectCardResponses(ctx, nodeFields["node"], &selection); err != nil {
@@ -839,4 +842,14 @@ func (r *mutationResolver) InspectAccess(ctx context.Context, actor, target uuid
 		result.SubjectReason = &reason
 	}
 	return result, nil
+}
+
+// mergeNested adds the asks that a selection under closestReadable or space makes through paths of its own.
+func mergeNested(selection *app.SpaceSelection, under app.SpaceSelection) {
+	selection.SpaceStanding |= under.SpaceStanding
+	selection.ContentStanding |= under.ContentStanding
+	selection.RefStanding |= under.RefStanding
+	selection.Requested.Space |= under.Requested.Space
+	selection.Requested.Content |= under.Requested.Content
+	selection.Requested.Ref |= under.Requested.Ref
 }

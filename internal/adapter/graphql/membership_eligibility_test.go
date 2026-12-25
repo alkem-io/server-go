@@ -1,16 +1,20 @@
 package graphql_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/testkit/consumers"
 )
@@ -419,6 +423,59 @@ func TestRequestViewsOfAListAreOneBatchOverHTTP(t *testing.T) {
 	require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%v", trace.names)
 	require.Equal(t, 1, trace.names["MembershipRequestRows"], "the faces' requests are one batch: %v", trace.names)
 	require.Equal(t, 1, trace.names["MembershipJoiningSpaces"], "and so are their previews: %v", trace.names)
+}
+
+// argTrace records the arguments of the statements it names.
+type argTrace struct {
+	mu   sync.Mutex
+	name string
+	args [][]any
+}
+
+func (a *argTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if pgscope.StatementName(data.SQL) == a.name {
+		a.mu.Lock()
+		a.args = append(a.args, append([]any(nil), data.Args...))
+		a.mu.Unlock()
+	}
+	return ctx
+}
+
+func (a *argTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// The views of the requests that a page's faces carry are loaded for the faces whose own selection asks the request or the
+// joining preview, and for no other: a parent that asks only its status is not keyed beside a space that asks the preview.
+func TestRequestViewsAreKeyedOnlyForFacesThatAskThemOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	viewer, _ := inviteUser(t, f.pool, "Keyed viewer")
+	for _, resource := range []uuid.UUID{f.space, sub} {
+		invited := f.do(t, f.admin, inviteMutation, map[string]any{"resource": resource, "input": map[string]any{"actors": []uuid.UUID{viewer}}})
+		require.Empty(t, invited.Errors, "%+v", invited.Errors)
+	}
+	keyed := func(document string) int {
+		trace := &argTrace{name: "MembershipRequestRows"}
+		f.tracer.delegate = trace
+		answer := f.do(t, viewer, document, map[string]any{"id": sub})
+		f.tracer.delegate = nil
+		require.Empty(t, answer.Errors, "%s: %+v", document, answer.Errors)
+		var ids int
+		for _, args := range trace.args {
+			for _, arg := range args {
+				if list, ok := arg.([]uuid.UUID); ok {
+					ids += len(list)
+				}
+			}
+		}
+		return ids
+	}
+	const preview = `query($id:UUID!){node(id:$id){... on Space{membership{wouldJoin{displayName}}`
+	f.do(t, viewer, preview+`}}}`, map[string]any{"id": sub}) // warm the handler
+	require.Equal(t, 1, keyed(preview+`}}}`), "the space asks its preview")
+	require.Equal(t, 1, keyed(preview+` parent{membership{status}}}}}`), "the parent asks only its status, so only the space's request is keyed")
+	require.Equal(t, 2, keyed(preview+` parent{membership{status request{id}}}}}}`), "a parent that asks its request is keyed too")
+	require.Zero(t, keyed(`query($id:UUID!){node(id:$id){... on Space{membership{status} parent{membership{status}}}}}`), "a status asks no request")
 }
 
 // domainOrganization is an organization administered by f.admin that lets people on EXAMPLE.test join by domain and

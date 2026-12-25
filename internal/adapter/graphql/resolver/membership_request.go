@@ -319,11 +319,12 @@ func (r *membershipResolver) carried(obj *model.Membership) *app.PageMembership 
 	return obj.Header.Details.PageMembership
 }
 
-// carriedRequests are the ids of the open requests that the faces of a page carry: their views are one batch.
+// carriedRequests are the ids of the open requests of the faces of a page whose own path asks the request or the joining preview:
+// their views are one batch. A face asked only its status or flags is not among them.
 func carriedRequests(document app.BootDocument) []uuid.UUID {
 	var ids []uuid.UUID
 	for _, face := range document {
-		if page := face.Details.PageMembership; page != nil && page.RequestID != uuid.Nil {
+		if page := face.Details.PageMembership; page != nil && page.Views && page.RequestID != uuid.Nil {
 			ids = append(ids, page.RequestID)
 		}
 	}

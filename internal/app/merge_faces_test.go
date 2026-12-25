@@ -14,7 +14,7 @@ func TestMergeFacesClassifiesEverySelectionField(t *testing.T) {
 	faces := []string{"Fields", "Can", "ActorFields", "Facets", "ActorFacets", "ReferencePaths", "Leads", "Parents", "Host", "HubCurated", "OwnerAccounts"}
 	kept := []string{"CommentRoom", "UserCredentialFields", "ActorSettingsInternal", "SummaryFields", "ProjectedFacets", "Issuers", "Payloads",
 		"Account", "Platform", "Hosted", "HostedDepth", "AccountPlans", "AccountHost", "AccountDetails", "AccountID", "PlatformFields", "ChildDepths", "Total",
-		"PostFields", "PostResponses", "ResponseFields", "TemplateDocuments", "MembershipStatus", "AncestorStanding", "ClosestStanding", "SpaceStanding", "ContentStanding", "RefStanding", "MembershipRequestFields"}
+		"PostFields", "PostResponses", "ResponseFields", "TemplateDocuments", "MembershipStatus", "AncestorStanding", "ClosestStanding", "SpaceStanding", "ContentStanding", "RefStanding", "Requested", "MembershipRequestFields"}
 	var all []string
 	for field := range reflect.TypeFor[SpaceSelection]().Fields() {
 		all = append(all, field.Name)

@@ -79,6 +79,7 @@ type SpaceSelection struct {
 	SpaceStanding            uint64                     `json:",omitempty"` // the same for the space containing a node (a post's space)
 	ContentStanding          uint64                     `json:",omitempty"` // the same for each space a post's content lists, whose faces are loaded after the page: the page resolves their standing late
 	RefStanding              uint64                     `json:",omitempty"` // the same for the structural faces (template children, curated items) a nested selection reaches
+	Requested                StandingRequests           `json:",omitzero"`  // among the faces the masks above ask about, those whose selection also asks the request or the joining preview
 	MembershipRequestFields  []string                   `json:",omitempty"` // nil when the request summary is not selected
 }
 
@@ -316,6 +317,13 @@ func (s *SubtreeService) page(ctx context.Context, query SubtreeQuery, first int
 		page.Rows = append(page.Rows, SubtreeRow{ID: id, Cursor: pageCursor{Version: 1, ID: id, Scope: scope, Order: orderName}.encode()})
 	}
 	return page, nil
+}
+
+// StandingRequests marks, per path and as the masks beside it, the faces whose selection asks the viewer's open request or its
+// joining preview: only their requests are loaded.
+type StandingRequests struct {
+	Page                                    bool   // the page's own faces
+	Ancestors, Closest, Space, Content, Ref uint64 // bit 0 the face a path reaches, bit d its d-th ancestor
 }
 
 // AllAncestors asks the standing of every ancestor above a page face, as a resolved path's ancestors do.
