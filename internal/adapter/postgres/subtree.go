@@ -88,11 +88,6 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		if err := readActorJoin(ctx, bound, listing.Headers, query.Selection.ActorFields); err != nil {
 			return nil, err
 		}
-		if query.Selection.LastActivity {
-			if err := readSpaceLastActivity(ctx, bound, listing.Headers); err != nil {
-				return nil, err
-			}
-		}
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
 }
@@ -156,14 +151,11 @@ func (s *Store) fullPageParams(query *app.SubtreeQuery, after *uuid.UUID, order 
 		actors := s.meta.selectFacets(query.Selection.ActorFields, query.Selection.ActorFacets)
 		params.ActorBannerMeta, params.ActorMetaSections, params.ActorMetaChoices, params.ActorMetaLinks = actors.banner, actors.sections, actors.choices, actors.links
 	}
-	if query.Selection.LastActivity { // lastActivityAt answers under activityScore's verdict, which its flag asks of the page
-		fields = append(slices.Clip(fields), "activityScore")
-	}
 	return params, fields
 }
 
 func routeFieldsOnly(selection app.SpaceSelection) bool {
-	return !selection.LastActivity && len(selection.Can) == 0 && len(selection.SummaryFields) == 0 && len(selection.ProjectedFacets) == 0 &&
+	return len(selection.Can) == 0 && len(selection.SummaryFields) == 0 && len(selection.ProjectedFacets) == 0 &&
 		fieldsCovered(selection.Fields, "id", "__typename", "entityType", "actorType", "handle", "url", "kind", "status", "depth", "createdAt",
 			"ancestors", "closestReadable", "space", "settings", "stages", "sortOrder", "about", "displayName", "tagline", "facets", "contentKind", "parentPost") &&
 		fieldsCovered(selection.ActorFields, "id", "__typename", "entityType", "actorType", "handle", "url", "kind", "status", "depth", "createdAt") &&
@@ -245,23 +237,28 @@ func readPageExtras(ctx context.Context, bound *BoundStore, headers app.BootDocu
 	if err := readSpaceStages(ctx, bound, headers, fields); err != nil {
 		return err
 	}
+	if slices.Contains(fields, "lastActivityAt") {
+		if err := readSpaceLastActivity(ctx, bound, headers); err != nil {
+			return err
+		}
+	}
 	return readSpaceStorage(ctx, bound, headers, fields)
 }
 
 // readSpaceLastActivity answers Space.lastActivityAt for the page spaces it admits: the newest event of a space's own
 // scope that the feed would show the reader (ReadLastVisibleActivity). A space whose candidates were all unreadable, with
 // older events left, is asked again below them and without their subjects, so no round reads what an earlier one read.
-// Each round takes four times the candidates of the one before (8, 32, 128 ...): a space with E unreadable events in front
-// of its newest readable one takes at most 1+log4(3E/8) rounds, and E ends at the space's creation month.
+// Each round takes twice the candidates of the one before (8, 16, 32 ...): a space with E unreadable events in front of its
+// newest readable one takes at most 1+log2(E/8+1) rounds, and E ends at the space's creation month.
 func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
 	var spaces, unreadable []uuid.UUID
 	var before []time.Time // empty on the first round: every space reads from now
 	for id, h := range headers {
-		if h.Type == "space" && h.Details.ReadFieldVerdicts["activityScore"] {
+		if h.Type == "space" && h.CanReadField("lastActivityAt") {
 			spaces = append(spaces, id)
 		}
 	}
-	for take := int32(8); len(spaces) != 0; take *= 4 {
+	for take := int32(8); len(spaces) != 0; take *= 2 {
 		rows, err := bound.q.ReadLastVisibleActivity(ctx, sqlc.ReadLastVisibleActivityParams{Spaces: spaces, Before: before,
 			Unreadable: unreadable, Take: take})
 		if err != nil {
@@ -678,7 +675,7 @@ func (r RegistryData) bindPageReferenceSources(fields []string, params *sqlc.Rea
 func (s *Store) subtreePageParams(query app.SubtreeQuery, fields []string, after *uuid.UUID, order *string, first int) sqlc.ReadSubtreePageParams {
 	params := sqlc.ReadSubtreePageParams{VideoCallBaseUrl: s.deployment.Public.VideoCallBaseURL, MetaOnly: query.MetaOnly, Root: &query.Root, Handles: query.Handles, RequireRoot: query.RequireRoot, MaxDepth: query.MaxDepth,
 		IncludeRoot: query.IncludeRoot, Types: query.Types, Kinds: query.Kinds, StopAt: query.StopAt, After: after, First: int64(first), Fields: fields,
-		Can: query.Selection.Can, ActorFields: query.Selection.ActorFields, Parents: query.Selection.Parents, LastActivity: query.Selection.LastActivity, OrderName: order,
+		Can: query.Selection.Can, ActorFields: query.Selection.ActorFields, Parents: query.Selection.Parents, OrderName: order,
 		Host: query.Selection.Host, Total: query.Selection.Total, WelcomeOnly: query.WelcomeOnly, ReferencePaths: query.Selection.ReferencePaths}
 	if query.KindTypes != nil {
 		params.KindTypes = *query.KindTypes

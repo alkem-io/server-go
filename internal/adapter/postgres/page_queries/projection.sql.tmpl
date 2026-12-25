@@ -232,8 +232,7 @@
    'settings','guidelines','applicationForm','curated']&&f AS any,
   ARRAY['videoCallUrl']&&f AS video,x.save_template,
   ARRAY['settings']&&f AS facts,ARRAY['guidelines','applicationForm']&&f AS attributes
- -- the requested fields, not the input's: the input also holds the labels an aliased field asks the verdict of
- FROM (SELECT COALESCE(sqlc.arg(fields)::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
+ FROM (SELECT COALESCE(i.fields::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
   COALESCE('saveAsTemplate'=ANY(i.can),false) AS save_template FROM input i) x
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded

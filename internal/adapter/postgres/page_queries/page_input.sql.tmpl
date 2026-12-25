@@ -13,9 +13,7 @@ WITH RECURSIVE route AS MATERIALIZED (
   -- stop descent at these types below the root, listing their faces only if selected
   CASE WHEN v.valid THEN COALESCE(sqlc.narg(stop_at)::text[],'{}')::public.authz_entity_type[] END AS stop_at,
   CASE WHEN v.valid THEN sqlc.narg(kind_types)::text[]::public.authz_entity_type[] END AS kind_types,sqlc.arg(welcome_only)::boolean AS welcome_only,
-  -- lastActivityAt is gated under activityScore's label: its flag asks for that verdict, not for the score
-  (sqlc.arg(fields)::text[]||CASE WHEN sqlc.arg(last_activity)::boolean THEN '{activityScore}'::text[] ELSE '{}' END)::public.authz_read_field[] AS fields,
-  sqlc.arg(can)::text[] AS can,
+  sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.arg(can)::text[] AS can,
   sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,sqlc.arg(parents)::boolean AS parents,sqlc.arg(list)::boolean AS list,sqlc.narg(statuses)::text[] AS statuses,
   sqlc.arg(leads)::boolean AS leads,sqlc.narg(actors)::uuid[] AS actors,sqlc.narg(ids)::uuid[] AS ids,
   sqlc.arg(filter_keys)::text[] AS filter_keys,sqlc.narg(order_name)::text AS order_name,sqlc.arg(host)::boolean AS host,sqlc.arg(total)::boolean AS total,sqlc.arg(membership)::boolean AS membership,sqlc.narg(most_active_days)::bigint AS most_active_days,

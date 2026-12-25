@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
@@ -320,8 +321,9 @@ func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) 
 // quiet space stops at its event's window, and a space without events reads every month down to the one it was created
 // in, never before it. Like the feed, it answers only an event whose subject the reader may READ: a round whose
 // candidates are all unreadable names their subjects and the bound below them, and the next round reads on from that
-// bound without them, never again above it, gathering four times the candidates of the round before. The page itself only asks
-// for activityScore's verdict when the field is selected, and counts no score for it.
+// bound without them, never again above it, gathering twice the candidates of the round before. The page statement only
+// decides the field's own read label and reads no activity for it; the score is counted only when activityScore is
+// selected.
 func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -373,7 +375,7 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 		hiddenAt = append(hiddenAt, event(screened, hidden, "callout-published",
 			fmt.Sprintf("date_trunc('month',now())-interval '2 months'+interval '%d hours'", hours+1)))
 	}
-	// 50 newer events, each on its own post in the stranger's closed space: more than the first two rounds take (8 + 32)
+	// 50 newer events, each on its own post in the stranger's closed space: more than the first two rounds take (8 + 16)
 	crowdedAt := event(crowded, crowded, "callout-published", "date_trunc('month',now())-interval '1 year'")
 	_, err = tx.Exec(ctx, `WITH posts AS (SELECT n,create_entity_with_profile('post',$2,NULL,'Hidden',NULL,NULL,$3) AS id FROM generate_series(1,50) n),
  typed AS (INSERT INTO post(id,content_kind) SELECT id,'text' FROM posts)
@@ -446,24 +448,30 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 	require.True(t, screenedAt.Equal(row.LastActivityAt))
 	require.Equal(t, map[string]bool{"activity_witness_current": false, "activity_witness_recent": true, "activity_witness_old": true},
 		read1, "the next round reads on from the bound, not again from now")
-	// each round gathers four times the candidates of the one before, so 50 unreadable subjects in front take three rounds
+	// the rounds as the core runs them, each gathering twice the candidates of the one before: E=50 unreadable subjects in
+	// front take three, within 1+log2(E/8+1)
 	var unreadable []uuid.UUID
 	var bound []time.Time
-	for round, take := range []int32{8, 32} {
+	rounds := 0
+	for take := int32(8); rounds < 10; take *= 2 {
+		rounds++
 		row, _ = lastActivity(crowded, take, bound, unreadable...)
-		require.False(t, row.Found, "round %d", round+1)
-		require.True(t, row.More, "round %d", round+1)
-		require.Len(t, row.Unreadable, int(take), "round %d gathers its take across windows", round+1)
+		if row.Found {
+			break
+		}
+		require.True(t, row.More, "round %d", rounds)
+		require.Len(t, row.Unreadable, int(take), "round %d gathers its take across windows", rounds)
 		unreadable, bound = append(unreadable, row.Unreadable...), []time.Time{row.ResumeBefore}
 	}
-	row, _ = lastActivity(crowded, 128, bound, unreadable...)
-	require.True(t, row.Found, "the third round reaches the readable event")
+	require.True(t, row.Found, "the walk reaches the readable event")
+	require.Equal(t, 3, rounds)
+	require.LessOrEqual(t, float64(rounds), 1+math.Log2(50.0/8+1))
 	require.True(t, crowdedAt.Equal(row.LastActivityAt))
 
-	page := func(space uuid.UUID, fields []string, selected bool) (sqlc.ReadSubtreePageRow, map[string]bool) {
+	page := func(space uuid.UUID, fields ...string) (sqlc.ReadSubtreePageRow, map[string]bool) {
 		before := scans()
 		rows, err := sqlc.New(read).ReadSubtreePage(ctx, sqlc.ReadSubtreePageParams{Root: &space, RequireRoot: true, IncludeRoot: true,
-			First: 1, Fields: fields, LastActivity: selected})
+			First: 1, Fields: fields})
 		require.NoError(t, err)
 		for _, row := range rows {
 			if row.ID != nil && *row.ID == space {
@@ -473,16 +481,16 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 		t.Fatalf("no row for %s", space)
 		return sqlc.ReadSubtreePageRow{}, nil
 	}
-	face, read2 := page(quiet, nil, true)
-	require.Contains(t, face.AllowedFields, "activityScore", "the field's flag asks for activityScore's verdict")
+	face, read2 := page(quiet, "lastActivityAt")
+	require.Contains(t, face.AllowedFields, "lastActivityAt", "the page decides the field's own label")
 	require.Nil(t, face.ActivityScore, "and counts no score")
 	require.Equal(t, map[string]bool{"activity_witness_current": false, "activity_witness_recent": false, "activity_witness_old": false},
 		read2, "the page reads no activity for it")
-	face, read2 = page(quiet, []string{"activityScore"}, false)
+	face, read2 = page(quiet, "activityScore")
 	require.NotNil(t, face.ActivityScore)
 	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": false, "activity_witness_old": false},
 		read2, "the score alone reads its seven days only")
-	_, read2 = page(active, []string{"handle"}, false)
+	_, read2 = page(active, "handle")
 	require.Equal(t, map[string]bool{"activity_witness_current": false, "activity_witness_recent": false, "activity_witness_old": false},
 		read2, "an unselected field reads no activity")
 }

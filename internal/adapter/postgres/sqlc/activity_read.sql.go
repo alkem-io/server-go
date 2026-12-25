@@ -294,8 +294,8 @@ type ReadLastVisibleActivityRow struct {
 // gathers its newest events as candidates: a first round stops at the first window holding any (at most take of them), a
 // later round goes on until it holds take. One evaluation decides all the candidates' subjects. A space whose candidates
 // are all unreadable answers their subjects, the bound to resume from (its candidates are the newest events below the old
-// bound, so nothing above their oldest is left unread) and whether older events may remain; the caller takes four times
-// as many each round, so the rounds grow with the logarithm of the unreadable events in front, not with their number.
+// bound, so nothing above their oldest is left unread) and whether older events may remain; the caller doubles take each
+// round, so the rounds grow with the logarithm of the unreadable events in front, not with their number.
 func (q *Queries) ReadLastVisibleActivity(ctx context.Context, arg ReadLastVisibleActivityParams) ([]ReadLastVisibleActivityRow, error) {
 	rows, err := q.db.Query(ctx, ReadLastVisibleActivity,
 		arg.Take,

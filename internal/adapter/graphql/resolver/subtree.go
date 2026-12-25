@@ -321,8 +321,6 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			continue
 		}
 		switch field.Name {
-		case "lastActivityAt":
-			selection.LastActivity = true
 		case "about":
 			*facets = append(*facets, aboutFacetFilters(operation, field.Selections)...)
 			c.collect(fields, facets, field.Selections, "About")
@@ -496,11 +494,9 @@ func (s contributorSelection) typeFilter() []string {
 }
 
 // appendSelectionField adds a selected field the page reads; ForumCategory.archived is no read field (no stored state,
-// answered by the category's READ), and an aliased field (readFieldLabels) asks for its alias's verdict through its own
-// flag (lastActivityAt: SpaceSelection.LastActivity).
+// answered by the category's READ).
 func appendSelectionField(fields []string, name string) []string {
-	_, aliased := readFieldLabels[name]
-	if aliased || strings.HasPrefix(name, "__") || name == "archived" || slices.Contains(fields, name) {
+	if strings.HasPrefix(name, "__") || name == "archived" || slices.Contains(fields, name) {
 		return fields
 	}
 	return append(fields, name)

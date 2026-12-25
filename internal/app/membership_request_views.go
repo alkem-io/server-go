@@ -340,10 +340,19 @@ func distinctFaceIDs(ids []uuid.UUID) []uuid.UUID {
 
 // MergeSelections is the one selection of a page read answering several fields.
 func MergeSelections(a, b SpaceSelection) SpaceSelection {
+	union := func(x, y []string) []string {
+		out := slices.Clone(x)
+		for _, v := range y {
+			if !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
 	merged := a
 	merged.Fields, merged.Can = union(a.Fields, b.Fields), union(a.Can, b.Can)
 	merged.Leads, merged.Parents, merged.Host = a.Leads || b.Leads, a.Parents || b.Parents, a.Host || b.Host
-	merged.HubCurated, merged.LastActivity = a.HubCurated || b.HubCurated, a.LastActivity || b.LastActivity
+	merged.HubCurated = a.HubCurated || b.HubCurated
 	merged.ReferencePaths = union(a.ReferencePaths, b.ReferencePaths)
 	if a.ActorFields != nil || b.ActorFields != nil {
 		merged.ActorFields = union(append([]string{}, a.ActorFields...), b.ActorFields)
@@ -363,27 +372,14 @@ func MergeSelections(a, b SpaceSelection) SpaceSelection {
 }
 
 // MergeFaces merges into s what another selection asks of the page's faces: its fields, facets and can flags, its actor
-// faces and the owner accounts they name, the parents, leads, host, curated hub items and reference paths it needs, and
-// the lastActivityAt probe. The account schedule, the relations and the page's own controls stay s's. The hosted merges
-// (accountRows, selectOwnerAccount) and the relation batch (relationQuery) go through it, so a field the faces need
-// cannot be copied at one and missed at another (TestMergeFacesClassifiesEverySelectionField).
+// faces and the owner accounts they name, and the parents, leads, host, curated hub items and reference paths it needs.
+// The account schedule, the relations and the page's own controls stay s's. Both hosted merges (accountRows, selectOwnerAccount) go through it, so a
+// field the faces need cannot be copied at one and missed at the other (TestMergeFacesClassifiesEverySelectionField).
 func (s *SpaceSelection) MergeFaces(other SpaceSelection) {
 	merged := MergeSelections(*s, other)
 	s.Fields, s.Facets, s.Can = merged.Fields, merged.Facets, merged.Can
 	s.ActorFields, s.ActorFacets = merged.ActorFields, merged.ActorFacets
 	s.Parents, s.Leads, s.Host, s.HubCurated, s.ReferencePaths, s.OwnerAccounts = merged.Parents, merged.Leads, merged.Host, merged.HubCurated, merged.ReferencePaths, merged.OwnerAccounts
-	s.LastActivity = merged.LastActivity
-}
-
-// union is x followed by the values of y it lacks.
-func union(x, y []string) []string {
-	out := slices.Clone(x)
-	for _, v := range y {
-		if !slices.Contains(out, v) {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 // MergeOptional is the one selection of two optional selections (AccountSummary.hosted, an owner's account), nil when
