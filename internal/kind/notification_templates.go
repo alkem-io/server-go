@@ -17,7 +17,7 @@ type liveNoticeMail struct {
 	Ancestors                                []NotificationFace
 	Spaces                                   []NotificationFace
 	Calendar                                 NotificationCalendar
-	Withheld                                 []string
+	Withheld, WithheldRoles                  []string // the e-mail labels and the in-app role names of offered roles not given
 	OldEmail, NewEmail, MaskedEmail, Reason  string
 	Approver                                 *emailNoticeApprover
 	SelfInitiated                            bool
@@ -51,7 +51,8 @@ func renderLiveNotice(origin string, notice liveNotice, content liveNoticeMail, 
 				RoleChanges *notificationRoleChanges `json:"role_changes,omitempty"`
 				Outcome     string                   `json:"outcome,omitempty"`
 				ChatName    string                   `json:"chat_name,omitempty"`
-			}{refs, content.Emoji, content.RoleChanges, content.Outcome, content.ChatName})
+				Withheld    []string                 `json:"withheld_roles,omitempty"`
+			}{refs, content.Emoji, content.RoleChanges, content.Outcome, content.ChatName, content.WithheldRoles})
 		case "push":
 			push := map[string]string{"title": notice.title, "body": notice.body, "url": notice.path}
 			if content.PushTag != "" {

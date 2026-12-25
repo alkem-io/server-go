@@ -134,6 +134,10 @@ func TestIssuedMembershipOutcomes(t *testing.T) {
 	require.Equal(t, []kind.WithheldRole{{Role: "lead", Reason: "role_limits"}}, storedRoles)
 	assertIssuedNotice(t, ctx, f, withheld, "space_admin_community_invitation_response", f.admin,
 		"Deferred invitee accepted the invitation to Invite space", "accepted the invitation to join")
+	// the in-app notice names withheld roles on an organization only, as legacy (#392)
+	var inApp string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload::text FROM notification WHERE outbox_id=$1 AND recipient_id=$2`, withheld, f.admin).Scan(&inApp))
+	require.NotContains(t, inApp, "withheld_roles")
 	require.Positive(t, deliverIssuedNotices(t, ctx, f)["space_admin_community_invitation_response:email"])
 
 	expired, _ := inviteUser(t, f.pool, "Expired invitee")
@@ -182,6 +186,8 @@ func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 	enableIssuedNotificationGraph(t, f, nil)
 	admin, _ := inviteUser(t, f.pool, "Organization decision admin")
 	org := inviteOrganization(t, f.pool, admin, "Decision organization")
+	owner, _ := inviteUser(t, f.pool, "Organization decision owner")
+	f.grant(t, owner, org, "associate", "owner")
 	ctx, pump := issuedNoticePump(t, f, "membership.decided.v1")
 	var last int64
 	for _, decision := range []struct{ action, state, copy string }{
@@ -214,11 +220,35 @@ func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 		answer = f.do(t, admin, inbox, nil)
 		require.Empty(t, answer.Errors)
 		require.Contains(t, string(answer.Data), `"outcome":"`+decision.copy+`"`)
+		require.NotContains(t, string(answer.Data), "withheld_roles", "every offered role was given")
 		applicantInbox := f.do(t, actor, inbox, nil)
 		require.Empty(t, applicantInbox.Errors)
 		require.NotContains(t, string(applicantInbox.Data), `"outcome"`)
 	}
+	// An offered role that could not be given is named in the admins' in-app notice, as in their e-mail (#392).
+	invitee, _ := inviteUser(t, f.pool, "Owner invitee")
+	answer := f.do(t, admin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{
+		"actors": []uuid.UUID{invitee}, "roles": []string{"owner"}}})
+	require.Empty(t, answer.Errors)
+	request := pendingOutcomeRequest(t, f, invitee, org)
+	for _, name := range []string{"Second decision owner", "Third decision owner"} {
+		holder, _ := inviteUser(t, f.pool, name)
+		f.grant(t, holder, org, "associate", "owner")
+	}
+	accepted := f.respond(t, invitee, request, "accept").RespondToRequest.Request
+	require.Equal(t, []struct{ Role, Reason string }{{"owner", "ROLE_LIMITS"}}, accepted.WithheldRoles)
+	last = pump("membership.decided.v1", org, last)
+	assertIssuedNotice(t, ctx, f, last, "organization_admin_associate_invitation_response", admin,
+		"Owner invitee accepted the invitation to associate with Decision organization", "The Owner role could not be granted.")
+	answer = f.do(t, admin, inbox, nil)
+	require.Empty(t, answer.Errors)
+	require.Contains(t, string(answer.Data), `"withheld_roles":["owner"]`)
 	require.Positive(t, deliverIssuedNotices(t, ctx, f)["organization_admin_associate_invitation_response:email"])
+	// The invitation response stays with admins: an owner who is not an admin is not told (#394).
+	var owned int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM notification WHERE recipient_id=$1)+
+		(SELECT count(*) FROM notification_delivery WHERE recipient_id=$1)`, owner).Scan(&owned))
+	require.Zero(t, owned)
 }
 
 func pendingOutcomeRequest(t *testing.T, f *inviteFixture, actor, resource uuid.UUID) uuid.UUID {
@@ -238,6 +268,11 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 		f.grant(t, actor, entity.PlatformID, "roles-admin")
 	}
 	f.grant(t, f.admin, entity.PlatformID, "users-admin")
+	// both roles-admins turn on every channel of the notice, so the acting admin's missing push is the exclusion's
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+		SELECT u.id,t.id,true,true,true FROM unnest(ARRAY[$1::uuid,$2::uuid]) u(id)
+		CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.name='platform_admin_user_global_role_changed'`, operator, f.admin)
+	require.NoError(t, err)
 	read := &app.SubtreeService{Repository: f.store, Faces: f.store, Accounts: f.store}
 	svc := &app.Services{MembershipRoles: &app.MembershipRoleService{Tx: f.store, Reader: f.store},
 		ActorLifecycle: &app.ActorLifecycle{Repository: f.store},
@@ -258,14 +293,29 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	assertOutcomeRetriedAfterFaceReadFailure(t, ctx, f, "platform.role.changed.v1", target)
 	event := pump("platform.role.changed.v1", target, feature)
-	assertOutcomeEmail(t, ctx, f, event, "platform_admin_user_global_role_changed", operator,
-		"Global role change on Alkemio: Role recipient - added - Platform Support", "Action carried out by: Ada Admin.")
+	rows := func(query string, params ...any) (n int) {
+		require.NoError(t, f.pool.QueryRow(ctx, query, params...).Scan(&n))
+		return n
+	}
+	// Every roles-admin is told, the admin who made the change included, in-app and by e-mail; only the others by push (#417).
+	for _, recipient := range []uuid.UUID{operator, f.admin} {
+		assertOutcomeEmail(t, ctx, f, event, "platform_admin_user_global_role_changed", recipient,
+			"Global role change on Alkemio: Role recipient - added - Platform Support", "Action carried out by: Ada Admin.")
+		require.Equal(t, 1, rows(`SELECT count(*) FROM notification WHERE outbox_id=$1 AND recipient_id=$2`, event, recipient))
+	}
+	pushes := `SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`
+	require.Equal(t, 1, rows(pushes, event, operator))
+	require.Zero(t, rows(pushes, event, f.admin), "no push to the admin about their own change")
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	args["roles"] = []string{}
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	removed := pump("platform.role.changed.v1", target, event)
-	assertOutcomeEmail(t, ctx, f, removed, "platform_admin_user_global_role_changed", operator,
-		"Global role change on Alkemio: Role recipient - removed - Platform Support", "removed - Platform Support")
+	for _, recipient := range []uuid.UUID{operator, f.admin} {
+		assertOutcomeEmail(t, ctx, f, removed, "platform_admin_user_global_role_changed", recipient,
+			"Global role change on Alkemio: Role recipient - removed - Platform Support", "removed - Platform Support")
+	}
+	require.Equal(t, 1, rows(pushes, removed, operator))
+	require.Zero(t, rows(pushes, removed, f.admin))
 	var count int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind='platform.role.changed.v1'`, target).Scan(&count))
 	require.Equal(t, 3, count)

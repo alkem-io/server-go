@@ -759,6 +759,104 @@ func TestListedSpacesReadTheStandingOnceOverHTTP(t *testing.T) {
 	}
 }
 
+// Space.subspaces' children are faced into the document after the page's own read, like late rows; a child's flags,
+// membership status and request still follow the viewer's standing, and the standing is the one read of the viewer's
+// open requests wherever the children are read.
+func TestSubspacesReadTheViewersStandingOnceOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true,"allow_subspaces":true}`)
+	child := f.subspace(t)
+	membershipSpaceFacts(t, f, child, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+	viewers := map[string]uuid.UUID{}
+	for _, name := range []string{"member", "applicant", "stranger"} {
+		viewers[name], _ = inviteUser(t, f.pool, "Subspaces "+name)
+		f.grant(t, viewers[name], f.space, "member")
+	}
+	f.grant(t, viewers["member"], child, "member")
+	applied := f.do(t, viewers["applicant"], apply, map[string]any{"actor": viewers["applicant"], "target": child})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	const children = `query($id:UUID!){node(id:$id){... on Space{subspaces{id can{join apply} membership{status request{id}}}}}}`
+	f.do(t, viewers["stranger"], children, map[string]any{"id": f.space}) // warm the handler
+	for name, want := range map[string]struct {
+		status       string
+		apply        bool
+		hasRequestID bool
+	}{"member": {"MEMBER", false, false}, "applicant": {"APPLIED", false, true}, "stranger": {"NONE", true, false}} {
+		trace := &statementCounter{names: map[string]int{}}
+		f.tracer.delegate = trace
+		answer := f.do(t, viewers[name], children, map[string]any{"id": f.space})
+		f.tracer.delegate = nil
+		require.Empty(t, answer.Errors, "%s: %+v", name, answer.Errors)
+		var result struct {
+			Node struct {
+				Subspaces []struct {
+					ID         uuid.UUID
+					Can        *struct{ Join, Apply bool }
+					Membership *struct {
+						Status  string
+						Request *struct{ ID uuid.UUID }
+					}
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &result))
+		require.Len(t, result.Node.Subspaces, 1, name)
+		got := result.Node.Subspaces[0]
+		require.Equal(t, child, got.ID, name)
+		require.NotNil(t, got.Membership, name)
+		require.NotNil(t, got.Can, name)
+		require.Equal(t, want.status, got.Membership.Status, name)
+		require.Equal(t, want.apply, got.Can.Apply, "%s apply", name)
+		require.False(t, got.Can.Join, "%s join", name)
+		require.Equal(t, want.hasRequestID, got.Membership.Request != nil, "%s request", name)
+		require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%s: %v", name, trace.names)
+	}
+
+	// each nesting asks for itself: the grandchildren's standing is read when their round loads them, and the children, which
+	// did not ask, read none; a page that asks for itself too reads its own
+	grand := f.subspaceOf(t, child)
+	membershipSpaceFacts(t, f, grand, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+	f.grant(t, viewers["member"], grand, "member")
+	type statusOf struct {
+		Can        *struct{ Join, Apply bool }
+		Membership *struct{ Status string }
+	}
+	for name, want := range map[string]string{"member": "MEMBER", "applicant": "NONE", "stranger": "NONE"} {
+		trace := &statementCounter{names: map[string]int{}}
+		f.tracer.delegate = trace
+		answer := f.do(t, viewers[name], `query($id:UUID!){node(id:$id){... on Space{subspaces{id subspaces{id can{join apply} membership{status}}}}}}`, map[string]any{"id": f.space})
+		f.tracer.delegate = nil
+		require.Empty(t, answer.Errors, "%s: %+v", name, answer.Errors)
+		var nested struct {
+			Node struct {
+				Subspaces []struct{ Subspaces []statusOf }
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &nested))
+		require.Len(t, nested.Node.Subspaces, 1, name)
+		require.Len(t, nested.Node.Subspaces[0].Subspaces, 1, name)
+		grandchild := nested.Node.Subspaces[0].Subspaces[0]
+		require.Equal(t, want, grandchild.Membership.Status, "%s grandchild", name)
+		require.False(t, grandchild.Can.Apply && want == "MEMBER", "%s grandchild apply", name)
+		require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%s grandchildren: %v", name, trace.names)
+
+		answer = f.do(t, viewers[name], `query($id:UUID!){node(id:$id){... on Space{membership{status} subspaces{membership{status}}}}}`, map[string]any{"id": f.space})
+		require.Empty(t, answer.Errors, "%s: %+v", name, answer.Errors)
+		var both struct {
+			Node struct {
+				statusOf
+				Subspaces []statusOf
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &both))
+		require.Equal(t, "MEMBER", both.Node.Membership.Status, "%s page", name)
+		require.Len(t, both.Node.Subspaces, 1, name)
+		require.Equal(t, map[string]string{"member": "MEMBER", "applicant": "APPLIED", "stranger": "NONE"}[name], both.Node.Subspaces[0].Membership.Status, "%s child", name)
+	}
+}
+
 // The parent of a point page, with its flags and its membership status, request and joining preview, is read once for its standing: the field
 // gate serves a reference face's membership for what the carried standing holds, so the parent answers its status and its
 // request, as the page's own face does, and no second source answers for the parent.

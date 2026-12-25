@@ -174,6 +174,8 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 	otherAdmin := makeUser("Other organization administrator")
 	org := inviteOrganization(t, f.pool, orgAdmin, "Partner organization")
 	f.grant(t, otherAdmin, org, "admin")
+	orgOwner := makeUser("Organization owner")
+	f.grant(t, orgOwner, org, "associate", "owner")
 	invitation := invite(f.space, f.admin, org)
 	last = pump(requestNoticeFact, f.space, last)
 	assertIssuedNotice(t, ctx, f, last, "organization_invited_to_space", orgAdmin,
@@ -198,7 +200,8 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 	invite(org, orgAdmin, otherInvitee)
 	associateInvite := pump(requestNoticeFact, org, 0)
 	assertIssuedNotice(t, ctx, f, associateInvite, "user_membership_organization_associate_invitation_received",
-		otherInvitee, "You are invited to associate with Partner organization", "Welcome to the group")
+		otherInvitee, "You are invited to associate with Partner organization", "Welcome to the group",
+		`<a class="action-button" style="color:#ffffff;background-color:#1d384a"`) // the button's white text is inline, so Gmail keeps it (#365)
 	_, err = f.pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
 		SELECT $1,id,false,false,false FROM attribute_type WHERE kind='notification' AND name='organization_associate_application'`, otherAdmin)
 	require.NoError(t, err)
@@ -219,6 +222,10 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 	associateJoined := pump(joinedNoticeFact, org, orgApplication)
 	assertIssuedNotice(t, ctx, f, associateJoined, "organization_admin_associate_joined", otherAdmin,
 		"Applicant has joined Partner organization", "as an associate")
+	// These organisation notices stay with admins: an owner who is not an admin gets none of them (#394).
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM notification WHERE recipient_id=$1)+
+		(SELECT count(*) FROM notification_delivery WHERE recipient_id=$1)`, orgOwner).Scan(&count))
+	require.Zero(t, count)
 
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open"}`)
 	member := makeUser("Joining member")
@@ -290,6 +297,7 @@ func TestOrganizationAdminNoticesHideAfterRoleLoss(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, read(), purpose)
 	f.grant(t, admin, org, "admin")
+	// A credential lost outside a role change (a raw delete here, as on expiry) only hides the notice; a role change deletes it (#24).
 	require.Contains(t, read(), purpose, "the notice stays stored and is visible once the admin role returns")
 }
 

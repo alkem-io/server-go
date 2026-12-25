@@ -234,8 +234,9 @@ func roomNotice(route string, needsPost bool, recipients chatRecipients) Notific
 	})
 }
 
+// An organisation's admins and owners are told, once each (#394).
 func organizationMentionRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
-	return NotificationAudience{ResourceIDs: fact.Mentioned, ResourceType: "organization", Roles: []credential.Role{"admin"}}.users().exceptPush(room.Author).when(room.Kind != "direct" && room.Kind != "group")
+	return NotificationAudience{ResourceIDs: fact.Mentioned, ResourceType: "organization", Roles: []credential.Role{"admin", "owner"}}.users().exceptPush(room.Author).when(room.Kind != "direct" && room.Kind != "group")
 }
 
 func forumCommentRecipients(_ ChatNotificationFact, room ChatNotificationSource, post ContentNotificationSource) NotificationAudience {

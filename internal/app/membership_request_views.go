@@ -352,7 +352,7 @@ func MergeSelections(a, b SpaceSelection) SpaceSelection {
 	merged := a
 	merged.Fields, merged.Can = union(a.Fields, b.Fields), union(a.Can, b.Can)
 	merged.Leads, merged.Parents, merged.Host = a.Leads || b.Leads, a.Parents || b.Parents, a.Host || b.Host
-	merged.HubCurated = a.HubCurated || b.HubCurated
+	merged.HubCurated, merged.SubspaceDepth = a.HubCurated || b.HubCurated, max(a.SubspaceDepth, b.SubspaceDepth)
 	merged.ReferencePaths = union(a.ReferencePaths, b.ReferencePaths)
 	if a.ActorFields != nil || b.ActorFields != nil {
 		merged.ActorFields = union(append([]string{}, a.ActorFields...), b.ActorFields)
@@ -380,6 +380,7 @@ func (s *SpaceSelection) MergeFaces(other SpaceSelection) {
 	s.Fields, s.Facets, s.Can = merged.Fields, merged.Facets, merged.Can
 	s.ActorFields, s.ActorFacets = merged.ActorFields, merged.ActorFacets
 	s.Parents, s.Leads, s.Host, s.HubCurated, s.ReferencePaths, s.OwnerAccounts = merged.Parents, merged.Leads, merged.Host, merged.HubCurated, merged.ReferencePaths, merged.OwnerAccounts
+	s.SubspaceDepth = merged.SubspaceDepth
 }
 
 // MergeOptional is the one selection of two optional selections (AccountSummary.hosted, an owner's account), nil when

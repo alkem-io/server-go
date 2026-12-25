@@ -68,6 +68,7 @@ type SpaceSelection struct {
 	ChildDepths              map[string]int32           `json:",omitempty"` // the walk below a root of each type a node document's lists declare: a forum's categories 1 (their posts 2), a category's posts 1
 	OwnerAccounts            map[string]*SpaceSelection // each actor field's Actor.account of the faces only the page names
 	HostedDepth              int                        `json:",omitempty"` // how deep Account.hosted and AccountSummary.host nest under the accounts selected here: the rounds of late rows their placement reads
+	SubspaceDepth            int                        `json:",omitempty"` // how deep Space.subspaces nests: the rounds of child faces completeFaces reads
 	Total                    bool                       // SpaceConnection.totalCount: exact for a PLATFORM_LIST_SPACES holder, else null
 	PostFields               PostReadFields             `json:",omitzero"` // keyed post extras prepared from the request's selection
 	PostResponses            []PostSelection            `json:"-"`
@@ -79,6 +80,7 @@ type SpaceSelection struct {
 	SpaceStanding            uint64                     `json:",omitempty"` // the same for the space containing a node (a post's space)
 	ContentStanding          uint64                     `json:",omitempty"` // the same for each space a post's content lists, whose faces are loaded after the page: the page resolves their standing late
 	RefStanding              uint64                     `json:",omitempty"` // the same for the structural faces (template children, curated items) a nested selection reaches
+	SubspaceStanding         uint64                     `json:",omitempty"` // the same for Space.subspaces: bit n-1 the children n nestings below the page, whose faces each round loads after the page
 	Requested                StandingRequests           `json:",omitzero"`  // among the faces the masks above ask about, those whose selection also asks the request or the joining preview
 	MembershipRequestFields  []string                   `json:",omitempty"` // nil when the request summary is not selected
 }
@@ -273,7 +275,7 @@ func (s *SubtreeService) ownerAccounts(ctx context.Context, headers BootDocument
 // lateFaces reads a page's late rows by id into their own document and loads them with the page's face loader.
 func (s *SubtreeService) lateFaces(ctx context.Context, query SubtreeQuery) (BootDocument, error) {
 	late := BootDocument{}
-	if err := s.readFaceQuery(ctx, late, query, nil); err != nil {
+	if err := s.readFaceQuery(ctx, late, query); err != nil {
 		return nil, err
 	}
 	return late, s.completeFaces(ctx, late, query.Selection, nil)
@@ -322,8 +324,8 @@ func (s *SubtreeService) page(ctx context.Context, query SubtreeQuery, first int
 // StandingRequests marks, per path and as the masks beside it, the faces whose selection asks the viewer's open request or its
 // joining preview: only their requests are loaded.
 type StandingRequests struct {
-	Page                                    bool   // the page's own faces
-	Ancestors, Closest, Space, Content, Ref uint64 // bit 0 the face a path reaches, bit d its d-th ancestor
+	Page                                               bool   // the page's own faces
+	Ancestors, Closest, Space, Content, Ref, Subspaces uint64 // bit 0 the face a path reaches, bit d its d-th ancestor
 }
 
 // AllAncestors asks the standing of every ancestor above a page face, as a resolved path's ancestors do.
@@ -332,6 +334,17 @@ const AllAncestors = ^uint64(1)
 // AsksAncestor is whether the selection asks the viewer's standing of the ancestor depth levels above a page face.
 func (s SpaceSelection) AsksAncestor(depth int) bool {
 	return depth > 0 && depth < 64 && s.AncestorStanding>>depth&1 == 1
+}
+
+// childRound is the selection one more nesting of Space.subspaces is read with: its faces ask their own standing as the page's
+// faces do, and none of the page's paths, which the page's own read resolved.
+func (s SpaceSelection) childRound() SpaceSelection {
+	s.SubspaceDepth--
+	s.MembershipStatus = s.SubspaceStanding&1 == 1
+	s.Requested = StandingRequests{Page: s.Requested.Subspaces&1 == 1, Subspaces: s.Requested.Subspaces >> 1}
+	s.AncestorStanding, s.ClosestStanding, s.SpaceStanding, s.ContentStanding, s.RefStanding = 0, 0, 0, 0, 0
+	s.SubspaceStanding >>= 1
+	return s
 }
 
 // ParentStanding is whether the parent is the only ancestor asked about: the page's own read of the viewer's standing then

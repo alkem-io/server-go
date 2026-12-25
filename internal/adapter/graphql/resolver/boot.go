@@ -174,9 +174,8 @@ func curatedItems(header *app.NodeHeader, document app.BootDocument) ([]model.Cu
 	return items, nil
 }
 
+// Subspaces lists the children the reader's faces show, in the listed order, then cuts the list to first.
 func (r *spaceResolver) Subspaces(_ context.Context, obj *model.Space, first *int) ([]model.Space, error) {
-	result := []model.Space{}
-	node := obj.Document[obj.ID]
 	limit := 60
 	if first != nil {
 		limit = *first
@@ -184,14 +183,8 @@ func (r *spaceResolver) Subspaces(_ context.Context, obj *model.Space, first *in
 	if limit < 0 || limit > app.MaxSubspaces {
 		return nil, domain.ErrInvalid
 	}
-	for _, id := range node.ChildIDs {
-		if len(result) >= limit {
-			break
-		}
-		child := bootSpace(obj.Document[id], obj.Document)
-		result = append(result, *child)
-	}
-	return result, nil
+	children := bootSpaceFaces(obj.Document[obj.ID].ChildIDs, obj.Document)
+	return children[:min(limit, len(children))], nil
 }
 
 func bootNode(n *app.NodeHeader, headers map[uuid.UUID]*app.NodeHeader) (model.Node, error) {
@@ -834,6 +827,7 @@ func (r *mutationResolver) InspectAccess(ctx context.Context, actor, target uuid
 func composeResolved(selection *app.SpaceSelection, rows, ancestors, closest, containing app.SpaceSelection) {
 	selection.MembershipStatus, selection.AncestorStanding, selection.SpaceStanding = rows.MembershipStatus, rows.AncestorStanding, rows.SpaceStanding
 	selection.ContentStanding, selection.RefStanding, selection.Requested = rows.ContentStanding, rows.RefStanding, rows.Requested
+	selection.SubspaceStanding = rows.SubspaceStanding
 	if rowStanding(ancestors) != 0 { // the ancestors' own faces, not the structural faces they reach
 		selection.AncestorStanding |= app.AllAncestors
 		if rowRequests(ancestors) != 0 {
@@ -854,6 +848,8 @@ func mergeNested(selection *app.SpaceSelection, under app.SpaceSelection) {
 	selection.SpaceStanding |= under.SpaceStanding
 	selection.ContentStanding |= under.ContentStanding
 	selection.RefStanding |= under.RefStanding
+	selection.SubspaceStanding |= under.SubspaceStanding
+	selection.Requested.Subspaces |= under.Requested.Subspaces
 	selection.Requested.Space |= under.Requested.Space
 	selection.Requested.Content |= under.Requested.Content
 	selection.Requested.Ref |= under.Requested.Ref

@@ -109,9 +109,28 @@ func (s *SubtreeService) completeFaces(ctx context.Context, headers BootDocument
 		}
 	}
 	if s.Posts != nil {
-		return s.Posts.decodeCardColumns(headers)
+		if err := s.Posts.decodeCardColumns(headers); err != nil {
+			return err
+		}
 	}
-	return nil
+	return s.readChildFaces(ctx, headers, selection)
+}
+
+// readChildFaces serves Space.subspaces as the next loader round once the document is complete, so its spaces include the
+// ones its posts reference: the children they list that it does not hold are faced into it like late rows, by id with
+// their own verdicts, each completed one nesting shallower; the last nesting lists no more.
+func (s *SubtreeService) readChildFaces(ctx context.Context, headers BootDocument, selection SpaceSelection) error {
+	if selection.SubspaceDepth == 0 {
+		return nil
+	}
+	children := SubtreeQuery{Selection: selection.childRound()}
+	if children.Selection.SubspaceDepth == 0 {
+		children.Selection.Fields = slices.DeleteFunc(slices.Clone(selection.Fields), func(field string) bool { return field == "subspaces" })
+	}
+	for _, header := range headers {
+		children.IDs = append(children.IDs, slices.DeleteFunc(slices.Clone(header.ChildIDs), func(id uuid.UUID) bool { return headers[id] != nil })...)
+	}
+	return faceInto(ctx, headers, children, s.lateFaces)
 }
 
 // loadPostFaces finishes a post page after its bound header reads supply the inputs.
@@ -174,12 +193,12 @@ func (s *SubtreeService) loadFaces(ctx context.Context, headers BootDocument, se
 		return err
 	}
 	actors := unreadPostActors(headers, posts, requested)
-	return s.readFaceQuery(ctx, headers, actorFaceQuery(selection, actors), nil)
+	return s.readFaceQuery(ctx, headers, actorFaceQuery(selection, actors))
 }
 
 func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers BootDocument, selection SpaceSelection, posts []PostFaceRow, added map[uuid.UUID]bool) ([]uuid.UUID, error) {
 	relations := selection.PostFields.ContributorRelations
-	nodes, actors, contributors := faceReferences(headers, posts, relations != nil, selection.PostFields.Spaces)
+	nodes, spaces, actors, contributors := faceReferences(headers, posts, relations != nil, selection.PostFields.Spaces)
 	actors = documentActors(headers, actors, slices.Contains(selection.Fields, "createdBy") ||
 		slices.Contains(selection.PostFields.DocumentFields, "createdBy"), selection.Issuers || selection.PostFields.Issuers)
 	query := SubtreeQuery{IDs: nodes, Actors: actors, Selection: selection}
@@ -200,11 +219,42 @@ func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers Boo
 	if selection.PostFields.PollVoters && len(nodes) == 0 && len(contributors) == 0 {
 		query = actorFaceQuery(selection, actors)
 	}
-	if err := s.readFaceQuery(ctx, headers, query, added); err != nil {
+	if err := s.readReferences(ctx, headers, query, spaces, added); err != nil {
 		return nil, err
 	}
 	placeRelations(headers, public)
 	return query.Actors, nil
+}
+
+// readReferences reads the rows a page's posts reference in one statement. The parent posts and actors join the page for
+// the post-face step; the spaces complete as the page's own rows do (completeFaces), so a referenced space answers every
+// selected field as it would on the page.
+func (s *SubtreeService) readReferences(ctx context.Context, headers BootDocument, query SubtreeQuery, spaces []uuid.UUID, added map[uuid.UUID]bool) error {
+	read, late := BootDocument{}, BootDocument{}
+	if err := s.readFaceQuery(ctx, read, query); err != nil {
+		return err
+	}
+	for _, id := range spaces {
+		if header := read[id]; header != nil {
+			late[id] = header
+		}
+	}
+	if len(late) > 0 {
+		if err := s.completeFaces(ctx, late, query.Selection, nil); err != nil {
+			return err
+		}
+	}
+	for _, document := range []BootDocument{read, late} {
+		for id, header := range document {
+			if added != nil && headers[id] == nil {
+				added[id] = true
+			}
+			if headers[id] == nil || header.Details.IsActor && headers.Actor(id) == nil {
+				headers.Place(id, header)
+			}
+		}
+	}
+	return nil
 }
 
 func actorFaceQuery(selection SpaceSelection, actors []uuid.UUID) SubtreeQuery {
@@ -214,10 +264,10 @@ func actorFaceQuery(selection SpaceSelection, actors []uuid.UUID) SubtreeQuery {
 
 // readFaceNodes reads the referenced nodes and actor faces the document does not hold yet in one shared read by id.
 func (s *SubtreeService) readFaceNodes(ctx context.Context, headers BootDocument, selection SpaceSelection, ids, actors []uuid.UUID) error {
-	return s.readFaceQuery(ctx, headers, SubtreeQuery{IDs: ids, Actors: actors, Selection: selection}, nil)
+	return s.readFaceQuery(ctx, headers, SubtreeQuery{IDs: ids, Actors: actors, Selection: selection})
 }
 
-func (s *SubtreeService) readFaceQuery(ctx context.Context, headers BootDocument, query SubtreeQuery, added map[uuid.UUID]bool) error {
+func (s *SubtreeService) readFaceQuery(ctx context.Context, headers BootDocument, query SubtreeQuery) error {
 	first := len(query.IDs) + len(query.Actors)
 	if first == 0 {
 		return nil
@@ -227,9 +277,6 @@ func (s *SubtreeService) readFaceQuery(ctx context.Context, headers BootDocument
 		return err
 	}
 	for id, header := range listing.Headers {
-		if added != nil && headers[id] == nil {
-			added[id] = true
-		}
 		if headers[id] == nil || header.Details.IsActor && headers.Actor(id) == nil {
 			headers.Place(id, header)
 		}
@@ -424,7 +471,7 @@ func facedRow(header *NodeHeader, fields []string, content bool) bool {
 
 // faceReferences finds selected parent posts, actor faces and, when selected, a spaces post's spaces the page has yet
 // to admit.
-func faceReferences(headers BootDocument, rows []PostFaceRow, relations, spaces bool) (nodes, actors, contributors []uuid.UUID) {
+func faceReferences(headers BootDocument, rows []PostFaceRow, relations, selected bool) (nodes, spaces, actors, contributors []uuid.UUID) {
 	add := func(list []uuid.UUID, id *uuid.UUID) []uuid.UUID {
 		if id == nil || headers[*id] != nil || slices.Contains(list, *id) {
 			return list
@@ -442,8 +489,8 @@ func faceReferences(headers BootDocument, rows []PostFaceRow, relations, spaces 
 	for _, row := range rows {
 		d := headers[row.ID].Details
 		nodes = add(nodes, d.ParentPostID)
-		for _, id := range selectedSpaces(d.Content, spaces) {
-			nodes = add(nodes, &id)
+		for _, id := range selectedSpaces(d.Content, selected) {
+			spaces = add(spaces, &id)
 		}
 		for _, id := range namedActors(headers[row.ID]) {
 			addActor(id)
@@ -458,7 +505,7 @@ func faceReferences(headers BootDocument, rows []PostFaceRow, relations, spaces 
 			}
 		}
 	}
-	return nodes, actors, contributors
+	return append(nodes, spaces...), spaces, actors, contributors
 }
 
 // namedActors are the actors a post's face names beyond its references: its reactors and the voters its poll's results

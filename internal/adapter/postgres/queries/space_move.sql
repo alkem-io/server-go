@@ -37,8 +37,11 @@ WITH changed AS (
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed);
 
 -- name: ReparentSpace :execrows
+-- A promotion keeps the handle unless a top-level space holds it or it is reserved there; then the handle gets the
+-- first free number, as legacy's conversion did (conversion.service.ts:167-176 at 29f3090c8).
 WITH moved AS (
- UPDATE entity SET parent_id=sqlc.arg(parent)::uuid,updated_at=now()
+ UPDATE entity SET parent_id=sqlc.arg(parent)::uuid,updated_at=now(),
+  handle=CASE WHEN sqlc.arg(parent)::uuid=platform_id() THEN mint_handle('space',platform_id(),handle) ELSE handle END
  WHERE id=sqlc.arg(space)::uuid AND entity_type='space' AND parent_id=sqlc.arg(expected_parent)::uuid RETURNING id
 )
 UPDATE space SET updated_at=now(),sort_order=CASE WHEN sqlc.arg(parent)::uuid=platform_id() THEN 0

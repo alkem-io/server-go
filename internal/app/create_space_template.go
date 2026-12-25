@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -167,8 +168,12 @@ func prepareSpaceRoot(root *sourceNode, parent, author uuid.UUID, input NewSpace
 	if input.Tags != nil {
 		root.Body.Tags = input.Tags
 	}
+	// The user, 2026-12-24 (#273): the creator may start a top-level space inactive; it still takes a hosted-space slot.
+	if input.Status != "" && (input.Account == nil || input.Status != "active" && input.Status != "inactive") {
+		return &ValidationError{Message: "input.status: ACTIVE or INACTIVE, for a top-level space", Cause: ErrValidation}
+	}
 	if input.Account != nil {
-		root.Body.Facts["visibility"] = "active"
+		root.Body.Facts["visibility"] = cmp.Or(input.Status, "active")
 	}
 	return validCreation(parent, author, root.Body.Profile)
 }

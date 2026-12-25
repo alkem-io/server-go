@@ -304,6 +304,7 @@ type spaceSelectionCollector struct {
 	room       ast.SelectionSet
 	forumDepth int32  // the forum list being collected: Forum.categories 1, ForumCategory.posts one deeper
 	forumRoot  string // the entity type declaring the outermost list being collected
+	subspaces  int    // the Space.subspaces nesting being collected
 	// classificationBody: a template body selection names Classification, so the core/classification facet is folded.
 	classificationBody bool
 	depth              int  // how many parent selections deep the collection is: 0 for the page's own faces
@@ -364,11 +365,8 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.collectCan(fields, field)
 		case "categories", "posts":
 			c.forumList(fields, facets, field)
-		case "parent":
-			selection.Parents = true
-			c.depth++
-			c.collect(&selection.Fields, &selection.Facets, field.Selections, "Space", "Node")
-			c.depth--
+		case "parent", "subspaces":
+			c.collectRelatedSpaces(fields, facets, field)
 		case "membership":
 			c.collectMembership(field)
 		case "content": // a post's content: its document is read by its own verdict; the other arms are the post's own values
@@ -383,6 +381,22 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.collectNested(fields, facets, field)
 		}
 	}
+}
+
+// collectRelatedSpaces joins the fields of the spaces a space relates to the page's: its parent's, which are asked a level up
+// (depth), and its children's, each nesting of which is one more round of their faces.
+func (c *spaceSelectionCollector) collectRelatedSpaces(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) {
+	if field.Name == "parent" {
+		c.selection.Parents = true
+		c.depth++
+		c.collect(&c.selection.Fields, &c.selection.Facets, field.Selections, "Space", "Node")
+		c.depth--
+		return
+	}
+	c.subspaces++
+	c.selection.SubspaceDepth = max(c.selection.SubspaceDepth, c.subspaces)
+	c.collect(fields, facets, field.Selections, "Space", "Node")
+	c.subspaces--
 }
 
 func (c *spaceSelectionCollector) collectContributorFaces(selections ast.SelectionSet) {
@@ -494,6 +508,8 @@ func (c *spaceSelectionCollector) noteStanding(asked, requested bool) {
 	bit := uint64(1) << min(c.depth, 63) // bit 0 the face the path reaches, bit d its d-th ancestor
 	var asks, requests *uint64
 	switch {
+	case c.subspaces > 0 && c.depth == 0 && c.content == 0 && !c.chain && c.nested == 0: // the children's own faces, loaded after the page
+		asks, requests, bit = &c.selection.SubspaceStanding, &c.selection.Requested.Subspaces, uint64(1)<<min(c.subspaces-1, 63)
 	case c.content > 0:
 		asks, requests = &c.selection.ContentStanding, &c.selection.Requested.Content
 	case c.chain:

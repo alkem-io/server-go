@@ -1,5 +1,5 @@
 {{define "space_application_declined"}}{{template "email_open" .}}Hi {{.FirstName}},<br>
           <a href="{{.AuthorURL}}">{{.Author.FirstName}}</a> declined your application for {{.Scope.DisplayName}}.
           <br><br>
-          <a class="action-button" href="{{.SubjectURL}}">Have a look</a><br><br>
+          <a class="action-button" style="color:#ffffff;background-color:#1d384a" href="{{.SubjectURL}}">Have a look</a><br><br>
         {{template "email_footer" .}}{{end}}

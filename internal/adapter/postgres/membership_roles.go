@@ -84,6 +84,10 @@ func (r membershipRoles) Usage(ctx context.Context, resource uuid.UUID, actorTyp
 	return out, nil
 }
 
+func (r membershipRoles) DropUnreadableOrganizationNotices(ctx context.Context, actor, organization uuid.UUID) error {
+	return mapErr(r.q.DropUnreadableOrganizationNotices(ctx, sqlc.DropUnreadableOrganizationNoticesParams{Actor: actor, Organization: organization}))
+}
+
 func (r membershipRoles) RevokeEntryDependents(ctx context.Context, actor, resource uuid.UUID, role string) ([]uuid.UUID, error) {
 	return r.revokeEntryDependents(ctx, []uuid.UUID{actor}, []uuid.UUID{resource}, []string{role})
 }
