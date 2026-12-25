@@ -1347,42 +1347,47 @@ func (q *Queries) SetMembershipRequestState(ctx context.Context, arg SetMembersh
 
 const ViewerOpenRequests = `-- name: ViewerOpenRequests :many
 WITH scoped AS MATERIALIZED (
- SELECT id FROM unnest(COALESCE($1::uuid[],ARRAY[$2::uuid])) s(id)
- UNION SELECT e.parent_id FROM entity e WHERE e.id=$2::uuid AND $3::boolean
+ -- the caller that holds the faces names their types (scope_types, parallel to scope_ids), so a key costs no lookup of its own
+ SELECT s.id,($1::text[])[s.n]::text AS entity_type
+ FROM unnest(COALESCE($2::uuid[],ARRAY[$3::uuid])) WITH ORDINALITY s(id,n)
+ UNION SELECT e.parent_id,NULL::text FROM entity e WHERE e.id=$3::uuid AND $4::boolean
 ), opened AS MATERIALIZED (
  SELECT DISTINCT ON (re.parent_id) r.id,re.parent_id AS resource,r.kind::text AS kind,
-  (CASE WHEN (re.parent_id=$2::uuid OR re.parent_id=ANY($1::uuid[])) AND 'state'=ANY($4::text[]) THEN r.state::text END)::text AS state,
-  (CASE WHEN (re.parent_id=$2::uuid OR re.parent_id=ANY($1::uuid[])) AND 'message'=ANY($4::text[]) THEN r.message END)::text AS message,
-  (CASE WHEN (re.parent_id=$2::uuid OR re.parent_id=ANY($1::uuid[])) AND 'createdAt'=ANY($4::text[]) THEN re.created_at END)::timestamptz AS created_at,
-  (CASE WHEN (re.parent_id=$2::uuid OR re.parent_id=ANY($1::uuid[])) AND 'createdBy'=ANY($4::text[]) THEN re.created_by END)::uuid AS created_by,
-  (CASE WHEN 'roles'=ANY($4::text[]) THEN r.roles::text[] END)::text[] AS request_roles
+  (CASE WHEN (re.parent_id=$3::uuid OR re.parent_id=ANY($2::uuid[])) AND 'state'=ANY($5::text[]) THEN r.state::text END)::text AS state,
+  (CASE WHEN (re.parent_id=$3::uuid OR re.parent_id=ANY($2::uuid[])) AND 'message'=ANY($5::text[]) THEN r.message END)::text AS message,
+  (CASE WHEN (re.parent_id=$3::uuid OR re.parent_id=ANY($2::uuid[])) AND 'createdAt'=ANY($5::text[]) THEN re.created_at END)::timestamptz AS created_at,
+  (CASE WHEN (re.parent_id=$3::uuid OR re.parent_id=ANY($2::uuid[])) AND 'createdBy'=ANY($5::text[]) THEN re.created_by END)::uuid AS created_by,
+  (CASE WHEN 'roles'=ANY($5::text[]) THEN r.roles::text[] END)::text[] AS request_roles
  FROM membership_request r JOIN entity re ON re.id=r.id
- WHERE r.actor_id=$5::uuid AND ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
+ WHERE r.actor_id=$6::uuid AND ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
   OR (r.kind='membership_application' AND r.state IN ('new','approving')))
  AND EXISTS(SELECT FROM scoped s WHERE s.id IS NULL OR s.id=re.parent_id)
  ORDER BY re.parent_id,re.created_at DESC,r.id DESC
 ), held AS MATERIALIZED (
  -- the roles the viewer holds on the scoped ids, once for all of them (only for a list of ids)
  SELECT c.resource_id,array_agg(c.role::text ORDER BY c.role::text) AS roles FROM credential c
- WHERE $1::uuid[] IS NOT NULL AND c.actor_id=$5::uuid AND c.resource_id=ANY($1::uuid[])
+ WHERE $2::uuid[] IS NOT NULL AND c.actor_id=$6::uuid AND c.resource_id=ANY($2::uuid[])
   AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
  GROUP BY c.resource_id
 ), admitted AS MATERIALIZED (
  SELECT a.target,a.allowed
- FROM (SELECT array_agg(ROW(o.id,$6::public.authz_privilege)::public.authz_demand) AS asks
-  FROM opened o WHERE (o.resource=$2::uuid OR o.resource=ANY($1::uuid[])) AND $6::public.authz_privilege IS NOT NULL HAVING count(*)>0) d
+ FROM (SELECT array_agg(ROW(o.id,$7::public.authz_privilege)::public.authz_demand) AS asks
+  FROM opened o WHERE (o.resource=$3::uuid OR o.resource=ANY($2::uuid[])) AND $7::public.authz_privilege IS NOT NULL HAVING count(*)>0) d
  CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) a(target,privilege,allowed,proofs)
 )
 SELECT COALESCE(cfg.membership_entry_role::text,'')::text AS entry_role,o.id,COALESCE(o.resource,s.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS resource,COALESCE(o.kind,'')::text AS kind,
  COALESCE(a.allowed,false)::boolean AS readable,o.state,o.message,o.created_at,o.created_by,o.request_roles,
  COALESCE(h.roles,'{}')::text[] AS held_roles
-FROM scoped s LEFT JOIN LATERAL (SELECT e.entity_type FROM entity e WHERE e.id=s.id OFFSET 0) e ON true
+FROM scoped s LEFT JOIN LATERAL (
+ SELECT e.entity_type FROM entity e WHERE e.id=s.id AND s.entity_type IS NULL
+ UNION ALL SELECT s.entity_type::public.authz_entity_type WHERE s.entity_type IS NOT NULL OFFSET 0) e ON true
 JOIN entity_type_config cfg ON cfg.entity_type=COALESCE(e.entity_type,'space')
 LEFT JOIN held h ON h.resource_id=s.id
 LEFT JOIN opened o ON s.id IS NULL OR s.id=o.resource LEFT JOIN admitted a ON a.target=o.id
 `
 
 type ViewerOpenRequestsParams struct {
+	ScopeTypes       []string
 	ScopeIds         []uuid.UUID
 	ScopeID          *uuid.UUID
 	WithParent       bool
@@ -1406,9 +1411,11 @@ type ViewerOpenRequestsRow struct {
 }
 
 // One newest open request per resource. A point page limits standing to its own resources and selects only its request fields.
-// each scoped id's type by key: a join let the NULL scope plan a hash over the whole entity table
+// an id whose type the caller named has it from the caller; one it did not name has its type by key: a join let the NULL scope
+// plan a hash over the whole entity table
 func (q *Queries) ViewerOpenRequests(ctx context.Context, arg ViewerOpenRequestsParams) ([]ViewerOpenRequestsRow, error) {
 	rows, err := q.db.Query(ctx, ViewerOpenRequests,
+		arg.ScopeTypes,
 		arg.ScopeIds,
 		arg.ScopeID,
 		arg.WithParent,

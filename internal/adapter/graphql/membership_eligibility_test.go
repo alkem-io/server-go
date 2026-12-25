@@ -916,6 +916,15 @@ func (c *combineFixture) read(t *testing.T, viewer, document string, variables m
 	return trace.names["ViewerOpenRequests"]
 }
 
+// subspaceIDs are the ids of the listed spaces.
+func subspaceIDs(listed []spaceFlags) []uuid.UUID {
+	ids := make([]uuid.UUID, len(listed))
+	for i, space := range listed {
+		ids[i] = space.ID
+	}
+	return ids
+}
+
 // Space.subspaces and Space.parent reach the faces their steps name, in whichever order they come: the standing of every space
 // face the page resolved is read once, by id, so the parent of a child is the page face itself, and the parent's subspaces are
 // the page face and its siblings, each with the standing the viewer holds there.
@@ -928,10 +937,16 @@ func TestSubspacesAndParentCombineOverHTTP(t *testing.T) {
 	for name := range c.viewers {
 		// down, then up: each child's parent is the page face
 		var down struct {
-			Node struct{ Subspaces []struct{ Parent spaceFlags } }
+			Node struct {
+				Subspaces []struct {
+					ID     uuid.UUID
+					Parent spaceFlags
+				}
+			}
 		}
 		require.Equal(t, 1, c.read(t, name, downUp, map[string]any{"id": c.space}, &down), "%s: down, then up", name)
 		require.Len(t, down.Node.Subspaces, 2, name)
+		require.ElementsMatch(t, []uuid.UUID{c.child, c.sibling}, []uuid.UUID{down.Node.Subspaces[0].ID, down.Node.Subspaces[1].ID}, "%s: both children", name)
 		for _, listed := range down.Node.Subspaces {
 			require.Equal(t, c.space, listed.Parent.ID, name)
 			require.Equal(t, "MEMBER", listed.Parent.Membership.Status, "%s: the page face is a member of itself", name)
@@ -945,7 +960,7 @@ func TestSubspacesAndParentCombineOverHTTP(t *testing.T) {
 			}
 		}
 		require.Equal(t, 1, c.read(t, name, upDown, map[string]any{"id": c.child}, &up), "%s: up, then down", name)
-		require.Len(t, up.Node.Parent.Subspaces, 2, name)
+		require.ElementsMatch(t, []uuid.UUID{c.child, c.sibling}, subspaceIDs(up.Node.Parent.Subspaces), "%s: the page face and its sibling", name)
 		for _, listed := range up.Node.Parent.Subspaces {
 			status, apply := c.want(name, listed.ID)
 			require.Equal(t, status, listed.Membership.Status, "%s %s", name, listed.ID)
@@ -956,11 +971,17 @@ func TestSubspacesAndParentCombineOverHTTP(t *testing.T) {
 		// up, down, then up: the parents of the parent's children are the parent again
 		var around struct {
 			Node struct {
-				Parent struct{ Subspaces []struct{ Parent spaceFlags } }
+				Parent struct {
+					Subspaces []struct {
+						ID     uuid.UUID
+						Parent spaceFlags
+					}
+				}
 			}
 		}
 		require.Equal(t, 1, c.read(t, name, upDownUp, map[string]any{"id": c.child}, &around), "%s: up, down, up", name)
 		require.Len(t, around.Node.Parent.Subspaces, 2, name)
+		require.ElementsMatch(t, []uuid.UUID{c.child, c.sibling}, []uuid.UUID{around.Node.Parent.Subspaces[0].ID, around.Node.Parent.Subspaces[1].ID}, "%s: both children", name)
 		for _, listed := range around.Node.Parent.Subspaces {
 			require.Equal(t, c.space, listed.Parent.ID, name)
 			require.Equal(t, "MEMBER", listed.Parent.Membership.Status, name)
@@ -991,11 +1012,11 @@ func TestSubspacesAndParentCombineThroughAResolvedPathOverHTTP(t *testing.T) {
 		}
 		require.Equal(t, 1, c.read(t, name, node, variables, &resolved), "%s: the resolved node", name)
 		listed := resolved.Resolve.Node.Parent.Subspaces
+		require.ElementsMatch(t, []uuid.UUID{c.child, c.sibling}, subspaceIDs(listed), "%s: the resolved node's parent lists its children", name)
 		require.Equal(t, 1, c.read(t, name, ancestors, variables, &resolved), "%s: its ancestors", name)
-		for _, ancestor := range resolved.Resolve.Ancestors {
-			listed = append(listed, ancestor.Subspaces...)
-		}
-		require.Len(t, listed, 4, name)
+		require.Len(t, resolved.Resolve.Ancestors, 1, name)
+		require.ElementsMatch(t, []uuid.UUID{c.child, c.sibling}, subspaceIDs(resolved.Resolve.Ancestors[0].Subspaces), "%s: the one ancestor lists its children", name)
+		listed = append(listed, resolved.Resolve.Ancestors[0].Subspaces...)
 		for _, space := range listed {
 			status, apply := c.want(name, space.ID)
 			require.Equal(t, status, space.Membership.Status, "%s %s", name, space.ID)
@@ -1037,6 +1058,37 @@ func TestAnAccountsHostedSpacesReadTheViewersStandingOnceOverHTTP(t *testing.T) 
 	}
 	require.True(t, found, "the account hosts the space")
 	require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%v", trace.names)
+}
+
+// A subtree walk that selects the viewer's standing on its spaces and an actor's membership reads no open requests before its
+// page: the root it includes takes its standing from the document's keyed read, so a viewer with a pending application on it is
+// offered no apply, instead of the standing none that an empty early read would stamp.
+func TestPendingApplicationOnAWalksRootIsNotStampedNoneOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+	viewer, _ := inviteUser(t, f.pool, "Pending applicant")
+	applied := f.do(t, viewer, `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`, map[string]any{"actor": viewer, "target": f.space})
+	require.Empty(t, applied.Errors, "%+v", applied.Errors)
+	const walk = `query($id:UUID!){subtree(root:$id,maxDepth:1,includeRoot:true,types:["space"],first:50){edges{node{id
+	  ... on Space{can{join apply} membership{status}} ... on Organization{membership{status}}}}}}`
+	answer := f.do(t, viewer, walk, map[string]any{"id": f.space})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var result struct {
+		Subtree struct{ Edges []struct{ Node spaceFlags } }
+	}
+	require.NoError(t, json.Unmarshal(answer.Data, &result))
+	var found bool
+	for _, edge := range result.Subtree.Edges {
+		if edge.Node.ID != f.space {
+			continue
+		}
+		found = true
+		require.Equal(t, "APPLIED", edge.Node.Membership.Status)
+		require.False(t, edge.Node.Can.Apply, "a pending application is offered no apply")
+		require.False(t, edge.Node.Can.Join)
+	}
+	require.True(t, found, "the walk includes its root")
 }
 
 // The viewer document reads its own account's hosted spaces after its page, like any document that completes late: their standing

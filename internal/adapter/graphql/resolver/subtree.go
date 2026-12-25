@@ -435,19 +435,19 @@ func (c *spaceSelectionCollector) collectCan(fields *[]string, field graphql.Col
 // collectMembership notes a Space's membership selection that asks the viewer's standing; an actor face's is its own selection's.
 func (c *spaceSelectionCollector) collectMembership(field graphql.CollectedField) {
 	space := field.ObjectDefinition != nil && field.ObjectDefinition.Name == "Space"
-	c.noteStanding(space && selectsStandingField(c.operation, field.Selections))
+	if asked := space && selectsStandingField(c.operation, field.Selections); asked {
+		c.noteStanding(true)
+		c.selection.Fields = appendSelectionField(c.selection.Fields, "membership.status") // the field's own read verdict
+	}
 }
 
 // noteStanding records that a space face of the document selects the viewer's standing (a status, request or joining preview, or
 // a join or apply flag), wherever the selection reaches it. The document then reads the standing of every space face it
-// resolves, once, by their ids: nothing counts levels or steps from a face.
+// resolves, once, by their ids: nothing counts levels or steps from a face, and the page's rows carry no column for it.
 func (c *spaceSelectionCollector) noteStanding(asked bool) {
-	if !asked {
-		return
+	if asked {
+		c.selection.MembershipStatus = true
 	}
-	c.selection.MembershipStatus = true
-	c.selection.Fields = appendSelectionField(c.selection.Fields, "membership.status")
-	c.selection.Fields = appendSelectionField(c.selection.Fields, "membership") // the faces then carry the viewer's own roles
 }
 
 func linkFileSelection(operation *graphql.OperationContext, selections ast.SelectionSet, fields []string) []string {

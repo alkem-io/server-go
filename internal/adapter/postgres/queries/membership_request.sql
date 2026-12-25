@@ -477,8 +477,10 @@ ORDER BY p.unpromoted,p.display_name,p.id;
 -- name: ViewerOpenRequests :many
 -- One newest open request per resource. A point page limits standing to its own resources and selects only its request fields.
 WITH scoped AS MATERIALIZED (
- SELECT id FROM unnest(COALESCE(sqlc.narg(scope_ids)::uuid[],ARRAY[sqlc.narg(scope_id)::uuid])) s(id)
- UNION SELECT e.parent_id FROM entity e WHERE e.id=sqlc.narg(scope_id)::uuid AND sqlc.arg(with_parent)::boolean
+ -- the caller that holds the faces names their types (scope_types, parallel to scope_ids), so a key costs no lookup of its own
+ SELECT s.id,(sqlc.narg(scope_types)::text[])[s.n]::text AS entity_type
+ FROM unnest(COALESCE(sqlc.narg(scope_ids)::uuid[],ARRAY[sqlc.narg(scope_id)::uuid])) WITH ORDINALITY s(id,n)
+ UNION SELECT e.parent_id,NULL::text FROM entity e WHERE e.id=sqlc.narg(scope_id)::uuid AND sqlc.arg(with_parent)::boolean
 ), opened AS MATERIALIZED (
  SELECT DISTINCT ON (re.parent_id) r.id,re.parent_id AS resource,r.kind::text AS kind,
   (CASE WHEN (re.parent_id=sqlc.narg(scope_id)::uuid OR re.parent_id=ANY(sqlc.narg(scope_ids)::uuid[])) AND 'state'=ANY(sqlc.arg(fields)::text[]) THEN r.state::text END)::text AS state,
@@ -506,8 +508,11 @@ WITH scoped AS MATERIALIZED (
 SELECT COALESCE(cfg.membership_entry_role::text,'')::text AS entry_role,o.id,COALESCE(o.resource,s.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS resource,COALESCE(o.kind,'')::text AS kind,
  COALESCE(a.allowed,false)::boolean AS readable,o.state,o.message,o.created_at,o.created_by,o.request_roles,
  COALESCE(h.roles,'{}')::text[] AS held_roles
--- each scoped id's type by key: a join let the NULL scope plan a hash over the whole entity table
-FROM scoped s LEFT JOIN LATERAL (SELECT e.entity_type FROM entity e WHERE e.id=s.id OFFSET 0) e ON true
+-- an id whose type the caller named has it from the caller; one it did not name has its type by key: a join let the NULL scope
+-- plan a hash over the whole entity table
+FROM scoped s LEFT JOIN LATERAL (
+ SELECT e.entity_type FROM entity e WHERE e.id=s.id AND s.entity_type IS NULL
+ UNION ALL SELECT s.entity_type::public.authz_entity_type WHERE s.entity_type IS NOT NULL OFFSET 0) e ON true
 JOIN entity_type_config cfg ON cfg.entity_type=COALESCE(e.entity_type,'space')
 LEFT JOIN held h ON h.resource_id=s.id
 LEFT JOIN opened o ON s.id IS NULL OR s.id=o.resource LEFT JOIN admitted a ON a.target=o.id;

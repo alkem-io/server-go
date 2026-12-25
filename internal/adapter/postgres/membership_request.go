@@ -515,9 +515,10 @@ func requestSummary(row sqlc.ViewerOpenRequestsRow, resource uuid.UUID) *app.Mem
 }
 
 type selectedPageMembership struct {
-	root  uuid.UUID
-	scope app.SpaceSelection
-	open  *app.ViewerOpenRequests
+	root     uuid.UUID
+	scope    app.SpaceSelection
+	open     *app.ViewerOpenRequests
+	rootRead bool // the read named the root: only then does it say what the viewer's standing on the root is
 }
 
 func pageMembershipRows(ctx context.Context, bound *BoundStore, query app.SubtreeQuery, page *sqlc.ReadSubtreePageParams) (selectedPageMembership, error) {
@@ -530,9 +531,9 @@ func pageMembershipRows(ctx context.Context, bound *BoundStore, query app.Subtre
 	if !actorStanding && (!point || scope.MembershipRequestFields == nil) {
 		return selectedPageMembership{}, nil
 	}
-	selected := selectedPageMembership{root: query.Root, scope: scope, open: &app.ViewerOpenRequests{}}
+	selected := selectedPageMembership{root: query.Root, scope: scope, open: &app.ViewerOpenRequests{}, rootRead: !actorStanding || point}
 	if app.ActorFrom(ctx).Anonymous {
-		return selected, nil
+		return selected, nil // an anonymous viewer stands nowhere
 	}
 	page.ParentMembershipStatus = scope.MembershipStatus
 	params := sqlc.ViewerOpenRequestsParams{
@@ -544,7 +545,7 @@ func pageMembershipRows(ctx context.Context, bound *BoundStore, query app.Subtre
 			params.ScopeIds = append(params.ScopeIds, query.Root)
 		}
 		if len(params.ScopeIds) == 0 {
-			return selected, nil
+			return selectedPageMembership{}, nil // nothing was read: the document's keyed read gives every face its standing
 		}
 	}
 	if scope.MembershipRequestFields != nil {
@@ -581,7 +582,7 @@ func (selected selectedPageMembership) apply(headers app.BootDocument) {
 	}
 	// The viewer's standing is about the viewer, not the face's content: a face the disclosure rule hides carries it too,
 	// and the field gate still decides what renders.
-	if !root.Details.IsActor && selected.scope.MembershipStatus {
+	if !root.Details.IsActor && selected.scope.MembershipStatus && selected.rootRead {
 		root.Details.PageMembership = selected.standing(root, selected.scope.MembershipRequestFields != nil)
 	}
 	if !root.FaceVisible() {
@@ -731,13 +732,13 @@ func (s *BoundStore) heldFaces(ctx context.Context, faces []*app.NodeHeader) (ma
 	if len(unread) == 0 {
 		return held, nil
 	}
-	ids := make([]uuid.UUID, 0, len(unread))
+	ids, types := make([]uuid.UUID, 0, len(unread)), make([]string, 0, len(unread))
 	for _, face := range unread {
 		if !slices.Contains(ids, face.ID) {
-			ids = append(ids, face.ID)
+			ids, types = append(ids, face.ID), append(types, face.Type) // the faces know their types: the read looks none up
 		}
 	}
-	open, err := readViewerOpenRequests(ctx, s.q, sqlc.ViewerOpenRequestsParams{Viewer: app.VerdictActor(ctx), ScopeIds: ids})
+	open, err := readViewerOpenRequests(ctx, s.q, sqlc.ViewerOpenRequestsParams{Viewer: app.VerdictActor(ctx), ScopeIds: ids, ScopeTypes: types})
 	if err != nil {
 		return nil, fmt.Errorf("join flags: %w", err)
 	}
