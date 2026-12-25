@@ -80,23 +80,17 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		if err != nil {
 			return nil, err
 		}
-		membership.apply(listing.Headers)
-		// a page whose faces are still loading when this read ends resolves the standing after them (ResolveStanding)
-		if !query.Selection.LateStanding() {
-			if err := readJoinFlags(ctx, bound, listing.Headers, membership, query.Selection); err != nil {
-				return nil, err
-			}
-		}
+		membership.apply(listing.Headers) // the standing of every space face is read once its document's last face has loaded (ResolveStanding)
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
 }
 
 // ResolveStanding reads the viewer's standing once for the faces of a loaded page whose selection asks for it, as the page's
-// own read does for a page whose faces it holds: a post's spaces content and the children of Space.subspaces are loaded
-// after the page, so the page's rows and those faces take their standing from this one read.
+// own read does for a page whose faces it holds, after the document's last face has loaded: the standing of its rows, its
+// ancestors, the children and the spaces it lists, an account's hosted spaces, all come from this one read.
 func (s *Store) ResolveStanding(ctx context.Context, headers app.BootDocument, selection app.SpaceSelection) error {
 	_, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (struct{}, error) {
-		return struct{}{}, readJoinFlags(ctx, bound, headers, selectedPageMembership{}, selection)
+		return struct{}{}, readJoinFlags(ctx, bound, headers, selection)
 	})
 	return err
 }

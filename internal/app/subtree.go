@@ -30,9 +30,9 @@ type SubtreePage struct {
 type SubtreeRepository interface {
 	ReadScope
 	ReadSubtreePage(ctx context.Context, query SubtreeQuery, after *uuid.UUID, order *string, first int) (*SubtreeListing, error)
-	// ResolveStanding reads the viewer's standing once for every space face of a loaded page whose selection asks for it: the
-	// page whose faces are still loading when its own read ends (SpaceSelection.LateStanding) resolves it here, after they are
-	// loaded.
+	// ResolveStanding reads the viewer's standing once for every space face of a document whose selection asks for it, after its
+	// last face has loaded, keeps the selected join and apply flags only where the viewer may still take the action, and carries
+	// the standing on each face.
 	ResolveStanding(ctx context.Context, headers BootDocument, selection SpaceSelection) error
 	HubHostID(ctx context.Context, host string) (*uuid.UUID, error)
 }
@@ -246,12 +246,10 @@ func (s *SubtreeService) loadPageFaces(ctx context.Context, listing *SubtreeList
 			return err
 		}
 	}
-	if selection.LateStanding() {
-		if err := s.Repository.ResolveStanding(ctx, listing.Headers, selection); err != nil {
-			return err
-		}
+	if err := s.ownerAccounts(ctx, listing.Headers, listing.Rows, selection, reads); err != nil {
+		return err
 	}
-	return s.ownerAccounts(ctx, listing.Headers, listing.Rows, selection, reads)
+	return resolveStanding(ctx, s.Repository, listing.Headers, selection)
 }
 
 // ownerAccounts is D0 step 2 after a page, its faces loaded, in its read scope: what the root read before it (reads, nil
@@ -315,17 +313,32 @@ func (s *SubtreeService) page(ctx context.Context, query SubtreeQuery, first int
 	return page, nil
 }
 
-// LateStanding is whether the page resolves the viewer's standing after its faces are loaded: some of its space faces load
-// after its own read (the spaces a post's content lists, the children of Space.subspaces in rounds), and the standing of every
-// space face is read once, together.
-func (s SpaceSelection) LateStanding() bool {
-	return s.MembershipStatus && (s.SubspaceDepth > 0 || s.PostFields.Spaces)
+// AsksSpaceStanding is whether a space face of the document selects the viewer's standing (a status, a request, a joining
+// preview, or a join or apply flag): in the selection itself, or in one nested in it, whose faces the document reads late (an
+// account's hosted spaces, the spaces of an owner's account, a template's documents, a comment room).
+func (s SpaceSelection) AsksSpaceStanding() bool {
+	if s.MembershipStatus {
+		return true
+	}
+	nested := []*SpaceSelection{s.Hosted, s.TemplateDocuments, s.CommentRoom}
+	for _, owner := range s.OwnerAccounts {
+		nested = append(nested, owner)
+	}
+	return slices.ContainsFunc(nested, func(selection *SpaceSelection) bool { return selection != nil && selection.AsksSpaceStanding() })
 }
 
-// childRound is the selection one more nesting of Space.subspaces is read with: the page resolves the standing of every face
-// once all its rounds are loaded, so a round asks none.
-func (s SpaceSelection) childRound() SpaceSelection {
-	s.SubspaceDepth--
-	s.MembershipStatus = false
-	return s
+// AsksStanding is whether a face of the document selects the viewer's standing: a space face, or an actor face that selects its
+// membership.
+func (s SpaceSelection) AsksStanding() bool {
+	return s.AsksSpaceStanding() || slices.Contains(s.ActorFields, "membership")
+}
+
+// resolveStanding reads the viewer's standing of every space face of a document, once, when its last face has loaded: the
+// standing is keyed by the ids of the faces, so no face is read before it is there, and none is read twice. Every entry point
+// that reads a document's faces ends with it.
+func resolveStanding(ctx context.Context, repository SubtreeRepository, headers BootDocument, selection SpaceSelection) error {
+	if !selection.AsksStanding() {
+		return nil
+	}
+	return repository.ResolveStanding(ctx, headers, selection)
 }

@@ -514,7 +514,7 @@ func (s *PostService) postHeaders(ctx context.Context, ids []uuid.UUID, fields P
 	if err != nil {
 		return nil, err
 	}
-	return page.Headers, nil
+	return page.Headers, resolveStanding(ctx, s.Boot.Reader.Repository, page.Headers, selection)
 }
 
 func postHeaderIDs(result *PostReadResult) []uuid.UUID {

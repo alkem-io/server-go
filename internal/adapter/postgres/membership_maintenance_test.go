@@ -103,7 +103,7 @@ func TestMembershipMaintenanceReads(t *testing.T) {
 		for _, id := range children {
 			headers[id] = &app.NodeHeader{ID: id, Type: "space", ParentID: &top, Details: app.NodeDetails{Depth: &depth}}
 		}
-		held, err := store.BindView(view).heldFaces(ctx, headers, children, selectedPageMembership{})
+		held, err := store.BindView(view).heldFaces(ctx, headers, children)
 		require.NoError(t, err)
 		for _, id := range children {
 			require.False(t, held[id])

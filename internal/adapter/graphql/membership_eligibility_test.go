@@ -1004,6 +1004,41 @@ func TestSubspacesAndParentCombineThroughAResolvedPathOverHTTP(t *testing.T) {
 	}
 }
 
+// The faces an account's hosted spaces name load after the page's own faces, as the last of the document: their standing is read
+// with every other space face's, once the document is complete, and equals what each space's own page gives its viewer.
+func TestAnAccountsHostedSpacesReadTheViewersStandingOnceOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+	own, _, _ := f.eligibility(t, f.admin, f.space, spaceEligibility)
+	require.Equal(t, "MEMBER", own.Node.Membership.Status, "the viewer is a member of the space its account hosts")
+	require.False(t, own.Node.Can.Apply, "a member is offered no apply")
+	const hosted = `query($id:UUID!){node(id:$id){... on User{account{hosted{spaces{id can{join apply} membership{status}}}}}}}`
+	trace := &statementCounter{names: map[string]int{}}
+	f.tracer.delegate = trace
+	answer := f.do(t, f.admin, hosted, map[string]any{"id": f.admin})
+	f.tracer.delegate = nil
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var result struct {
+		Node struct {
+			Account struct{ Hosted struct{ Spaces []spaceFlags } }
+		}
+	}
+	require.NoError(t, json.Unmarshal(answer.Data, &result))
+	var found bool
+	for _, space := range result.Node.Account.Hosted.Spaces {
+		if space.ID != f.space {
+			continue
+		}
+		found = true
+		require.Equal(t, own.Node.Membership.Status, space.Membership.Status)
+		require.Equal(t, own.Node.Can.Join, space.Can.Join, "join, as the space's own page gives it")
+		require.Equal(t, own.Node.Can.Apply, space.Can.Apply, "apply, as the space's own page gives it")
+	}
+	require.True(t, found, "the account hosts the space")
+	require.Equal(t, 1, trace.names["ViewerOpenRequests"], "%v", trace.names)
+}
+
 // The parent of a point page, with its flags and its membership status, request and joining preview, is read once for its standing: the field
 // gate serves a reference face's membership for what the carried standing holds, so the parent answers its status and its
 // request, as the page's own face does, and no second source answers for the parent.

@@ -725,6 +725,9 @@ func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input Memb
 	if err != nil {
 		return nil, err
 	}
+	if err := resolveStanding(ctx, s.Reader, listing.Headers, selection); err != nil {
+		return nil, err
+	}
 	page.Headers = listing.Headers
 	for _, c := range rows {
 		if len(page.Members) > first {

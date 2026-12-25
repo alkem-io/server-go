@@ -123,7 +123,8 @@ func (s *SubtreeService) readChildFaces(ctx context.Context, headers BootDocumen
 	if selection.SubspaceDepth == 0 {
 		return nil
 	}
-	children := SubtreeQuery{Selection: selection.childRound()}
+	children := SubtreeQuery{Selection: selection}
+	children.Selection.SubspaceDepth--
 	if children.Selection.SubspaceDepth == 0 {
 		children.Selection.Fields = slices.DeleteFunc(slices.Clone(selection.Fields), func(field string) bool { return field == "subspaces" })
 	}

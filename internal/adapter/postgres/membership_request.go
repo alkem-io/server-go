@@ -610,12 +610,12 @@ func membershipDomainOrganizations(ctx context.Context, q *sqlc.Queries, actor u
 // stands on (the entry role held, or an open application or a pending invitation of its own) offers neither, because the
 // calls behind them refuse. A subspace's join also needs the self-join's ancestor check, which siblings share through their
 // parent, and an organization's join the verified-domain rule.
-func readJoinFlags(ctx context.Context, bound *BoundStore, headers app.BootDocument, membership selectedPageMembership, selection app.SpaceSelection) error {
+func readJoinFlags(ctx context.Context, bound *BoundStore, headers app.BootDocument, selection app.SpaceSelection) error {
 	faces := standingFaces(headers, selection)
 	if len(faces) == 0 {
 		return nil
 	}
-	held, err := bound.heldFaces(ctx, headers, faces, membership)
+	held, err := bound.heldFaces(ctx, headers, faces)
 	if err != nil {
 		return err
 	}
@@ -641,7 +641,7 @@ func standingFaces(headers app.BootDocument, selection app.SpaceSelection) []uui
 			if actors && joinFlagFace(face) {
 				faces = append(faces, id)
 			}
-		case selection.MembershipStatus && face.Type == "space":
+		case selection.AsksSpaceStanding() && face.Type == "space":
 			faces = append(faces, id)
 		}
 	}
@@ -700,19 +700,18 @@ func joinFlagFace(face *app.NodeHeader) bool {
 }
 
 // heldFaces says which faces the viewer already stands on, by the one definition of standing (ViewerOpenRequests'
-// Standing, the same as membership { status }). A face whose standing the page already read for its status takes it
-// from there, the parent of a point page too. The others come from one read of the viewer's open requests and held
-// roles keyed on them, and the face then carries it. An anonymous viewer stands nowhere.
-func (s *BoundStore) heldFaces(ctx context.Context, headers app.BootDocument, faces []uuid.UUID, membership selectedPageMembership) (map[uuid.UUID]bool, error) {
+// Standing, the same as membership { status }). A face that already carries its standing, which the page read before its
+// statement for the request a point page selects and the actor faces a membership selection scoped, takes it from there. The
+// others come from one read of the viewer's open requests and held roles keyed on their ids, and each face then carries it.
+// An anonymous viewer stands nowhere.
+func (s *BoundStore) heldFaces(ctx context.Context, headers app.BootDocument, faces []uuid.UUID) (map[uuid.UUID]bool, error) {
 	held := map[uuid.UUID]bool{}
 	if app.ActorFrom(ctx).Anonymous {
 		return held, nil
 	}
 	var unread []uuid.UUID
 	for _, id := range faces {
-		if standing, read := membership.held(id, headers[id]); read {
-			held[id] = standing
-		} else if standing := headers[id].Details.PageMembership; standing != nil { // read for the status of the page's parent
+		if standing := headers[id].Details.PageMembership; standing != nil {
 			held[id] = standing.Status != "NONE"
 		} else {
 			unread = append(unread, id)
@@ -732,19 +731,4 @@ func (s *BoundStore) heldFaces(ctx context.Context, headers app.BootDocument, fa
 		headers[id].Details.PageMembership = &app.PageMembership{Status: status, RequestID: open.IDs[id]}
 	}
 	return held, nil
-}
-
-// held is the standing this page's own read of the viewer's open requests gives a face, with whether it read one: the
-// root of a point page selecting membership { status }, and the actor faces a membership selection scoped.
-func (selected selectedPageMembership) held(id uuid.UUID, face *app.NodeHeader) (held, read bool) {
-	switch {
-	case selected.open == nil:
-		return false, false
-	case id == selected.root && !face.Details.IsActor && selected.scope.MembershipStatus:
-		return selected.open.Standing(id, face.Details.Roles) != "NONE", true // the page's own row carries the held roles
-	case face.Details.IsActor && slices.Contains(selected.scope.ActorFields, "membership"):
-		roles, scoped := selected.open.Roles[id]
-		return scoped && selected.open.Standing(id, roles) != "NONE", scoped
-	}
-	return false, false
 }

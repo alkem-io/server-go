@@ -56,6 +56,9 @@ func TestStandingFacesAreEverySpaceFaceTheDocumentResolved(t *testing.T) {
 		"the actor faces' membership":    {app.SpaceSelection{ActorFields: []string{"membership"}}, []*app.NodeHeader{organization}},
 		"actors' membership and a space": {app.SpaceSelection{MembershipStatus: true, ActorFields: []string{"membership"}}, append([]*app.NodeHeader{organization}, spaces...)},
 		"another actor field":            {app.SpaceSelection{ActorFields: []string{"displayName"}}, nil},
+		"an account's hosted spaces ask": {app.SpaceSelection{Hosted: &app.SpaceSelection{MembershipStatus: true}}, spaces},
+		"an owner's hosted spaces ask":   {app.SpaceSelection{OwnerAccounts: map[string]*app.SpaceSelection{"host": {Hosted: &app.SpaceSelection{MembershipStatus: true}}}}, spaces},
+		"hosted spaces that ask nothing": {app.SpaceSelection{Hosted: &app.SpaceSelection{}}, nil},
 	} {
 		require.ElementsMatch(t, ids(tc.want...), standingFaces(headers, tc.selection), name)
 	}
