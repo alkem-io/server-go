@@ -44,7 +44,7 @@ func TestWebClientBoundaryRequiresExactlyOneWebClientHeader(t *testing.T) {
 
 func TestSessionBoundaryRefusesUnusableConfiguredOrigins(t *testing.T) {
 	for _, origin := range []string{"", "://", "https://", "https://*.test", "https://user@platform.test", "https://platform.test/path", "https://platform.test?query=1", "https://platform.test#fragment", "ftp://platform.test"} {
-		_, err := NewGateway(nil, nil, origin)
+		_, err := NewGateway(nil, nil, origin, hubOrigins(nil))
 		require.Error(t, err, origin)
 	}
 }

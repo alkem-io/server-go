@@ -90,7 +90,7 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	leave := &matrixclient.LeaveRoomHandler{Conversations: &app.NativeConversationLeaveService{Repository: store},
 		IDs: ids, Logger: logger, MaxRequestBytes: matrixConfig.MaxRequestBytes}
 	router := chi.NewRouter()
-	gateway, err := matrixclient.NewGateway(admission, nil, "https://platform.test")
+	gateway, err := matrixclient.NewGateway(admission, nil, "https://platform.test", noHubOrigins{})
 	require.NoError(t, err)
 	router.Group(func(r chi.Router) {
 		r.Use(gateway.Boundary)

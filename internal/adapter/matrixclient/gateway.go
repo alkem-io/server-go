@@ -24,6 +24,12 @@ type Gateway struct {
 	platform *SessionAuth
 	bearer   *Auth
 	origin   string
+	hubs     HubOrigins
+}
+
+// HubOrigins recognises a registered innovation hub's own address, where the web client opens its chat in place (#327).
+type HubOrigins interface {
+	IsHubOrigin(ctx context.Context, origin string) (bool, error)
 }
 
 func (g *Gateway) Boundary(next http.Handler) http.Handler {
@@ -47,12 +53,12 @@ func (g *Gateway) Boundary(next http.Handler) http.Handler {
 	})
 }
 
-func NewGateway(platform *SessionAuth, bearer *Auth, platformURL string) (*Gateway, error) {
+func NewGateway(platform *SessionAuth, bearer *Auth, platformURL string, hubs HubOrigins) (*Gateway, error) {
 	origin, err := sessionPlatformOrigin(platformURL)
 	if err != nil {
 		return nil, err
 	}
-	return &Gateway{platform: platform, bearer: bearer, origin: origin}, nil
+	return &Gateway{platform: platform, bearer: bearer, origin: origin, hubs: hubs}, nil
 }
 
 // Admit runs on the ForwardAuth listener, before either Core or File sees the request.
@@ -100,14 +106,25 @@ func (g *Gateway) platformEntry(w http.ResponseWriter, r *http.Request, next htt
 	})).ServeHTTP(w, r)
 }
 
+// allowPlatformOrigin admits a browser request from the platform's origin or a registered hub's own address.
 func (g *Gateway) allowPlatformOrigin(w http.ResponseWriter, r *http.Request) bool {
 	origins := r.Header.Values("Origin")
-	if len(origins) > 1 || (len(origins) == 1 && origins[0] != g.origin) {
-		w.Header().Add("Vary", "Origin")
-		WriteError(w, Forbidden("platform origin required"))
-		return false
+	if len(origins) == 0 || len(origins) == 1 && origins[0] == g.origin {
+		return true
 	}
-	return true
+	w.Header().Add("Vary", "Origin")
+	hub := false
+	if len(origins) == 1 {
+		var err error
+		if hub, err = g.hubs.IsHubOrigin(r.Context(), origins[0]); err != nil {
+			WriteError(w, g.platform.unavailable(r.Context(), "hub origin", err))
+			return false
+		}
+	}
+	if !hub {
+		WriteError(w, Forbidden("platform origin required"))
+	}
+	return hub
 }
 
 func WriteGatewayIdentity(w http.ResponseWriter, r *http.Request) error {

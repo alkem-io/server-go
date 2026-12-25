@@ -113,40 +113,40 @@ func TestConversationMatrixHTTP(t *testing.T) {
 	t.Run("startup requires session authority and signing configuration", func(t *testing.T) {
 		unbound := auth
 		unbound.Session = &middleware.SessionConfig{}
-		routes, err := conversationMatrixRoutes(ctx, cfg, unbound, store, source, redis, core, bearer, nil, logger)
+		routes, err := conversationMatrixRoutes(ctx, cfg, unbound, store, source, redis, core, bearer, nil, noHubOrigins{}, logger)
 		require.ErrorContains(t, err, "matrix platform session store is required")
 		require.Nil(t, routes)
 
 		badOrigin := *cfg
 		badOrigin.Identity.PublicBaseURL += "/wrong"
-		routes, err = conversationMatrixRoutes(ctx, &badOrigin, auth, store, source, redis, core, bearer, nil, logger)
+		routes, err = conversationMatrixRoutes(ctx, &badOrigin, auth, store, source, redis, core, bearer, nil, noHubOrigins{}, logger)
 		require.ErrorContains(t, err, "invalid Matrix session platform origin")
 		require.Nil(t, routes)
 
-		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, uuid.Nil, bearer, nil, logger)
+		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, uuid.Nil, bearer, nil, noHubOrigins{}, logger)
 		require.ErrorContains(t, err, "core service actor unresolved")
 		require.Nil(t, routes)
 
 		badKey := *cfg
 		badKey.Matrix.Sync.TokenKey = "short"
-		routes, err = conversationMatrixRoutes(ctx, &badKey, auth, store, source, redis, core, bearer, nil, logger)
+		routes, err = conversationMatrixRoutes(ctx, &badKey, auth, store, source, redis, core, bearer, nil, noHubOrigins{}, logger)
 		require.ErrorContains(t, err, "sync token key must be at least 32 bytes")
 		require.Nil(t, routes)
 
-		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
+		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, noHubOrigins{}, logger)
 		require.NoError(t, err)
 		require.NotNil(t, routes)
 
 		disabled := *cfg
 		disabled.Matrix.ServerName = ""
-		routes, err = conversationMatrixRoutes(ctx, &disabled, auth, store, source, redis, core, bearer, nil, logger)
+		routes, err = conversationMatrixRoutes(ctx, &disabled, auth, store, source, redis, core, bearer, nil, noHubOrigins{}, logger)
 		require.NoError(t, err, "Matrix-disabled startup builds no routes")
 		require.Nil(t, routes)
 
 		markersQuery := "MatrixReadMarkerKinds"
 		faults.query.Store(&markersQuery)
 		defer faults.query.Store(nil)
-		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
+		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, noHubOrigins{}, logger)
 		require.ErrorContains(t, err, "bind Matrix read markers")
 		require.Nil(t, routes)
 	})
@@ -162,7 +162,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 					_, err := pool.Exec(context.WithoutCancel(ctx), rename, hidden, kindName)
 					require.NoError(t, err)
 				})
-				routes, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
+				routes, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, noHubOrigins{}, logger)
 				require.ErrorIs(t, err, domain.ErrKindUnbound)
 				require.ErrorContains(t, err, "load Matrix sync policy")
 				require.Nil(t, routes)
@@ -173,7 +173,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		Directives: resolver.Directives(), Resolvers: &resolver.Resolver{Svc: services.Services, Cfg: cfg},
 	})
 	private := middleware.Auth(auth, logger, gqladapter.NewServer(executable, false, false))
-	matrix, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
+	matrix, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, noHubOrigins{}, logger)
 	require.NoError(t, err)
 	router, err := buildRouter(ctx, routerDeps{cfg: cfg, pool: pool, rdb: redis,
 		sessionCfg: sc, private: private, logger: logger, identity: &identityRuntime{actor: app.ActorResolver{Actors: store}}, matrix: matrix.mountPublic})
@@ -245,7 +245,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		otherSource := pgscope.New(otherPool)
 		otherStore := postgres.NewStore(otherSource, config.DefaultCorePolicy())
 		otherStore.SetRegistry(registry)
-		otherMatrix, err := conversationMatrixRoutes(ctx, cfg, auth, otherStore, otherSource, redis, core, bearer, nil, logger)
+		otherMatrix, err := conversationMatrixRoutes(ctx, cfg, auth, otherStore, otherSource, redis, core, bearer, nil, noHubOrigins{}, logger)
 		require.NoError(t, err)
 		other := chi.NewRouter()
 		otherMatrix.mount(other, logger)
@@ -1060,7 +1060,7 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	t.Run("calling state and timeline survive normal and disconnected hangup", func(t *testing.T) {
 		callConfig := *cfg
 		callConfig.Matrix.Calling.LiveKitServiceURL = "https://calls.test/livekit/jwt"
-		matrix, err := conversationMatrixRoutes(t.Context(), &callConfig, auth, store, source, redis, core, bearer, nil, logger)
+		matrix, err := conversationMatrixRoutes(t.Context(), &callConfig, auth, store, source, redis, core, bearer, nil, noHubOrigins{}, logger)
 		require.NoError(t, err)
 		private := chi.NewRouter()
 		matrix.mount(private, logger)

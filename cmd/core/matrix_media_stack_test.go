@@ -577,7 +577,7 @@ func newMatrixMediaStack(t *testing.T, pool *pgxpool.Pool, principals matrixMedi
 	require.NoError(t, err)
 	// replica starts one more Core's Matrix routes, with their own wake listeners, over the same database and Redis.
 	replica := func(t *testing.T, check func(*matrixRuntime)) (http.Handler, chi.Router) {
-		matrix, err := conversationMatrixRoutes(ctx, cfg, authConfig, store, source, redis, system, principals, nil, logger)
+		matrix, err := conversationMatrixRoutes(ctx, cfg, authConfig, store, source, redis, system, principals, nil, noHubOrigins{}, logger)
 		require.NoError(t, err)
 		check(matrix)
 		core, internal := chi.NewRouter(), internalRouter(store, logger)

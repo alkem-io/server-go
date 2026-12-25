@@ -36,7 +36,7 @@ func TestGatewayFailureReferences(t *testing.T) {
 	router := chi.NewRouter()
 	router.Use(logging.HTTP(logger, true))
 	mountApplicationGateway(router, cfg, middleware.AuthConfig{}, http.NotFoundHandler(), logger)
-	gateway, err := matrixclient.NewGateway(nil, nil, origin)
+	gateway, err := matrixclient.NewGateway(nil, nil, origin, noHubOrigins{})
 	require.NoError(t, err)
 	router.With(entryCORS(cfg.Identity), gateway.Boundary).Get("/_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
 		matrixclient.WriteError(w, matrixclient.MissingToken())

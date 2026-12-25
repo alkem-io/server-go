@@ -260,7 +260,7 @@ func mountMCP(ctx context.Context, cfg *config.Config, auth middleware.AuthConfi
 
 func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg middleware.AuthConfig,
 	store *postgres.Store, source *pgscope.Source, rdb *goredis.Client, coreActor uuid.UUID,
-	provider matrixclient.MatrixAuthenticator, index app.MessageSearchIndex, logger *zap.Logger,
+	provider matrixclient.MatrixAuthenticator, index app.MessageSearchIndex, hubs matrixclient.HubOrigins, logger *zap.Logger,
 ) (*matrixRuntime, error) {
 	if cfg.Matrix.ServerName == "" {
 		return nil, nil
@@ -277,7 +277,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	if err != nil {
 		return nil, err
 	}
-	gateway, err := matrixclient.NewGateway(auth, bearer, cfg.Identity.PublicBaseURL)
+	gateway, err := matrixclient.NewGateway(auth, bearer, cfg.Identity.PublicBaseURL, hubs)
 	if err != nil {
 		return nil, logging.Diagnostic("initialize Matrix gateway").Annotate(err)
 	}
@@ -563,7 +563,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 		mcp:          mcpHandler,
 		identity:     identity,
 	}
-	matrix, err := conversationMatrixRoutes(ctx, cfg, authCfg, store, source, rdb, svc.CoreServiceActor, identity.provider, svc.Search.Index, logger)
+	matrix, err := conversationMatrixRoutes(ctx, cfg, authCfg, store, source, rdb, svc.CoreServiceActor, identity.provider, svc.Search.Index, svc.Boot, logger)
 	if err != nil {
 		return logging.Diagnostic("mount conversation Matrix").Wrap(err)
 	}

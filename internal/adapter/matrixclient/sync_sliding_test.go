@@ -345,7 +345,7 @@ func (w slidingTestWake) SubscribeActor(uuid.UUID) (<-chan bool, func([]app.Conv
 func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 	resolved := livePlatformResolution()
 	resolver := &platformResolverWitness{result: resolved}
-	gateway, err := NewGateway(&SessionAuth{Resolver: resolver, Devices: &platformDevicesWitness{}, Logger: zap.NewNop()}, nil, "https://platform.test")
+	gateway, err := NewGateway(&SessionAuth{Resolver: resolver, Devices: &platformDevicesWitness{}, Logger: zap.NewNop()}, nil, "https://platform.test", hubOrigins(nil))
 	require.NoError(t, err)
 	room := uuid.New()
 	ids := MatrixIDs{Server: "fixture.test", System: uuid.New()}

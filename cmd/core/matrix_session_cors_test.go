@@ -14,7 +14,7 @@ import (
 
 func TestEntryCORSIsolatesMatrixSessionPreflight(t *testing.T) {
 	t.Parallel()
-	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test")
+	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test", noHubOrigins{})
 	require.NoError(t, err)
 	for _, test := range []struct {
 		path    string

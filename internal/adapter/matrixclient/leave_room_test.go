@@ -43,7 +43,7 @@ func TestLeaveRoomUsesVerifiedActorAndCanonicalRoom(t *testing.T) {
 		Conversations: membership, IDs: ids, Logger: auth.Logger, MaxRequestBytes: 64,
 	}
 	router := chi.NewRouter()
-	gateway, err := NewGateway(auth, nil, "https://platform.example.test")
+	gateway, err := NewGateway(auth, nil, "https://platform.example.test", hubOrigins(nil))
 	require.NoError(t, err)
 	Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler {
 		return gateway.Admit(next, false)

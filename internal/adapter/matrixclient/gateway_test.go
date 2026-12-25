@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -19,6 +20,32 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/logging"
 )
+
+// hubOrigins is the registered innovation hub addresses a gateway admits besides the platform's.
+type hubOrigins []string
+
+func (h hubOrigins) IsHubOrigin(_ context.Context, origin string) (bool, error) {
+	return slices.Contains(h, origin), nil
+}
+
+type hubsUnavailable struct{}
+
+func (hubsUnavailable) IsHubOrigin(context.Context, string) (bool, error) {
+	return false, errors.New("hub read failed")
+}
+
+// An origin Core cannot check against the registered hubs is an outage, neither a refusal nor an admission.
+func TestGatewayAnswersUnavailableWhenItCannotReadTheHubs(t *testing.T) {
+	platform := &SessionAuth{Resolver: &platformResolverWitness{result: livePlatformResolution()}, Devices: &platformDevicesWitness{}, Logger: zap.NewNop()}
+	gateway, err := NewGateway(platform, nil, "https://platform.test", hubsUnavailable{})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPut, "/_matrix/client/v3/rooms/room/send/m.room.message/txn", nil)
+	req.Header.Set("Origin", "https://hub.platform.test")
+	req.Header.Set("X-Alkemio-Client", "web")
+	res := httptest.NewRecorder()
+	gateway.Admit(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("an unchecked origin reached the API") }), false).ServeHTTP(res, req)
+	require.Equal(t, http.StatusServiceUnavailable, res.Code, res.Body.String())
+}
 
 func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 	const endpoint = "/_matrix/client/v3/account/whoami"
@@ -33,6 +60,7 @@ func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 		{"bearer without platform", app.SessionAbsent, false, true, "https://app.element.io", http.StatusOK},
 		{"web marker cannot select platform authentication", app.SessionInvalid, true, true, "https://platform.test", http.StatusOK},
 		{"platform origin refused", app.SessionValid, true, true, "https://app.element.io", http.StatusForbidden},
+		{"registered hub origin", app.SessionValid, true, true, "https://hub.platform.test", http.StatusOK},
 		{"platform web marker required", app.SessionValid, false, true, "https://platform.test", http.StatusForbidden},
 		{"no credential", app.SessionAbsent, false, false, "", http.StatusUnauthorized},
 		{"session store down", app.SessionUnavailable, true, true, "", http.StatusServiceUnavailable},
@@ -45,7 +73,7 @@ func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 			devices := &platformDevicesWitness{}
 			platform := &SessionAuth{Resolver: resolver, Devices: devices, Logger: zap.NewNop()}
 			bearer, provider := newAuthFixture()
-			gateway, err := NewGateway(platform, bearer, "https://platform.test")
+			gateway, err := NewGateway(platform, bearer, "https://platform.test", hubOrigins{"https://hub.platform.test"})
 			require.NoError(t, err)
 			handler := gateway.Admit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				require.NoError(t, WriteGatewayIdentity(w, r))
@@ -162,7 +190,7 @@ func TestGatewayLogsWhySessionResolutionFailedUnlessTheClientLeft(t *testing.T) 
 			core, logs := observer.New(zap.DebugLevel)
 			resolver := &platformResolverWitness{result: app.SessionResolution{State: app.SessionUnavailable, Err: tc.cause}}
 			platform := &SessionAuth{Resolver: resolver, Devices: &platformDevicesWitness{}, Logger: zap.New(core)}
-			gateway, err := NewGateway(platform, nil, "https://platform.test")
+			gateway, err := NewGateway(platform, nil, "https://platform.test", hubOrigins(nil))
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()

@@ -90,7 +90,7 @@ func TestMatrixDeviceReadsRefuseNonStockSessions(t *testing.T) {
 			platform := &SessionAuth{
 				Resolver: &platformResolverWitness{result: resolved}, Devices: &platformDevicesWitness{}, Logger: auth.Logger,
 			}
-			gateway, err := NewGateway(platform, auth, "https://platform.test")
+			gateway, err := NewGateway(platform, auth, "https://platform.test", hubOrigins(nil))
 			require.NoError(t, err)
 			directory := &matrixDeviceDirectoryWitness{}
 			devices := DeviceRoutes{Auth: auth, Directory: directory}

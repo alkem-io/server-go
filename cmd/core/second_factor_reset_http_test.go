@@ -95,7 +95,7 @@ func TestSecondFactorResetCutsEverySignInOverHTTP(t *testing.T) {
 	platformWithoutProof := bearer(f.member, memberID, platformClient, time.Time{})
 	grant := &resetMatrixGrant{}
 	matrix, err := matrixclient.NewGateway(&matrixclient.SessionAuth{Resolver: middleware.NewSessionResolver(authConfig)},
-		&matrixclient.Auth{Provider: grant, Grants: grant, Resolve: authConfig.Resolve, Logger: zap.NewNop()}, "https://platform.test")
+		&matrixclient.Auth{Provider: grant, Grants: grant, Resolve: authConfig.Resolve, Logger: zap.NewNop()}, "https://platform.test", noHubOrigins{})
 	require.NoError(t, err)
 	matrixAdmit := func(actor, identity uuid.UUID, signedIn time.Time, status int) {
 		t.Helper()
