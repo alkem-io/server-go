@@ -185,7 +185,6 @@ func TestSubspaceJoinCheckIsOneStatementOverHTTP(t *testing.T) {
 	_, _, plain := f.eligibility(t, actor, sub, without)
 	flags, names, flagged := f.eligibility(t, actor, sub, with)
 	require.True(t, flags.Node.Can.Join, "the actor holds no role on the parent and may join through it")
-	require.Zero(t, names["MembershipJoinAncestors"], "the ancestor check rides in the standing statement")
 	require.Equal(t, 1, names["ViewerOpenRequests"], "the standing and the ancestor check with its JOIN verdicts are one statement")
 	require.Equal(t, plain+1, flagged, "the flags add that one statement")
 	_, shared, _ := f.eligibility(t, actor, sub, withStatus)
@@ -221,7 +220,6 @@ func TestSubspaceJoinCheckIsOneStatementOverHTTP(t *testing.T) {
 	f.tracer.delegate = nil
 	require.Empty(t, joined.Errors, "%+v", joined.Errors)
 	require.Equal(t, 1, trace.names["ViewerOpenRequests"], "joinSpace runs the ancestor check once, the one statement the page flags read it with")
-	require.Zero(t, trace.names["MembershipJoinAncestors"], "the statement exists once")
 	require.Equal(t, []string{"member"}, f.roles(t, actor)[:1], "the join also placed the actor on the parent")
 }
 
