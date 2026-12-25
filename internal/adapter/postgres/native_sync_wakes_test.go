@@ -166,10 +166,7 @@ func TestConversationGrantWakesOnlyItsGrantee(t *testing.T) {
 		if _, err := tx.Exec(ctx, `SELECT set_config('app.actor',$1,true),set_config('app.requester',$1,true)`, user.String()); err != nil {
 			return err
 		}
-		granted, err := sqlc.New(tx).GrantConversationRole(ctx, sqlc.GrantConversationRoleParams{
-			Rooms: []uuid.UUID{room}, Actors: []uuid.UUID{organization}, Role: "member"})
-		require.EqualValues(t, 1, granted)
-		return err
+		return sqlc.New(tx).GrantConversationRole(ctx, sqlc.GrantConversationRoleParams{RoomID: room, Target: organization, Role: "member"})
 	}))
 	_, err = pool.Exec(ctx, "SELECT pg_notify('native_stream',$1)", fenceRoom.String())
 	require.NoError(t, err)
