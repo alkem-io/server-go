@@ -214,7 +214,9 @@ Five purposes declare `source_privilege: READ_META`. Four are membership notices
 
 The fifth purpose, `platform_admin_space_created`, reaches platform Support and License Managers who can see the new space's metadata, including when the space is private.
 
-Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. Support fallback for applications still routes to the configured email destination.
+Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. A stored one is deleted when a role change (demotion, leaving, removal) leaves its recipient without `GRANT` on the organization, and when the recipient or the organization is parked; getting the role back restores nothing. Support fallback for applications still routes to the configured email destination.
+
+A mention of an organization (`organization_mention`) and a message to it (`organization_message`) reach its admins and owners, once per person. The other organization notices go to its admins only.
 
 When an administrator approves a space application or adds a member directly, the member-joined notice goes to the other space admins on their enabled channels. The new member still gets their own welcome according to their notification preferences.
 

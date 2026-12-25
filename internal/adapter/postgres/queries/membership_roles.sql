@@ -135,3 +135,13 @@ CROSS JOIN resource r JOIN entity re ON re.id=r.id JOIN entity pr ON pr.id=r.par
 SELECT DISTINCT d.grant_privilege::text AS grant_privilege
 FROM credential_allowed_role d JOIN entity r ON r.id=sqlc.arg(resource)::uuid
 WHERE d.resource_type=r.entity_type AND (d.resource_id IS NULL OR d.resource_id=r.id) AND d.role::text=sqlc.arg(role)::text;
+
+-- name: DropUnreadableOrganizationNotices :exec
+-- The target's stored organisation admin notices (source_privilege GRANT) go once it no longer holds GRANT on the
+-- organisation, the rule that hides them at read time (#24).
+-- The three types are read once by kind, so the delete reads only the target's notices of those types.
+DELETE FROM notification n
+WHERE n.recipient_id=sqlc.arg(actor)::uuid AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT'))
+  AND n.payload#>'{refs,organizations}' ? sqlc.arg(organization)::uuid::text
+  AND NOT (SELECT v.allowed FROM authz_native_check(authz_subject_of(sqlc.arg(actor)::uuid,sqlc.arg(actor)::uuid),
+           ARRAY[ROW(sqlc.arg(organization)::uuid,'GRANT'::authz_privilege)::authz_demand],false) v);

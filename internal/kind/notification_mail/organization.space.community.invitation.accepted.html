@@ -1,5 +1,5 @@
 {{define "organization_invitation_accepted"}}{{template "email_open" .}}{{if .FirstName}}Hi {{.FirstName}},{{else}}Hello,{{end}}<br>
           <a href="{{.AuthorURL}}">{{.Author.FirstName}}</a> accepted the invitation of <a href="{{.Origin}}{{.Target.Path}}">{{.Target.DisplayName}}</a> to join <a style="color:#1d384a; text-decoration: none;" href="{{.Origin}}{{.Scope.Path}}">{{.Scope.DisplayName}}</a>.
           <br><br>
-          <a class="action-button" href="{{.SubjectURL}}">Have a look</a><br><br>
+          <a class="action-button" style="color:#ffffff;background-color:#1d384a" href="{{.SubjectURL}}">Have a look</a><br><br>
         {{template "email_footer" .}}{{end}}
