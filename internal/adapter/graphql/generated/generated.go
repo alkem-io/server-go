@@ -9551,7 +9551,8 @@ type ProviderIdentityEdge {
 }
 `, BuiltIn: false},
 	{Name: "../schema/creations.graphql", Input: `# One creation mutation for a top-level space (account) and a subspace (parent); no space kind.
-input CreateSpaceInput { parent: UUID, account: UUID, plan: UUID, handle: String, blueprint: JSON!, template: UUID, tutorials: Boolean }
+# status: a top-level space's starting status, ACTIVE (the default) or INACTIVE; later changes are setSpaceStatus's.
+input CreateSpaceInput { parent: UUID, account: UUID, plan: UUID, handle: String, blueprint: JSON!, template: UUID, tutorials: Boolean, status: SpaceStatus }
 # Paths use blueprint-local keys and never disclose unreadable ids: an unusable external reference, or a source child space
 # skipped at the ('space','space') max_depth with its subtree.
 # SUBSPACE_UNAVAILABLE, POST_UNAVAILABLE: a capture's subspace or post the actor cannot READ.
@@ -51489,7 +51490,7 @@ func (ec *executionContext) unmarshalInputCreateSpaceInput(ctx context.Context, 
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"parent", "account", "plan", "handle", "blueprint", "template", "tutorials"}
+	fieldsInOrder := [...]string{"parent", "account", "plan", "handle", "blueprint", "template", "tutorials", "status"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
@@ -51545,6 +51546,13 @@ func (ec *executionContext) unmarshalInputCreateSpaceInput(ctx context.Context, 
 				return it, err
 			}
 			it.Tutorials = data
+		case "status":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("status"))
+			data, err := ec.unmarshalOSpaceStatus2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐSpaceStatus(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Status = data
 		}
 	}
 	return it, nil
@@ -68083,6 +68091,22 @@ func (ec *executionContext) marshalOSpaceStatus2ᚕgithubᚗcomᚋalkemᚑioᚋs
 	}
 
 	return ret
+}
+
+func (ec *executionContext) unmarshalOSpaceStatus2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐSpaceStatus(ctx context.Context, v any) (*model.SpaceStatus, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var res = new(model.SpaceStatus)
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalOSpaceStatus2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐSpaceStatus(ctx context.Context, sel ast.SelectionSet, v *model.SpaceStatus) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return v
 }
 
 func (ec *executionContext) marshalOStage2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐStageᚄ(ctx context.Context, sel ast.SelectionSet, v []model.Stage) graphql.Marshaler {

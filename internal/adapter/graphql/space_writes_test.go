@@ -619,6 +619,30 @@ func TestUpdateSpaceResentHandleNeedsNoRenamePrivilegeOverHTTP(t *testing.T) {
 	f.refused(t, f.do(t, f.stranger, edit, in), "FORBIDDEN")
 }
 
+// A rename onto a handle a sibling holds answers HANDLE_TAKEN, as createSpace does, at the top level and in a subspace,
+// through updateSpace and the generic updateActor alike; the same handle under another parent is free.
+func TestUpdateSpaceTakenHandleOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	other := "sw-taken-" + uuid.NewString()[:8]
+	_, err := f.pool.Exec(t.Context(), `SELECT create_space_graph(platform_id(),$1,'Other root',$2::jsonb,$3,$4,p_creator_roles=>false)`,
+		other, spaceWriteFacts, f.hostAccount, f.admin)
+	require.NoError(t, err)
+	const rename = `mutation($id:UUID!,$handle:String){updateSpace(id:$id,handle:$handle){id}}`
+	handle := func(id uuid.UUID) any { return f.value(t, `SELECT handle FROM entity WHERE id=$1`, id) }
+	for _, mutation := range []string{rename, `mutation($id:UUID!,$handle:String){updateActor(id:$id,handle:$handle){id}}`} {
+		for id, taken := range map[uuid.UUID]any{f.space: other, f.first: handle(f.second)} {
+			stored := handle(id)
+			response := f.do(t, f.admin, mutation, map[string]any{"id": id, "handle": taken})
+			f.refused(t, response, "HANDLE_TAKEN")
+			require.Equal(t, "handle is taken", response.Errors[0].Message)
+			require.Equal(t, stored, handle(id))
+		}
+	}
+	require.Empty(t, f.do(t, f.admin, rename, map[string]any{"id": f.first, "handle": other}).Errors, "another parent's handle")
+	require.Equal(t, other, handle(f.first))
+}
+
 // The 3 to 28 character limit is a subspace's: the body of a top-level Space template keeps the handle it is given.
 func TestUpdateTemplateBodyHandleLimitOverHTTP(t *testing.T) {
 	t.Parallel()

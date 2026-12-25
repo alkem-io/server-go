@@ -474,13 +474,14 @@ type CreatePostInput struct {
 }
 
 type CreateSpaceInput struct {
-	Parent    *uuid.UUID `json:"parent,omitempty"`
-	Account   *uuid.UUID `json:"account,omitempty"`
-	Plan      *uuid.UUID `json:"plan,omitempty"`
-	Handle    *string    `json:"handle,omitempty"`
-	Blueprint any        `json:"blueprint"`
-	Template  *uuid.UUID `json:"template,omitempty"`
-	Tutorials *bool      `json:"tutorials,omitempty"`
+	Parent    *uuid.UUID   `json:"parent,omitempty"`
+	Account   *uuid.UUID   `json:"account,omitempty"`
+	Plan      *uuid.UUID   `json:"plan,omitempty"`
+	Handle    *string      `json:"handle,omitempty"`
+	Blueprint any          `json:"blueprint"`
+	Template  *uuid.UUID   `json:"template,omitempty"`
+	Tutorials *bool        `json:"tutorials,omitempty"`
+	Status    *SpaceStatus `json:"status,omitempty"`
 }
 
 type CuratedItem struct {

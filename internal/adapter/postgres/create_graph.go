@@ -229,6 +229,15 @@ func (t *graphCreationTx) SpacePlans(ctx context.Context, account uuid.UUID) ([]
 	return plans, mapErr(err)
 }
 
+// spaceHandleTaken names a uq_entity_handle violation as the requested space handle being taken. The caller's statement
+// writes that one handle, on a space, so the index can only name it; createSpace and updateSpace answer alike.
+func spaceHandleTaken(err error) error {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "uq_entity_handle" {
+		return fmt.Errorf("%w: %w", app.ErrSpaceHandleTaken, err)
+	}
+	return err
+}
+
 func (t *graphCreationTx) Space(ctx context.Context, in app.NewEntity, account, origin *uuid.UUID, body app.SpaceBody, creatorRoles bool) error {
 	facts, err := json.Marshal(body.Facts)
 	if err != nil {
@@ -240,8 +249,8 @@ func (t *graphCreationTx) Space(ctx context.Context, in app.NewEntity, account, 
 	}); err != nil {
 		// The space is the only handled row this statement inserts, so the handle index names the requested handle.
 		// A minted handle that lost a race is not the caller's to change: it stays a plain conflict.
-		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && in.Handle != nil && pgErr.ConstraintName == "uq_entity_handle" {
-			return fmt.Errorf("%w: %w", app.ErrSpaceHandleTaken, err)
+		if in.Handle != nil {
+			return spaceHandleTaken(err)
 		}
 		return err
 	}

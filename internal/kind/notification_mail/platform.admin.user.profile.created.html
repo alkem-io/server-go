@@ -1,5 +1,5 @@
 {{define "registration"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
         {{.Subject.DisplayName}} registered on Alkemio with the following email address: {{.Subject.Email}}.
           <br><br>
-          <a class="action-button" href="{{.SubjectURL}}">Have a look at {{.Subject.DisplayName}}'s profile</a><br><br>
+          <a class="action-button" style="color:#ffffff;background-color:#1d384a" href="{{.SubjectURL}}">Have a look at {{.Subject.DisplayName}}'s profile</a><br><br>
         {{template "email_footer" .}}{{end}}

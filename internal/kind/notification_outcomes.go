@@ -75,7 +75,8 @@ func globalRoleNotice(ctx context.Context, event OutboxEvent, origin string, rea
 		actions = append(actions, "removed the "+label+" role")
 	}
 	author := faces[fact.Actor]
-	audience := recipientsAt(entity.PlatformID, "roles-admin").users().except(fact.Actor)
+	// Every roles-admin is told, the admin who made the change included, but not by push about their own action (#417).
+	audience := recipientsAt(entity.PlatformID, "roles-admin").users().exceptPush(fact.Actor)
 	content := liveNoticeMail{noticeCopy: noticeCopy{Subject: subject, Author: author, Action: strings.Join(changes, ", ")},
 		RoleChanges: &notificationRoleChanges{Added: fact.Added, Removed: fact.Removed}}
 	notice := liveNotice{title: "Platform role changed", body: author.DisplayName + " " + strings.Join(actions, ", ") + " for " + subject.DisplayName,

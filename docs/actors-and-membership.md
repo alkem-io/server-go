@@ -262,7 +262,7 @@ On spaces, the application form and membership preview use `READ_META`, the lega
 | `invited`, `accepting` | `CANCEL` | `cancelled` | `DELETE` |
 | `rejected` | `ARCHIVE` | `archived` | `UPDATE` |
 
-Acceptance grants the entry role, then each extra role. An extra role that cannot be granted is recorded in `withheld_roles` with a reason (`role_limits`, `standing_lost`, `self_offer`, `offerer_deleted`) and the acceptance still succeeds. On an organization the offered extra roles are granted only while the offering actor still holds `INVITE` on it (its admins and owners, and Support); otherwise they are withheld as `standing_lost`. The seeded rules give the accept privilege to the admins of the invited actor's account: a user for itself, an organization's admins and owners for the organization.
+Acceptance grants the entry role, then each extra role. An extra role that cannot be granted is recorded in `withheld_roles` with a reason (`role_limits`, `standing_lost`, `self_offer`, `offerer_deleted`) and the acceptance still succeeds. On an organization the offered extra roles are granted only while the offering actor still holds `INVITE` on it (its admins and owners, and Support); otherwise they are withheld as `standing_lost`. On an organization, the admins' "invitation accepted" e-mail and in-app notice (`withheld_roles` in its payload) name each withheld role. The seeded rules give the accept privilege to the admins of the invited actor's account: a user for itself, an organization's admins and owners for the organization.
 
 `resendInvitation(id)` sends a pending email invitation again, under `INVITE` and a per recipient rate limit. `requests(resource | actor, state)` pages readable requests. By default, applications in `new`, `approving`, `approved` or `rejected` and invitations in `invited`, `accepting`, `accepted` or `rejected` remain visible. Archived and cancelled requests are omitted from both the page and the total. An explicit `state` selects that state under the same read permissions.
 
@@ -306,7 +306,7 @@ Deleting or deactivating a user, organization, guest, account or virtual contrib
 
 GraphQL exposes both modes for users and `SCRUB` only for organizations. Guests, accounts and virtual contributors expose `KEPT` only. `restoreActor(id)` still answers `RESTORE_NOT_AVAILABLE`.
 
-Both modes remove the actor's credentials, API keys and the credentials others hold on it, and end its sessions. A parked actor is left out of search, directory, member and mention listings, and its privileges are capped at `READ_META`. Its public face is "Deleted user", "Deleted organization", "Deleted account" or "Deleted virtual contributor". Open invitations and applications of the parked actor leave their actionable states through the declared transitions.
+Both modes remove the actor's credentials, API keys and the credentials others hold on it, and end its sessions. The organization admin notices those credentials let someone read are deleted with them. A parked actor is left out of search, directory, member and mention listings, and its privileges are capped at `READ_META`. Its public face is "Deleted user", "Deleted organization", "Deleted account" or "Deleted virtual contributor". Open invitations and applications of the parked actor leave their actionable states through the declared transitions.
 
 `SCRUB` also resets the profile to that face, removes profile links, attributes, labels, gallery items and file rows (with their document-editing tokens; the stored bytes stay), clears message bodies the actor sent, clears email, answers and message on its membership requests, removes its notifications, and nulls the declared personal keys in audit entries about it.
 
@@ -363,6 +363,7 @@ Assignment rules:
 - `audit-reader` cannot be combined with another role that has the same grant privilege.
 - `spaces-reader` requires a service actor or a user marked with the `core.service_profile` attribute.
 - A change writes an audit entry and the fact `platform.role.changed.v1`.
+- A change to a role other than a `feature-*` role notifies every user who holds `roles-admin` and can read the user whose role changed (`platform_admin_user_global_role_changed`; email on by default, in-app and push off), the admin who made it included, except that this admin gets no push about their own change.
 
 Administrative operations and the privilege each one checks:
 

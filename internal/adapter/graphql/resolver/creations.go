@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/99designs/gqlgen/graphql"
 
@@ -48,8 +49,12 @@ func (r *mutationResolver) CreateSpace(ctx context.Context, input model.CreateSp
 	if err != nil {
 		return nil, domain.ErrInvalid
 	}
+	status := ""
+	if input.Status != nil {
+		status = strings.ToLower(string(*input.Status))
+	}
 	result, err := r.Svc.SpaceCreate.CreateSpaceIntent(ctx, app.CreateSpaceInput{Parent: input.Parent, Account: input.Account, Plan: input.Plan,
-		Handle: input.Handle, Template: input.Template, Blueprint: blueprint, Tutorials: input.Tutorials != nil && *input.Tutorials})
+		Handle: input.Handle, Template: input.Template, Blueprint: blueprint, Tutorials: input.Tutorials != nil && *input.Tutorials, Status: status})
 	if err != nil {
 		return nil, err
 	}

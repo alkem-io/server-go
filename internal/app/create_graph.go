@@ -128,6 +128,7 @@ type NewSpace struct {
 	Tags           []string // nil keeps the source's
 	Public         bool     // the createSpace intent (gate, plan, roles), not the bootstrap
 	Blueprint      json.RawMessage
+	Status         string                                  // a top-level space's starting visibility; empty is active
 	staged         map[uuid.UUID]*preparedPostDocumentCopy // the template's Yjs slots, prepared before the transaction
 }
 

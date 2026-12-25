@@ -242,6 +242,9 @@ func readPageExtras(ctx context.Context, bound *BoundStore, headers app.BootDocu
 			return err
 		}
 	}
+	if err := readSpaceChildren(ctx, bound, headers, fields); err != nil {
+		return err
+	}
 	return readSpaceStorage(ctx, bound, headers, fields)
 }
 
@@ -274,6 +277,30 @@ func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.B
 				unreadable = append(unreadable, row.Unreadable...)
 			}
 		}
+	}
+	return nil
+}
+
+// readSpaceChildren lists Space.subspaces' child ids, in order, for every space on the page that admits the field.
+func readSpaceChildren(ctx context.Context, bound *BoundStore, headers app.BootDocument, fields []string) error {
+	if !slices.Contains(fields, "subspaces") {
+		return nil
+	}
+	var parents []uuid.UUID
+	for id, header := range headers {
+		if header.Type == "space" && header.CanReadField("subspaces") {
+			parents = append(parents, id)
+		}
+	}
+	if len(parents) == 0 {
+		return nil
+	}
+	rows, err := bound.q.ReadSpaceChildren(ctx, parents)
+	if err != nil {
+		return fmt.Errorf("read space children: %w", mapErr(err))
+	}
+	for _, row := range rows {
+		headers[row.Parent].ChildIDs = append(headers[row.Parent].ChildIDs, row.Child)
 	}
 	return nil
 }

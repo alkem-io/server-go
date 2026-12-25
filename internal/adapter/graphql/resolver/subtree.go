@@ -276,6 +276,7 @@ type spaceSelectionCollector struct {
 	room       ast.SelectionSet
 	forumDepth int32  // the forum list being collected: Forum.categories 1, ForumCategory.posts one deeper
 	forumRoot  string // the entity type declaring the outermost list being collected
+	subspaces  int    // the Space.subspaces nesting being collected
 	// classificationBody: a template body selection names Classification, so the core/classification facet is folded.
 	classificationBody bool
 }
@@ -330,6 +331,11 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.collectCan(fields, field)
 		case "categories", "posts":
 			c.forumList(fields, facets, field)
+		case "subspaces": // the children's fields join the page's; each nesting is one more round of their faces
+			c.subspaces++
+			selection.SubspaceDepth = max(selection.SubspaceDepth, c.subspaces)
+			c.collect(fields, facets, field.Selections, "Space", "Node")
+			c.subspaces--
 		case "parent":
 			selection.Parents = true
 			c.collect(&selection.Fields, &selection.Facets, field.Selections, "Space", "Node")
