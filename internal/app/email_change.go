@@ -121,12 +121,47 @@ func (s *EmailChangeService) observeAuthority(ctx context.Context, command *emai
 	if err == nil && (current == nil || current.Email == "") {
 		err = domain.ErrInvalid
 	}
+	if err == nil {
+		command.details.OldEmail, err = s.startingAddress(ctx, *command.entry.SubjectID, current)
+	}
 	if err != nil {
 		command.failure, command.details.OutcomeDetail = err, "identity_unavailable"
-	} else {
-		command.details.OldEmail = current.Email
 	}
 	return current
+}
+
+const emailChangeHistoryPage = 20
+
+// startingAddress is the address the change starts from: the provider's, unless an earlier attempt left its new
+// address there unverified. That attempt took the original address with it, and its failed outcome names it.
+func (s *EmailChangeService) startingAddress(ctx context.Context, subject uuid.UUID, current *identity.Identity) (string, error) {
+	if current.EmailVerified {
+		return current.Email, nil
+	}
+	var before *time.Time
+	for {
+		page, err := s.Audit.FindBySubject(ctx, subject, audit.CategoryEmailChange, before, emailChangeHistoryPage)
+		if err != nil {
+			return "", err
+		}
+		for _, entry := range page {
+			var details EmailChangeDetails
+			if entry.Action != "email_change" || json.Unmarshal(entry.Payload, &details) != nil {
+				continue
+			}
+			switch {
+			case entry.Outcome == audit.OutcomeCompleted:
+				return current.Email, nil // a completed change leaves the provider's address confirmed
+			case entry.Outcome == audit.OutcomeFailed && details.OutcomeDetail == "provider_address_unverified" &&
+				details.NewEmail == current.Email && details.OldEmail != "":
+				return details.OldEmail, nil
+			}
+		}
+		if len(page) < emailChangeHistoryPage {
+			return current.Email, nil
+		}
+		before = &page[len(page)-1].CreatedAt
+	}
 }
 
 func (s *EmailChangeService) begin(ctx context.Context, subject uuid.UUID, command *emailCommand) error {
@@ -212,10 +247,10 @@ func emailChangeIdentity(ctx context.Context, tx IdentityProjectionTx) (uuid.UUI
 }
 
 func (s *EmailChangeService) confirmAndObserve(ctx context.Context, c *emailCommand, current *identity.Identity) (*identity.Identity, error) {
-	if current.Email != c.details.NewEmail || !current.EmailVerified { // an address the provider holds unverified is written again
-		current, c.failure = s.Identities.ChangeEmail(ctx, c.identityID, c.details.OldEmail, c.details.NewEmail)
+	if held := current.Email; held != c.details.NewEmail || !current.EmailVerified { // an address the provider holds unverified is written again
+		current, c.failure = s.Identities.ChangeEmail(ctx, c.identityID, held, c.details.NewEmail)
 		if c.failure != nil {
-			current, c.failure = s.settle(ctx, c.identityID, c.details.OldEmail, c.details.NewEmail, c.failure)
+			current, c.failure = s.settle(ctx, c.identityID, held, c.details.NewEmail, c.failure)
 		}
 	}
 	if c.failure != nil {
