@@ -772,12 +772,14 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
 ), meta_set AS MATERIALIZED (
- -- the owner's sets of the selected choice attributes its type declares; the bound declarations are read once
- SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
- FROM facet_target h CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
-  WHERE s.attribute_type_id=ANY(h.choices)
-   AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id
-   AND ((SELECT i.meta_choice_types FROM input i)->h.entity_type::text)?s.attribute_type_id::text OFFSET 0) s
+ -- The owners' sets are read once by the owners' keys. A set is kept for a selected choice attribute its owner's type
+ -- declares; each owner's type and selected attributes, and the bound declarations, are read once for the statement.
+ SELECT s.owner_entity_id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
+ FROM choice_set s CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(h.id,jsonb_build_array(h.entity_type,to_jsonb(h.choices)))
+   FROM facet_target h WHERE cardinality(h.choices)>0)->s.owner_entity_id::text AS face OFFSET 0) h
+ WHERE s.owner_entity_id=ANY(ARRAY(SELECT h.id FROM facet_target h WHERE cardinality(h.choices)>0))
+  AND (h.face->1)?s.attribute_type_id::text
+  AND ((SELECT i.meta_choice_types FROM input i)->(h.face->>0))?s.attribute_type_id::text
 ), meta_choice AS MATERIALIZED (
  SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
@@ -2203,12 +2205,14 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
 ), meta_set AS MATERIALIZED (
- -- the owner's sets of the selected choice attributes its type declares; the bound declarations are read once
- SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
- FROM facet_target h CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
-  WHERE s.attribute_type_id=ANY(h.choices)
-   AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id
-   AND ((SELECT i.meta_choice_types FROM input i)->h.entity_type::text)?s.attribute_type_id::text OFFSET 0) s
+ -- The owners' sets are read once by the owners' keys. A set is kept for a selected choice attribute its owner's type
+ -- declares; each owner's type and selected attributes, and the bound declarations, are read once for the statement.
+ SELECT s.owner_entity_id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
+ FROM choice_set s CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(h.id,jsonb_build_array(h.entity_type,to_jsonb(h.choices)))
+   FROM facet_target h WHERE cardinality(h.choices)>0)->s.owner_entity_id::text AS face OFFSET 0) h
+ WHERE s.owner_entity_id=ANY(ARRAY(SELECT h.id FROM facet_target h WHERE cardinality(h.choices)>0))
+  AND (h.face->1)?s.attribute_type_id::text
+  AND ((SELECT i.meta_choice_types FROM input i)->(h.face->>0))?s.attribute_type_id::text
 ), meta_choice AS MATERIALIZED (
  SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
