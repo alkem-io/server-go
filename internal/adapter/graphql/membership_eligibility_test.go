@@ -151,11 +151,31 @@ func TestSubspaceJoinCheckIsOneStatementOverHTTP(t *testing.T) {
 	_, _, plain := f.eligibility(t, actor, sub, without)
 	flags, names, flagged := f.eligibility(t, actor, sub, with)
 	require.True(t, flags.Node.Can.Join, "the actor holds no role on the parent and may join through it")
-	require.Equal(t, 1, names["MembershipJoinAncestors"], "the ancestor check and its JOIN verdicts are one statement")
-	require.Equal(t, 1, names["ViewerOpenRequests"], "the standing is one read")
-	require.Equal(t, plain+2, flagged, "the flags add the standing and the ancestor check")
+	require.Zero(t, names["MembershipJoinAncestors"], "the ancestor check rides in the standing statement")
+	require.Equal(t, 1, names["ViewerOpenRequests"], "the standing and the ancestor check with its JOIN verdicts are one statement")
+	require.Equal(t, plain+1, flagged, "the flags add that one statement")
 	_, shared, _ := f.eligibility(t, actor, sub, withStatus)
 	require.Equal(t, 1, shared["ViewerOpenRequests"], "the page's standing serves membership { status } and the flags")
+	// the two shapes of the one statement: a document that asks the join flags passes the parents of its subspaces, so the ancestor check
+	// rides with the standing; one that asks only the status or the request passes none, and the statement is the standing read alone
+	parents := func(document string) (statements int, passed []uuid.UUID) {
+		trace := &argTrace{name: "ViewerOpenRequests"}
+		f.tracer.delegate = trace
+		answer := f.do(t, actor, document, map[string]any{"id": sub})
+		f.tracer.delegate = nil
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		for _, args := range trace.args {
+			passed = append(passed, args[7].([]uuid.UUID)...)
+		}
+		return len(trace.args), passed
+	}
+	const statusOnly = `query($id:UUID!){node(id:$id){... on Space{id membership{status request{id}}}}}`
+	statements, passed := parents(statusOnly)
+	require.Equal(t, 1, statements, "a status or request alone is the standing read")
+	require.Empty(t, passed, "and passes no parent: the statement returns no ancestor rows")
+	statements, passed = parents(with)
+	require.Equal(t, 1, statements)
+	require.Equal(t, []uuid.UUID{f.space}, passed, "the flags pass the subspace's parent to the same statement")
 	const withParent = `query($id:UUID!){node(id:$id){... on Space{id can{join apply} membership{status} parent{id can{join apply} membership{status}}}}}`
 	_, shared, _ = f.eligibility(t, actor, sub, withParent)
 	require.Equal(t, 1, shared["ViewerOpenRequests"], "the page's standing serves the space, its parent and the flags of both")

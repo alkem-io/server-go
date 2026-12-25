@@ -476,6 +476,9 @@ ORDER BY p.unpromoted,p.display_name,p.id;
 
 -- name: ViewerOpenRequests :many
 -- One newest open request per resource. A point page limits standing to its own resources and selects only its request fields.
+-- A document that also asks the join and apply flags passes the parents of its subspaces (join_parents): the same statement
+-- then returns, after the standing rows, each parent and ancestor space where the viewer holds no live entry role, with the
+-- viewer's own JOIN verdict on it, which is what a self-join of any child of the parent would also join.
 WITH scoped AS MATERIALIZED (
  -- the caller that holds the faces names their types (scope_types, parallel to scope_ids), so a key costs no lookup of its own
  SELECT s.id,(sqlc.narg(scope_types)::text[])[s.n]::text AS entity_type
@@ -504,10 +507,23 @@ WITH scoped AS MATERIALIZED (
  FROM (SELECT array_agg(ROW(o.id,sqlc.narg(summary_privilege)::public.authz_privilege)::public.authz_demand) AS asks
   FROM opened o WHERE (o.resource=sqlc.narg(scope_id)::uuid OR o.resource=ANY(sqlc.narg(scope_ids)::uuid[])) AND sqlc.narg(summary_privilege)::public.authz_privilege IS NOT NULL HAVING count(*)>0) d
  CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) a(target,privilege,allowed,proofs)
+), missing AS MATERIALIZED (
+ SELECT p.id::uuid AS parent,a.id::uuid AS ancestor
+ FROM unnest(COALESCE(sqlc.narg(join_parents)::uuid[],'{}'::uuid[])) p(id)
+ CROSS JOIN LATERAL entity_ancestors(p.id) a(id,entity_type,depth)
+ JOIN entity_type_config acfg ON acfg.entity_type=a.entity_type
+ WHERE a.entity_type='space' AND NOT EXISTS (
+  SELECT FROM credential c WHERE c.resource_id=a.id AND c.actor_id=sqlc.arg(viewer)::uuid
+   AND c.role::public.authz_relation=acfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))
+), verdicts AS MATERIALIZED (
+ SELECT v.target,v.allowed
+ FROM public.authz_evaluate(ARRAY(SELECT DISTINCT ROW(m.ancestor,'JOIN'::public.authz_privilege)::public.authz_demand FROM missing m),false)
+  v(target,privilege,allowed,proofs)
 )
 SELECT COALESCE(cfg.membership_entry_role::text,'')::text AS entry_role,o.id,COALESCE(o.resource,s.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS resource,COALESCE(o.kind,'')::text AS kind,
  COALESCE(a.allowed,false)::boolean AS readable,o.state,o.message,o.created_at,o.created_by,o.request_roles,
- COALESCE(h.roles,'{}')::text[] AS held_roles
+ COALESCE(h.roles,'{}')::text[] AS held_roles,
+ NULL::uuid AS join_parent,NULL::uuid AS join_ancestor,NULL::boolean AS join_allowed
 -- an id whose type the caller named has it from the caller; one it did not name has its type by key: a join let the NULL scope
 -- plan a hash over the whole entity table
 FROM scoped s LEFT JOIN LATERAL (
@@ -515,4 +531,8 @@ FROM scoped s LEFT JOIN LATERAL (
  UNION ALL SELECT s.entity_type::public.authz_entity_type WHERE s.entity_type IS NOT NULL OFFSET 0) e ON true
 JOIN entity_type_config cfg ON cfg.entity_type=COALESCE(e.entity_type,'space')
 LEFT JOIN held h ON h.resource_id=s.id
-LEFT JOIN opened o ON s.id IS NULL OR s.id=o.resource LEFT JOIN admitted a ON a.target=o.id;
+LEFT JOIN opened o ON s.id IS NULL OR s.id=o.resource LEFT JOIN admitted a ON a.target=o.id
+UNION ALL
+SELECT ''::text,NULL::uuid,'00000000-0000-0000-0000-000000000000'::uuid,''::text,false,NULL::text,NULL::text,NULL::timestamptz,NULL::uuid,
+ NULL::text[],'{}'::text[],m.parent,m.ancestor,COALESCE(v.allowed,false)::boolean
+FROM missing m LEFT JOIN verdicts v ON v.target=m.ancestor;

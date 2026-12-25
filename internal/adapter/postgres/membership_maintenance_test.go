@@ -18,7 +18,7 @@ import (
 )
 
 // A page's can.join reads each distinct parent's ancestors once: one child and six children of one parent name the same
-// parents, and the one statement that checks them reads the same.
+// parents, and the one statement that checks them, with the standing of the children, reads the same.
 func TestMembershipMaintenanceReads(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -56,7 +56,7 @@ func TestMembershipMaintenanceReads(t *testing.T) {
 			if err := view.QueryRow(ctx, count).Scan(&before); err != nil {
 				return err
 			}
-			if _, _, err := store.BindView(view).joinChecks(ctx, faces, map[uuid.UUID]bool{}); err != nil {
+			if _, _, err := store.BindView(view).standing(ctx, faces); err != nil {
 				return err
 			}
 			if err := view.QueryRow(ctx, count).Scan(&delta); err != nil {
@@ -101,7 +101,7 @@ func TestMembershipMaintenanceReads(t *testing.T) {
 		for _, id := range children {
 			faces = append(faces, &app.NodeHeader{ID: id, Type: "space", ParentID: &top, Details: app.NodeDetails{Depth: &depth}})
 		}
-		held, err := store.BindView(view).heldFaces(ctx, faces)
+		held, _, err := store.BindView(view).standing(ctx, faces)
 		require.NoError(t, err)
 		for _, face := range faces {
 			require.False(t, held[face.ID])
