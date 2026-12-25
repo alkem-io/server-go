@@ -18,14 +18,20 @@ CREATE TABLE activity (
 INSERT INTO activity(row_id,id,type,actor_id,subject_id,scope_id,root_id,payload,visibility,created_at)
 SELECT row_id,id,type,actor_id,subject_id,scope_id,root_id,payload,visibility,created_at FROM activity_by_month
 ORDER BY created_at,row_id;
+-- the highest row_id the old identity issued, a deleted row's included, read before its sequence goes with the old table
+CREATE TEMP TABLE activity_row_issued AS
+ SELECT GREATEST((SELECT COALESCE(max(row_id),0) FROM activity),
+  (SELECT CASE WHEN is_called THEN last_value ELSE last_value-1 END FROM activity_row_id_seq)) AS row_id;
 DROP TABLE activity_by_month;
 ALTER TABLE activity ALTER COLUMN row_id SET NOT NULL, ALTER COLUMN id SET NOT NULL, ALTER COLUMN type SET NOT NULL,
   ALTER COLUMN actor_id SET NOT NULL, ALTER COLUMN subject_id SET NOT NULL, ALTER COLUMN scope_id SET NOT NULL,
   ALTER COLUMN root_id SET NOT NULL, ALTER COLUMN payload SET NOT NULL, ALTER COLUMN visibility SET NOT NULL,
   ALTER COLUMN created_at SET NOT NULL;
--- the identity goes on after the copy, so new rows continue above the highest row_id
+-- the identity goes on after the copy, and new rows continue above every row_id the old identity issued: a deleted row's
+-- id is never issued again, as before
 ALTER TABLE activity ALTER COLUMN row_id ADD GENERATED ALWAYS AS IDENTITY;
-SELECT setval(pg_get_serial_sequence('public.activity','row_id'),COALESCE(max(row_id),0)+1,false) FROM activity;
+SELECT setval(pg_get_serial_sequence('public.activity','row_id'),row_id+1,false) FROM activity_row_issued;
+DROP TABLE activity_row_issued;
 ALTER TABLE activity ADD PRIMARY KEY (created_at, row_id), ADD UNIQUE (id, created_at),
   ADD FOREIGN KEY (actor_id) REFERENCES entity(id),
   ADD FOREIGN KEY (subject_id) REFERENCES entity(id) ON DELETE CASCADE,
