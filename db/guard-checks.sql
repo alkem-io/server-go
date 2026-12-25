@@ -2359,7 +2359,7 @@ BEGIN
     RAISE EXCEPTION 'expired grant counted';
   END IF;
   UPDATE license_plan SET enabled=false WHERE id=allowance;
-  IF EXISTS(SELECT 1 FROM account_entitlements(ARRAY[account_]) WHERE entitlement='account-space-free') THEN
+  IF (SELECT quantity FROM account_entitlements(ARRAY[account_]) WHERE entitlement='account-space-free') IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'disabled grant counted';
   END IF;
   UPDATE license_plan SET enabled=true WHERE id=allowance;
