@@ -39,21 +39,50 @@ func TestLiveAccessRouteLogsAFailedCheck(t *testing.T) {
 	require.EqualValues(t, 1, entries[0].ContextMap()["pairs"])
 }
 
-// liveAccessClient serves the live-access route over h2c from a check that answers every pair 'none' and fails the calls
-// named in failing (counted from 1); the returned sizes list the pairs of each call.
-func liveAccessClient(t *testing.T, failing ...int) (*httpadapter.FileCoreClient, func() []int, *atomic.Int32) {
+// liveAccessCore is the live-access route served over h2c from a check that answers every pair 'none'. It records what
+// each call carried and whether two calls were ever in flight at once.
+type liveAccessCore struct {
+	mu         sync.Mutex
+	calls      [][]domain.LiveAccessPair
+	running    atomic.Int32
+	overlapped atomic.Bool
+}
+
+func (c *liveAccessCore) batches() [][]domain.LiveAccessPair {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.calls)
+}
+
+func (c *liveAccessCore) sizes() []int {
+	batches := c.batches()
+	sizes := make([]int, 0, len(batches))
+	for _, batch := range batches {
+		sizes = append(sizes, len(batch))
+	}
+	return sizes
+}
+
+// liveAccessClient serves the route and returns a client whose requests time out after timeout. Each call takes 5 ms, long
+// enough for calls made together to overlap, and then answers according to its number, counted from 1: the calls in failing
+// answer 503 and the calls in silent never answer within the timeout.
+func liveAccessClient(t *testing.T, timeout time.Duration, failing, silent []int) (*httpadapter.FileCoreClient, *liveAccessCore) {
 	t.Helper()
-	var mu sync.Mutex
-	var sizes []int
-	var running, together atomic.Int32 // together is the most calls the core has had at once
-	path, handler := httpadapter.LiveAccessRoute(uuid.New(), func(_ context.Context, request domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
-		together.Store(max(together.Load(), running.Add(1)))
-		defer running.Add(-1)
-		time.Sleep(5 * time.Millisecond) // long enough for calls made together to overlap
-		mu.Lock()
-		sizes = append(sizes, len(request.Pairs))
-		call := len(sizes)
-		mu.Unlock()
+	core := &liveAccessCore{}
+	path, handler := httpadapter.LiveAccessRoute(uuid.New(), func(ctx context.Context, request domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
+		if core.running.Add(1) > 1 {
+			core.overlapped.Store(true)
+		}
+		defer core.running.Add(-1)
+		time.Sleep(5 * time.Millisecond)
+		core.mu.Lock()
+		core.calls = append(core.calls, slices.Clone(request.Pairs))
+		call := len(core.calls)
+		core.mu.Unlock()
+		if slices.Contains(silent, call) {
+			<-ctx.Done() // the client gives up and drops the connection
+			return nil, ctx.Err()
+		}
 		if slices.Contains(failing, call) {
 			return nil, errors.New("database unavailable")
 		}
@@ -70,19 +99,16 @@ func liveAccessClient(t *testing.T, failing ...int) (*httpadapter.FileCoreClient
 	server.Config.Protocols.SetUnencryptedHTTP2(true)
 	server.Start()
 	t.Cleanup(server.Close)
-	client, err := httpadapter.NewFileCoreClient(server.URL, 5*time.Second)
+	client, err := httpadapter.NewFileCoreClient(server.URL, timeout)
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
-	return client, func() []int {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(sizes)
-	}, &together
+	return client, core
 }
 
-func liveAccessRequest(n int) domain.LiveAccessRequest {
+// liveAccessRequest is a snapshot of 250 pairs, every one a different document and actor: three batches.
+func liveAccessRequest() domain.LiveAccessRequest {
 	request := domain.LiveAccessRequest{Scope: domain.AccessScope{Kind: "subtree", ID: uuid.New()}}
-	for range n {
+	for range 250 {
 		request.Pairs = append(request.Pairs, domain.LiveAccessPair{Document: uuid.New(), Actor: uuid.New()})
 	}
 	return request
@@ -90,43 +116,97 @@ func liveAccessRequest(n int) domain.LiveAccessRequest {
 
 // A snapshot larger than one batch is asked in fixed batches, one after another, and every pair is answered in one answer.
 func TestLiveAccessCarriesASnapshotInBatches(t *testing.T) {
-	client, sizes, together := liveAccessClient(t)
-	request := liveAccessRequest(250)
+	client, core := liveAccessClient(t, 5*time.Second, nil, nil)
+	request := liveAccessRequest()
 	levels, err := client.LiveAccess(t.Context(), request)
 	require.NoError(t, err)
-	require.Equal(t, []int{100, 100, 50}, sizes())
-	require.EqualValues(t, 1, together.Load(), "the batches run one after another")
+	require.Equal(t, []int{100, 100, 50}, core.sizes())
+	require.False(t, core.overlapped.Load(), "the batches run one after another")
 	require.Len(t, levels, 250)
 	for _, pair := range request.Pairs {
 		require.Equal(t, domain.AccessNone, levels[pair])
 	}
 }
 
-// A batch that fails leaves its own pairs unchanged, the others are still checked, and the failure is returned.
+// The pairs of a document travel together: callers hold their pairs in no order, and batches cut from that order would each
+// carry a few pairs of every document, so Core would read each document once per batch instead of once.
+func TestLiveAccessAsksThePairsOfADocumentTogether(t *testing.T) {
+	client, core := liveAccessClient(t, 5*time.Second, nil, nil)
+	request := domain.LiveAccessRequest{Scope: domain.AccessScope{Kind: "subtree", ID: uuid.New()}}
+	documents := make([]uuid.UUID, 10)
+	for i := range documents {
+		documents[i] = uuid.New()
+	}
+	for range 100 { // ten documents, each with a hundred actors, held actor by actor: every ten pairs name ten documents
+		for _, document := range documents {
+			request.Pairs = append(request.Pairs, domain.LiveAccessPair{Document: document, Actor: uuid.New()})
+		}
+	}
+	asked := slices.Clone(request.Pairs)
+	levels, err := client.LiveAccess(t.Context(), request)
+	require.NoError(t, err)
+	require.Len(t, levels, 1000)
+	batches := core.batches()
+	require.Len(t, batches, 10)
+	for _, batch := range batches {
+		for _, pair := range batch {
+			require.Equal(t, batch[0].Document, pair.Document, "a batch carries one document")
+		}
+	}
+	require.Equal(t, asked, request.Pairs, "the caller's pairs are not reordered")
+}
+
+// A batch Core answers with a failure leaves its own pairs unchanged, the others are still checked, and the failure is returned.
 func TestLiveAccessFailedBatchLeavesItsPairsAndChecksTheOthers(t *testing.T) {
-	client, sizes, _ := liveAccessClient(t, 2)
-	request := liveAccessRequest(250)
+	client, core := liveAccessClient(t, 5*time.Second, []int{2}, nil)
+	request := liveAccessRequest()
 	levels, err := client.LiveAccess(t.Context(), request)
 	require.Error(t, err)
-	require.Equal(t, []int{100, 100, 50}, sizes())
-	for i, pair := range request.Pairs {
-		if i >= 100 && i < 200 {
+	require.Equal(t, []int{100, 100, 50}, core.sizes())
+	failed := map[domain.LiveAccessPair]bool{}
+	for _, pair := range core.batches()[1] {
+		failed[pair] = true
+	}
+	require.Len(t, failed, 100)
+	for _, pair := range request.Pairs {
+		if failed[pair] {
 			require.Equal(t, domain.AccessUnchanged, levels[pair], "the failed batch")
 		} else {
-			require.Equal(t, domain.AccessNone, levels[pair], "pair %d", i)
+			require.Equal(t, domain.AccessNone, levels[pair])
+		}
+	}
+}
+
+// A batch Core does not answer at all ends the asking: the next batch would wait as long for the same silence, so it is
+// not asked, its pairs stay unchanged and the silence is returned.
+func TestLiveAccessStopsAskingAfterABatchCoreDoesNotAnswer(t *testing.T) {
+	client, core := liveAccessClient(t, 200*time.Millisecond, nil, []int{2})
+	request := liveAccessRequest()
+	levels, err := client.LiveAccess(t.Context(), request)
+	require.Error(t, err)
+	require.Equal(t, []int{100, 100}, core.sizes(), "the third batch is not asked")
+	answered := map[domain.LiveAccessPair]bool{}
+	for _, pair := range core.batches()[0] {
+		answered[pair] = true
+	}
+	for _, pair := range request.Pairs {
+		if answered[pair] {
+			require.Equal(t, domain.AccessNone, levels[pair])
+		} else {
+			require.Equal(t, domain.AccessUnchanged, levels[pair])
 		}
 	}
 }
 
 // Once the context has ended no further batch is asked: every remaining pair stays unchanged and the end is returned.
 func TestLiveAccessStopsAskingOnceTheContextEnds(t *testing.T) {
-	client, sizes, _ := liveAccessClient(t)
-	request := liveAccessRequest(250)
+	client, core := liveAccessClient(t, 5*time.Second, nil, nil)
+	request := liveAccessRequest()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	levels, err := client.LiveAccess(ctx, request)
 	require.ErrorIs(t, err, context.Canceled)
-	require.Empty(t, sizes(), "no batch is asked")
+	require.Empty(t, core.sizes(), "no batch is asked")
 	require.Len(t, levels, 250)
 	for _, pair := range request.Pairs {
 		require.Equal(t, domain.AccessUnchanged, levels[pair])

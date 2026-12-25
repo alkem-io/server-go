@@ -319,3 +319,34 @@ func TestMalformedAccessChangeTerminatesDelivery(t *testing.T) {
 	_, err = terminal.NextMsgWithContext(ctx)
 	require.NoError(t, err)
 }
+
+// A fact that keeps failing is delivered again for as long as it fails, a little more slowly each time: the first retry
+// comes after a second, the next after two.
+func TestKindConsumerRetriesAFailingFactMoreSlowlyEachTime(t *testing.T) {
+	ctx, _, client, _ := infrastructure(t)
+	eventKind := "test.backoff." + uuid.NewString() + ".v1"
+	aggregate := uuid.New()
+	times := make(chan time.Time, 4)
+	stop, err := client.ConsumeKind(ctx, eventKind, "", func(_ context.Context, event adapter.Envelope) error {
+		if event.AggregateID != aggregate {
+			return nil
+		}
+		times <- time.Now()
+		return errors.New("the service it needs is down")
+	})
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: eventKind,
+		AggregateID: aggregate, Payload: []byte(`{}`), CreatedAt: time.Now()}))
+	var seen []time.Time
+	for len(seen) < 3 {
+		select {
+		case at := <-times:
+			seen = append(seen, at)
+		case <-ctx.Done():
+			t.Fatalf("delivered %d times: %v", len(seen), ctx.Err())
+		}
+	}
+	require.GreaterOrEqual(t, seen[1].Sub(seen[0]), time.Second)
+	require.GreaterOrEqual(t, seen[2].Sub(seen[1]), 2*time.Second, "the second retry waits longer than the first")
+}

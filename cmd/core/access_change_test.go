@@ -23,6 +23,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
@@ -186,6 +187,42 @@ func (f accessFixture) tx(want accessChange, run func(context.Context, app.Trans
 	f.write([]accessChange{want}, func(s *postgres.Store) error { return s.WithTx(f.ctx(), run) })
 }
 
+// Parking a user names the user's own scope, not the platform, so the recheck it asks for must be enough: a document
+// the user could read under a membership is answered 'none' for the user's session as soon as the user is parked.
+func TestParkedUsersLiveSessionIsEndedByTheActorScope(t *testing.T) {
+	t.Parallel()
+	f := accessFixture{T: t, pool: testkit.RegistryDatabase(t)}
+	source := pgscope.New(f.pool)
+	f.store = postgres.NewStore(source, config.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(f.ctx(), source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	f.store.SetRegistry(registry)
+	f.owner = f.user("parked-session-owner")
+	f.root = f.space(entity.PlatformID)
+	f.grant(f.owner.UserID, f.root, "admin", nil, nil)
+	parked := f.user("parked-session")
+	f.grant(parked.UserID, f.root, "member", nil, nil)
+	document := f.document(false)
+	session := domain.LiveAccessPair{Document: document, Actor: parked.UserID}
+	ask := func() domain.LiveAccessLevel {
+		verdicts, err := f.store.LiveAccess(f.ctx(), domain.LiveAccessRequest{
+			Scope: domain.AccessScope{Kind: accessActor, ID: parked.UserID}, Pairs: []domain.LiveAccessPair{session}})
+		require.NoError(f.T, err)
+		require.Len(f.T, verdicts, 1)
+		return verdicts[0].Level
+	}
+	require.NotEqual(t, domain.AccessNone, ask(), "the member holds a session")
+	require.NoError(t, f.store.WithActorLifecycle(f.ctx(), func(ctx context.Context, tx app.ActorLifecycleTx) error {
+		state, err := tx.LifecycleState(ctx, parked.UserID, app.ParkKept)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ParkActor(ctx, parked.UserID, state, app.ParkKept, f.owner.UserID, nil)
+		return err
+	}))
+	require.Equal(t, domain.AccessNone, ask(), "the parked user's session is ended")
+}
+
 func TestAccessChangeProducerCoverage(t *testing.T) {
 	t.Parallel()
 	f := accessFixture{T: t, pool: testkit.RegistryDatabase(t)}
@@ -324,20 +361,30 @@ func TestAccessChangeProducerCoverage(t *testing.T) {
 		})
 		require.Equal(f.T, f.member, f.id(`SELECT created_by FROM entity WHERE id=$1`, guestDraft))
 	})
-	run("Parking", "FlipActorToParked DropPreParkingRows DropPreParkingRows DropParkedActorRows", func(f accessFixture) {
-		parked := f.user("access-parked").UserID
-		f.grant(parked, f.root, "member", nil, nil)
-		f.grant(f.owner.UserID, parked, "owner", nil, nil)
-		f.write([]accessChange{platform}, func(s *postgres.Store) error {
+	park := func(f accessFixture, id uuid.UUID) func(*postgres.Store) error {
+		return func(s *postgres.Store) error {
 			return s.WithActorLifecycle(f.ctx(), func(ctx context.Context, tx app.ActorLifecycleTx) error {
-				state, err := tx.LifecycleState(ctx, parked, app.ParkKept)
+				state, err := tx.LifecycleState(ctx, id, app.ParkKept)
 				if err != nil {
 					return err
 				}
-				_, err = tx.ParkActor(ctx, parked, state, app.ParkKept, f.owner.UserID, nil)
+				_, err = tx.ParkActor(ctx, id, state, app.ParkKept, f.owner.UserID, nil)
 				return err
 			})
-		})
+		}
+	}
+	// A user's credentials lend reach to no one: parking names the user, the account paired with it and what is under each.
+	run("Parking", "FlipActorToParked DropPreParkingRows DropPreParkingRows DropParkedActorRows", func(f accessFixture) {
+		parked := f.user("access-parked")
+		f.grant(parked.UserID, f.root, "member", nil, nil)
+		f.grant(f.owner.UserID, parked.UserID, "owner", nil, nil)
+		f.write([]accessChange{{accessActor, parked.UserID}, {accessSubtree, parked.UserID},
+			{accessActor, parked.AccountID}, {accessSubtree, parked.AccountID}}, park(f, parked.UserID))
+	})
+	// An organization's credentials lend reach to its members, so parking it is a platform change.
+	run("Parking a lending actor", "", func(f accessFixture) {
+		organization := f.id(`SELECT (create_organization(NULL,'Access parked organization',p_created_by=>$1)->>'organization_id')::uuid`, f.owner.UserID)
+		f.write([]accessChange{platform}, park(f, organization))
 	})
 	run("Conversation role removal", "RevokeConversationRole", func(f accessFixture) {
 		id := room(f)
@@ -409,7 +456,7 @@ var accessWriteExclusions = map[string]string{
 	"DeleteParkedVCPersonas":        "personas have no credentials",
 	"ClearPostCarriers":             "item references order content, and the framing reset changes only kinds without document grants",
 	"RemoveRetiredPostDetails":      "the writer tombstones the entities and records their scope before commit",
-	"DeleteParkedVCAgents":          "the actor already has a parked spine and a platform access change",
+	"DeleteParkedVCAgents":          "the actor already has a parked spine and an access change naming it",
 	"DeleteParkedActor":             "restoration has already changed the spine to its live actor type",
 	"FinishParkingRequests":         "request state follows parking, which records an access change",
 	"SetMembershipRequestState":     "request state only, with grants retired through RevokeCredentials",

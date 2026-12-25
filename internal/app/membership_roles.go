@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
@@ -179,7 +180,7 @@ func (s *MembershipRoleService) Leave(ctx context.Context, resource uuid.UUID, s
 }
 
 // run applies the change, or refuses it. A rule refusal of a platform change commits its refused entry alone and is
-// returned after the transaction.
+// returned after the transaction; a failure to write that entry is logged and does not replace it.
 func (s *MembershipRoleService) run(ctx context.Context, change *roleChange) error {
 	var refused error
 	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
@@ -214,8 +215,11 @@ func (s *MembershipRoleService) run(ctx context.Context, change *roleChange) err
 		}
 		return c.apply(ctx)
 	})
-	if err == nil {
-		err = refused
+	if refused != nil { // the caller is refused whether or not the record of the refusal was written
+		if err != nil {
+			RequestLogger(ctx).Error("audit of a refused role change failed", zap.Error(err))
+		}
+		return refused
 	}
 	return err
 }
