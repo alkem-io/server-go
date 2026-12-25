@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -56,8 +57,9 @@ type notificationCard struct {
 // statementCapture keeps the SQL text and arguments of each named statement a request ran, beside the product tracer.
 type statementCapture struct {
 	postgres.SQLTracer
-	mu   sync.Mutex
-	seen map[string]capturedStatement
+	mu    sync.Mutex
+	seen  map[string]capturedStatement
+	named []string
 }
 
 type capturedStatement struct {
@@ -67,9 +69,23 @@ type capturedStatement struct {
 
 func (c *statementCapture) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.mu.Lock()
-	c.seen[pgscope.StatementName(data.SQL)] = capturedStatement{data.SQL, data.Args}
+	name := pgscope.StatementName(data.SQL)
+	c.seen[name] = capturedStatement{data.SQL, data.Args}
+	if name != "raw SQL" {
+		c.named = append(c.named, name)
+	}
 	c.mu.Unlock()
 	return c.SQLTracer.TraceQueryStart(ctx, conn, data)
+}
+
+// statements returns the named statements traced since the last call, sorted, and forgets them.
+func (c *statementCapture) statements() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	named := c.named
+	c.named = nil
+	slices.Sort(named)
+	return named
 }
 
 func (c *statementCapture) take(name string) (capturedStatement, bool) {
@@ -260,7 +276,12 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	// the card page reads the cards profile, and ReadKeyedFaces answers the page's own parameters with the same rows: the
 	// arms the profile compiles out are empty for them; a card selecting a field outside the card envelope reads ReadKeyedFaces
 	_, _ = capture.take("ReadKeyedFaces")
+	_ = capture.statements()
 	read(f.member, 20)
+	// the card inbox request the Pi measured (#419 fields, first:20) runs the inbox, the cards profile and one read per kind
+	// of content, and no other named statement
+	require.Equal(t, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPlainPostFace"}, capture.statements(),
+		"the measured card inbox request keeps its statements")
 	cardRead, ok := capture.take("ReadCardFaces")
 	require.True(t, ok, "the card page reads the cards profile")
 	_, ok = capture.take("ReadKeyedFaces")
