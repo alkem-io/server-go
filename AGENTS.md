@@ -123,6 +123,7 @@ in `Input` and are unique per mutation, result types end in `Result` or carry th
 - Prefer the smallest change. No wrapper, helper, interface or option with a single caller.
 - Fail closed: no silent fallback, and no empty success in place of an error.
 - Never put production data, secrets or personal data into code, tests, fixtures or commits.
+- Sign off every commit (`git commit -s`): the line is the contributor's DCO declaration (GOVERNANCE.md).
 - Skills for agents live in `.agents/skills/`; Claude Code reads them through the `.claude/skills` link.
   `system-map` and `local-test-data` are reference pages. `add-graphql-operation`, `change-schema` and
   `pre-pr-check` are procedures: follow the one that matches the task.

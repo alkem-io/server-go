@@ -31,6 +31,14 @@ A pull request that changes the authorization rules under `db/seed/rules/` or th
 `integration/authz/native/` also needs the maintainer's approval of its head commit: the `authz-approval`
 workflow fails until then. Propose such a change as an issue first; see rule 5 in [AGENTS.md](AGENTS.md).
 
+Every commit carries a `Signed-off-by` line matching its author: the
+[Developer Certificate of Origin](https://developercertificate.org/) declaration. Commit with `git commit -s`.
+Only the author can sign off a commit: to add the line to your own commits on a branch, run
+`git rebase --signoff <base>` and push with `--force-with-lease` (the rebase flattens any merge commits on the
+branch); for another author's commit, ask that author. Once the org's DCO check is required, a pull request
+with a commit that lacks the line cannot merge, and the sign-off replaces the CLA. Until then the CLA check is
+still required as well.
+
 Run the same checks locally before you push:
 
 ```sh
