@@ -446,8 +446,14 @@ func (s *Store) MembershipJoiningSpaces(ctx context.Context, ids []uuid.UUID) (m
 // InviteCandidates is one directory chunk with the facts and declarations its invite outcomes read.
 func (s *Store) InviteCandidates(ctx context.Context, res app.MembershipResource, role string, in app.MembershipListInput, limit int32) (*app.InviteCandidateChunk, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (*app.InviteCandidateChunk, error) {
+		var kinds []string
+		for kind, invitee := range s.registry.inviteeTypes {
+			if invitee && (in.ActorType == nil || *in.ActorType == kind) {
+				kinds = append(kinds, kind)
+			}
+		}
 		rows, err := bound.q.MembershipInviteDirectory(ctx, sqlc.MembershipInviteDirectoryParams{EntryRole: res.EntryRole, Resource: res.ID,
-			Role: role, ActorType: in.ActorType, Terms: in.Terms, AfterUnpromoted: in.AfterUnpromoted, AfterName: in.AfterName,
+			Role: role, ActorKinds: kinds, Terms: in.Terms, AfterUnpromoted: in.AfterUnpromoted, AfterName: in.AfterName,
 			AfterID: in.AfterID, PageSize: limit})
 		if err != nil {
 			return nil, mapErr(err)

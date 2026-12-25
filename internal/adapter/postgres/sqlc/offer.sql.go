@@ -14,13 +14,17 @@ import (
 
 const FindOffer = `-- name: FindOffer :one
 SELECT r.id,e.parent_id AS target,e.created_by AS issuer,r.roles[1]::text AS role,r.expires_at
-FROM membership_request r JOIN entity e ON e.id=r.id
+FROM (
+ SELECT t.id,t.kind,t.state,t.roles,t.expires_at FROM membership_request t WHERE t.token_hash=$1::bytea
+ UNION ALL
+ SELECT w.id,w.kind,w.state,w.roles,w.expires_at FROM entity o JOIN membership_request w ON w.id=o.id
+  JOIN document d ON d.id=o.parent_id AND d.doc_type='excalidraw' AND d.draft_expires_at IS NULL
+ WHERE o.entity_type='membership_request' AND o.parent_id=$2::uuid AND o.created_by=$3::uuid
+  AND w.roles[1]::text='guest-contributor'
+ OFFSET 0
+) r JOIN entity e ON e.id=r.id
 WHERE r.kind='membership_offer' AND r.state='open' AND cardinality(r.roles)=1 AND e.created_by IS NOT NULL
  AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
- AND (r.token_hash=$1::bytea OR (
-   e.parent_id=$2::uuid AND e.created_by=$3::uuid
-   AND r.roles[1]::text='guest-contributor' AND EXISTS(
-     SELECT FROM document d WHERE d.id=e.parent_id AND d.doc_type='excalidraw' AND d.draft_expires_at IS NULL)))
 ORDER BY r.id LIMIT 1
 `
 
@@ -38,6 +42,8 @@ type FindOfferRow struct {
 	ExpiresAt *time.Time
 }
 
+// A link by its token hash (only an offer has one), a guest-enabled whiteboard by its courtesy offer: each branch reads
+// its own key, and OFFSET 0 keeps the shared filters out of the branches so neither reads the offers as a whole.
 func (q *Queries) FindOffer(ctx context.Context, arg FindOfferParams) (FindOfferRow, error) {
 	row := q.db.QueryRow(ctx, FindOffer, arg.SecretHash, arg.Whiteboard, arg.CourtesyBy)
 	var i FindOfferRow
@@ -166,8 +172,11 @@ WITH offered_role AS (
   COALESCE(bool_and((r.actor_type).entity_type IS NOT DISTINCT FROM 'guest'),false)::boolean AS guest_only,
   COALESCE(max(r.requires_entry_role::text),'')::text AS entry_role -- the entry role the offered role requires, as declared on its rows
  FROM entity e JOIN entity p ON p.id=e.parent_id
- JOIN credential_allowed_role r ON r.resource_type=e.entity_type AND r.resource_id IS NULL
- WHERE e.id=$1::uuid AND r.role::text=$2::text AND 'invite'=ANY(r.entry_modes)
+ -- The target type's declarations of the role, by their key; a name that is no role matches nothing.
+ CROSS JOIN LATERAL (SELECT resource_type, resource_id, role, actor_type, entry_modes, grant_privilege, revoke_privilege, min_holders, max_holders, count_scope, acts_for, principal_roles, parent_types, blocked_settings, options, requires_entry_role, requires_same_role_in_parent, invitation_capacity_outcome, holder_floor, invitation_target_binding, direct_grant_new_holder, holders_read_privilege FROM credential_allowed_role r WHERE r.resource_type=e.entity_type AND r.resource_id IS NULL
+  AND r.role::public.authz_relation=CASE WHEN pg_input_is_valid($1::text,'public.authz_relation')
+   THEN $1::text::public.authz_relation END OFFSET 0) r
+ WHERE e.id=$2::uuid AND 'invite'=ANY(r.entry_modes)
   AND (r.parent_types IS NULL OR p.entity_type=ANY(r.parent_types))
   AND NOT (r.blocked_settings && ARRAY['document_draft']::authz_content_marker[]
    AND EXISTS(SELECT FROM document d WHERE d.id=e.id AND d.draft_expires_at IS NOT NULL))
@@ -178,14 +187,14 @@ SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only,o
 FROM offered_role
 WHERE NOT guest_only OR COALESCE((
  SELECT (f.value).boolean_value FROM entity_ancestors(offered_role.id) a
- JOIN entity_fact f ON f.entity_id=a.id AND f.fact_id='allow_guests'
+ CROSS JOIN LATERAL (SELECT value FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='allow_guests' OFFSET 0) f
  ORDER BY a.depth LIMIT 1
 ),false)
 `
 
 type OfferAdmissionParams struct {
-	Target uuid.UUID
 	Role   string
+	Target uuid.UUID
 }
 
 type OfferAdmissionRow struct {
@@ -196,7 +205,7 @@ type OfferAdmissionRow struct {
 }
 
 func (q *Queries) OfferAdmission(ctx context.Context, arg OfferAdmissionParams) (OfferAdmissionRow, error) {
-	row := q.db.QueryRow(ctx, OfferAdmission, arg.Target, arg.Role)
+	row := q.db.QueryRow(ctx, OfferAdmission, arg.Role, arg.Target)
 	var i OfferAdmissionRow
 	err := row.Scan(
 		&i.Privilege,
@@ -207,125 +216,95 @@ func (q *Queries) OfferAdmission(ctx context.Context, arg OfferAdmissionParams) 
 	return i, err
 }
 
-const OfferBearersGrantState = `-- name: OfferBearersGrantState :one
-SELECT count(c.id) FILTER (WHERE c.actor_id=$1::uuid
- AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
- COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up,
- EXISTS(SELECT FROM credential h WHERE h.actor_id=$1::uuid AND h.resource_id=$2::uuid
-   AND h.role::public.authz_relation=$3::text::public.authz_relation)::boolean AS entry_held
-FROM membership_request r LEFT JOIN credential c ON c.granted_via=$4::uuid
-WHERE r.id=$4::uuid AND r.state='open'
- AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
-GROUP BY r.id
-`
-
-type OfferBearersGrantStateParams struct {
-	Actor     uuid.UUID
-	Target    uuid.UUID
-	EntryRole string
-	Offer     uuid.UUID
-}
-
-type OfferBearersGrantStateRow struct {
-	Held      bool
-	UsedUp    bool
-	EntryHeld bool
-}
-
-// A use is a bearer. Read their entry credential by key alongside counts from the offer.
-func (q *Queries) OfferBearersGrantState(ctx context.Context, arg OfferBearersGrantStateParams) (OfferBearersGrantStateRow, error) {
-	row := q.db.QueryRow(ctx, OfferBearersGrantState,
-		arg.Actor,
-		arg.Target,
-		arg.EntryRole,
-		arg.Offer,
-	)
-	var i OfferBearersGrantStateRow
-	err := row.Scan(&i.Held, &i.UsedUp, &i.EntryHeld)
-	return i, err
-}
-
 const OfferGrantState = `-- name: OfferGrantState :one
-SELECT count(c.id) FILTER (WHERE c.actor_id=$1::uuid
- AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
- COALESCE(r.use_limit<=count(c.id),false)::boolean AS used_up
-FROM membership_request r LEFT JOIN credential c ON c.granted_via=r.id
-WHERE r.id=$2::uuid AND r.state='open'
- AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
-GROUP BY r.id
+WITH uses AS MATERIALIZED (
+ SELECT count(c.id) FILTER (WHERE c.actor_id=$1::uuid
+  AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
+  COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false) AS used_up
+ FROM membership_request r LEFT JOIN credential c ON c.granted_via=r.id
+ WHERE r.id=$7::uuid AND r.state='open' AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
+ GROUP BY r.id
+), capacity AS (
+ SELECT (k.demand).role::text AS role,COALESCE((k.policy).max_holders,0) AS max_holders,(k.policy).max_holders IS NOT NULL AS limited,
+  CASE WHEN (k.policy).max_holders IS NOT NULL THEN membership_role_usage((k.demand).resource,(k.demand).role,
+   ((k.demand).actor_type).entity_type,(k.policy).count_scope,true,NULL,$7::uuid) END AS usage
+ FROM public.authz_credential_role_selection(ARRAY(
+  SELECT ROW($2::uuid,g.role::public.authz_credential_role,
+   ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM entity a CROSS JOIN unnest(ARRAY[$6::text,nullif($3::text,'')]) g(role)
+  WHERE a.id=$1::uuid AND g.role IS NOT NULL AND actor_active(a.id)
+ ),false,false) k
+ WHERE k.admits AND ($8::text='' OR $8::text=ANY((k.policy).entry_modes::text[]))
+)
+SELECT u.held::boolean AS held,u.used_up::boolean AS used_up,
+ EXISTS(SELECT FROM credential h WHERE h.actor_id=$1::uuid AND h.resource_id=$2::uuid
+   AND h.role::public.authz_relation=nullif($3::text,'')::public.authz_relation)::boolean AS entry_held,
+ (offered.role IS NOT NULL)::boolean AS offered_admitted,COALESCE(offered.limited,false)::boolean AS offered_limited,
+ COALESCE(offered.max_holders,0)::integer AS offered_max_holders,COALESCE(offered.usage,0)::bigint AS offered_usage,
+ (entry.role IS NOT NULL)::boolean AS entry_admitted,COALESCE(entry.limited,false)::boolean AS entry_limited,
+ COALESCE(entry.max_holders,0)::integer AS entry_max_holders,COALESCE(entry.usage,0)::bigint AS entry_usage,
+ COALESCE(CASE WHEN $4::boolean AND NOT u.held AND NOT u.used_up THEN EXISTS(
+  SELECT FROM public.authz_holders(ARRAY[$2::uuid],ARRAY['INVITE']::public.authz_privilege[],
+   ARRAY['held']::public.authz_subject_match[],ARRAY[$5::uuid])) END,false)::boolean AS can_invite
+FROM uses u LEFT JOIN capacity offered ON offered.role=$6::text
+LEFT JOIN capacity entry ON entry.role=nullif($3::text,'')
 `
 
 type OfferGrantStateParams struct {
-	Actor uuid.UUID
-	Offer uuid.UUID
+	Actor     uuid.UUID
+	Target    uuid.UUID
+	EntryRole string
+	Standing  bool
+	Issuer    uuid.UUID
+	Role      string
+	Offer     uuid.UUID
+	Mode      string
 }
 
 type OfferGrantStateRow struct {
-	Held   bool
-	UsedUp bool
+	Held              bool
+	UsedUp            bool
+	EntryHeld         bool
+	OfferedAdmitted   bool
+	OfferedLimited    bool
+	OfferedMaxHolders int32
+	OfferedUsage      int64
+	EntryAdmitted     bool
+	EntryLimited      bool
+	EntryMaxHolders   int32
+	EntryUsage        int64
+	CanInvite         bool
 }
 
-// Re-read the offer after guest session issuance, before a new grant is written.
+// What a redemption decides on, read once before it writes: the bearer's use of the offer (a use is a bearer, so a link
+// that also gives the entry role counts each bearer once), whether the bearer holds the entry role, the admission and
+// capacity of the offered role and of the entry role, and, when asked, whether the issuer still holds INVITE on the target.
+// The holders check runs only for a grant still to be made, under the bound identity the caller sets.
 func (q *Queries) OfferGrantState(ctx context.Context, arg OfferGrantStateParams) (OfferGrantStateRow, error) {
-	row := q.db.QueryRow(ctx, OfferGrantState, arg.Actor, arg.Offer)
-	var i OfferGrantStateRow
-	err := row.Scan(&i.Held, &i.UsedUp)
-	return i, err
-}
-
-const OfferedRoleAdmission = `-- name: OfferedRoleAdmission :one
-WITH standing AS MATERIALIZED (
- SELECT EXISTS(SELECT FROM public.authz_holders(ARRAY[$2::uuid],
-  ARRAY['INVITE']::public.authz_privilege[],ARRAY['held']::public.authz_subject_match[],ARRAY[$5::uuid])) AS can_invite
-)
-SELECT standing.can_invite::boolean AS can_invite,COALESCE(r.declared,false)::boolean AS declared,
- COALESCE(r.max_holders,0)::integer AS max_holders,(r.max_holders IS NOT NULL)::boolean AS limited,
- COALESCE(r.usage,0)::bigint AS usage
-FROM standing LEFT JOIN LATERAL (
- SELECT true AS declared,(k.policy).max_holders,
-  CASE WHEN (k.policy).max_holders IS NOT NULL THEN membership_role_usage((k.demand).resource,
-   (k.demand).role,((k.demand).actor_type).entity_type,(k.policy).count_scope,true,NULL,$1::uuid) END AS usage
- FROM public.authz_credential_role_selection(ARRAY(
-  SELECT ROW($2::uuid,$3::text::public.authz_credential_role,
-   ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
-  FROM entity a WHERE standing.can_invite AND a.id=$4::uuid AND actor_active(a.id)
- ),false,false) k
- WHERE k.admits AND 'invite'=ANY((k.policy).entry_modes)
-) r ON standing.can_invite
-`
-
-type OfferedRoleAdmissionParams struct {
-	Offer  uuid.UUID
-	Target uuid.UUID
-	Role   string
-	Actor  uuid.UUID
-	Issuer uuid.UUID
-}
-
-type OfferedRoleAdmissionRow struct {
-	CanInvite  bool
-	Declared   bool
-	MaxHolders int32
-	Limited    bool
-	Usage      int64
-}
-
-// After the entry grant, check the issuer's current INVITE and the bearer-specific role admission in one snapshot.
-func (q *Queries) OfferedRoleAdmission(ctx context.Context, arg OfferedRoleAdmissionParams) (OfferedRoleAdmissionRow, error) {
-	row := q.db.QueryRow(ctx, OfferedRoleAdmission,
-		arg.Offer,
-		arg.Target,
-		arg.Role,
+	row := q.db.QueryRow(ctx, OfferGrantState,
 		arg.Actor,
+		arg.Target,
+		arg.EntryRole,
+		arg.Standing,
 		arg.Issuer,
+		arg.Role,
+		arg.Offer,
+		arg.Mode,
 	)
-	var i OfferedRoleAdmissionRow
+	var i OfferGrantStateRow
 	err := row.Scan(
+		&i.Held,
+		&i.UsedUp,
+		&i.EntryHeld,
+		&i.OfferedAdmitted,
+		&i.OfferedLimited,
+		&i.OfferedMaxHolders,
+		&i.OfferedUsage,
+		&i.EntryAdmitted,
+		&i.EntryLimited,
+		&i.EntryMaxHolders,
+		&i.EntryUsage,
 		&i.CanInvite,
-		&i.Declared,
-		&i.MaxHolders,
-		&i.Limited,
-		&i.Usage,
 	)
 	return i, err
 }
