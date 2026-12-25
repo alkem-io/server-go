@@ -29,7 +29,7 @@ WITH requests AS MATERIALIZED (
  CROSS JOIN LATERAL generate_subscripts(b.batch,1) WITH ORDINALITY input(position,ordinality)
 ), candidates AS MATERIALIZED (
  SELECT r.key,feed.id, feed.parent_id, feed.created_at, feed.sort_order, feed.content_kind, feed.response_kind, feed.stage_id, feed.published_at, feed.response_policy, feed.response_defaults, feed.settings, feed.updated_at,feed.created_at AS activity
- FROM requests r
+ FROM (SELECT key, id, parent, stage, kinds, response_kinds, tags, labels, mine, ordering, first, after_id, after_sort_order, after_created_at, after_last_message_at, position FROM requests WHERE NOT $4::boolean) r
  CROSS JOIN LATERAL (
   -- A named stage supplies the post keys. Check those posts still belong to the requested space.
   SELECT e.id,e.parent_id,e.created_at,p.sort_order,p.content_kind,p.response_kind,p.stage_id,
@@ -52,7 +52,7 @@ WITH requests AS MATERIALIZED (
  FROM (SELECT DISTINCT id FROM candidates) c
  CROSS JOIN LATERAL (SELECT e.id FROM entity e WHERE e.parent_id=c.id AND e.entity_type='post' OFFSET 0) child
  CROSS JOIN LATERAL (SELECT FROM post p WHERE p.id=child.id OFFSET 0) p
- WHERE $4::boolean
+ WHERE $5::boolean
 ), stage_tag_owners AS (
  SELECT c.key,c.id AS callout_id,c.id FROM candidates c WHERE $1::boolean
  UNION ALL
@@ -113,7 +113,7 @@ WITH requests AS MATERIALIZED (
  SELECT ARRAY(
   SELECT ROW(a.id,p.privilege)::public.authz_demand FROM (
    SELECT DISTINCT c.id FROM served c JOIN requests r ON r.key=c.key AND c.rank<=r.first
-  ) a CROSS JOIN LATERAL unnest($5::text[]::public.authz_privilege[]) p(privilege)
+  ) a CROSS JOIN LATERAL unnest($6::text[]::public.authz_privilege[]) p(privilege)
  ) AS demands
 ), projected_grants AS MATERIALIZED (
  SELECT r.id AS origin,array_agg(r.privilege ORDER BY r.privilege::text) AS privileges
@@ -173,6 +173,7 @@ type ReadManualPostFeedParams struct {
 	IncludeTagCounts     bool
 	IncludeDetails       bool
 	Requests             interface{}
+	ParentOnly           bool
 	IncludeResponseCount bool
 	CanPrivileges        []string
 }
@@ -223,6 +224,7 @@ func (q *Queries) ReadManualPostFeed(ctx context.Context, arg ReadManualPostFeed
 		arg.IncludeTagCounts,
 		arg.IncludeDetails,
 		arg.Requests,
+		arg.ParentOnly,
 		arg.IncludeResponseCount,
 		arg.CanPrivileges,
 	)
