@@ -193,7 +193,7 @@ type PostReadFields struct {
 	ContributorRefsOnly                                 bool               `json:"-"`
 	ContributorRelations                                *PlatformSelection `json:"-"`
 	ContributorTypes                                    []string           `json:"-"`
-	Spaces, SpacesStatus                                bool               `json:"-"` // SpacesContent.spaces' faces and their membership status
+	Spaces                                              bool               `json:"-"` // SpacesContent.spaces' faces
 	HeaderSelection                                     *SpaceSelection    `json:"-"`
 	PostCan, TaskCan, DocumentCan                       []string           `json:"-"`
 	OrderOnly                                           bool               `json:"-"`

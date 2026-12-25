@@ -184,7 +184,7 @@ func TestEmailInvitationClaimUsesEffectiveOrganizationIssuer(t *testing.T) {
 			}
 			_, err := f.pool.Exec(t.Context(), `UPDATE "user" SET email=$2,email_verified=true WHERE id=$1`, claimant, email)
 			require.NoError(t, err)
-			require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: claimant}))
+			require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: claimant, Payload: firstVerification}))
 
 			var archived bool
 			var issuer uuid.UUID

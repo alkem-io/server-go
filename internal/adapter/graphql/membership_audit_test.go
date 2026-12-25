@@ -132,7 +132,7 @@ func TestSupportOrganizationMembershipIsAudited(t *testing.T) {
 		_, err := f.pool.Exec(t.Context(), `UPDATE "user" SET email=$2,email_verified=true WHERE id=$1`, invitee, email)
 		require.NoError(t, err)
 		claim := consumers.Core(t.Context(), t, f.store)[app.InvitationClaimHandlerName]
-		require.NoError(t, claim.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: invitee}))
+		require.NoError(t, claim.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: invitee, Payload: firstVerification}))
 
 		var addressed uuid.UUID
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT r.id FROM membership_request r JOIN entity e USING(id)

@@ -10,15 +10,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/identity"
 )
 
-func TestChangeEmailUsesSharedIdentityProtocolAndVerification(t *testing.T) {
-	for _, verification := range []string{"confirmed", "unavailable", "absent address"} {
+// The address and its verification are one provider write, so the new address is never seen unverified in between; a
+// provider that reports the new address unverified fails the change instead of leaving it to a later verification.
+func TestChangeEmailWritesTheAddressAndItsVerificationOnce(t *testing.T) {
+	for _, verification := range []string{"verified", "unverified", "absent address"} {
 		t.Run(verification, func(t *testing.T) {
 			id := uuid.New()
 			stamp := time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC)
@@ -35,56 +36,51 @@ func TestChangeEmailUsesSharedIdentityProtocolAndVerification(t *testing.T) {
 				var operations []map[string]any
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&operations))
 				patches++
-				if patches == 1 {
-					require.Equal(t, []map[string]any{{"op": "replace", "path": "/traits/email", "value": "new@example.test"}}, operations)
-					response := map[string]any{"id": id, "state": "active", "updated_at": stamp,
-						"traits": map[string]any{"email": "new@example.test", "accepted_terms": true, "name": map[string]string{"first": "Ann", "last": "Lee"}}}
-					response["credentials"] = map[string]any{"oidc": map[string]any{"identifiers": []string{"apple:old", "partner-SSO:one"}}}
-					if verification != "absent address" {
-						response["verifiable_addresses"] = []map[string]any{{"value": "other@example.test"}, {"value": "NEW@example.test", "verified": false}}
-					}
-					require.NoError(t, json.NewEncoder(w).Encode(response))
-					return
-				}
-				require.Len(t, operations, 3)
-				require.Equal(t, "/verifiable_addresses/1/verified", operations[0]["path"])
-				require.Equal(t, true, operations[0]["value"])
-				require.Equal(t, "completed", operations[1]["value"])
-				_, err := time.Parse(time.RFC3339Nano, operations[2]["value"].(string))
+				require.Len(t, operations, 2)
+				require.Equal(t, map[string]any{"op": "replace", "path": "/traits/email", "value": "new@example.test"}, operations[0])
+				require.Equal(t, "replace", operations[1]["op"])
+				require.Equal(t, "/verifiable_addresses", operations[1]["path"])
+				addresses := operations[1]["value"].([]any)
+				require.Len(t, addresses, 1)
+				address := addresses[0].(map[string]any)
+				require.Equal(t, "new@example.test", address["value"])
+				require.Equal(t, true, address["verified"])
+				require.Equal(t, "completed", address["status"])
+				_, err := time.Parse(time.RFC3339Nano, address["verified_at"].(string))
 				require.NoError(t, err)
-				if verification == "unavailable" {
-					w.WriteHeader(http.StatusServiceUnavailable)
+				response := map[string]any{"id": id, "state": "active", "updated_at": stamp,
+					"traits": map[string]any{"email": "new@example.test", "accepted_terms": true, "name": map[string]string{"first": "Ann", "last": "Lee"}}}
+				response["credentials"] = map[string]any{"oidc": map[string]any{"identifiers": []string{"apple:old", "partner-SSO:one"}}}
+				switch verification {
+				case "verified":
+					response["verifiable_addresses"] = []map[string]any{{"value": "NEW@example.test", "verified": true}}
+				case "unverified":
+					response["verifiable_addresses"] = []map[string]any{{"value": "NEW@example.test", "verified": false}}
 				}
+				require.NoError(t, json.NewEncoder(w).Encode(response))
 			}))
 			t.Cleanup(server.Close)
-			logs, entries := observer.New(zap.WarnLevel)
-			client := kratos.NewClient(server.URL, server.URL, "partner-SSO")
-			client.Logger = zap.New(logs)
-			updated, err := client.ChangeEmail(context.Background(), id, "old@example.test", "new@example.test")
+			updated, err := kratos.NewClient(server.URL, server.URL, "partner-SSO").ChangeEmail(context.Background(), id, "old@example.test", "new@example.test")
+			require.Equal(t, 1, patches)
+			if verification != "verified" {
+				require.ErrorIs(t, err, domain.ErrConflict)
+				require.Nil(t, updated)
+				return
+			}
 			require.NoError(t, err)
 			require.Equal(t, id, updated.ID)
 			require.Equal(t, "new@example.test", updated.Email)
+			require.True(t, updated.EmailVerified)
 			require.Equal(t, "Ann", updated.FirstName)
 			require.Equal(t, []string{"partner-SSO"}, updated.OIDCProviders)
 			require.Equal(t, new(true), updated.Terms)
 			require.Equal(t, stamp, updated.UpdatedAt)
-			require.False(t, updated.EmailVerified, "the returned observation does not invent verification after a best-effort write")
-			if verification == "confirmed" {
-				require.Zero(t, entries.Len())
-			} else {
-				require.Equal(t, 1, entries.Len())
-			}
-			if verification == "absent address" {
-				require.Equal(t, 1, patches)
-			} else {
-				require.Equal(t, 2, patches)
-			}
 		})
 	}
 }
 
 func TestChangeEmailRejectsStaleOrUnconfirmedProviderValues(t *testing.T) {
-	for _, scenario := range []string{"stale", "already desired", "read unavailable", "patch unavailable", "conflict", "malformed", "wrong identity", "wrong email"} {
+	for _, scenario := range []string{"stale", "read unavailable", "patch unavailable", "conflict", "malformed", "wrong identity", "wrong email"} {
 		t.Run(scenario, func(t *testing.T) {
 			id := uuid.New()
 			patches := 0
@@ -95,11 +91,8 @@ func TestChangeEmailRejectsStaleOrUnconfirmedProviderValues(t *testing.T) {
 						return
 					}
 					email := "old@example.test"
-					switch scenario {
-					case "stale":
+					if scenario == "stale" {
 						email = "other@example.test"
-					case "already desired":
-						email = "new@example.test"
 					}
 					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": id, "traits": map[string]string{"email": email}}))
 					return
@@ -123,16 +116,56 @@ func TestChangeEmailRejectsStaleOrUnconfirmedProviderValues(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			updated, err := kratos.NewClient(server.URL, server.URL).ChangeEmail(context.Background(), id, "old@example.test", "new@example.test")
-			if scenario == "already desired" {
-				require.NoError(t, err)
-				require.Equal(t, "new@example.test", updated.Email)
-			} else {
-				require.Error(t, err)
-				require.Nil(t, updated)
-			}
-			if scenario == "stale" || scenario == "already desired" || scenario == "read unavailable" {
+			require.Error(t, err)
+			require.Nil(t, updated)
+			if scenario == "stale" || scenario == "read unavailable" {
 				require.Zero(t, patches)
 			}
+		})
+	}
+}
+
+// An address the provider already holds verified is left alone: nothing is written.
+func TestChangeEmailLeavesAVerifiedAddressAlone(t *testing.T) {
+	id := uuid.New()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method, "no provider write")
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": id, "traits": map[string]string{"email": "new@example.test"},
+			"verifiable_addresses": []map[string]any{{"value": "new@example.test", "verified": true}}}))
+	}))
+	t.Cleanup(server.Close)
+	updated, err := kratos.NewClient(server.URL, server.URL).ChangeEmail(context.Background(), id, "old@example.test", "new@example.test")
+	require.NoError(t, err)
+	require.Equal(t, "new@example.test", updated.Email)
+}
+
+// An address the provider already holds, unverified, is written again with its verification: a retry of a change that the
+// provider left unverified completes with the address verified, and a provider that still leaves it unverified fails it by
+// name.
+func TestChangeEmailWritesAnAddressTheProviderHoldsUnverified(t *testing.T) {
+	for _, verifies := range []bool{true, false} {
+		t.Run(map[bool]string{true: "verified by the write", false: "left unverified again"}[verifies], func(t *testing.T) {
+			id := uuid.New()
+			patches := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				record := map[string]any{"id": id, "traits": map[string]string{"email": "new@example.test"},
+					"verifiable_addresses": []map[string]any{{"value": "new@example.test", "verified": false}}}
+				if r.Method == http.MethodPatch {
+					patches++
+					record["verifiable_addresses"] = []map[string]any{{"value": "new@example.test", "verified": verifies}}
+				}
+				require.NoError(t, json.NewEncoder(w).Encode(record))
+			}))
+			t.Cleanup(server.Close)
+			updated, err := kratos.NewClient(server.URL, server.URL).ChangeEmail(context.Background(), id, "new@example.test", "new@example.test")
+			require.Equal(t, 1, patches, "the unverified address is written again")
+			if !verifies {
+				require.ErrorIs(t, err, identity.ErrEmailUnverified)
+				require.ErrorIs(t, err, domain.ErrConflict)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, updated.EmailVerified)
 		})
 	}
 }

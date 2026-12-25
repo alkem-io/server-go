@@ -75,6 +75,7 @@ func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.Resolve
 	}
 	selection := spaceSelection(operation, nodes)
 	selectActorFace(operation, actorNodes, &selection)
+	selectPageMembership(operation, actorNodes, &selection) // an organization's flags need its standing, as node(id) reads them
 	if err := selectCardResponses(ctx, nodeFields["node"], &selection); err != nil {
 		return nil, err
 	}

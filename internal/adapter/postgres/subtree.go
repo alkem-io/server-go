@@ -80,13 +80,8 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		if err != nil {
 			return nil, err
 		}
-		membership.apply(listing.Headers)
-		if err := readSpaceJoin(ctx, bound, listing.Headers); err != nil {
-			return nil, err
-		}
-		if err := readActorJoin(ctx, bound, listing.Headers, query.Selection.ActorFields); err != nil {
-			return nil, err
-		}
+		membership.apply(listing.Headers)                       // the standing the page read before its statement: a point page's request, the actor faces
+		registerStanding(ctx, listing.Headers, query.Selection) // the rest is read with the document's other faces, when its read scope ends
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
 }
@@ -750,6 +745,7 @@ func subtreeHeader(row sqlc.ReadSubtreePageRow, requested []string, schemas *kin
 	}
 	allowed := row.AllowedFields
 	actor := *row.Ref == "actor"
+	h.Details.Ref = *row.Ref
 	h.CreatedAt, h.Privileges = *row.CreatedAt, row.Privileges
 	h.Promote = row.Promote
 	h.Details.LeadIDs, h.Details.HostID, h.Details.Roles = row.LeadIds, row.HostID, row.OwnRoles

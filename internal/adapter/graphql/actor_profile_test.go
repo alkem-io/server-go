@@ -102,6 +102,7 @@ type relationTrace struct {
 	relationArgs  atomic.Pointer[[]any] // the last ActorPlatformFieldRows arguments
 	accountReads  atomic.Int64          // ReadActorAccounts statements run
 	forumReads    atomic.Int64
+	standingReads atomic.Int64                            // ViewerOpenRequests statements run
 	accountOwners atomic.Pointer[[]uuid.UUID]             // the owners the last ReadActorAccounts read
 	accountHosted atomic.Pointer[[]uuid.UUID]             // the owners whose hosted it read
 	page          atomic.Pointer[pgx.TraceQueryStartData] // the last ReadSubtreePage statement and its arguments
@@ -116,6 +117,8 @@ func (trace *relationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 		trace.page.Store(&data)
 	case "ReadForumPage":
 		trace.forumReads.Add(1)
+	case "ViewerOpenRequests":
+		trace.standingReads.Add(1)
 	case "ReadActorAccounts":
 		if owners, ok := data.Args[0].([]uuid.UUID); ok {
 			trace.accountReads.Add(1)

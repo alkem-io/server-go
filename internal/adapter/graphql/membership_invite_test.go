@@ -83,8 +83,10 @@ func newInviteFixture(t *testing.T) *inviteFixture {
 	boot := &app.BootService{Reader: &app.SubtreeService{Repository: store, Accounts: store}, Repository: store, Domain: "platform.test"}
 	guard := &app.AuthzGuard{Access: store.Credentials(), Logger: zaptest.NewLogger(t)}
 	reader := &app.SubtreeService{Repository: store, Faces: store}
-	svc := &app.Services{Boot: boot, Guard: guard, Viewer: &app.ViewerService{Reader: store, Subtree: reader},
-		Membership: &app.MembershipService{Repository: store, Boot: boot, Repo: store, Guard: guard, Reader: store}}
+	svc := &app.Services{Boot: boot, Subtree: reader, Guard: guard, Viewer: &app.ViewerService{Reader: store, Subtree: reader},
+		Membership:      &app.MembershipService{Repository: store, Boot: boot, Repo: store, Guard: guard, Reader: store},
+		MembershipRoles: &app.MembershipRoleService{Tx: store, Candidates: store, Reader: store},
+		DeletePreflight: &app.DeletePreflightService{Repo: store, Reader: store}}
 	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{Svc: svc}, Directives: resolver.Directives()})
 	f.handler = middleware.RequestID(zaptest.NewLogger(t), graphadapter.NewServer(executable, true, false))
 	return f
@@ -698,11 +700,13 @@ func TestSpaceInvitationsReadByInviteHolders(t *testing.T) {
 	require.JSONEq(t, `{"requests":{"totalCount":2}}`, string(answer.Data))
 }
 
-func (f *inviteFixture) subspace(t *testing.T) uuid.UUID {
+func (f *inviteFixture) subspace(t *testing.T) uuid.UUID { return f.subspaceOf(t, f.space) }
+
+func (f *inviteFixture) subspaceOf(t *testing.T, parent uuid.UUID) uuid.UUID {
 	t.Helper()
 	var sub uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'Invite subspace',$3::jsonb,NULL,$4)`,
-		f.space, "sub-"+uuid.NewString(), inviteSpaceFacts, f.admin).Scan(&sub))
+		parent, "sub-"+uuid.NewString(), inviteSpaceFacts, f.admin).Scan(&sub))
 	return sub
 }
 
