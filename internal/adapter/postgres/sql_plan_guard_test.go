@@ -49,6 +49,7 @@ type planNode struct {
 	Children     []planNode `json:"Plans"`
 	SharedHit    int64      `json:"Shared Hit Blocks"`
 	SharedRead   int64      `json:"Shared Read Blocks"`
+	HeapFetches  float64    `json:"Heap Fetches"`
 	coveredRead  bool
 }
 
