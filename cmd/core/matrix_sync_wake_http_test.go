@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
 	"github.com/alkem-io/server-go/internal/config"
 )
@@ -208,9 +209,13 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	roomB := convRoom(t, f.pool, writer, alice, false)
 	cfg := f.pool.Config().Copy()
 	cfg.ConnConfig.Tracer = matrixWakeTracer{}
+	// Counted as Core serves: every connection prepared and the whole pool open before the first request, so no counted
+	// request opens one. A connection opened in a request runs its setup under that request's context (#428).
+	cfg.AfterConnect, cfg.MinConns = pgscope.PrepareConnection, cfg.MaxConns
 	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
+	require.NoError(t, prepareFloor(t.Context(), pool, time.Minute))
 	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
 		"alice":    {Subject: aSubject, RequesterID: alice, EffectiveID: alice, DeviceID: "TYPING-ALICE"},
 		"uploader": {Subject: wSubject, RequesterID: writer, EffectiveID: writer, DeviceID: "TYPING-WRITER"},
