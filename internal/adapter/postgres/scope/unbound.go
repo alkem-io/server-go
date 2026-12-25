@@ -114,9 +114,6 @@ func (u Unbound) CachedFileBlobs(ctx context.Context, names []string) ([]sqlc.Ca
 func (u Unbound) ServiceActor(ctx context.Context, handle string) ([]uuid.UUID, error) {
 	return u.q.ServiceActor(ctx, handle)
 }
-func (u Unbound) SweepActivityPartitions(ctx context.Context) error {
-	return u.q.SweepActivityPartitions(ctx)
-}
 func (u Unbound) SweepNotificationPartitions(ctx context.Context) error {
 	return u.q.SweepNotificationPartitions(ctx)
 }

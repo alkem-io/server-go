@@ -237,13 +237,13 @@
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
  -- types, counted once for the page's spaces by the scope index; the window is the one policy row's value carried into
- -- a fenced probe, so only the window's activity partitions are read
+ -- a fenced probe, so only the window's activity entries are read
  SELECT x.scope_id AS id,count(*) AS score
  FROM entity_type_config pc CROSS JOIN LATERAL public.space_activity_policy(pc.options) p
  CROSS JOIN LATERAL (SELECT x.scope_id FROM activity x WHERE x.scope_id=ANY(ARRAY(SELECT h.id FROM node h WHERE h.entity_type='space'))
   AND x.created_at>=now()-p."window" AND x.visibility AND x.type<>ALL(p.excluded)
-  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score prunes every
-  -- activity partition at executor start; when requested it bounds nothing and the policy window applies
+  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score reads no
+  -- activity entry; when requested it bounds nothing and the policy window applies
   AND x.created_at>=CASE WHEN 'activityScore'=ANY(sqlc.arg(fields)::text[]) OR 'activityScore'=ANY(sqlc.narg(actor_fields)::text[])
    THEN '-infinity'::timestamptz END OFFSET 0) x
  WHERE (SELECT w.activity FROM want w) AND pc.entity_type='platform'

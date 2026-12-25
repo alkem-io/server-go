@@ -2362,8 +2362,9 @@ END $$;
 -- 10. ACTIVITY, NOTIFICATION, OUTBOX, AUDIT, PUSH
 -- ----------------------------------------------------------------------------
 
--- append-only event substrate; all feeds computed at read. Partitioned by month (retention = DROP PARTITION;
--- ensure_partitions('activity', n)); payload freezes typed actor_facts; missing actor facts render an erased placeholder.
+-- append-only event substrate; all feeds computed at read. One table read through its time-ordered indexes
+-- (S25-ACTIVITY-ONE-TABLE); no retention is built, and one would be a batched DELETE by created_at. payload freezes
+-- typed actor_facts; missing actor facts render an erased placeholder.
 CREATE TABLE activity (
   row_id       bigint GENERATED ALWAYS AS IDENTITY,
   id           uuid NOT NULL DEFAULT uuidv7(),
@@ -2377,7 +2378,7 @@ CREATE TABLE activity (
   created_at   timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (created_at, row_id),
   UNIQUE (id, created_at)  -- the primary key is the only key led by time, and a keyed read binds both its columns
-) PARTITION BY RANGE (created_at);
+);
 CREATE INDEX idx_activity_actor_refs ON activity USING gin ((payload #> '{refs,actors}') jsonb_path_ops);
 CREATE INDEX idx_activity_scope ON activity(scope_id, row_id DESC);
 -- The scoped feed and its count read keys only; the page rows alone visit the table
@@ -2385,7 +2386,6 @@ CREATE INDEX idx_activity_scope_time ON activity(scope_id, created_at DESC, row_
 CREATE INDEX idx_activity_actor ON activity(actor_id, row_id DESC);
 CREATE INDEX idx_activity_subject ON activity(subject_id, row_id DESC);
 CREATE INDEX idx_activity_root ON activity(root_id, row_id DESC);
-CREATE TABLE activity_default PARTITION OF activity DEFAULT;
 
 -- INBOX PROJECTION: one row per recipient per notification, written ASYNCHRONOUSLY by the outbox consumer
 -- (recipient/preference timing declared per kind), never inline with the mutation. Content rebuildable only from retained
@@ -3280,11 +3280,11 @@ END $$;
 CREATE TRIGGER stage_reflow BEFORE DELETE ON choice FOR EACH ROW EXECUTE FUNCTION trg_stage_reflow();
 
 
--- Maintain one parent per transaction; startup completes both jobs before opening ingress.
+-- Maintain one parent per transaction; startup completes the maintenance before opening ingress.
 -- ATTACH holds SHARE UPDATE EXCLUSIVE on the parent, compatible with reader ACCESS SHARE;
 -- only the default/new partitions are locked exclusively. Never DETACH the default or use
 -- CREATE TABLE PARTITION OF here: both require ACCESS EXCLUSIVE on the live parent.
--- ATTACH copies activity's entity FK and takes SHARE ROW EXCLUSIVE on entity.
+-- ATTACH copies the parent's foreign keys and takes SHARE ROW EXCLUSIVE on each table they reference.
 -- Periodic jobs bound lock waits to 200ms and defer to the next tick; startup blocks before ingress.
 -- A write already routed to default can fail its partition constraint if ATTACH commits
 -- first (SQLSTATE 23514); that row is not written. Default writes are anomalous: created_at
@@ -3301,7 +3301,7 @@ BEGIN
     part := format('%s_%s', p_table, to_char(m, 'YYYY_MM'));
     CONTINUE WHEN EXISTS (SELECT 1 FROM pg_class WHERE relname = part);
     EXECUTE format('CREATE TABLE %I (LIKE %I INCLUDING ALL EXCLUDING IDENTITY)', part, p_table);
-    -- Preserve activity.row_id (GENERATED ALWAYS), including references held by notifications.
+    -- Preserve a GENERATED ALWAYS identity's values on the rows moved out of the default partition.
     EXECUTE format('WITH mv AS (DELETE FROM %I WHERE created_at >= %L AND created_at < %L RETURNING *) INSERT INTO %I OVERRIDING SYSTEM VALUE SELECT * FROM mv', p_table || '_default', m, m + interval '1 month', part);
     EXECUTE format('ALTER TABLE %I ATTACH PARTITION %I FOR VALUES FROM (%L) TO (%L)', p_table, part, m, m + interval '1 month');
     -- PostgreSQL CREATE TRIGGER: statement triggers are not cloned to partitions.

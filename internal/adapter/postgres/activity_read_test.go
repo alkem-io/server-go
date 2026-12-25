@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,7 +77,7 @@ func TestActivityPageReadsScopeKeys(t *testing.T) {
 	}
 	// A dense month, one readable space with 100,000 recent rows, and a sparse history, a space with 100 subspaces of
 	// one row each 13 to 36 months back: each page reads about its own size from the activity indexes and probes them
-	// once per window, never once per scope (the monthly-partition probes are in 033 explain.md).
+	// once per window, never once per scope.
 	var dense, history uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'activity-plan-dense','Activity plan dense',$1,$2,$3),
  create_space_graph(platform_id(),'activity-plan-history','Activity plan history',$1,$2,$3)`, activityFacts, user.AccountID, user.UserID).Scan(&dense, &history))
@@ -111,12 +112,12 @@ func TestActivityPageReadsScopeKeys(t *testing.T) {
 	}
 }
 
-// activityL is the matrix's page size, above the count of partitions a page of the tiny months spans.
+// activityL is the matrix's page size, above the count of months a page of the small months spans.
 const activityL = 25
 
 // activityShapes are the matrix's data shapes: the viewer's rows in a space S, its subspace and another space R ($2, $3,
 // $4; {L} is the page size), and whether the cursor lies past the newest group of ties instead of at the first page's last
-// row. Small partitions are monthly partitions of 6 rows. Ties before the cursor are older than it, so the cursor page
+// row. Small months hold 6 rows each. Ties before the cursor are older than it, so the cursor page
 // reads into them; ties after it are newer, behind it.
 var activityShapes = []struct {
 	name, rows string
@@ -125,7 +126,7 @@ var activityShapes = []struct {
 	{"dense month", `SELECT $2::uuid,now()-g*interval '50 ms' FROM generate_series(1,50000) g
  UNION ALL SELECT $3::uuid,now()-g*interval '500 ms'-interval '1 ms' FROM generate_series(1,5000) g
  UNION ALL SELECT $4::uuid,now()-g*interval '500 ms'-interval '2 ms' FROM generate_series(1,5000) g`, false},
-	{"small partitions", `SELECT x.s,date_trunc('month',now())-m*interval '1 month'+interval '3 days'+x.o*interval '1 hour'
+	{"small months", `SELECT x.s,date_trunc('month',now())-m*interval '1 month'+interval '3 days'+x.o*interval '1 hour'
  FROM generate_series(15,27) m CROSS JOIN unnest(ARRAY[$2::uuid,$2::uuid,$2::uuid,$2::uuid,$3::uuid,$4::uuid]) WITH ORDINALITY x(s,o)`, false},
 	{"ties before the cursor", `SELECT $2::uuid,now()-g*interval '1 minute' FROM generate_series(1,{L}) g
  UNION ALL SELECT s,now()-interval '1 hour' FROM unnest(ARRAY[$2::uuid,$3::uuid,$4::uuid]) s CROSS JOIN generate_series(1,2*{L})
@@ -141,20 +142,21 @@ const activityOlder = `SELECT x.s,now()-interval '1 day'-g*interval '1 minute'-x
  FROM unnest(ARRAY[$2::uuid,$3::uuid,$4::uuid]) WITH ORDINALITY x(s,o) CROSS JOIN generate_series(1,2*{L}) g`
 
 // activityRead is one read of a cell: the activity index entries and buffers it read, its probes (index scans), the
-// sequential scans of a month, the primary key's entries, and the invariant's bound on its entries.
+// sequential scans of activity, the primary key's entries, and the invariant's bound on its entries.
 type activityRead struct{ keys, buffers, probes, seq, pkey, bound int64 }
 
 // The invariant over the whole matrix: {first page, cursor page} x {space
 // feed, membership feed} x {total off, on} x the five shapes, each read under the generic and the custom plan, before
 // and after unrelated scopes' rows grow on the shape's own timestamps and in every month, and after the space's own rows
 // grow newer than the cursor. Every read stays within its bound (2·S·L+2·L entries page-only, the counted keys and the
-// page counted), scans no month and takes at most the page rows from the primary key. Growth outside a cell's answer
-// leaves its entries flat, and its buffers within one more tree level and one more leaf per probe, as a month of a few
-// rows becomes a deeper index. The space's newer rows are the first page's answer and the exact total's,
-// so they are held flat on the page-only cursor pages only.
+// page counted), never scans activity sequentially and takes at most the page rows from the primary key. Growth outside
+// a cell's answer leaves its entries flat. Unrelated scopes' entries can come to lie between the cell's scope keys in
+// the one scope index, so an array probe may part into one probe per scope key, never more; each probe then stays within
+// the ungrown read's buffers per probe and one more tree level and one more leaf, as the index grows deeper. The space's
+// newer rows are the first page's answer and the exact total's, so they are held flat on the page-only cursor pages only.
 func TestActivityPageInvariantMatrix(t *testing.T) {
 	t.Parallel()
-	t.Log("matrix\tshape\tpage\tfeed\ttotal\tplan\tkeys\tbuffers\tprobes\tkeys_unrelated\tbuffers_unrelated\tkeys_newer\tbuffers_newer\tbound\tverdict")
+	t.Log("matrix\tshape\tpage\tfeed\ttotal\tplan\tkeys\tbuffers\tprobes\tkeys_unrelated\tbuffers_unrelated\tprobes_unrelated\tkeys_newer\tbuffers_newer\tprobes_newer\tbound\tverdict")
 	for _, shape := range activityShapes {
 		// Each shape builds its own database, so the five run side by side.
 		t.Run(shape.name, func(t *testing.T) {
@@ -164,10 +166,10 @@ func TestActivityPageInvariantMatrix(t *testing.T) {
 			for c := range 16 {
 				f, p, w, k := c>>3, c>>2&1, c>>1&1, c&1
 				r := [3]activityRead{reads[0][f][p][w][k], reads[1][f][p][w][k], reads[2][f][p][w][k]}
-				verdict := activityVerdict(r, p, w)
-				line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s", shape.name, []string{"first", "cursor"}[p],
+				verdict := activityVerdict(r, p, w, int64(2+f))
+				line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s", shape.name, []string{"first", "cursor"}[p],
 					[]string{"space", "membership"}[f], []string{"off", "on"}[w], []string{"generic", "custom"}[k],
-					r[0].keys, r[0].buffers, r[0].probes, r[1].keys, r[1].buffers, r[2].keys, r[2].buffers, r[0].bound, verdict)
+					r[0].keys, r[0].buffers, r[0].probes, r[1].keys, r[1].buffers, r[1].probes, r[2].keys, r[2].buffers, r[2].probes, r[0].bound, verdict)
 				t.Log("matrix\t" + line)
 				if verdict[0] == 'N' {
 					failed = append(failed, line)
@@ -179,14 +181,16 @@ func TestActivityPageInvariantMatrix(t *testing.T) {
 }
 
 // activityVerdict holds one cell to the invariant over its three reads (before growth, after unrelated rows, after the
-// space's newer rows) for page p (1: after the cursor) and total w (1: selected).
-func activityVerdict(r [3]activityRead, p, w int) string {
+// space's newer rows) for page p (1: after the cursor), total w (1: selected) and the feed's scope keys.
+func activityVerdict(r [3]activityRead, p, w int, scopes int64) string {
 	for _, x := range r {
 		if x.keys > x.bound || x.seq > 0 || x.pkey > activityL {
 			return "NOT within bound"
 		}
 	}
-	flat := func(b activityRead) bool { return b.keys <= r[0].keys && b.buffers <= r[0].buffers+2*r[0].probes }
+	flat := func(b activityRead) bool {
+		return b.keys <= r[0].keys && b.probes <= scopes*r[0].probes && b.buffers*r[0].probes <= b.probes*(r[0].buffers+2*r[0].probes)
+	}
 	switch {
 	case !flat(r[1]):
 		return "NOT flat under unrelated rows"
@@ -200,31 +204,21 @@ func activityVerdict(r [3]activityRead, p, w int) string {
 	return "flat"
 }
 
-// activityShapeReads builds one shape over the background and 12 older monthly partitions in its own database and
-// reads every cell before growth, after unrelated scopes' rows join the shape's newest 100 timestamps (1,000 each) and
-// every month (2,000 each), and after 10,000 rows of the space join the newest timestamp and as many the later cursor's,
-// newer by row than both cursors, which stay fixed.
+// activityShapeReads builds one shape over the background in its own database and reads every cell before growth, after
+// unrelated scopes' rows join the shape's newest 100 timestamps (1,000 each) and every month (2,000 each), and after
+// 10,000 rows of the space join the newest timestamp and as many the later cursor's, newer by row than both cursors,
+// which stay fixed.
 func activityShapeReads(t *testing.T, rows string, past bool) (out [3][2][2][2][2]activityRead) {
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	user := createTestUser(t, ctx, pool, "activity-matrix", "activity-matrix@example.test")
 	activityBackground(t, pool, user)
-	_, err := pool.Exec(ctx, `DO $$ DECLARE m timestamptz; BEGIN
- FOR m IN SELECT generate_series(date_trunc('month',now())-interval '26 months',date_trunc('month',now())-interval '15 months','1 month') LOOP
-  EXECUTE format('CREATE TABLE %I PARTITION OF activity FOR VALUES FROM (%L) TO (%L)','activity_'||to_char(m,'YYYY_MM'),m,m+interval '1 month');
- END LOOP; END $$`)
-	require.NoError(t, err)
-	// One unrelated row in each older month and in the default partition: a custom plan reads an empty index's metapage at
-	// every planning, which the measured reads must not carry.
-	_, err = pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
- SELECT 'seen',platform_id(),platform_id(),platform_id(),platform_id(),date_trunc('month',now())-m*interval '1 month' FROM generate_series(15,28) m`)
-	require.NoError(t, err)
 	var space, sub, other uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `WITH s AS (SELECT create_space_graph(platform_id(),'activity-matrix','Activity matrix',$1,$2,$3) AS id)
  SELECT s.id,create_space_graph(s.id,'activity-matrix-sub','Activity matrix sub',$1,NULL,$3),
   create_space_graph(platform_id(),'activity-matrix-other','Activity matrix other',$1,$2,$3) FROM s`,
 		activityFacts, user.AccountID, user.UserID).Scan(&space, &sub, &other))
-	_, err = pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
+	_, err := pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
  SELECT 'seen',$1::uuid,r.s,r.s,CASE WHEN r.s=$4::uuid THEN $4::uuid ELSE $2::uuid END,true,r.c
  FROM (`+strings.ReplaceAll(rows, "{L}", strconv.Itoa(activityL))+`) r(s,c)`, user.UserID, space, sub, other)
 	require.NoError(t, err)
@@ -295,16 +289,40 @@ func activityPlanReader(t *testing.T, pool *pgxpool.Pool) (*pgx.Conn, *planNode)
 	return conn, &measured
 }
 
-func activityScanBuffers(n planNode) int64 {
-	if n.Schema == "public" && (n.Relation == "activity" || strings.HasPrefix(n.Relation, "activity_")) {
-		return n.SharedHit + n.SharedRead
+// activityScanBuffers sums the buffers of the executed activity scans. EXPLAIN counts an InitPlan's buffers again in
+// the node that first needs its value, so each InitPlan a scan's condition names (the scope walk behind its scope keys,
+// which reads no activity) is taken back out of that scan.
+func activityScanBuffers(plan planNode) int64 {
+	initPlans := map[string]int64{}
+	var scans []planNode
+	var walk func(n planNode)
+	walk = func(n planNode) {
+		if n.Relationship == "InitPlan" {
+			initPlans[n.Subplan] = n.SharedHit + n.SharedRead
+		}
+		if n.Schema == "public" && n.Relation == "activity" {
+			scans = append(scans, n)
+		}
+		for _, child := range n.Children {
+			walk(child)
+		}
 	}
+	walk(plan)
 	var total int64
-	for _, child := range n.Children {
-		total += activityScanBuffers(child)
+	for _, n := range scans {
+		total += n.SharedHit + n.SharedRead
+		named := map[string]bool{}
+		for _, name := range activityInitPlan.FindAllString(n.IndexCond+n.RecheckCond+n.Filter, -1) {
+			if !named[name] {
+				named[name] = true
+				total -= initPlans[name]
+			}
+		}
 	}
 	return total
 }
+
+var activityInitPlan = regexp.MustCompile(`InitPlan \d+`)
 
 // activityMatrixStage reads the 16 cells of one shape at one stage: feed f, page p, total w and plan k.
 func activityMatrixStage(t *testing.T, reader *pgx.Conn, measured *planNode, viewer uuid.UUID, space *uuid.UUID,
@@ -369,19 +387,13 @@ func activityVacuum(t *testing.T, pool *pgxpool.Pool) {
 	require.NoError(t, err)
 }
 
-// activityBackground adds monthly partitions as on the acceptance copy, the older months in the default one, and
-// unrelated activity: 20,000 rows over 400 days in 150 other spaces and a subspace of each, by as many actors, so the
-// scope keys are selective as on real data and each month holds about 1,500 rows; and an early month holding one
-// unrelated space's rows only, as a platform's first months do, where a count over every partition would read it whole.
+// activityBackground adds unrelated activity: 20,000 rows over 400 days in 150 other spaces and a subspace of each, by
+// as many actors, so the scope keys are selective as on real data and each month holds about 1,500 rows; and an early
+// month holding one unrelated space's rows only, as a platform's first months do, which no read bounded by time reads.
 func activityBackground(t *testing.T, pool *pgxpool.Pool, user userAccount) {
 	t.Helper()
 	ctx := t.Context()
-	_, err := pool.Exec(ctx, `DO $$ DECLARE m timestamptz; BEGIN
- FOR m IN SELECT generate_series(date_trunc('month',now())-interval '14 months',date_trunc('month',now()),'1 month') LOOP
-  EXECUTE format('CREATE TABLE %I PARTITION OF activity FOR VALUES FROM (%L) TO (%L)','activity_'||to_char(m,'YYYY_MM'),m,m+interval '1 month');
- END LOOP; END $$`)
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `WITH l0 AS MATERIALIZED (
+	_, err := pool.Exec(ctx, `WITH l0 AS MATERIALIZED (
  SELECT create_space_graph(platform_id(),NULL,'Unrelated',$2::jsonb,$3::uuid,$1::uuid,p_creator_roles=>false) AS id
  FROM generate_series(1,150)
 ), other AS MATERIALIZED (SELECT array_agg(o.id) AS ids FROM (SELECT id FROM l0 UNION ALL
@@ -395,17 +407,16 @@ func activityBackground(t *testing.T, pool *pgxpool.Pool, user userAccount) {
 	require.NoError(t, err)
 }
 
-// activitySteps runs read in tx and returns what it read per activity index (named by its parent index) and for the
-// partitions' heaps ("heap"): entries returned (heap: rows a sequential scan read), scans started (heap: sequential
-// scans); and the entries and scans of all activity indexes together.
+// activitySteps runs read in tx and returns what it read per activity index (by name) and for activity's heap ("heap"):
+// entries returned (heap: rows a sequential scan read), scans started (heap: sequential scans); and the entries and
+// scans of all activity indexes together.
 func activitySteps(t *testing.T, tx pgx.Tx, read func()) (steps map[string][2]int64, keys, probes int64) {
 	t.Helper()
 	count := func() map[string][2]int64 {
 		rows, err := tx.Query(t.Context(), `SELECT s.n,sum(pg_stat_get_xact_tuples_returned(s.o))::bigint,
  sum(pg_stat_get_xact_numscans(s.o))::bigint
- FROM (SELECT 'heap' AS n,p.inhrelid AS o FROM pg_inherits p WHERE p.inhparent='activity'::regclass
- UNION ALL SELECT x.inhparent::regclass::text,i.indexrelid FROM pg_inherits p JOIN pg_index i ON i.indrelid=p.inhrelid
- JOIN pg_inherits x ON x.inhrelid=i.indexrelid WHERE p.inhparent='activity'::regclass) s GROUP BY s.n`)
+ FROM (SELECT 'heap' AS n,'activity'::regclass::oid AS o
+ UNION ALL SELECT i.indexrelid::regclass::text,i.indexrelid FROM pg_index i WHERE i.indrelid='activity'::regclass) s GROUP BY s.n`)
 		require.NoError(t, err)
 		out := map[string][2]int64{}
 		for rows.Next() {

@@ -134,7 +134,7 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM input i JOIN entity_type_config cfg ON cfg.entity_type='space' LEFT JOIN parent_verdicts p ON p.id=COALESCE(i.root,i.account_of)
  WHERE i.list AND (i.root IS NULL OR p.id IS NOT NULL)
 ), participation AS MATERIALIZED (
- -- Prune dated partitions and gate the scan itself, including the default partition.
+ -- Gate the scan itself: an unrequested recent list reads no activity entry.
  SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
   AND a.created_at>=CASE WHEN $30::boolean THEN '-infinity'::timestamptz END
  WHERE $30::boolean
@@ -218,8 +218,8 @@ WITH RECURSIVE route AS MATERIALIZED (
  UNION ALL
  -- the most active: levels 0 and 1 ranked by each space's own visible events in the window, less the
  -- platform policy's excluded types (an absent policy refuses), legacy space.service.ts:880-913; a subspace takes its
- -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list prunes every
- -- activity partition at executor start
+ -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list reads no activity
+ -- entry
  SELECT row_number() OVER (ORDER BY m.score DESC,CASE WHEN o.name='created' THEN e.created_at END,CASE WHEN o.name='ALPHABETICAL' THEN NOT s.pinned END,
    CASE WHEN o.name='CUSTOM' OR o.name='ALPHABETICAL' AND s.pinned THEN s.sort_order END,
    CASE WHEN o.name='ALPHABETICAL' AND NOT s.pinned THEN pr.display_name END COLLATE "und-x-icu",e.id),
@@ -956,13 +956,13 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
  -- types, counted once for the page's spaces by the scope index; the window is the one policy row's value carried into
- -- a fenced probe, so only the window's activity partitions are read
+ -- a fenced probe, so only the window's activity entries are read
  SELECT x.scope_id AS id,count(*) AS score
  FROM entity_type_config pc CROSS JOIN LATERAL public.space_activity_policy(pc.options) p
  CROSS JOIN LATERAL (SELECT x.scope_id FROM activity x WHERE x.scope_id=ANY(ARRAY(SELECT h.id FROM node h WHERE h.entity_type='space'))
   AND x.created_at>=now()-p."window" AND x.visibility AND x.type<>ALL(p.excluded)
-  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score prunes every
-  -- activity partition at executor start; when requested it bounds nothing and the policy window applies
+  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score reads no
+  -- activity entry; when requested it bounds nothing and the policy window applies
   AND x.created_at>=CASE WHEN 'activityScore'=ANY($15::text[]) OR 'activityScore'=ANY($17::text[])
    THEN '-infinity'::timestamptz END OFFSET 0) x
  WHERE (SELECT w.activity FROM want w) AND pc.entity_type='platform'
@@ -1830,7 +1830,7 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM input i JOIN entity_type_config cfg ON cfg.entity_type='space' LEFT JOIN parent_verdicts p ON p.id=COALESCE(i.root,i.account_of)
  WHERE i.list AND (i.root IS NULL OR p.id IS NOT NULL)
 ), participation AS MATERIALIZED (
- -- Prune dated partitions and gate the scan itself, including the default partition.
+ -- Gate the scan itself: an unrequested recent list reads no activity entry.
  SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
   AND a.created_at>=CASE WHEN $30::boolean THEN '-infinity'::timestamptz END
  WHERE $30::boolean
@@ -1914,8 +1914,8 @@ WITH RECURSIVE route AS MATERIALIZED (
  UNION ALL
  -- the most active: levels 0 and 1 ranked by each space's own visible events in the window, less the
  -- platform policy's excluded types (an absent policy refuses), legacy space.service.ts:880-913; a subspace takes its
- -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list prunes every
- -- activity partition at executor start
+ -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list reads no activity
+ -- entry
  SELECT row_number() OVER (ORDER BY m.score DESC,CASE WHEN o.name='created' THEN e.created_at END,CASE WHEN o.name='ALPHABETICAL' THEN NOT s.pinned END,
    CASE WHEN o.name='CUSTOM' OR o.name='ALPHABETICAL' AND s.pinned THEN s.sort_order END,
    CASE WHEN o.name='ALPHABETICAL' AND NOT s.pinned THEN pr.display_name END COLLATE "und-x-icu",e.id),
@@ -2600,13 +2600,13 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
  -- types, counted once for the page's spaces by the scope index; the window is the one policy row's value carried into
- -- a fenced probe, so only the window's activity partitions are read
+ -- a fenced probe, so only the window's activity entries are read
  SELECT x.scope_id AS id,count(*) AS score
  FROM entity_type_config pc CROSS JOIN LATERAL public.space_activity_policy(pc.options) p
  CROSS JOIN LATERAL (SELECT x.scope_id FROM activity x WHERE x.scope_id=ANY(ARRAY(SELECT h.id FROM node h WHERE h.entity_type='space'))
   AND x.created_at>=now()-p."window" AND x.visibility AND x.type<>ALL(p.excluded)
-  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score prunes every
-  -- activity partition at executor start; when requested it bounds nothing and the policy window applies
+  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score reads no
+  -- activity entry; when requested it bounds nothing and the policy window applies
   AND x.created_at>=CASE WHEN 'activityScore'=ANY($15::text[]) OR 'activityScore'=ANY($17::text[])
    THEN '-infinity'::timestamptz END OFFSET 0) x
  WHERE (SELECT w.activity FROM want w) AND pc.entity_type='platform'
