@@ -2363,8 +2363,8 @@ END $$;
 -- ----------------------------------------------------------------------------
 
 -- append-only event substrate; all feeds computed at read. One table read through its time-ordered indexes
--- (S25-ACTIVITY-ONE-TABLE); no retention is built, and one would be a batched DELETE by created_at. payload freezes
--- typed actor_facts; missing actor facts render an erased placeholder.
+-- (S25-ACTIVITY-ONE-TABLE), kept with no retention (A1, user 2026-10-23: “A1: keep axtivity history”). payload
+-- freezes typed actor_facts; missing actor facts render an erased placeholder.
 CREATE TABLE activity (
   row_id       bigint GENERATED ALWAYS AS IDENTITY,
   id           uuid NOT NULL DEFAULT uuidv7(),

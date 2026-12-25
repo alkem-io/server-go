@@ -176,7 +176,7 @@ A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older th
 
 ## Activity
 
-The `activity` table is an append-only event log in one table, read through its scope, actor, subject and time-ordered indexes (S25-ACTIVITY-ONE-TABLE). Feeds are computed at read time from it; there are no per-user feed tables. No retention removes activity; one would be a batched `DELETE` by `created_at`.
+The `activity` table is an append-only event log in one table, read through its scope, actor, subject and time-ordered indexes (S25-ACTIVITY-ONE-TABLE). Feeds are computed at read time from it; there are no per-user feed tables. It is kept with no retention (A1, user 2026-10-23: “A1: keep axtivity history”).
 
 The `activity.materialize` handler re-reads the source outbox row, verifies that the message matches it, redacts erased actor facts from the payload, and inserts one row whose `id`, `type`, `actor_id`, `subject_id`, `scope_id` (containing space) and `root_id` (top-level space) come from the SQL function `activity_projection`. The insert is skipped when the row already exists, when a referenced entity is gone, or when the kind's activity retention has passed. The handler reports the outcome as `applied`, `duplicate`, `invalid`, `not_selected` or `activation_age_exceeded`. After commit a `created` live signal goes to the spaces above the scope.
 
