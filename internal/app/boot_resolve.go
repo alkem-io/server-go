@@ -25,9 +25,9 @@ func (s *BootService) ResolveSpace(ctx context.Context, raw string, selection Sp
 // IsHubOrigin reports whether origin is a registered innovation hub's own HTTPS address, the hub host resolve(url)
 // reads, with no port. A hub's route identity is public, so it is read as the anonymous visitor reads it.
 func (s *BootService) IsHubOrigin(ctx context.Context, origin string) (bool, error) {
-	host, secure := strings.CutPrefix(origin, "https://")
 	handles, hub, err := bootAddress(origin, s.Domain)
-	if !secure || err != nil || len(handles) != 0 || hub == "" || strings.Contains(host, ":") {
+	// bootAddress keeps a host outside the platform domain whole, so the hub's address is rebuilt and compared.
+	if err != nil || len(handles) != 0 || hub == "" || origin != "https://"+hub+"."+s.Domain {
 		return false, nil
 	}
 	id, err := s.Reader.Repository.HubHostID(WithActor(ctx, ActorContext{Anonymous: true}), hub)

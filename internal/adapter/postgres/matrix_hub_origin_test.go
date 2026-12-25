@@ -16,7 +16,7 @@ import (
 
 // A registered innovation hub's own HTTPS address carries the browser chat as the platform's does (#327), so the
 // session checks follow. Every other origin is refused before them: an unregistered subdomain, plain HTTP, another
-// port and another domain.
+// port, another domain and the hub's subdomain alone.
 func TestMatrixGatewayAdmitsRegisteredHubOrigins(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -39,6 +39,8 @@ func TestMatrixGatewayAdmitsRegisteredHubOrigins(t *testing.T) {
 		"http://demo.platform.test":      http.StatusForbidden,
 		"https://demo.platform.test:444": http.StatusForbidden,
 		"https://demo.elsewhere.test":    http.StatusForbidden,
+		"https://demo":                   http.StatusForbidden,
+		"https://demo.platform.test.":    http.StatusForbidden,
 	} {
 		req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/_matrix/client/v3/rooms/room/send/m.room.message/txn", nil)
 		req.Header.Set("Origin", origin)
