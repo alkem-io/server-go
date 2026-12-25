@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -50,7 +51,7 @@ func setNotificationPreferences(ctx context.Context, tx SettingsTx, id uuid.UUID
 	if len(value) > 0 && json.Unmarshal(value, &choices) != nil {
 		return domain.ErrInvalid
 	}
-	return tx.PatchNotificationPreferences(ctx, id, func(purposes []NotificationPurpose) (map[uuid.UUID]NotificationPreferencePatch, error) {
+	return tx.PatchNotificationPreferences(ctx, id, slices.Collect(maps.Keys(choices)), func(purposes []NotificationPurpose) (map[uuid.UUID]NotificationPreferencePatch, error) {
 		byName := make(map[string]NotificationPurpose, len(purposes))
 		for _, purpose := range purposes {
 			byName[purpose.Name] = purpose

@@ -67,6 +67,10 @@ VALUES($1,platform_id(),'content-full-access')`, outsider)
 	unsupported := f.request(t, owner, update, args)
 	require.Len(t, unsupported.Errors, 1)
 	require.Equal(t, "VALIDATION", unsupported.Errors[0].Extensions.Code)
+	args["value"] = channels{"tags": {"email": true}} // a core attribute that is no notification purpose
+	other := f.request(t, owner, update, args)
+	require.Len(t, other.Errors, 1)
+	require.Equal(t, "VALIDATION", other.Errors[0].Extensions.Code)
 
 	args["value"] = channels{"membership_requested": {"email": true}}
 	f.request(t, owner, update, args).read(t, "setSettings", &result)

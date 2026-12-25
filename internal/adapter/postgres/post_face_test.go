@@ -168,7 +168,10 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1241: the stored posts drop the collection parents through one hashed set instead of an anti-join per post.
 // 1248: the faces' archived facts, read once by the requested keys of the types that declare the fact, add four, and
 // their hash join into the output three.
-const sharedStatementPlanNodes = 1248
+// 1220: the same statement planned with every table analyzed, not three: the count no longer depends on which tables
+// autovacuum analyzed in the template (#62).
+// 1223: the types that declare the archived fact are read by the faces' types (+3: those distinct types, once).
+const sharedStatementPlanNodes = 1223
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.
@@ -186,8 +189,9 @@ func TestPostStatementReadsByKeyAndLeavesTheSharedPlan(t *testing.T) {
 		require.NoError(t, err, step)
 	}
 	require.NoError(t, tx.Commit(ctx))
-	// Collect complete statistics for the padded table and the seeded declarations that can be autoanalyzed.
-	_, err = owner.Exec(ctx, `SET default_statistics_target=1000; ANALYZE entity, entity_type_allowed_hierarchy, attribute_type`)
+	// Complete statistics for every table, the padded one and the seeded ones: the generic plan depends on them, and any
+	// table autovacuum happened to analyze in the template or the copy would otherwise flip it (#62).
+	_, err = owner.Exec(ctx, `SET default_statistics_target=1000; ANALYZE`)
 	require.NoError(t, err)
 	conn, err := owner.Acquire(ctx)
 	require.NoError(t, err)

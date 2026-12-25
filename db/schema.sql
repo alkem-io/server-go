@@ -2303,8 +2303,9 @@ CREATE TABLE plan_entitlement (
   quantity    integer,                               -- NULL = boolean flag (any active grant); account quantities combine by MAX; space-scope rows always grant flags, never numeric space limits
   PRIMARY KEY (plan_id, entitlement)
 );
--- Space creation starts from the entitlement flags for the requested kind.
-CREATE INDEX idx_plan_entitlement_flag ON plan_entitlement(entitlement,plan_id);
+-- Space creation starts from the entitlement flags for the requested kind. plan_id is included, not a key: as a key column
+-- skip scan could serve plan_id lookups from this index instead of the primary key (server-go#62).
+CREATE INDEX idx_plan_entitlement_flag ON plan_entitlement(entitlement) INCLUDE (plan_id);
 
 CREATE TABLE plan_assignment (
   id               uuid PRIMARY KEY DEFAULT uuidv7(),

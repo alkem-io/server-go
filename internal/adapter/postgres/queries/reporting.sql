@@ -20,7 +20,7 @@ WITH RECURSIVE spine AS (
     ORDER BY e.parent_id, e.id
 ), polls AS MATERIALIZED (
     SELECT cs.owner_entity_id, cs.settings->>'question' AS question
-    FROM choice_set cs WHERE cs.owner_entity_id=ANY(ARRAY(SELECT s.id FROM spine s WHERE s.entity_type='post'))
+    FROM choice_set cs WHERE COALESCE(cs.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=ANY(ARRAY(SELECT s.id FROM spine s WHERE s.entity_type='post'))
       AND cs.name='default' AND cs.attribute_type_id=(SELECT t.id FROM attribute_type t WHERE t.namespace='core' AND t.name='poll_option')
 ), posts AS MATERIALIZED (
     SELECT p.id, p.content_kind, p.response_defaults->>'title' AS form_title FROM post p
