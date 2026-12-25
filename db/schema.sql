@@ -3581,6 +3581,7 @@ END $$;
 CREATE OR REPLACE FUNCTION account_entitlements(p_accounts uuid[])
 RETURNS TABLE(account uuid, entitlement text, quantity integer, usage integer) LANGUAGE sql STABLE AS $$
   WITH requested AS MATERIALIZED (SELECT DISTINCT unnest(p_accounts) AS id),
+  counted(source,step,agents) AS (VALUES ('hosted_root_spaces','spaces',false),('hosted_actors','children',true),('hosted_catalogs','children',false)), -- the usage sources counted here, each by its step
   catalogue AS MATERIALIZED (
     SELECT options->'entitlements' AS rules FROM entity_type_config WHERE entity_type='account'
   ), hosted AS MATERIALIZED (
@@ -3601,10 +3602,10 @@ RETURNS TABLE(account uuid, entitlement text, quantity integer, usage integer) L
     ) lp CROSS JOIN LATERAL (
       SELECT p.entitlement,p.quantity FROM plan_entitlement p WHERE p.plan_id=lp.id OFFSET 0
     ) p
-  ), grants AS MATERIALIZED (
-    SELECT a.id,a.entitlement,a.rule,CASE WHEN bool_or(a.quantity IS NULL) THEN NULL ELSE max(a.quantity) END AS quantity
-    FROM assigned a WHERE a.scope='account' AND a.rule->>'scope'='account'
-    GROUP BY a.id,a.entitlement,a.rule
+  ), grants AS MATERIALIZED ( -- like legacy's account licence rows: 0 where no plan grants a counted entitlement
+    SELECT r.id,c.key AS entitlement,c.value AS rule,k.step,k.agents,CASE WHEN count(a.id)>count(a.quantity) THEN NULL ELSE COALESCE(max(a.quantity),0) END AS quantity
+    FROM requested r CROSS JOIN jsonb_each((SELECT rules FROM catalogue)) c LEFT JOIN counted k ON k.source=c.value#>>'{usage,source}' LEFT JOIN assigned a ON a.id=r.id AND a.scope='account' AND a.entitlement=c.key
+    WHERE c.value->>'scope'='account' GROUP BY r.id,c.key,c.value,k.step,k.agents HAVING count(a.id)>0 OR k.step IS NOT NULL
   ), flags AS (
     SELECT DISTINCT ON (a.id) a.id,a.entitlement FROM assigned a
     WHERE a.scope='space' AND a.rule->>'scope'='space' AND a.rule ? 'usage_priority'
@@ -3616,27 +3617,22 @@ RETURNS TABLE(account uuid, entitlement text, quantity integer, usage integer) L
   ), space_usage AS (
     SELECT g.id,g.entitlement,sum(s.used)::integer AS used
     FROM grants g JOIN spaces s ON s.account=g.id
-    WHERE g.rule#>>'{usage,source}'='hosted_root_spaces'
+    WHERE g.step='spaces'
       AND (SELECT options->'entitlement' FROM entity_type_config WHERE entity_type='space')->s.kind ? g.entitlement
       AND CASE WHEN g.rule#>'{usage,effective_entitlement}' IS NOT NULL
         THEN s.entitlement=g.rule#>>'{usage,effective_entitlement}' ELSE s.kind=g.rule#>>'{usage,kind}' END
     GROUP BY g.id,g.entitlement
   ), children AS (
-    SELECT g.id,g.kind,g.source,count(*) FILTER (WHERE g.source='hosted_catalogs' OR a.id IS NOT NULL)::integer AS used
-    FROM (SELECT DISTINCT id,rule#>>'{usage,kind}' AS kind,rule#>>'{usage,source}' AS source FROM grants
-      WHERE rule#>>'{usage,source}' IN ('hosted_actors','hosted_catalogs')) g
+    SELECT g.id,g.kind,g.agents,count(*) FILTER (WHERE NOT g.agents OR a.id IS NOT NULL)::integer AS used
+    FROM (SELECT DISTINCT id,rule#>>'{usage,kind}' AS kind,agents FROM grants WHERE step='children') g
     CROSS JOIN LATERAL (
       SELECT e.id FROM entity e WHERE e.parent_id=g.id AND e.entity_type::text=g.kind OFFSET 0
-    ) e LEFT JOIN LATERAL (SELECT a.id FROM agent a WHERE a.id=e.id AND g.source='hosted_actors' OFFSET 0) a ON true
-    GROUP BY g.id,g.kind,g.source
+    ) e LEFT JOIN LATERAL (SELECT a.id FROM agent a WHERE a.id=e.id AND g.agents OFFSET 0) a ON true
+    GROUP BY g.id,g.kind,g.agents
   )
-  SELECT g.id,g.entitlement,g.quantity,
-    CASE g.rule#>>'{usage,source}'
-      WHEN 'hosted_root_spaces' THEN COALESCE(s.used,0)
-      WHEN 'hosted_actors' THEN COALESCE(c.used,0)
-      WHEN 'hosted_catalogs' THEN COALESCE(c.used,0) END
+  SELECT g.id,g.entitlement,g.quantity,CASE g.step WHEN 'spaces' THEN COALESCE(s.used,0) WHEN 'children' THEN COALESCE(c.used,0) END
   FROM grants g LEFT JOIN space_usage s ON s.id=g.id AND s.entitlement=g.entitlement
-  LEFT JOIN children c ON c.id=g.id AND c.kind=g.rule#>>'{usage,kind}' AND c.source=g.rule#>>'{usage,source}'
+  LEFT JOIN children c ON c.id=g.id AND c.kind=g.rule#>>'{usage,kind}' AND c.agents=g.agents
   ORDER BY g.id,g.entitlement
 $$;
 
