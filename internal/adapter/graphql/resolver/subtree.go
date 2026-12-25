@@ -236,11 +236,6 @@ func rowRequests(selection app.SpaceSelection) uint64 {
 	return selection.Requested.Ancestors
 }
 
-// asksStanding is whether a collected selection asks the standing of any face.
-func asksStanding(selection app.SpaceSelection) bool {
-	return selection.MembershipStatus || selection.AncestorStanding|selection.ClosestStanding|selection.SpaceStanding|selection.ContentStanding|selection.RefStanding != 0
-}
-
 func spaceSelection(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
 	selection := app.SpaceSelection{Fields: []string{}, Can: []string{}}
 	collector := spaceSelectionCollector{operation: operation, selection: &selection}

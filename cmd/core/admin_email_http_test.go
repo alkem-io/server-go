@@ -217,12 +217,13 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 		var failed, facts int
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT
  (SELECT count(*) FROM audit_entry WHERE subject_id=$1 AND category='email_change' AND action='email_change' AND outcome='failed'
-  AND payload->>'outcome_detail'='provider_write_failed'),
+  AND payload->>'outcome_detail'='provider_address_unverified'),
  (SELECT count(*) FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1)`, subject).Scan(&failed, &facts))
 		require.Equal(t, 1, failed)
 		require.Zero(t, facts, "no confirmed change is announced")
 		// the provider now holds the address unverified: the same change, retried through the real provider, writes it again
-		// with its verification and completes, where the address alone would have answered that nothing changes
+		// with its verification and completes with the address verified at the provider, where the address alone would
+		// have answered that nothing changes
 		svc.EmailChange.Identities = provider
 		require.Empty(t, f.call(t, f.admin, mutation, map[string]any{"id": subject, "email": "unverified-after@example.test"}, &result))
 		require.Equal(t, "COMPLETED", result.AdminChangeEmail.Status)
@@ -231,6 +232,10 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 		require.Equal(t, "unverified-after@example.test", email, "the projection follows the completed change")
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1`, subject).Scan(&facts))
 		require.Equal(t, 1, facts, "the completed change is announced once")
+		held, err := provider.Identity(ctx, subjectExternal)
+		require.NoError(t, err)
+		require.Equal(t, "unverified-after@example.test", held.Email)
+		require.True(t, held.EmailVerified, "the completed change leaves the provider holding the new address verified")
 	})
 
 	t.Run("address receipts follow current membership and erasure", func(t *testing.T) {

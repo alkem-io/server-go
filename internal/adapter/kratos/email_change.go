@@ -21,10 +21,11 @@ func (c *Client) ChangeEmail(ctx context.Context, id uuid.UUID, expected, email 
 	if err != nil {
 		return nil, err
 	}
-	if current.Email == email {
+	if current.Email == email && current.EmailVerified {
 		return current, nil
 	}
-	if current.Email != expected {
+	// An address the provider already holds unverified, left so by an earlier attempt, is written again with its verification.
+	if current.Email != expected && current.Email != email {
 		return nil, domain.ErrConflict
 	}
 	// One provider write sets the address and its verification: an address that is written first and verified after
@@ -49,7 +50,7 @@ func (c *Client) ChangeEmail(ctx context.Context, id uuid.UUID, expected, email 
 		return nil, fmt.Errorf("kratos email update not confirmed: %w", domain.ErrConflict)
 	}
 	if !updated.toIdentity(c.providers).EmailVerified {
-		return nil, fmt.Errorf("kratos email update left the new address unverified: %w", domain.ErrConflict)
+		return nil, fmt.Errorf("kratos email update: %w: %w", identity.ErrEmailUnverified, domain.ErrConflict)
 	}
 	return updated.toIdentity(c.providers), nil
 }

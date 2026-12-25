@@ -13,6 +13,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/identity"
 )
 
 // The address and its verification are one provider write, so the new address is never seen unverified in between; a
@@ -79,7 +80,7 @@ func TestChangeEmailWritesTheAddressAndItsVerificationOnce(t *testing.T) {
 }
 
 func TestChangeEmailRejectsStaleOrUnconfirmedProviderValues(t *testing.T) {
-	for _, scenario := range []string{"stale", "already desired", "read unavailable", "patch unavailable", "conflict", "malformed", "wrong identity", "wrong email"} {
+	for _, scenario := range []string{"stale", "read unavailable", "patch unavailable", "conflict", "malformed", "wrong identity", "wrong email"} {
 		t.Run(scenario, func(t *testing.T) {
 			id := uuid.New()
 			patches := 0
@@ -90,11 +91,8 @@ func TestChangeEmailRejectsStaleOrUnconfirmedProviderValues(t *testing.T) {
 						return
 					}
 					email := "old@example.test"
-					switch scenario {
-					case "stale":
+					if scenario == "stale" {
 						email = "other@example.test"
-					case "already desired":
-						email = "new@example.test"
 					}
 					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": id, "traits": map[string]string{"email": email}}))
 					return
@@ -118,16 +116,56 @@ func TestChangeEmailRejectsStaleOrUnconfirmedProviderValues(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			updated, err := kratos.NewClient(server.URL, server.URL).ChangeEmail(context.Background(), id, "old@example.test", "new@example.test")
-			if scenario == "already desired" {
-				require.NoError(t, err)
-				require.Equal(t, "new@example.test", updated.Email)
-			} else {
-				require.Error(t, err)
-				require.Nil(t, updated)
-			}
-			if scenario == "stale" || scenario == "already desired" || scenario == "read unavailable" {
+			require.Error(t, err)
+			require.Nil(t, updated)
+			if scenario == "stale" || scenario == "read unavailable" {
 				require.Zero(t, patches)
 			}
+		})
+	}
+}
+
+// An address the provider already holds verified is left alone: nothing is written.
+func TestChangeEmailLeavesAVerifiedAddressAlone(t *testing.T) {
+	id := uuid.New()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method, "no provider write")
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": id, "traits": map[string]string{"email": "new@example.test"},
+			"verifiable_addresses": []map[string]any{{"value": "new@example.test", "verified": true}}}))
+	}))
+	t.Cleanup(server.Close)
+	updated, err := kratos.NewClient(server.URL, server.URL).ChangeEmail(context.Background(), id, "old@example.test", "new@example.test")
+	require.NoError(t, err)
+	require.Equal(t, "new@example.test", updated.Email)
+}
+
+// An address the provider already holds, unverified, is written again with its verification: a retry of a change that the
+// provider left unverified completes with the address verified, and a provider that still leaves it unverified fails it by
+// name.
+func TestChangeEmailWritesAnAddressTheProviderHoldsUnverified(t *testing.T) {
+	for _, verifies := range []bool{true, false} {
+		t.Run(map[bool]string{true: "verified by the write", false: "left unverified again"}[verifies], func(t *testing.T) {
+			id := uuid.New()
+			patches := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				record := map[string]any{"id": id, "traits": map[string]string{"email": "new@example.test"},
+					"verifiable_addresses": []map[string]any{{"value": "new@example.test", "verified": false}}}
+				if r.Method == http.MethodPatch {
+					patches++
+					record["verifiable_addresses"] = []map[string]any{{"value": "new@example.test", "verified": verifies}}
+				}
+				require.NoError(t, json.NewEncoder(w).Encode(record))
+			}))
+			t.Cleanup(server.Close)
+			updated, err := kratos.NewClient(server.URL, server.URL).ChangeEmail(context.Background(), id, "new@example.test", "new@example.test")
+			require.Equal(t, 1, patches, "the unverified address is written again")
+			if !verifies {
+				require.ErrorIs(t, err, identity.ErrEmailUnverified)
+				require.ErrorIs(t, err, domain.ErrConflict)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, updated.EmailVerified)
 		})
 	}
 }

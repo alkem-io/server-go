@@ -220,6 +220,9 @@ func (s *EmailChangeService) confirmAndObserve(ctx context.Context, c *emailComm
 	}
 	if c.failure != nil {
 		c.entry.Outcome, c.details.OutcomeDetail = audit.OutcomeFailed, "provider_write_failed"
+		if errors.Is(c.failure, identity.ErrEmailUnverified) {
+			c.details.OutcomeDetail = "provider_address_unverified" // the provider holds the new address, unverified, and a retry writes it again
+		}
 		if errors.Is(c.failure, errEmailPending) {
 			c.result.Pending, c.failure = true, nil
 			c.entry.Outcome, c.details.OutcomeDetail = audit.OutcomePending, "provider_outcome_unknown"
@@ -228,7 +231,7 @@ func (s *EmailChangeService) confirmAndObserve(ctx context.Context, c *emailComm
 		c.entry.Payload, err = json.Marshal(c.details)
 		return nil, err
 	}
-	if current == nil || current.Email != c.details.NewEmail {
+	if current == nil || current.Email != c.details.NewEmail || !current.EmailVerified {
 		return nil, fmt.Errorf("identity result unconfirmed: %w", domain.ErrConflict)
 	}
 	c.result.Email = current.Email
