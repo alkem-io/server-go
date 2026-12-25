@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -33,8 +34,10 @@ func TestKeyedCardFacesAnswerAsTheKeyedRead(t *testing.T) {
 	keys := []uuid.UUID{space, owner, post, document}
 	// the #419 card inbox's own selection, as its collector builds it for the face read
 	card := app.SpaceSelection{Fields: []string{"id", "url", "about", "displayName", "can", "content", "docType", "engine", "contentKind"},
-		Can: []string{"read", "edit"}, ActorFields: []string{"id"}, Parents: true, PostFields: app.PostReadFields{Content: true,
-			Selected: []string{"url", "about", "can", "content"}, DocumentFields: []string{"id", "docType", "engine", "can"}, PollVotes: true}}
+		Can: []string{"read", "edit"}, ActorFields: []string{"id"}, Parents: true, ReferencePaths: []string{"about.displayName", "can.read"},
+		CommentRoom: &app.SpaceSelection{Fields: []string{"id"}}, PostFields: app.PostReadFields{Content: true,
+			Selected: []string{"url", "about", "can", "content"}, DocumentFields: []string{"id", "docType", "engine", "can"}, PollVotes: true,
+			ContributorRefsOnly: true, PostCan: []string{"read"}, DocumentCan: []string{"read", "edit"}}}
 	with := func(fields, actorFields, can []string) app.SpaceSelection {
 		selection := card
 		selection.Fields, selection.ActorFields, selection.Can = fields, actorFields, can
@@ -45,10 +48,12 @@ func TestKeyedCardFacesAnswerAsTheKeyedRead(t *testing.T) {
 		p, _ := store.fullPageParams(&query, nil, nil, len(keys))
 		return p
 	}
+	var routed []string
 	sameRows := func(t *testing.T, selection app.SpaceSelection) {
 		t.Helper()
 		p := params(selection)
 		require.True(t, cardFaces(p), "the selection is inside the card envelope")
+		routed = append(routed, p.Fields...)
 		var cards []sqlc.ReadCardFacesRow
 		var keyed []sqlc.ReadKeyedFacesRow
 		require.NoError(t, store.WithReadTransaction(bound, func(ctx context.Context, b *BoundStore) error {
@@ -75,6 +80,8 @@ func TestKeyedCardFacesAnswerAsTheKeyedRead(t *testing.T) {
 		t.Run(field, func(t *testing.T) { sameRows(t, with([]string{"id", field}, card.ActorFields, card.Can)) })
 	}
 	t.Run("the card selection", func(t *testing.T) { sameRows(t, card) })
+	slices.Sort(routed)
+	require.Equal(t, cardFields, slices.Compact(routed), "the loop covers every field of the envelope, and the envelope no other")
 	for _, outside := range []app.SpaceSelection{with([]string{"id", "tags"}, nil, nil), with([]string{"id", "tagline"}, nil, nil),
 		with([]string{"id"}, []string{"id", "displayName"}, nil), with([]string{"id"}, nil, []string{"read", "update"})} {
 		require.False(t, cardFaces(params(outside)), "%v %v %v is outside the card envelope", outside.Fields, outside.ActorFields, outside.Can)
