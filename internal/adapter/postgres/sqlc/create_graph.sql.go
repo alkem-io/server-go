@@ -89,12 +89,16 @@ func (q *Queries) GraphOrganizationAccount(ctx context.Context, arg GraphOrganiz
 const GraphSourceKeys = `-- name: GraphSourceKeys :many
 WITH RECURSIVE raw AS (
  SELECT e.id,e.parent_id,e.entity_type FROM entity e WHERE e.id=$1::uuid
- UNION ALL SELECT e.id,e.parent_id,e.entity_type FROM raw w JOIN entity e ON e.parent_id=w.id
- WHERE e.parent_id<>e.id AND e.entity_type IN ('space','post','document') AND NOT (w.entity_type='post' AND e.entity_type='post')
-  AND (e.entity_type<>'post' OR EXISTS(SELECT FROM post p JOIN post_kind k ON k.kind=p.content_kind WHERE p.id=e.id AND k.templatable))
+ UNION ALL SELECT c.id,c.parent_id,c.entity_type FROM raw w CROSS JOIN LATERAL (
+  SELECT e.id,e.parent_id,e.entity_type FROM entity e WHERE e.parent_id=w.id AND e.parent_id<>e.id
+   AND e.entity_type IN ('space','post','document') AND NOT (w.entity_type='post' AND e.entity_type='post') OFFSET 0) c
+ WHERE c.entity_type<>'post' OR (SELECT k.templatable FROM post p JOIN post_kind k ON k.kind=p.content_kind WHERE p.id=c.id)
 ), ranked AS (
- SELECT x.id,x.parent_id,row_number() OVER (PARTITION BY x.parent_id ORDER BY COALESCE(s.sort_order,p.sort_order,d.sort_order,0),x.id) AS seq
- FROM raw x LEFT JOIN space s ON s.id=x.id LEFT JOIN post p ON p.id=x.id LEFT JOIN document d ON d.id=x.id
+ SELECT x.id,x.parent_id,row_number() OVER (PARTITION BY x.parent_id ORDER BY COALESCE(CASE x.entity_type
+   WHEN 'space' THEN (SELECT s.sort_order FROM space s WHERE s.id=x.id)
+   WHEN 'post' THEN (SELECT p.sort_order FROM post p WHERE p.id=x.id)
+   ELSE (SELECT d.sort_order FROM document d WHERE d.id=x.id) END,0),x.id) AS seq
+ FROM raw x
 ), walk AS (
  SELECT x.id,ARRAY[0::bigint] AS path FROM ranked x WHERE x.id=$1::uuid
  UNION ALL SELECT x.id,w.path||x.seq FROM walk w JOIN ranked x ON x.parent_id=w.id
@@ -108,7 +112,8 @@ type GraphSourceKeysRow struct {
 }
 
 // The canonical capture's local keys: spaces, templatable posts and documents ranked by sort_order then id
-// within each parent, numbered in preorder from n1.
+// within each parent, numbered in preorder from n1. Children are read by parent and detail rows by key, per walked
+// entity, so the read stays inside the source subtree at any table size.
 func (q *Queries) GraphSourceKeys(ctx context.Context, source uuid.UUID) ([]GraphSourceKeysRow, error) {
 	rows, err := q.db.Query(ctx, GraphSourceKeys, source)
 	if err != nil {

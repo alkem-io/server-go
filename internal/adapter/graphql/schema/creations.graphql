@@ -1,5 +1,6 @@
 # One creation mutation for a top-level space (account) and a subspace (parent); no space kind.
-input CreateSpaceInput { parent: UUID, account: UUID, plan: UUID, handle: String, blueprint: JSON!, template: UUID, tutorials: Boolean }
+# status: a top-level space's starting status, ACTIVE (the default) or INACTIVE; later changes are setSpaceStatus's.
+input CreateSpaceInput { parent: UUID, account: UUID, plan: UUID, handle: String, blueprint: JSON!, template: UUID, tutorials: Boolean, status: SpaceStatus }
 # Paths use blueprint-local keys and never disclose unreadable ids: an unusable external reference, or a source child space
 # skipped at the ('space','space') max_depth with its subtree.
 # SUBSPACE_UNAVAILABLE, POST_UNAVAILABLE: a capture's subspace or post the actor cannot READ.
