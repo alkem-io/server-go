@@ -533,6 +533,9 @@ func (c *roleChange) apply(ctx context.Context) error {
 	// Admin notices the target can no longer read go too (#24). Only a change that deleted credentials can take GRANT
 	// away, and the notices this rule keeps (source_privilege GRANT) are read through refs.organizations alone, so on any
 	// other resource the statement would delete nothing: the check skips a no-op, it is not a rule of its own.
+	// A notice intake that picked the target just before this commits can still store one: not a real race. Demotion and
+	// intake are unsynchronized human actions, so that equals the demotion landing a moment later, and it causes no error:
+	// the insert has no recipient FK, the unread counts read the same filtered inbox, and that read hides the row.
 	if c.subject.ResourceType == "organization" && len(c.deleted) > 0 {
 		if err := c.repo.DropUnreadableOrganizationNotices(ctx, c.target, c.resource); err != nil {
 			return err
