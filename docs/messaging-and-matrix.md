@@ -336,7 +336,7 @@ A request is admitted through exactly one of three paths (`internal/adapter/matr
 
 | Path | Credential | Conditions |
 |---|---|---|
-| Platform session | the platform session cookie | exactly one header `X-Alkemio-Client: web`; `Origin`, when present, the platform origin or a registered innovation hub's own address |
+| Platform session | the platform session cookie | exactly one header `X-Alkemio-Client: web`; the address, the platform's or a registered innovation hub's own; `Origin`, when present, the platform origin or that hub's address |
 | Bearer | `Authorization: Bearer <token>` or `access_token` query parameter | the token is introspected at the OAuth provider on every request, and the device grant it belongs to must be live |
 | Anonymous peek | no session cookie and no token, with the same `X-Alkemio-Client: web` header | read-only routes only |
 
@@ -349,7 +349,7 @@ Rules that apply across the paths:
 - On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
 - Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
 - Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.
-- A hub's own address is `https://<subdomain>.<PLATFORM_DOMAIN>` with no port, for a subdomain of a registered innovation hub: the hub host `resolve(url)` reads (`BootService.IsHubOrigin`). A web page on a hub opens its chat on that address, so its requests are same-origin there and pass the same session checks as on the platform address; the edge proxy routes the hub host's chat and session paths to the platform. Any other origin is refused, and the bearer path is unchanged.
+- A hub's own address is `https://<subdomain>.<PLATFORM_DOMAIN>` with no port, for a subdomain of a registered innovation hub: the hub host `resolve(url)` reads (`BootService.IsHubOrigin`). A web page on a hub opens its chat on that address, so its requests are same-origin there and pass the same session checks as on the platform address; the edge proxy routes the hub host's chat and session paths to the platform. The edge names the address the browser used (`X-Forwarded-Host`). The session cookie reaches every subdomain of the platform, so on any subdomain that is not a registered hub's address the session path refuses the request, even a same-origin one without an `Origin`. Each request reads the hubs at most once: forward-auth decides the address and origin, its admission reuses that verdict, and the routed request carries the identity forward-auth issued. Any other origin is refused, and the bearer path is unchanged.
 
 Anonymous peek covers room messages, a single event, event context, relations, threads and room state. The anonymous actor is evaluated by the same authorization rules as anyone else, so it reads exactly the rooms that are publicly readable. A room it cannot read answers `404 M_NOT_FOUND`, the same as a room that does not exist. There is no anonymous sync, membership, account data or write.
 

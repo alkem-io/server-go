@@ -16,7 +16,8 @@ import (
 
 // A registered innovation hub's own HTTPS address carries the browser chat as the platform's does (#327), so the
 // session checks follow. Every other origin is refused before them: an unregistered subdomain, plain HTTP, another
-// port, another domain and the hub's subdomain alone.
+// port, another domain and the hub's subdomain alone. The address the edge names is held to the same rule, so an
+// unregistered subdomain's same-origin request, which sends no Origin, is refused too.
 func TestMatrixGatewayAdmitsRegisteredHubOrigins(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -48,5 +49,13 @@ func TestMatrixGatewayAdmitsRegisteredHubOrigins(t *testing.T) {
 		res := httptest.NewRecorder()
 		admit.ServeHTTP(res, req)
 		require.Equal(t, status, res.Code, "%s: %s", origin, res.Body.String())
+	}
+	for host, status := range map[string]int{"demo.platform.test": http.StatusUnauthorized, "identity.platform.test": http.StatusForbidden} {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/sync", nil)
+		req.Header.Set("X-Forwarded-Host", host)
+		req.Header.Set("X-Alkemio-Client", "web")
+		res := httptest.NewRecorder()
+		admit.ServeHTTP(res, req)
+		require.Equal(t, status, res.Code, "%s: %s", host, res.Body.String())
 	}
 }

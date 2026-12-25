@@ -24,6 +24,7 @@ type Gateway struct {
 	platform *SessionAuth
 	bearer   *Auth
 	origin   string
+	host     string // the platform's address, origin without its scheme
 	hubs     HubOrigins
 }
 
@@ -31,6 +32,9 @@ type Gateway struct {
 type HubOrigins interface {
 	IsHubOrigin(ctx context.Context, origin string) (bool, error)
 }
+
+// originAdmitted marks a request whose address and origin Boundary has admitted, so each request reads the hubs once.
+type originAdmitted struct{}
 
 func (g *Gateway) Boundary(next http.Handler) http.Handler {
 	web := cors.Handler(cors.Options{
@@ -44,8 +48,13 @@ func (g *Gateway) Boundary(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requested := strings.ToLower(r.Header.Get("Access-Control-Request-Headers"))
 		if r.Header.Get("X-Alkemio-Client") == "web" || strings.Contains(requested, "x-alkemio-client") {
-			if g.allowPlatformOrigin(w, r) {
+			switch {
+			case r.Header.Get(GatewayIdentityHeader) != "":
+				// Forward-auth decided the address and origin when it issued this identity; the edge clears a client's own.
 				web.ServeHTTP(w, r)
+			case g.allowSite(w, r):
+				// Decided once: the admission below reads the verdict instead of reading the hubs again.
+				web.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), originAdmitted{}, true)))
 			}
 			return
 		}
@@ -58,7 +67,8 @@ func NewGateway(platform *SessionAuth, bearer *Auth, platformURL string, hubs Hu
 	if err != nil {
 		return nil, err
 	}
-	return &Gateway{platform: platform, bearer: bearer, origin: origin, hubs: hubs}, nil
+	_, host, _ := strings.Cut(origin, "://")
+	return &Gateway{platform: platform, bearer: bearer, origin: origin, host: strings.ToLower(host), hubs: hubs}, nil
 }
 
 // Admit runs on the ForwardAuth listener, before either Core or File sees the request.
@@ -98,7 +108,7 @@ func (g *Gateway) admit(w http.ResponseWriter, r *http.Request, next http.Handle
 }
 
 func (g *Gateway) platformEntry(w http.ResponseWriter, r *http.Request, next http.Handler, resolved app.SessionResolution, peek bool) {
-	if !g.allowPlatformOrigin(w, r) {
+	if r.Context().Value(originAdmitted{}) == nil && !g.allowSite(w, r) {
 		return
 	}
 	webClientBoundary(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,25 +116,40 @@ func (g *Gateway) platformEntry(w http.ResponseWriter, r *http.Request, next htt
 	})).ServeHTTP(w, r)
 }
 
-// allowPlatformOrigin admits a browser request from the platform's origin or a registered hub's own address.
-func (g *Gateway) allowPlatformOrigin(w http.ResponseWriter, r *http.Request) bool {
+// allowSite admits a browser request on the platform's address or a registered hub's own address, from that address or
+// the platform's origin (#327), reading the hubs at most once. The edge names the address the browser used in
+// X-Forwarded-Host; any other subdomain of the platform receives its session cookie too, so it is refused. An address
+// outside the platform's domain never receives that cookie.
+func (g *Gateway) allowSite(w http.ResponseWriter, r *http.Request) bool {
+	host := strings.ToLower(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = strings.ToLower(r.Host)
+	}
+	hub := ""
+	if strings.HasSuffix(host, "."+g.host) {
+		hub = "https://" + host
+	}
 	origins := r.Header.Values("Origin")
-	if len(origins) == 0 || len(origins) == 1 && origins[0] == g.origin {
+	if len(origins) > 1 || len(origins) == 1 && origins[0] != g.origin && hub != "" && origins[0] != hub {
+		WriteError(w, Forbidden("platform origin required"))
+		return false
+	}
+	if len(origins) == 1 && origins[0] != g.origin {
+		hub = origins[0]
+	}
+	if hub == "" {
 		return true
 	}
 	w.Header().Add("Vary", "Origin")
-	hub := false
-	if len(origins) == 1 {
-		var err error
-		if hub, err = g.hubs.IsHubOrigin(r.Context(), origins[0]); err != nil {
-			WriteError(w, g.platform.unavailable(r.Context(), "hub origin", err))
-			return false
-		}
+	ok, err := g.hubs.IsHubOrigin(r.Context(), hub)
+	if err != nil {
+		WriteError(w, g.platform.unavailable(r.Context(), "hub origin", err))
+		return false
 	}
-	if !hub {
+	if !ok {
 		WriteError(w, Forbidden("platform origin required"))
 	}
-	return hub
+	return ok
 }
 
 func WriteGatewayIdentity(w http.ResponseWriter, r *http.Request) error {

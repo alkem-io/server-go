@@ -34,6 +34,90 @@ func (hubsUnavailable) IsHubOrigin(context.Context, string) (bool, error) {
 	return false, errors.New("hub read failed")
 }
 
+// countingHubs counts the reads of the registered hubs.
+type countingHubs struct {
+	hubOrigins
+	reads int
+}
+
+func (h *countingHubs) IsHubOrigin(ctx context.Context, origin string) (bool, error) {
+	h.reads++
+	return h.hubOrigins.IsHubOrigin(ctx, origin)
+}
+
+// A chat write from a hub page reads the hubs once (#327). Forward-auth, Boundary over Admit as cmd/core mounts it, decides
+// the origin and its admission reuses the verdict. The routed request then carries the identity forward-auth issued.
+// A routed request without one, such as a preflight's, decides for itself.
+func TestGatewayReadsTheHubsOncePerRequest(t *testing.T) {
+	platform := &SessionAuth{Resolver: &platformResolverWitness{result: livePlatformResolution()}, Devices: &platformDevicesWitness{}, Logger: zap.NewNop()}
+	hubs := &countingHubs{hubOrigins: hubOrigins{"https://hub.platform.test"}}
+	gateway, err := NewGateway(platform, nil, "https://platform.test", hubs)
+	require.NoError(t, err)
+	write := func(identity string) *http.Request {
+		req := httptest.NewRequest(http.MethodPut, "/_matrix/client/v3/rooms/room/send/m.room.message/txn", nil)
+		req.Header.Set("X-Forwarded-Host", "hub.platform.test") // the address and the origin name the same hub: one read
+		req.Header.Set("Origin", "https://hub.platform.test")
+		req.Header.Set("X-Alkemio-Client", "web")
+		if identity != "" {
+			req.Header.Set(GatewayIdentityHeader, identity)
+		}
+		return req
+	}
+	verdict := httptest.NewRecorder()
+	gateway.Boundary(gateway.Admit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, WriteGatewayIdentity(w, r))
+	}), false)).ServeHTTP(verdict, write(""))
+	require.Equal(t, http.StatusOK, verdict.Code, verdict.Body.String())
+	identity := verdict.Header().Get(GatewayIdentityHeader)
+	require.NotEmpty(t, identity)
+	require.Equal(t, 1, hubs.reads, "forward-auth reads the hubs once")
+	routed := gateway.Boundary(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	res := httptest.NewRecorder()
+	routed.ServeHTTP(res, write(identity))
+	require.Equal(t, http.StatusNoContent, res.Code)
+	require.Equal(t, 1, hubs.reads, "the routed request carries forward-auth's verdict with its identity")
+	res = httptest.NewRecorder()
+	routed.ServeHTTP(res, write(""))
+	require.Equal(t, http.StatusNoContent, res.Code)
+	require.Equal(t, 2, hubs.reads, "a routed request without an identity decides its origin itself")
+}
+
+// The session path serves the platform's address and a registered hub's own address, as the edge names it in
+// X-Forwarded-Host, from that address or the platform's origin (#327). Every subdomain of the platform receives the
+// session cookie, so one that is no registered hub is refused even for a same-origin request without an Origin.
+func TestGatewayAdmitsThePlatformAndRegisteredHubAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, origin string
+		want               int
+	}{
+		{"platform address", "platform.test", "", http.StatusOK},
+		{"platform address from a hub page", "platform.test", "https://hub.platform.test", http.StatusOK},
+		{"hub address, same origin", "hub.platform.test", "https://hub.platform.test", http.StatusOK},
+		{"hub address without an Origin", "hub.platform.test", "", http.StatusOK},
+		{"hub address from the platform page", "hub.platform.test", "https://platform.test", http.StatusOK},
+		{"unregistered subdomain without an Origin", "identity.platform.test", "", http.StatusForbidden},
+		{"unregistered subdomain, same origin", "grafana.platform.test", "https://grafana.platform.test", http.StatusForbidden},
+		{"hub address from another origin", "hub.platform.test", "https://app.element.io", http.StatusForbidden},
+		{"address outside the platform domain", "core.internal", "", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			platform := &SessionAuth{Resolver: &platformResolverWitness{result: livePlatformResolution()}, Devices: &platformDevicesWitness{}, Logger: zap.NewNop()}
+			gateway, err := NewGateway(platform, nil, "https://platform.test", hubOrigins{"https://hub.platform.test"})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/sync", nil)
+			req.Header.Set("X-Forwarded-Host", tc.host)
+			req.Header.Set("X-Alkemio-Client", "web")
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			res := httptest.NewRecorder()
+			gateway.Boundary(gateway.Admit(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), false)).
+				ServeHTTP(res, req)
+			require.Equal(t, tc.want, res.Code, res.Body.String())
+		})
+	}
+}
+
 // An origin Core cannot check against the registered hubs is an outage, neither a refusal nor an admission.
 func TestGatewayAnswersUnavailableWhenItCannotReadTheHubs(t *testing.T) {
 	platform := &SessionAuth{Resolver: &platformResolverWitness{result: livePlatformResolution()}, Devices: &platformDevicesWitness{}, Logger: zap.NewNop()}
