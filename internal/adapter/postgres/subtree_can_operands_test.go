@@ -318,12 +318,11 @@ func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) 
 
 // Space.lastActivityAt reads windows back from the current month and its first round stops at the first window holding a
 // space's counted events: under the generic plan the core serves, a space active this month never reads an older month, a
-// quiet space stops at its event's window, and a space without events reads every month down to the one it was created
-// in, never before it. Like the feed, it answers only an event whose subject the reader may READ: a round whose
-// candidates are all unreadable names their subjects and the bound below them, and the next round reads on from that
-// bound without them, never again above it, gathering twice the candidates of the round before. The page statement only
-// decides the field's own read label and reads no activity for it; the score is counted only when activityScore is
-// selected.
+// quiet space stops at its event's window, and a space without events reads each month once. Like the feed, it answers
+// only an event whose subject the reader may READ: a round whose candidates are all unreadable names their subjects and
+// the bound below them, and the next round reads on from that bound without them, never again above it, gathering twice
+// the candidates of the round before. The page statement only decides the field's own read label and reads no activity
+// for it; the score is counted only when activityScore is selected.
 func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -347,11 +346,8 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 	stranger, strangerAccount := user("Stranger")
 	active, quiet, never, screened := space(account, creator, "inherit"), space(account, creator, "inherit"),
 		space(account, creator, "inherit"), space(account, creator, "inherit")
-	young, crowded := space(account, creator, "inherit"), space(account, creator, "inherit")
+	crowded := space(account, creator, "inherit")
 	hidden := space(strangerAccount, stranger, "closed") // a subject the creator may not READ
-	_, err = tx.Exec(ctx, `UPDATE entity SET created_at=CASE WHEN id=$2 THEN date_trunc('month',now())-interval '2 months'+interval '1 day'
- ELSE now()-interval '3 years' END,updated_at=now() WHERE id=ANY($1)`, []uuid.UUID{active, quiet, never, screened, young, crowded}, young)
-	require.NoError(t, err)
 	for _, step := range []string{
 		`CREATE TABLE activity_witness_current PARTITION OF activity FOR VALUES FROM (date_trunc('month',now())-interval '1 month') TO (date_trunc('month',now())+interval '2 months')`,
 		`CREATE TABLE activity_witness_recent PARTITION OF activity FOR VALUES FROM (date_trunc('month',now())-interval '3 months') TO (date_trunc('month',now())-interval '1 month')`,
@@ -429,13 +425,9 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 	row, read1 = lastActivity(never, 8, nil)
 	require.False(t, row.Found)
 	require.Empty(t, row.Unreadable, "nothing to ask again")
-	require.False(t, row.More, "the walk reached the creation month")
+	require.False(t, row.More, "the walk read every month")
 	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": true, "activity_witness_old": true},
 		read1, "a space without events reads each month once")
-	row, read1 = lastActivity(young, 8, nil)
-	require.False(t, row.Found)
-	require.Equal(t, map[string]bool{"activity_witness_current": true, "activity_witness_recent": true, "activity_witness_old": false},
-		read1, "and none before the month it was created in")
 	row, read1 = lastActivity(screened, 8, nil)
 	require.False(t, row.Found, "the newest candidates are all on content the reader may not open")
 	require.Equal(t, []uuid.UUID{hidden}, row.Unreadable)

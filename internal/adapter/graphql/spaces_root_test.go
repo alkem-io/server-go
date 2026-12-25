@@ -417,11 +417,6 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
-	// the walk stops at the month a space was created in; these spaces' events reach back years, as imported ones do
-	_, err := f.pool.Exec(ctx, `UPDATE entity SET created_at=now()-interval '5 years',updated_at=now() WHERE id=ANY($1)`,
-		[]uuid.UUID{f.eco1, f.imported, f.pinnedFirst, f.pinnedSecond, f.unpinnedLowOrder, f.unpinnedAlpha, f.tieFirst, f.tieSecond,
-			f.privateTop, f.hiddenParent})
-	require.NoError(t, err)
 	on := func(scope, subject uuid.UUID, kind string, visible bool, age string) time.Time {
 		var at time.Time
 		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
@@ -562,7 +557,7 @@ func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
 
 	// 72 more, three in a row on each of 24 posts the member cannot open, between those and the readable event: with the
 	// nine before, E=81 unreadable events in front; the rounds take 8, 16, 32 and 64, within 1+log2(E/8+1)
-	_, err = f.pool.Exec(ctx, `WITH posts AS (SELECT n,create_entity_with_profile('post',$2,NULL,'Hidden '||n,NULL,NULL,$3) AS id
+	_, err := f.pool.Exec(ctx, `WITH posts AS (SELECT n,create_entity_with_profile('post',$2,NULL,'Hidden '||n,NULL,NULL,$3) AS id
 	 FROM generate_series(0,23) n), typed AS (INSERT INTO post(id,content_kind) SELECT id,'text' FROM posts)
 	 INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
 	 SELECT 'post-created',$3,p.id,$1,$1,date_trunc('milliseconds',now()-(10+3*p.n+j)*interval '1 minute') FROM posts p CROSS JOIN generate_series(0,2) j`,

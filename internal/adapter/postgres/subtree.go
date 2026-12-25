@@ -249,7 +249,7 @@ func readPageExtras(ctx context.Context, bound *BoundStore, headers app.BootDocu
 // scope that the feed would show the reader (ReadLastVisibleActivity). A space whose candidates were all unreadable, with
 // older events left, is asked again below them and without their subjects, so no round reads what an earlier one read.
 // Each round takes twice the candidates of the one before (8, 16, 32 ...): a space with E unreadable events in front of its
-// newest readable one takes at most 1+log2(E/8+1) rounds, and E ends at the space's creation month.
+// newest readable one takes at most 1+log2(E/8+1) rounds.
 func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
 	var spaces, unreadable []uuid.UUID
 	var before []time.Time // empty on the first round: every space reads from now
