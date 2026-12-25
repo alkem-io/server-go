@@ -238,7 +238,8 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 		if err != nil || observed == nil {
 			return observed, err
 		}
-		methods, err = normalizedIdentityMethods(observed.CredentialTypes, "password", "oidc", "passkey")
+		methods, err = normalizedIdentityMethods(observed.CredentialTypes, "password", "oidc", "passkey",
+			string(identity.SecondFactorTOTP), string(identity.SecondFactorWebAuthn), string(identity.SecondFactorRecovery))
 		if err != nil {
 			return nil, err
 		}

@@ -17,6 +17,9 @@ type Unbound struct {
 func (u Unbound) ReadActorAdmission(ctx context.Context, arg sqlc.ReadActorAdmissionParams) ([]sqlc.ReadActorAdmissionRow, error) {
 	return u.q.ReadActorAdmission(ctx, arg)
 }
+func (u Unbound) ReadLinkedAdmission(ctx context.Context, arg sqlc.ReadLinkedAdmissionParams) (sqlc.ReadLinkedAdmissionRow, error) {
+	return u.q.ReadLinkedAdmission(ctx, arg)
+}
 func (u Unbound) LinkedActor(ctx context.Context, authenticationID uuid.UUID) (uuid.UUID, error) {
 	return u.q.LinkedActorByKratosID(ctx, authenticationID)
 }

@@ -3,20 +3,22 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/alkem-io/server-go/internal/adapter/kratoscapture"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
@@ -46,36 +48,46 @@ func (r *identityCaptureRuntime) initialize(ctx context.Context, store *postgres
 	return r.service.Bootstrap(ctx)
 }
 
+// serve runs identity capture beside HTTP serving and never lets it end serving: a failed pass is logged with its stage
+// and error class and retried after the poll interval, so a missing capture keeps projection stopped, not Core.
 func (r *identityCaptureRuntime) serve(ctx context.Context, httpServer func(context.Context) error) error {
-	group, serving := errgroup.WithContext(ctx)
-	group.Go(func() error {
-		return logging.Diagnostic("run Kratos identity capture").Wrap(r.run(serving))
+	ctx, cancel := context.WithCancel(ctx)
+	var capture sync.WaitGroup
+	capture.Go(func() {
+		app.TickLoop(ctx, r.config.PollInterval, 0, func(ctx context.Context) error {
+			return r.service.Run(ctx, r.config.PollInterval)
+		}, r.captureFailed)
 	})
-	group.Go(func() error { return httpServer(serving) })
-	err := group.Wait()
-	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-		return nil
-	}
-	return err
+	defer func() { cancel(); capture.Wait() }()
+	return httpServer(ctx)
 }
 
-func (r *identityCaptureRuntime) run(ctx context.Context) error {
-	for ctx.Err() == nil {
-		err := r.service.Run(ctx, r.config.PollInterval)
-		if ctx.Err() != nil {
-			break
-		}
-		if !captureDatabaseInterrupted(err) {
-			return err
-		}
-		r.service.Logger.Warn("Kratos capture database interrupted, retrying",
-			logging.ErrorDetails(logging.Diagnostic("capture database connection lost").Annotate(err)))
-		select {
-		case <-ctx.Done():
-		case <-time.After(r.config.PollInterval):
+// captureFailed reports one failed capture pass: a lost capture database connection is expected while Kratos
+// restarts; any other failure, a missing or mismatched capture included, is an alarm.
+func (r *identityCaptureRuntime) captureFailed(cause any, panicked bool) {
+	err, _ := cause.(error)
+	class := captureErrorClass(err)
+	if panicked {
+		class = fmt.Sprintf("panic %T", cause)
+	}
+	fields := []zap.Field{zap.String("class", class), logging.ErrorDetails(err)}
+	if class == "database interrupted" {
+		r.service.Logger.Warn("identity capture interrupted, retrying", fields...)
+		return
+	}
+	r.service.Logger.Error("identity capture failed, projection waits for the next pass", fields...)
+}
+
+func captureErrorClass(err error) string {
+	if captureDatabaseInterrupted(err) {
+		return "database interrupted"
+	}
+	for _, class := range []error{domain.ErrUnavailable, domain.ErrConflict, domain.ErrInvalid, domain.ErrNotFound} {
+		if errors.Is(err, class) {
+			return class.Error()
 		}
 	}
-	return ctx.Err()
+	return "other"
 }
 
 func captureDatabaseInterrupted(err error) bool {

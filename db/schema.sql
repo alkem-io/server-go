@@ -2958,19 +2958,17 @@ CREATE FUNCTION handle_candidate(p_display_name text,p_attempt integer) RETURNS 
 $$;
 
 CREATE FUNCTION mint_handle(p_type public.authz_entity_type,p_parent uuid,p_display_name text) RETURNS text LANGUAGE plpgsql AS $$
-DECLARE candidate text; n integer:=0;
+DECLARE candidates text[]; taken text[]; candidate text; n integer:=0;
 BEGIN
- IF current_setting('transaction_isolation')<>'read committed' THEN
-  RAISE EXCEPTION 'handle minting requires read committed' USING ERRCODE='AKN04'; END IF;
+ IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'handle minting requires read committed' USING ERRCODE='AKN04'; END IF;
  IF p_parent IS NULL THEN RAISE EXCEPTION 'handle parent required' USING ERRCODE='AKN03'; END IF;
- IF NOT EXISTS(SELECT FROM entity WHERE id=p_parent) THEN
-  RAISE EXCEPTION 'handle parent context missing' USING ERRCODE='AKN03'; END IF;
- LOOP
-  candidate:=handle_candidate(p_display_name,n);
-  IF handle_allowed(p_type,p_parent,candidate)
-   AND NOT EXISTS(SELECT FROM entity e WHERE e.entity_type=p_type AND e.handle=candidate AND
-     (e.parent_id=p_parent OR p_type IN ('virtual_contributor','innovation_pack','innovation_hub'))) THEN RETURN candidate; END IF;
-  n:=n+1;
+ IF NOT EXISTS(SELECT FROM entity WHERE id=p_parent) THEN RAISE EXCEPTION 'handle parent context missing' USING ERRCODE='AKN03'; END IF;
+ LOOP -- each window of candidates is read as one keyed set, and the window doubles past earlier collisions
+  candidates:=ARRAY(SELECT handle_candidate(p_display_name,i) FROM generate_series(n,2*n+15) i); n:=2*n+16;
+  taken:=ARRAY(SELECT handle FROM entity WHERE entity_type=p_type AND parent_id=p_parent AND handle=ANY(candidates) UNION ALL
+   SELECT handle FROM entity WHERE entity_type=p_type AND handle=ANY(candidates) AND p_type IN ('virtual_contributor','innovation_pack','innovation_hub'));
+  FOREACH candidate IN ARRAY candidates LOOP
+   IF candidate<>ALL(taken) AND handle_allowed(p_type,p_parent,candidate) THEN RETURN candidate; END IF; END LOOP;
  END LOOP;
 END $$;
 
@@ -4051,10 +4049,12 @@ CREATE OR REPLACE FUNCTION create_entity_with_profile(p_type public.authz_entity
 RETURNS uuid LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE v_id uuid := COALESCE(p_id,uuidv7()); detail_table text; detail_columns text; detail_value jsonb;
 BEGIN
-  INSERT INTO entity(id,entity_type,parent_id,handle,created_by,created_at)
-    VALUES(v_id,p_type,p_parent,mint_entity_handle(p_type,p_parent,p_display_name,
-      CASE WHEN p_detail IS NULL THEN p_doc_type ELSE (p_detail->>'doc_type')::public.authz_entity_kind END,p_handle),
-      p_created_by,p_created_at);
+  LOOP -- a minted handle that a concurrent creation committed after this mint read it is minted again, not refused
+    INSERT INTO entity(id,entity_type,parent_id,handle,created_by,created_at)
+      VALUES(v_id,p_type,p_parent,mint_entity_handle(p_type,p_parent,p_display_name,
+        CASE WHEN p_detail IS NULL THEN p_doc_type ELSE (p_detail->>'doc_type')::public.authz_entity_kind END,p_handle),
+        p_created_by,p_created_at) ON CONFLICT (entity_type,parent_id,handle) WHERE handle IS NOT NULL DO NOTHING;
+    EXIT WHEN FOUND; IF p_handle IS NOT NULL THEN RAISE unique_violation USING CONSTRAINT='uq_entity_handle', TABLE='entity'; END IF; END LOOP;
   -- entity creation writes its fact rows from the fact_type defaults.
   INSERT INTO entity_fact(entity_id,entity_type,fact_id,machine,value)
     SELECT v_id,p_type,f.fact_id,f.machine,f.default_value FROM fact_type f

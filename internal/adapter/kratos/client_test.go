@@ -73,20 +73,20 @@ func TestIdentityReadsRedactedCredentialMetadata(t *testing.T) {
 	require.False(t, observed.EmailVerified)
 	require.Equal(t, time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC), *observed.PasswordCredentialUpdatedAt)
 	require.Equal(t, time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC), observed.UpdatedAt)
-	require.Equal(t, []string{"oidc", "password"}, observed.CredentialTypes)
+	require.Equal(t, []string{"oidc", "password", "totp", "webauthn"}, observed.CredentialTypes, "second factors are configured methods too (#395)")
 	require.Equal(t, []string{"github", "linkedin", "partner-SSO"}, observed.OIDCProviders)
 }
 
 func TestIdentityReportsSeparatePasskey(t *testing.T) {
 	id := uuid.New()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, err := fmt.Fprintf(w, `{"id":%q,"credentials":{"webauthn":{},"passkey":{}}}`, id)
+		_, err := fmt.Fprintf(w, `{"id":%q,"credentials":{"webauthn":{},"passkey":{},"lookup_secret":{}}}`, id)
 		require.NoError(t, err)
 	}))
 	defer server.Close()
 	observed, err := kratos.NewClient(server.URL, server.URL).Identity(t.Context(), id)
 	require.NoError(t, err)
-	require.Equal(t, []string{"passkey"}, observed.CredentialTypes)
+	require.Equal(t, []string{"passkey", "webauthn", "lookup_secret"}, observed.CredentialTypes, "a passkey is not a second-factor key")
 }
 
 func TestKratosAdminErrorsFailClosedAndDeleteAbsentIsDone(t *testing.T) {

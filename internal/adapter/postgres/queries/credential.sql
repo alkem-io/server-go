@@ -1,24 +1,19 @@
 -- name: ReadActorAdmission :many
--- A session that needs a second-factor rule reads it only after the same statement admits its actor. Without an actor the
--- statement admits the authentication's linked user and returns its projected address, or no row when it is linked to none.
-WITH binding AS MATERIALIZED (
-  SELECT b.actor_id,b.sessions_not_before,b.platform_sessions_not_before,u.email,u.email_verified
-  FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
-  WHERE b.provider='kratos' AND b.external_id=sqlc.narg(authentication_id)::uuid::text AND b.state<>'deleted'
-), subject AS MATERIALIZED (
-  SELECT COALESCE(sqlc.narg(actor_id)::uuid,(SELECT actor_id FROM binding)) AS actor_id
-), admitted AS MATERIALIZED (
-  SELECT s.actor_id FROM subject s
+-- A session that needs a second-factor rule reads it only after the same statement admits its actor. The binding is
+-- read by its key for the sign-in cutoffs only; the actor is the session's.
+WITH admitted AS MATERIALIZED (
+  SELECT sqlc.arg(actor_id)::uuid AS actor_id
   WHERE CASE
     WHEN NOT sqlc.arg(verify_actor)::boolean THEN true
     WHEN sqlc.narg(authentication_id)::uuid IS NULL OR EXISTS (
-      SELECT FROM binding
-      WHERE binding.actor_id=s.actor_id
-        AND (binding.sessions_not_before IS NULL
-          OR sqlc.narg(issued_at_seconds)::bigint>floor(EXTRACT(epoch FROM binding.sessions_not_before)))
-        AND (binding.platform_sessions_not_before IS NULL
-          OR sqlc.narg(signed_in_at)::timestamptz>binding.platform_sessions_not_before)
-    ) THEN s.actor_id<>'00000000-0000-0000-0000-000000000008'::uuid AND actor_active(s.actor_id)
+      SELECT FROM identity_binding b
+      WHERE b.provider='kratos' AND b.external_id=sqlc.narg(authentication_id)::uuid::text AND b.state<>'deleted'
+        AND b.actor_id=sqlc.arg(actor_id)::uuid
+        AND (b.sessions_not_before IS NULL
+          OR sqlc.narg(issued_at_seconds)::bigint>floor(EXTRACT(epoch FROM b.sessions_not_before)))
+        AND (b.platform_sessions_not_before IS NULL
+          OR sqlc.narg(signed_in_at)::timestamptz>b.platform_sessions_not_before)
+    ) THEN sqlc.arg(actor_id)::uuid<>'00000000-0000-0000-0000-000000000008'::uuid AND actor_active(sqlc.arg(actor_id)::uuid)
     ELSE false
   END
 ), declared AS MATERIALIZED (
@@ -44,13 +39,21 @@ WITH binding AS MATERIALIZED (
   LEFT JOIN entity_attribute setting ON setting.attribute_type_id=target.attribute_type_id AND setting.entity_id=target.resource_id
   WHERE setting.entity_id IS NOT NULL OR (target.resource_id<>sqlc.arg(platform_id)::uuid AND target.default_required)
 )
-SELECT s.actor_id::uuid AS actor_id,(a.actor_id IS NOT NULL)::boolean AS admitted,
-  COALESCE(b.email,'')::text AS email,COALESCE(b.email_verified,false)::boolean AS email_verified,
-  (r.resource_id IS NOT NULL)::boolean AS has_setting,
+SELECT (r.resource_id IS NOT NULL)::boolean AS has_setting,
   COALESCE(r.resource_id=sqlc.arg(platform_id)::uuid,false)::boolean AS platform,
   r.value,COALESCE(r.default_required,false)::boolean AS default_required
-FROM subject s LEFT JOIN binding b ON b.actor_id=s.actor_id LEFT JOIN admitted a ON true LEFT JOIN rules r ON true
-WHERE s.actor_id IS NOT NULL;
+FROM admitted a LEFT JOIN rules r ON true;
+
+-- name: ReadLinkedAdmission :one
+-- Admits the authentication's linked user in the statement that finds it and returns its projected address; no row
+-- when the authentication is linked to no user.
+-- An unknown sign-in instant does not pass a cutoff.
+SELECT b.actor_id::uuid AS actor_id,u.email,u.email_verified,
+  COALESCE((b.sessions_not_before IS NULL OR sqlc.narg(issued_at_seconds)::bigint>floor(EXTRACT(epoch FROM b.sessions_not_before)))
+    AND (b.platform_sessions_not_before IS NULL OR sqlc.narg(signed_in_at)::timestamptz>b.platform_sessions_not_before)
+    AND b.actor_id<>'00000000-0000-0000-0000-000000000008'::uuid AND actor_active(b.actor_id),false)::boolean AS admitted
+FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
+WHERE b.provider='kratos' AND b.external_id=sqlc.arg(authentication_id)::uuid::text AND b.state<>'deleted';
 
 -- name: GrantCredential :one
 WITH granted AS (

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain/entity"
@@ -121,4 +123,40 @@ func TestActorAdmissionReadsCurrentLinkageAndLivenessInAutocommit(t *testing.T) 
 	require.NotErrorIs(t, err, app.ErrUnauthenticated, "database failure must remain distinguishable from an invalid actor")
 
 	assertScopeCleared()
+}
+
+// #354: since #296 a signed-in request's admission also probed the user table for the address only an unlinked
+// sign-in needs; the session's admission reads its binding by key and never the user table.
+func TestSignedInAdmissionReadsTheBindingAndNotTheUser(t *testing.T) {
+	t.Parallel()
+	ctx, owner, _, _, _ := captureFixture(t)
+	conn, err := owner.Acquire(ctx)
+	require.NoError(t, err)
+	defer conn.Release()
+	// a raw simple query: the statement's $n parameters stay unbound, as EXPLAIN (GENERIC_PLAN) plans them
+	results, err := conn.Conn().PgConn().Exec(ctx, "EXPLAIN (GENERIC_PLAN, COSTS OFF, FORMAT JSON) "+sqlc.ReadActorAdmission).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	var plan any
+	require.NoError(t, json.Unmarshal(results[0].Rows[0][0], &plan))
+	relations := map[string]bool{}
+	var walk func(any)
+	walk = func(node any) {
+		switch n := node.(type) {
+		case map[string]any:
+			if name, ok := n["Relation Name"].(string); ok {
+				relations[name] = true
+			}
+			for _, child := range n {
+				walk(child)
+			}
+		case []any:
+			for _, child := range n {
+				walk(child)
+			}
+		}
+	}
+	walk(plan)
+	require.True(t, relations["identity_binding"], "the sign-in cutoffs are read from the binding")
+	require.False(t, relations["user"], "the session's admission does not read the user's address")
 }

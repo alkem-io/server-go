@@ -262,7 +262,7 @@ Kratos identities and platform users are different records. The link is a row in
 | `provider`, `external_id` | `kratos` and the Kratos identity id. Primary key. |
 | `state` | `bound`, `unconfirmed` or `deleted`. |
 | `sessions_not_before`, `platform_sessions_not_before` | Cutoffs: an authentication older than these is not admitted. |
-| `credential_types`, `oidc_providers` | The account's credential types and linked social providers, as last observed. |
+| `credential_types`, `oidc_providers` | The account's credential types, second factors included (`totp`, `webauthn`, `lookup_secret`), and linked social providers, as last observed. `User.credentialTypes` serves the types to a viewer with `READ_USER_AUTHENTICATION` on the user. |
 
 An actor has at most one binding per provider that is not `deleted`.
 
@@ -270,7 +270,7 @@ An actor has at most one binding per provider that is not `deleted`.
 
 Core does not rely on Kratos web hooks to learn about registrations. `cmd/kratos-capture install` adds triggers to three Kratos tables (`identities`, `identity_verifiable_addresses`, `identity_credentials`) that write a row to a `kratos_outbox` table in the same transaction as the change and notify a channel. `cmd/kratos-capture verify` checks that the installed triggers match the expected shape for the pinned Kratos version (`internal/identity/kratos-v26.2.0.json`). The Kratos container runs migrate, install, verify and then serve, in that order.
 
-Core connects to the Kratos database (`KRATOS_CAPTURE_DATABASE_URL`), reads the outbox, and for each changed identity fetches the current identity from the Kratos admin API and projects it (`internal/app/identity_capture_run.go`). A notice is acknowledged only after its projection commits, so a notice is processed again after a failure. The one exception is an active notice for an actor that is parked as kept: restoring is refused, so the refusal is logged and the notice is acknowledged without a restore. The notices carry identity ids only, never credential material. Core waits on the notification channel and also polls at `IDENTITY_CAPTURE_POLL_INTERVAL`.
+Core connects to the Kratos database (`KRATOS_CAPTURE_DATABASE_URL`), reads the outbox, and for each changed identity fetches the current identity from the Kratos admin API and projects it (`internal/app/identity_capture_run.go`). A notice is acknowledged only after its projection commits, so a notice is processed again after a failure. The one exception is an active notice for an actor that is parked as kept: restoring is refused, so the refusal is logged and the notice is acknowledged without a restore. The notices carry identity ids only, never credential material. Core waits on the notification channel and also polls at `IDENTITY_CAPTURE_POLL_INTERVAL`. A capture error, a missing or mismatched capture included, is logged and retried at the next poll; core keeps serving (`cmd/core/capture_readiness.go`).
 
 ### Provisioning rules
 
@@ -278,7 +278,8 @@ For an identity with no binding (`internal/app/identity_provisioning.go`):
 
 | Situation | Result |
 |---|---|
-| No user has the identity's email | A new user, its account and a `bound` binding are created in one transaction. An `identity.registered.v1` event is queued. |
+| No user has the identity's email, and Kratos reports the address verified or the identity signed up through a social provider | A new user, its account and a `bound` binding are created in one transaction. An `identity.registered.v1` event is queued; for a password or passkey sign-up, created by its verification, so is `identity.email_verified.v1`, which the welcome follows. |
+| No user has the email, the address is not verified, and the identity has no social credential | Nothing happens until the address is verified, so a mistyped address leaves no user behind. |
 | An active user has the email, has no live binding, and Kratos reports the address verified | The existing user is bound to the identity. No new user is created. |
 | The same, but the address is not verified | Nothing happens until it is verified. |
 | The matching user is not active, or already has a live binding | Refused; the identity gets no actor. |

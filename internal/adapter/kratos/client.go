@@ -260,6 +260,11 @@ type kratosIdentity struct {
 			Identifiers []string `json:"identifiers"`
 		} `json:"oidc"`
 		Passkey *struct{} `json:"passkey"`
+		// The second-factor methods, present without their secrets. WebAuthn is a second factor only, passkeys being
+		// their own method (kratos.yml webauthn passwordless: false, as legacy's 29f3090c8 .build/ory/kratos/kratos.yml:71-75).
+		TOTP     *struct{} `json:"totp"`
+		WebAuthn *struct{} `json:"webauthn"`
+		Recovery *struct{} `json:"lookup_secret"`
 	} `json:"credentials"`
 	Traits struct {
 		Email       string `json:"email"`
@@ -292,6 +297,15 @@ func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
 	if k.Credentials.Password != nil {
 		idn.PasswordCredentialUpdatedAt = &k.Credentials.Password.UpdatedAt
 		idn.CredentialTypes = append(idn.CredentialTypes, "password")
+	}
+	if k.Credentials.TOTP != nil {
+		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorTOTP))
+	}
+	if k.Credentials.WebAuthn != nil {
+		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorWebAuthn))
+	}
+	if k.Credentials.Recovery != nil {
+		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorRecovery))
 	}
 	for _, a := range k.VerifiableAddresses {
 		if strings.EqualFold(a.Value, idn.Email) {

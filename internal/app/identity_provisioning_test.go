@@ -89,10 +89,10 @@ func (f *provisionFixture) BindIdentity(_ context.Context, actor, external uuid.
 	return nil
 }
 
-func (f *provisionFixture) ProjectRegistration(_ context.Context, actor uuid.UUID, observed *identity.Identity) error {
+func (f *provisionFixture) ProjectRegistration(_ context.Context, actor uuid.UUID, observed *identity.Identity, initial bool) error {
 	require.Equal(f.t, f.actor, actor)
 	require.Equal(f.t, f.observed[f.reads-1], *observed)
-	f.staged = append(f.staged, "initial projection")
+	f.staged = append(f.staged, map[bool]string{true: "initial projection", false: "verified projection"}[initial])
 	return nil
 }
 
@@ -123,18 +123,23 @@ func TestIdentityProvisioningWritesTheFactOnlyWithANewActor(t *testing.T) {
 		name       string
 		match      IdentityProvisionMatch
 		verified   bool
+		credential string
 		writeErr   error
 		operations []string
 	}{
-		{"create", IdentityProvisionMatch{}, false, nil, []string{"user", "assistant defaults", "binding", "initial projection", "created", "registration fact"}},
-		{"verified link", unbound, true, nil, []string{"binding", "initial projection", "linked"}},
-		{"unverified link", unbound, false, nil, nil},
-		{"same binding", bound, true, nil, nil},
-		{"different binding", conflict, true, ErrIdentityProvisionConflict, nil},
-		{"failed fact rolls back", IdentityProvisionMatch{}, true, domain.ErrKindUnbound, nil},
+		{"verified sign-up", IdentityProvisionMatch{}, true, "password", nil, []string{"user", "assistant defaults", "binding", "verified projection", "created", "registration fact"}},
+		{"unverified sign-up", IdentityProvisionMatch{}, false, "password", nil, nil},
+		{"unverified passkey sign-up", IdentityProvisionMatch{}, false, "passkey", nil, nil},
+		{"social sign-up", IdentityProvisionMatch{}, false, "oidc", nil, []string{"user", "assistant defaults", "binding", "initial projection", "created", "registration fact"}},
+		{"verified link", unbound, true, "password", nil, []string{"binding", "initial projection", "linked"}},
+		{"unverified link", unbound, false, "password", nil, nil},
+		{"same binding", bound, true, "password", nil, nil},
+		{"different binding", conflict, true, "password", ErrIdentityProvisionConflict, nil},
+		{"failed fact rolls back", IdentityProvisionMatch{}, true, "password", domain.ErrKindUnbound, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			observed := identity.Identity{ID: external, State: "active", Email: "person@example.test", FirstName: "Verified", LastName: "Person", EmailVerified: tc.verified}
+			observed := identity.Identity{ID: external, State: "active", Email: "person@example.test", FirstName: "Verified", LastName: "Person",
+				EmailVerified: tc.verified, CredentialTypes: []string{tc.credential}}
 			fixture := &provisionFixture{t: t, author: uuid.New(), match: tc.match, observed: []identity.Identity{observed}, writeErr: tc.writeErr}
 			service := IdentityProvisioner{Repository: fixture, Provider: fixture, Timeout: time.Second, CoreServiceActor: fixture.author}
 			ctx := t.Context()
@@ -148,7 +153,7 @@ func TestIdentityProvisioningWritesTheFactOnlyWithANewActor(t *testing.T) {
 }
 
 func TestIdentityProvisioningResolvesAnExistingBindingAfterInsertConflict(t *testing.T) {
-	observed := identity.Identity{ID: uuid.New(), State: "active", Email: "person@example.test", FirstName: "Verified", LastName: "Person"}
+	observed := identity.Identity{ID: uuid.New(), State: "active", Email: "person@example.test", FirstName: "Verified", LastName: "Person", EmailVerified: true}
 	actor := uuid.New()
 	fixture := &provisionFixture{t: t, author: uuid.New(),
 		retryMatch: &IdentityProvisionMatch{BindingState: "bound", UserID: &actor, UserStatus: "active"},

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -19,11 +20,17 @@ import (
 type credentialRepo struct{ s *Store }
 
 func (s *Store) AdmitActor(ctx context.Context, actorID uuid.UUID, authenticationID *uuid.UUID, covering bool) ([]app.SecondFactorSetting, error) {
-	rows, err := s.readAdmission(ctx, &actorID, authenticationID, covering)
-	if err != nil {
-		return nil, err
+	ctx, cancel := s.identityReadContext(ctx)
+	defer cancel()
+	input := sqlc.ReadActorAdmissionParams{
+		ActorID: actorID, PlatformID: entity.PlatformID, VerifyActor: true, ReadRules: covering, AuthenticationID: authenticationID,
 	}
-	if len(rows) == 0 || !rows[0].Admitted {
+	input.SignedInAt, input.IssuedAtSeconds = signInProof(ctx)
+	rows, err := s.source.Unbound().ReadActorAdmission(ctx, input)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	if len(rows) == 0 {
 		return nil, domain.ErrNotFound
 	}
 	if !covering {
@@ -35,40 +42,32 @@ func (s *Store) AdmitActor(ctx context.Context, actorID uuid.UUID, authenticatio
 // AdmitLinkedActor admits the authentication's linked user in the statement that finds it and returns the user with its
 // projected address and whether it is admitted; domain.ErrNotFound when the authentication is linked to none.
 func (s *Store) AdmitLinkedActor(ctx context.Context, authenticationID uuid.UUID) (app.LinkedIdentity, bool, error) {
-	rows, err := s.readAdmission(ctx, nil, &authenticationID, false)
-	if err != nil {
-		return app.LinkedIdentity{}, false, err
-	}
-	if len(rows) == 0 {
-		return app.LinkedIdentity{}, false, domain.ErrNotFound
-	}
-	return app.LinkedIdentity{Actor: rows[0].ActorID, Email: rows[0].Email, EmailVerified: rows[0].EmailVerified}, rows[0].Admitted, nil
-}
-
-func (s *Store) readAdmission(ctx context.Context, actorID, authenticationID *uuid.UUID, covering bool) ([]sqlc.ReadActorAdmissionRow, error) {
 	ctx, cancel := s.identityReadContext(ctx)
 	defer cancel()
-	proof := app.ActorFrom(ctx).Authentication
-	input := sqlc.ReadActorAdmissionParams{
-		ActorID: actorID, PlatformID: entity.PlatformID, VerifyActor: true, ReadRules: covering,
-		AuthenticationID: authenticationID, SignedInAt: proof.SignedInAt,
-	}
-	if issuedAt := cmp.Or(proof.AuthenticatedAt, proof.IssuedAt); issuedAt != nil {
-		seconds := issuedAt.Unix()
-		input.IssuedAtSeconds = &seconds
-	}
-	rows, err := s.source.Unbound().ReadActorAdmission(ctx, input)
+	input := sqlc.ReadLinkedAdmissionParams{AuthenticationID: authenticationID}
+	input.SignedInAt, input.IssuedAtSeconds = signInProof(ctx)
+	row, err := s.source.Unbound().ReadLinkedAdmission(ctx, input)
 	if err != nil {
-		return nil, mapErr(err)
+		return app.LinkedIdentity{}, false, mapErr(err)
 	}
-	return rows, nil
+	return app.LinkedIdentity{Actor: row.ActorID, Email: row.Email, EmailVerified: row.EmailVerified}, row.Admitted, nil
+}
+
+// signInProof is the request's sign-in instants that the binding's cutoffs compare.
+func signInProof(ctx context.Context) (*time.Time, *int64) {
+	proof := app.ActorFrom(ctx).Authentication
+	issuedAt := cmp.Or(proof.AuthenticatedAt, proof.IssuedAt)
+	if issuedAt == nil {
+		return proof.SignedInAt, nil
+	}
+	return proof.SignedInAt, new(issuedAt.Unix())
 }
 
 func (s *Store) ReadSecondFactorSettings(ctx context.Context, actorID uuid.UUID) ([]app.SecondFactorSetting, error) {
 	ctx, cancel := s.identityReadContext(ctx)
 	defer cancel()
 	rows, err := s.source.Unbound().ReadActorAdmission(ctx, sqlc.ReadActorAdmissionParams{
-		ActorID: &actorID, PlatformID: entity.PlatformID, ReadRules: true,
+		ActorID: actorID, PlatformID: entity.PlatformID, ReadRules: true,
 	})
 	if err != nil {
 		return nil, mapErr(err)
