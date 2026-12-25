@@ -50,12 +50,26 @@ func TestMatrixGatewayAdmitsRegisteredHubOrigins(t *testing.T) {
 		admit.ServeHTTP(res, req)
 		require.Equal(t, status, res.Code, "%s: %s", origin, res.Body.String())
 	}
-	for host, status := range map[string]int{"demo.platform.test": http.StatusUnauthorized, "identity.platform.test": http.StatusForbidden} {
+	for _, tc := range []struct {
+		host, origin string
+		status       int
+	}{
+		{"demo.platform.test", "", http.StatusUnauthorized},
+		{"demo.platform.test", "https://demo.platform.test", http.StatusUnauthorized},
+		{"other.platform.test", "", http.StatusForbidden},
+		{"other.platform.test", "https://other.platform.test", http.StatusForbidden},
+		{"grafana.platform.test", "", http.StatusForbidden},
+		{"grafana.platform.test", "https://grafana.platform.test", http.StatusForbidden},
+		{"identity.platform.test", "", http.StatusForbidden},
+	} {
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/sync", nil)
-		req.Header.Set("X-Forwarded-Host", host)
+		req.Header.Set("X-Forwarded-Host", tc.host)
 		req.Header.Set("X-Alkemio-Client", "web")
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
 		res := httptest.NewRecorder()
 		admit.ServeHTTP(res, req)
-		require.Equal(t, status, res.Code, "%s: %s", host, res.Body.String())
+		require.Equal(t, tc.status, res.Code, "%s %s: %s", tc.host, tc.origin, res.Body.String())
 	}
 }
