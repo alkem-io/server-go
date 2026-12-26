@@ -45,16 +45,15 @@ WHERE stored.entity_id = expired.entity_id AND stored.actor_id = expired.entity_
 
 -- name: NotifyMatrixPresence :exec
 -- A waiting sync re-reads presence only when it wakes. Hint the actor's own syncs and each conversation it is a
--- member of: a peer's sync is subscribed to every conversation room it shares with the actor.
+-- member of: a peer's sync is subscribed to every conversation room it shares with the actor. The actor's room
+-- credentials drive: direct and group rooms exist only under the messaging umbrella.
 SELECT pg_notify('native_stream', hint.id::text)
 FROM (
   SELECT bound_actor() AS id
   UNION
-  SELECT c.resource_id
+  SELECT r.id
   FROM credential c
-  JOIN room r ON r.id = c.resource_id AND r.kind IN ('direct', 'group')
-  JOIN entity e ON e.id = r.id
-  JOIN entity parent ON parent.id = e.parent_id AND parent.entity_type = 'messaging'
+  CROSS JOIN LATERAL (SELECT r.id FROM room r WHERE r.id = c.resource_id AND r.kind IN ('direct', 'group') OFFSET 0) r
   WHERE c.actor_id = bound_actor() AND c.resource_type = 'room'
     AND c.role::text IN ('member', 'admin')
     AND (c.expires_at IS NULL OR c.expires_at > now())
@@ -92,3 +91,35 @@ WHERE value->>'device' = sqlc.arg(device)::text
   AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
       updated_at + make_interval(secs => sqlc.arg(idle_seconds)::double precision)) > statement_timestamp()
 ORDER BY state_key;
+
+-- name: MatrixPresenceVisible :one
+-- The classic sync's peer rule for one actor: a direct or group room the caller may read that both have joined. As in
+-- NativeRosterCandidates, a current ban overrides a credential and an inactive actor is no member.
+WITH joined AS MATERIALIZED (
+  SELECT DISTINCT own.resource_id AS id
+  FROM credential own JOIN credential peer ON peer.resource_id = own.resource_id
+  WHERE own.actor_id = bound_actor() AND own.resource_type = 'room' AND own.role::text IN ('member', 'admin')
+    AND (own.expires_at IS NULL OR own.expires_at > now())
+    AND peer.actor_id = sqlc.arg(peer)::uuid AND peer.resource_type = 'room' AND peer.role::text IN ('member', 'admin')
+    AND (peer.expires_at IS NULL OR peer.expires_at > now())
+    AND public.actor_active(sqlc.arg(peer)::uuid)
+), states AS (
+  SELECT DISTINCT ON (m.scope_id, m.state_key) m.scope_id, m.payload->>'membership' AS membership
+  FROM message m
+  WHERE m.scope_id = ANY(ARRAY(SELECT id FROM joined)) AND m.owner_actor_id IS NULL
+    AND m.kind_id = (SELECT id FROM attribute_type WHERE namespace = 'native' AND kind = 'message' AND name = 'member')
+    AND m.state_key IN (bound_actor()::text, sqlc.arg(peer)::uuid::text)
+  ORDER BY m.scope_id, m.state_key, m.origin_server_ts DESC
+), rooms AS MATERIALIZED (
+  SELECT r.id, e.parent_id
+  FROM room r JOIN entity e ON e.id = r.id
+  WHERE r.id = ANY(ARRAY(SELECT id FROM joined)) AND r.kind IN ('direct', 'group')
+    AND r.id NOT IN (SELECT scope_id FROM states WHERE membership = 'ban')
+)
+SELECT EXISTS (
+  SELECT FROM public.authz_evaluate(ARRAY(
+    SELECT ROW(r.id, 'READ')::public.authz_demand
+    FROM rooms r JOIN entity parent ON parent.id = r.parent_id AND parent.entity_type = 'messaging'
+  ), false) v
+  WHERE v.allowed
+)::boolean AS visible;

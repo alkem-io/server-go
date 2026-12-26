@@ -16,7 +16,6 @@ func TestWebClientBoundaryRequiresExactlyOneWebClientHeader(t *testing.T) {
 		status  int
 	}{
 		{"web client", "GET", nil, http.StatusOK},
-		{"instance header is not read", "GET", http.Header{"X-Alkemio-Client-Instance": {"not-a-uuid"}}, http.StatusOK},
 		{"simple post", "POST", http.Header{"X-Alkemio-Client": nil}, http.StatusForbidden},
 		{"wrong client", "GET", http.Header{"X-Alkemio-Client": {"external"}}, http.StatusForbidden},
 		{"duplicate client", "GET", http.Header{"X-Alkemio-Client": {"web", "web"}}, http.StatusForbidden},

@@ -20,10 +20,11 @@ import (
 )
 
 type tagStoreFixture struct {
-	room uuid.UUID
-	tag  string
-	edit *app.MatrixRoomTag
-	puts int
+	room   uuid.UUID
+	tag    string
+	edit   *app.MatrixRoomTag
+	puts   int
+	marked json.RawMessage
 }
 
 func (*tagStoreFixture) ReadMatrixMutedRooms(context.Context) ([]uuid.UUID, error) {
@@ -38,6 +39,46 @@ func (f *tagStoreFixture) SetMatrixRoomTag(_ context.Context, room uuid.UUID, ta
 	f.room, f.tag, f.edit = room, tag, value
 	f.puts++
 	return nil
+}
+
+func (f *tagStoreFixture) ReadMatrixMarkedUnread(context.Context, uuid.UUID) (json.RawMessage, error) {
+	return f.marked, nil
+}
+
+func (f *tagStoreFixture) SetMatrixMarkedUnread(_ context.Context, room uuid.UUID, value json.RawMessage) error {
+	f.room, f.marked = room, value
+	f.puts++
+	return nil
+}
+
+// m.marked_unread is served at its room account data path for the account owner only: absent until set, then the
+// stored content as written.
+func TestMatrixMarkedUnreadRoomAccountData(t *testing.T) {
+	ctx, session := platformEntryContext()
+	ids := MatrixIDs{Server: "fixture.test"}
+	room := uuid.New()
+	store := &tagStoreFixture{}
+	routes := &SyncRoutes{RoomTags: store, MaxRequestBytes: 64, Logger: zap.NewNop(), Envelopes: Envelopes{IDs: ids}}
+	r := chi.NewRouter()
+	Mount(r, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.roomTagRoutes})
+	request := func(method, user, room, body string, status int) string {
+		t.Helper()
+		out := httptest.NewRecorder()
+		path := "/_matrix/client/v3/user/" + url.PathEscape(user) + "/rooms/" + url.PathEscape(room) + "/account_data/m.marked_unread"
+		r.ServeHTTP(out, httptest.NewRequest(method, path, strings.NewReader(body)))
+		require.Equal(t, status, out.Code, out.Body.String())
+		return out.Body.String()
+	}
+	owner := ids.User(session.ActorID)
+	require.Contains(t, request(http.MethodGet, owner, ids.Room(room), "", http.StatusNotFound), "M_NOT_FOUND", "absent until set")
+	require.Contains(t, request(http.MethodPut, ids.User(uuid.New()), ids.Room(room), `{"unread":true}`, http.StatusForbidden), "M_FORBIDDEN")
+	require.Contains(t, request(http.MethodPut, owner, "!malformed:fixture.test", `{"unread":true}`, http.StatusBadRequest), "M_INVALID_PARAM")
+	require.Contains(t, request(http.MethodPut, owner, ids.Room(room), strings.Repeat(" ", 65), http.StatusRequestEntityTooLarge), "M_TOO_LARGE")
+	require.Zero(t, store.puts)
+
+	require.JSONEq(t, `{}`, request(http.MethodPut, owner, ids.Room(room), `{"unread":true}`, http.StatusOK))
+	require.Equal(t, room, store.room)
+	require.JSONEq(t, `{"unread":true}`, request(http.MethodGet, owner, ids.Room(room), "", http.StatusOK))
 }
 
 func TestMatrixRoomTagsRejectMalformedPrematureWrites(t *testing.T) {
@@ -78,15 +119,17 @@ func TestMatrixRoomTagsRejectMalformedPrematureWrites(t *testing.T) {
 	require.Nil(t, store.edit)
 }
 
-func TestClassicSyncReturnsATagOnlyChangeBeforeTimeout(t *testing.T) {
+// A change to a room's tags or marked-unread flag alone returns a waiting classic sync, as room account data.
+func TestClassicSyncReturnsARoomAccountDataOnlyChangeBeforeTimeout(t *testing.T) {
 	ctx, _ := platformEntryContext()
 	ids := MatrixIDs{Server: "fixture.test"}
 	tokens, err := NewSyncTokens(make([]byte, 32))
 	require.NoError(t, err)
 	room := uuid.New()
 	reader := &classicMarkerPage{page: app.ConversationSyncPage{
-		Next:  app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "1:1:"},
-		Rooms: []app.ConversationSyncRoom{{ID: room, TagData: json.RawMessage(`{"tags":{"m.favourite":{}}}`)}},
+		Next: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "1:1:"},
+		Rooms: []app.ConversationSyncRoom{{ID: room, TagData: json.RawMessage(`{"tags":{"m.favourite":{}}}`),
+			MarkedUnread: json.RawMessage(`{"unread":true}`)}},
 	}}
 	routes := &SyncRoutes{RoomTags: &tagStoreFixture{}, Deliveries: slidingDeliveryFixture{rows: make(map[uuid.UUID][]byte)},
 		Tokens: tokens, MaxTimeout: time.Millisecond, MaxRequestBytes: 8192, Logger: zap.NewNop(), Envelopes: Envelopes{IDs: ids}}
@@ -112,12 +155,17 @@ func TestClassicSyncReturnsATagOnlyChangeBeforeTimeout(t *testing.T) {
 		return response.Next, response.Rooms.Join[ids.Room(room)].Tags.Events
 	}
 	since, first := pull("", 1)
-	require.Len(t, first, 1)
+	require.Len(t, first, 2)
 	require.JSONEq(t, `{"type":"m.tag","content":{"tags":{"m.favourite":{}}}}`, string(first[0]))
-	since, unchanged := pull(since, 2)
-	require.Empty(t, unchanged, "an unchanged private tag waits and is not replayed")
+	require.JSONEq(t, `{"type":"m.marked_unread","content":{"unread":true}}`, string(first[1]))
+	since, unchanged := pull(since, 1) // the timer answers from the read that found nothing
+	require.Empty(t, unchanged, "unchanged private room account data waits and is not replayed")
 	reader.page.Rooms[0].TagData = json.RawMessage(`{"tags":{}}`)
-	_, changed := pull(since, 1)
+	since, changed := pull(since, 1)
 	require.Len(t, changed, 1)
 	require.JSONEq(t, `{"type":"m.tag","content":{"tags":{}}}`, string(changed[0]))
+	reader.page.Rooms[0].MarkedUnread = json.RawMessage(`{"unread":false}`)
+	_, changed = pull(since, 1)
+	require.Len(t, changed, 1, "a marked-unread change alone returns")
+	require.JSONEq(t, `{"type":"m.marked_unread","content":{"unread":false}}`, string(changed[0]))
 }

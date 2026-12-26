@@ -47,6 +47,11 @@ func (u Unbound) CurrentOutboxAttempts(ctx context.Context, ids []int64) ([]sqlc
 func (u Unbound) CurrentActorLifecycleIntent(ctx context.Context, arg sqlc.CurrentActorLifecycleIntentParams) (bool, error) {
 	return u.q.CurrentActorLifecycleIntent(ctx, arg)
 }
+
+// NativeMatrixPeerPresence reads the actors the caller names; which ones it may see is decided before.
+func (u Unbound) NativeMatrixPeerPresence(ctx context.Context, arg sqlc.NativeMatrixPeerPresenceParams) ([]sqlc.NativeMatrixPeerPresenceRow, error) {
+	return u.q.NativeMatrixPeerPresence(ctx, arg)
+}
 func (u Unbound) FileStorageTargets(ctx context.Context) ([]sqlc.StorageTarget, error) {
 	return u.q.FileStorageTargets(ctx, false)
 }

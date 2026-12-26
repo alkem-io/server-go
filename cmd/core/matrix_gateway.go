@@ -49,7 +49,6 @@ func matrixDiscovery(cfg *config.Config, calling matrixclient.CallProtocol, ids 
 func (m *matrixRuntime) mountPublic(r chi.Router) {
 	if m != nil {
 		m.public(r)
-		r.Delete("/api/auth/matrix/instance", m.gateway.ReleaseInstance)
 	}
 }
 

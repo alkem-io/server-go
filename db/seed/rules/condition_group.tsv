@@ -101,3 +101,4 @@ auth_source.entity_type in (space,knowledge_base,template) & platform_child.enti
 auth_source.entity_type in (organization) & self.lifecycle_state in (invited)		
 auth_source.entity_type in (platform,document)		
 root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive) & space_terminal.entity_type in (platform,knowledge_base)		
+self.entity_kind in (group)		

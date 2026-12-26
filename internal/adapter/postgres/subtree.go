@@ -717,7 +717,7 @@ func spaceValues(header *app.NodeHeader, row sqlc.ReadSubtreePageRow) error {
 
 // subtreeHeader copies the allowed face values. A listed non-space row carries its identity only.
 func subtreeHeader(row sqlc.ReadSubtreePageRow, requested []string, schemas *kind.Schemas) (*app.NodeHeader, error) {
-	h := &app.NodeHeader{ID: *row.ID, Type: string(row.EntityType.AuthzEntityType), ParentID: row.Link, Privileges: row.Held}
+	h := &app.NodeHeader{ID: *row.ID, Type: string(row.EntityType.AuthzEntityType), ParentID: row.Link, Privileges: row.Held, Archived: row.Archived}
 	if row.Ref == nil {
 		return h, nil
 	}

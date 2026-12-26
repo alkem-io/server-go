@@ -110,8 +110,16 @@ func (e Envelopes) mentionsContent(m *nativeMentions) map[string]any {
 
 var mediaMsgTypes = map[string]string{"image": "m.image", "file": "m.file", "audio": "m.audio", "video": "m.video"}
 
-// content maps a native timeline kind (D3-A text/media/reaction/replace/redaction) to its Matrix event. A redacted
-// record keeps only its type, as the redaction algorithm leaves it.
+// redactedContent is what a redacted record keeps: nothing, as the redaction algorithm leaves it, but for an edit what
+// it edited, or a client would take it for a deleted message.
+func redactedContent(rec app.MessageRecord) map[string]any {
+	if rec.Kind == "replace" {
+		return map[string]any{"m.relates_to": replaceRelation(Event(*rec.RelationID))}
+	}
+	return map[string]any{}
+}
+
+// content maps a native timeline kind (D3-A text/media/reaction/replace/redaction) to its Matrix event.
 func (e Envelopes) content(rec app.MessageRecord) (string, map[string]any, error) {
 	switch rec.Kind {
 	case "call_member", "call_notify":
@@ -124,7 +132,7 @@ func (e Envelopes) content(rec app.MessageRecord) (string, map[string]any, error
 		return "", nil, fmt.Errorf("undeclared timeline kind %q", rec.Kind)
 	}
 	if rec.Redacted {
-		return typ, map[string]any{}, nil
+		return typ, redactedContent(rec), nil
 	}
 	var p nativePayload
 	if err := json.Unmarshal(rec.Payload, &p); err != nil {
@@ -193,6 +201,10 @@ func (e Envelopes) addMentions(content map[string]any, m *nativeMentions) {
 	}
 }
 
+func replaceRelation(target string) map[string]any {
+	return map[string]any{"rel_type": "m.replace", "event_id": target}
+}
+
 func relationContent(kind, target string, p nativePayload) map[string]any {
 	switch kind {
 	case "reaction":
@@ -206,7 +218,7 @@ func relationContent(kind, target string, p nativePayload) map[string]any {
 			c["formatted_body"] = "* " + p.FormattedBody
 		}
 		c["m.new_content"] = textContent("m.text", p, p.Extra) // an edit's kept keys are those of its m.new_content
-		c["m.relates_to"] = map[string]any{"rel_type": "m.replace", "event_id": target}
+		c["m.relates_to"] = replaceRelation(target)
 		return c
 	}
 	c := map[string]any{"redacts": target}

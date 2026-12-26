@@ -122,8 +122,8 @@ type storedHandleRepo struct {
 	written UpdateActorInput
 }
 
-func (r *storedHandleRepo) HandleRenameRequires(context.Context, uuid.UUID, string) ([]string, bool, error) {
-	return []string{"UPDATE_NAMEID"}, false, nil
+func (r *storedHandleRepo) HandleRenameRequires(context.Context, uuid.UUID, string) ([]string, bool, bool, error) {
+	return []string{"UPDATE_NAMEID"}, false, false, nil
 }
 
 func (r *storedHandleRepo) UpdateActor(_ context.Context, in UpdateActorInput) error {

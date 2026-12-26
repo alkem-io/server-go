@@ -15,7 +15,7 @@ import (
 
 func (s *Store) MatrixSyncIdle(ctx context.Context) (time.Duration, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (time.Duration, error) {
-		if _, err := roomTagsKind(ctx, bound); err != nil {
+		if _, err := actorStateKind(ctx, bound, "room_tags"); err != nil {
 			return 0, err
 		}
 		_, idle, err := matrixDeliveryPolicy(ctx, bound)

@@ -101,7 +101,7 @@ func (s *Store) readForumPage(ctx context.Context, q app.SubtreeQuery) (*app.Sub
 }
 
 func (s *Store) forumHeader(r *sqlc.ReadForumPageRow, fields []string, selection app.SpaceSelection) (*app.NodeHeader, error) {
-	h := &app.NodeHeader{ID: *r.ID, Type: string(r.EntityType.AuthzEntityType), ParentID: r.Link, Privileges: r.Held}
+	h := &app.NodeHeader{ID: *r.ID, Type: string(r.EntityType.AuthzEntityType), ParentID: r.Link, Privileges: r.Held, Archived: r.Archived}
 	if r.Ref != nil {
 		h.CreatedAt, h.Privileges = *r.CreatedAt, r.Privileges
 		actor := *r.Ref == "actor"

@@ -78,7 +78,7 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 		}
 		if message != nil {
 			recipients, err := bound.q.RemoveChatNotificationRows(ctx, sqlc.RemoveChatNotificationRowsParams{
-				MessageID: *message, SourceKind: event.Kind,
+				MessageID: *message, SourceKinds: []string{event.Kind, app.NativeMessageTextChangedKind},
 			})
 			bound.SignalAfterCommit(app.LiveInbox, recipients, nil)
 			return false, err
@@ -88,10 +88,12 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 }
 
 type notificationPurposePlan struct {
-	render      kind.NotificationRenderer
-	replaceKey  *uuid.UUID
-	muteRoom    uuid.UUID
-	excludePush *uuid.UUID
+	render       kind.NotificationRenderer
+	replaceKey   *uuid.UUID
+	muteRoom     uuid.UUID
+	excludePush  *uuid.UUID
+	supersededBy string
+	noEmail      bool
 	app.NotificationPurpose
 	Debounce        app.NotificationTimings `json:"debounce"`
 	ActorKinds      map[string][]string     `json:"channels_by_actor_kind"`
@@ -141,7 +143,8 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			return nil, nil, err
 		}
 		plan := notificationPurposePlan{render: render,
-			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom}
+			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom,
+			supersededBy: audience.SupersededBy, noEmail: audience.NoEmail}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
 		}
@@ -255,7 +258,7 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo,
 			})
 			chatSource = kind.ChatNotificationSource{Kind: row.RoomKind, Parent: row.ParentID, ParentType: row.ParentType,
-				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice}
+				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice, RoomName: row.RoomName}
 			chatErr, chatLoaded = mapErr(err), true
 		}
 		return chatSource, chatErr
@@ -405,12 +408,35 @@ type notificationTarget struct {
 	channel string
 }
 
+// A digest target gives way only when the same recipient has an immediate
+// target on the same channel, after the shared preference and admission checks.
 func notificationTargets(rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
 	var targets []notificationTarget
 	for _, row := range rows {
 		targets = plans[row.PurposeID].appendTargets(targets, row)
 	}
-	return targets
+	return preferImmediateNotices(targets, plans)
+}
+
+func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
+	if !slices.ContainsFunc(targets, func(t notificationTarget) bool { return plans[t.row.PurposeID].supersededBy != "" }) {
+		return targets
+	}
+	type key struct {
+		recipient        uuid.UUID
+		channel, purpose string
+	}
+	immediate := make(map[key]bool)
+	for _, target := range targets {
+		plan := plans[target.row.PurposeID]
+		if plan.render != nil && plan.Debounce[target.channel].Mode == "immediate" &&
+			(target.channel != "push" || target.row.Remaining > 0) {
+			immediate[key{target.row.RecipientID, target.channel, target.row.Purpose}] = true
+		}
+	}
+	return slices.DeleteFunc(targets, func(target notificationTarget) bool {
+		return immediate[key{target.row.RecipientID, target.channel, plans[target.row.PurposeID].supersededBy}]
+	})
 }
 
 func (p notificationPurposePlan) appendTargets(targets []notificationTarget, row sqlc.NotificationRecipientDecisionsRow) []notificationTarget {
@@ -419,7 +445,7 @@ func (p notificationPurposePlan) appendTargets(targets []notificationTarget, row
 	for _, channel := range p.Channels {
 		if !p.ChannelEnabled(channel, overrides[channel]) || restricted && !slices.Contains(channels, channel) ||
 			channel == "push" && p.excludePush != nil && row.RecipientID == *p.excludePush ||
-			channel == "email" && (row.Address == nil || *row.Address == "") {
+			channel == "email" && (p.noEmail || row.Address == nil || *row.Address == "") {
 			continue
 		}
 		targets = append(targets, notificationTarget{row, channel})
@@ -712,7 +738,7 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 		mentionChannel = &channel
 	}
 	unread, err := s.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
-		Recipient: recipient, Rooms: ids, IncludeThreads: true, MentionChannel: mentionChannel,
+		Recipient: recipient, Rooms: ids, MentionChannel: mentionChannel,
 	})
 	result := make([]kind.NotificationUnreadRoom, 0, len(unread))
 	for _, row := range unread {

@@ -27,11 +27,10 @@ type SyncRoutes struct {
 	Sync            SyncService
 	ThreadReads     ConversationThreadReader
 	Preferences     MatrixPreferences
-	Presence        MatrixPresenceWriter
+	Presence        MatrixPresenceStore
 	RoomTags        MatrixRoomTags
 	Deliveries      matrixDeliveryStore
 	Typing          app.SyncTyping
-	TypingWakes     app.SyncWakes
 	Tokens          *SyncTokens
 	Calling         CallProtocol
 	MaxTimeout      time.Duration

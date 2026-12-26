@@ -95,7 +95,7 @@ Matrix power levels are not stored. `m.room.power_levels` is computed for each r
 | The viewer itself, able to read but not to send | -1 |
 | Everyone else | 0 |
 
-The thresholds are fixed: state changes, invite, kick and ban need 100; redacting others' messages and `@room` notifications need 50. In a Matrix space the level needed to send any event is 100, so spaces are read-only containers.
+The thresholds are fixed: state changes, invite, kick and ban need 100; redacting others' messages and `@room` notifications need 50. In a Matrix space the level needed to send any event is 100, so spaces are read-only containers. In a direct room the level needed to redact the other party's message is 101, which nobody reaches.
 
 ## Room name, topic and avatar
 
@@ -138,7 +138,7 @@ Order inside a room is `origin_server_ts` alone. Each insert takes `greatest(now
 | `media` | image, file, audio or video message | `CREATE_MESSAGE` and `CONTRIBUTE` |
 | `replace` | edit of the sender's own `text` message | `CONTRIBUTE` |
 | `reaction` | emoji reaction to a message | `CREATE_MESSAGE_REACTION` |
-| `redaction` | removal of a `text`, `media` or `reaction` record | `DELETE_MESSAGE`, or none beyond `READ` for the sender's own record |
+| `redaction` | removal of a `text`, `media` or `reaction` record | `DELETE_MESSAGE`, or none beyond `READ` for the sender's own record; in a direct room only the sender's own record |
 | `member` | `leave` or `ban` membership change in a conversation | written by the leave and moderation paths |
 | `receipt`, `private_receipt`, `fully_read` | read position per actor | `READ` |
 | `call_member`, `call_notify` | call signalling, when calling is configured | `CREATE_MESSAGE` |
@@ -154,7 +154,7 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 2. The client transaction ID is required. It yields the row's `dedupe_key`, and a hash of the request is stored beside it; a retry with the same request returns the original event ID, and the same transaction ID with a different request is refused.
 3. Admission, insert, room summary update and any outbox rows (notifications, activity) commit together.
 4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`). In comment rooms, user-authored text, captions, replies and edits also have a 2,000-character limit (`M_INVALID_PARAM`). This uses the composer's UTF-16 count and counts each mention by its displayed label.
-5. An insert trigger issues `pg_notify('native_stream', room)` so waiting syncs wake on commit.
+5. An insert trigger issues `pg_notify('native_stream', …)` with the room, or with the owner for a private row such as a read marker or private receipt, so waiting syncs wake on commit.
 
 ### Replies, threads and edits
 
@@ -168,13 +168,13 @@ A reaction is a `reaction` record whose `relation_id` is the target message and 
 
 ### Redaction
 
-A `redaction` record points at its target. An insert trigger then strips the payload of the target, and of every edit of it, down to its reference list, so the removed content no longer exists in the database. Redacting a `text` or `media` message decrements the room's `message_count` and, if it was the newest, recomputes `last_message_at`.
+A `redaction` record points at its target. An insert trigger then strips the payload of the target, and of every edit of it, down to its reference list, so the removed content no longer exists in the database. Matrix clients then receive the target with empty content and `unsigned.redacted_because`. A redacted edit also keeps its `m.relates_to`, whether it was removed on its own or with its original, so a client does not take it for a deleted message. Redacting a `text` or `media` message decrements the room's `message_count` and, if it was the newest, recomputes `last_message_at`.
 
 ### Mentions
 
 `text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete. For a space's comment room, the nearest private space in its ancestry further limits suggestions to its current members. Open space trees and rooms outside spaces use the room-read scope.
 
-Mentioning someone in a group chat follows the usual unread-chat digest. It sends no separate mention email, inbox notice or push.
+Mentioning someone in a group chat notifies them at once in the app and by push under "You are mentioned", naming the chat. It sends no email, whatever that setting says. Their group-chat digest leaves that message out on each channel the mention reached. A member who muted the group chat gets no mention notices from it; a muted comment or update room still sends them. Editing a message notifies the people its top-level `m.mentions` names, which Matrix clients fill with the newly mentioned only, under the same rules.
 
 ## Attachments
 
@@ -204,7 +204,7 @@ Pagination tokens are opaque envelopes signed with an HMAC key (`MATRIX_SYNC_TOK
 - **Admission.** Each candidate is read again from the database. It is returned only when its room is still one the caller may search, the message still exists unredacted, and the indexed text is that of its current revision. Events, context and sender profiles are rendered from the database; profiles are the senders' current ones.
 - **Answer.** `results`, `highlights`, an approximate `count`, and `next_batch` when more remain. The `next_batch` token is sealed and bound to the actor and the query.
 
-The index is kept current by the `search` consumer from `chat.message.changed.v1` (sent and removed messages) and `chat.message.text.changed.v1` (an edit, or the removal of one). When Elasticsearch is not configured, is unreachable, or the search alias does not yet point at the current index, the route answers `503` with `M_UNKNOWN`.
+The index is kept current by the `search` consumer from `chat.message.changed.v1` (sent and removed messages) and `chat.message.text.changed.v1` (an edit, or the removal of one); notifications also consume the edit event, for the `mention` purpose. When Elasticsearch is not configured, is unreachable, or the search alias does not yet point at the current index, the route answers `503` with `M_UNKNOWN`.
 
 ### Sync
 
@@ -227,21 +227,25 @@ Every session, the platform web client's and a bearer client's alike, syncs one 
 
 The sync position is a PostgreSQL snapshot, not a counter. Each response's `next_batch` seals the database's system identifier, its recovery timeline and `pg_current_snapshot()`. The next request returns the messages whose writing transaction (`message.tx`) was not visible in that snapshot. This is why each message records its `xid8`: a transaction that commits late is still delivered, because visibility, not insertion order, decides what is new. If the token comes from a different database cluster or timeline, the server answers with a full state reset instead of an incremental page.
 
+An incremental read first lists, with one query on the `(scope_id, tx)` index, the rooms that have a row the client's snapshot does not show. Timelines and read markers are read only for those rooms: no other room can have anything new. Unread counts are read for every room, starting at the reader's room-wide receipt.
+
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 
-Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request subscribes to two wake sources and reads again when either fires or the timeout passes:
+Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request registers its actor and the rooms of that read, and waits until a hint for one of them arrives or the timeout passes. When the timeout passes with no hint, it answers from the read it already has, and the next request starts from that read's position. Hints come from two sources:
 
-- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger and by membership and room-profile changes;
-- a Redis channel for typing changes.
+- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger, by grants (the holder's own syncs, whatever its actor type) and by membership and room-profile changes; such a hint reads the snapshot again;
+- a Redis channel for typing changes, which names the room; such a hint wakes only the requests waiting on that room, and they read the current typists from Redis while the snapshot they already read stands.
 
 The wait is capped by `MATRIX_SYNC_MAX_WAIT`. A lost notification is harmless: the timeout ends the wait with an empty, well-formed response and the client polls again.
+
+Presence is not meant to wake syncs. An actor who comes online or goes offline wakes nobody. A sliding sync never ends its wait for presence: a change goes out with the next response, whether another event or the timeout brings it. A classic sync also answers when one of its reads finds presence changed. If a presence wake is ever added, it may reach only the waiting syncs of users who share a room with the changed actor and asked for presence, and at most once per interval for one connection. Two writes are older than this rule: `PUT /v3/presence/{userId}/status` and the show-online preference still notify every sync that shares a conversation with the actor.
 
 What a sync response contains:
 
 - joined rooms with their new timeline events, a `prev_batch` history token, and the state events that changed since the last response;
 - rooms the actor left or lost access to, reported as left;
 - account data: `m.direct`, plus a fixed set of client preferences (recent emoji, breadcrumbs, web settings, per-device notification settings, chat presence preference, custom chat folders `io.alkemio.chat_folders`);
-- read receipts, fully-read markers and unread notification and highlight counts, including per-thread counts when the client asks for them;
+- read receipts, fully-read markers and unread notification and highlight counts. Thread replies count in the room's numbers in both syncs, and classic sync also gives per-thread counts when the client asks for them. A room the reader muted counts 0, as a Matrix server counts a room under a `dont_notify` override push rule; sliding sync sends the mute at once as the room's tags and the zero with the room's next update;
 - typing notifications and presence of room peers.
 
 The one piece of per-connection state the server keeps is a *delivery record* per device and sync connection: the hashes of the state events already sent, stored as a row of actor state in PostgreSQL. It lets the server send only state that changed, and report a room as left when the actor no longer reaches it. Delivery records expire when idle, and a background sweep removes them.
@@ -249,8 +253,17 @@ The one piece of per-connection state the server keeps is a *delivery record* pe
 ### Read position, typing and presence
 
 - **Receipts and read markers** are message records (`receipt`, `private_receipt`, `fully_read`) keyed by actor. They are monotone: a marker that would move the position backwards is not written. A receipt can cover the whole room, the main timeline, or one thread.
-- **Typing** is ephemeral and never stored in PostgreSQL. `PUT …/typing/{userId}` writes an expiring entry in Redis after checking the room's typing policy for the caller; sync delivers current typists to readers.
-- **Presence** of room peers is delivered as `m.presence` in sync. `PUT /v3/presence/{userId}/status` sets the actor's own status.
+- **Marked unread** (`m.marked_unread`, Matrix v1.12) is the reader's own flag for a room, `{"unread": bool}`, a manual "mark as unread" that the reader's clients share. It is kept beside the room's tags and needs READ on the room. Classic sync and sliding sync's `account_data` extension deliver it as room account data, and a change wakes the reader's own syncs. It does not change the unread counts.
+- **Typing** is ephemeral and never stored in PostgreSQL. It is kept per device: `PUT …/typing/{userId}` writes an expiring entry in Redis for the device of the request's access token, after checking the room's typing policy for the caller, and a stop clears only that device's entry. Sync delivers current typists to readers, each user once while any of their devices types. A request that changes nothing a sync shows is answered from Redis before that check and writes nothing: a stop by a device that is not typing, or a start while the device's stored expiry still lasts half the requested timeout, as a client renewing its typing every few seconds sends. Such a renewal is not re-authorized; the entry it would have refreshed expires by itself. Only a change of whether a user shows as typing publishes the room: their first typing device starting, or their last one stopping. An expiry publishes nothing; a waiting sync wakes itself at the earliest expiry among the typing devices of the typists it showed and reads the typists again from Redis, so a typist who leaves without a stop drops out when its typing expires.
+- **Presence** comes from the delivery records, which all Core replicas share, so it needs no store and no write of its own. A connection counts as online, or as idle with `set_presence=unavailable`, until one minute plus `MATRIX_SYNC_MAX_WAIT` after its record was last written, or until its browser session ends. With `set_presence=offline` it takes no part. An online connection wins over an idle one, and an actor with neither is offline. A record is refreshed about once a minute, so `last_active_ago` is no finer than that.
+  - `set_presence`, in classic sync's query or sliding sync's body or query, also takes MSC4532's `org.continuwuity.presence_v2.msc4532.active`, `…idle` and `…busy`, read as `online`, `unavailable` and `unavailable`, as ruma maps them. Any other value is refused with `400 M_INVALID_PARAM`, as Synapse does.
+  - `PUT /v3/presence/{userId}/status` sets the actor's own status text, from `status_msg` or else MSC4532's `org.continuwuity.presence_v2.msc4532.status` object, and the mode of that device's connections until they sync again. It takes the same states. The show-online preference hides an actor from everyone.
+  - An actor is visible to itself and to those who share a direct or group room with it as joined members. `GET /v3/presence/{userId}/status` reads one actor by that rule. An actor the caller may not see, whether or not it exists, answers `403 M_FORBIDDEN`, as Synapse does. The answer has the specification's fields and, when a status is set, MSC4532's `org.continuwuity.presence_v2.msc4532.status: {"msg": …}` beside `status_msg`, so ruma reads it with or without its `unstable-msc4532` feature.
+  - Classic sync delivers `m.presence` events. A first sync, or one asking for `full_state`, sends every visible actor, offline ones included; later responses send only changes.
+  - Sliding sync follows MSC4559, Sliding Sync Extensions: Presence, as ruma implements it behind its `unstable-msc4559` feature. Until the proposal is stable it uses the unstable key `org.continuwuity.presence_v2.msc4559.presence` in request and response, and `/versions` lists `org.continuwuity.presence_v2.msc4559` in `unstable_features`; once it is stable we switch to the key it names, `presence`. A request enables the extension with `"enabled": true` and may narrow it with MSC4508's `lists` and `rooms`; without them it covers every room of the request. The response is `{"user_ids": {"@user:server": {"presence": "online", "status": {"msg": "…"}}}}`, leaving out `presence` when offline and `status` when empty, and without `last_active_ago`, which the GET answers. Its states are the specification's `online`, `unavailable` and `offline`, not MSC4532's, since `/versions` does not advertise MSC4532. Its visible users are the actors the rule above shows who are joined to a covered room, so it never sends anyone the proposal's set (everyone joined to a covered room) leaves out.
+  - Both protocols track what a connection was sent in the same way. Its position keeps a short mark per actor it sent as present, so a response from whichever replica sends only the actors whose mark changed. The mark stays when the actor is no longer visible, as MSC4559 requires, so an actor seen again is sent only a change. A sliding connection sends a user when first visible, unless offline without a status. A reused position gets again what it did not acknowledge; a new connection, or a sliding one after `M_UNKNOWN_POS`, starts over.
+  - A position therefore grows with the distinct peers ever shown as present on that connection, about 15 to 20 bytes each: 1.1 to 1.4 KB at 50, 3.3 to 4.4 KB at 200 and 7.7 to 10.4 KB at 500, depending on how many have a status text. It travels in the request line as `since` or `pos`. Nothing on Core's path limits it below about 1 MiB, Go's default limit on a request's header.
+  - One statement reads all visible actors together. A sliding sync runs it once per response, never for a wake that brings no response. For 50 peers with two live and ten older connections each it takes 0.3 ms and 57 buffers. An idle sliding sync then sends 21 SQL statements instead of 20 and takes about 20 ms either way. A failed read fails the response rather than leave presence out.
 
 ## The Matrix client API
 
@@ -299,9 +312,9 @@ All paths are under `/_matrix/client` unless shown otherwise. Legacy `r0` paths 
 | Sending | `PUT /v3/rooms/{roomId}/send/{eventType}/{txnId}` for `m.room.message` and `m.reaction`, `PUT /v3/rooms/{roomId}/redact/{eventId}/{txnId}` |
 | Read position and typing | `POST /v3/rooms/{roomId}/receipt/{receiptType}/{eventId}`, `POST …/read_markers`, `PUT …/typing/{userId}` |
 | Conversations | `POST /v3/createRoom`, `POST /v3/rooms/{roomId}/leave`, `…/invite`, `…/kick`, `…/ban`, `…/unban`, `PUT …/state/m.room.name`, `…/state/m.room.avatar`, `…/state/m.room.power_levels` |
-| Account data | `GET`/`PUT /v3/user/{userId}/account_data/{type}`, `GET /v3/user/{userId}/rooms/{roomId}/account_data/m.fully_read`, `GET`/`PUT`/`DELETE /v3/user/{userId}/rooms/{roomId}/tags[/{tag}]` |
+| Account data | `GET`/`PUT /v3/user/{userId}/account_data/{type}`, `GET /v3/user/{userId}/rooms/{roomId}/account_data/m.fully_read`, `GET`/`PUT …/account_data/m.marked_unread`, `GET`/`PUT`/`DELETE /v3/user/{userId}/rooms/{roomId}/tags[/{tag}]` |
 | Profiles and directory | `GET /v3/profile/{userId}`, `POST /v3/user_directory/search` |
-| Presence | `PUT /v3/presence/{userId}/status` |
+| Presence | `GET`/`PUT /v3/presence/{userId}/status` |
 | Device keys | `POST /v3/keys/upload`, `POST /v3/keys/query`, `POST /v3/keys/claim`, `POST /v3/keys/device_signing/upload`, `POST /v3/keys/signatures/upload`; `GET /v3/room_keys/version` answers `M_NOT_FOUND` |
 | Media | `POST /_matrix/media/v3/upload`, `GET /v1/media/download/{server}/{id}[/{name}]`, `GET /v1/media/thumbnail/{server}/{id}`, `GET /v1/media/config` |
 | Calls (only when configured) | `GET /v3/voip/turnServer`, `GET /unstable/org.matrix.msc4143/rtc/transports`, `POST /v3/user/{userId}/openid/request_token`, call-member state and delayed-event routes, `GET /_matrix/federation/v1/openid/userinfo` |
@@ -332,7 +345,7 @@ Rules that apply across the paths:
 - A valid platform session takes precedence; a bearer token is considered only when no valid session is present.
 - A presented but invalid session, a session awaiting its second factor, or an unknown token is refused with `M_UNKNOWN_TOKEN`. It is never downgraded to anonymous.
 - If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission.
-- On the session path, all tabs of one platform session share one device ID, derived from the session. Web clients still send `X-Alkemio-Client-Instance`; the server neither reads, counts nor stores it, and it stays in the CORS allowed headers so their preflight passes. `DELETE /api/auth/matrix/instance` answers `204` for the platform origin (`403` for any other) and does nothing else; it remains until the web client stops calling it when a tab closes.
+- On the session path, all tabs of one platform session share one device ID, derived from the session. The server keeps nothing per tab: a web client sends `X-Alkemio-Client: web` and no instance header.
 - On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
 - Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
 - Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.
@@ -372,7 +385,7 @@ Live updates for rooms and conversations are delivered through Matrix sync, not 
 | `MATRIX_MAX_REQUEST_BYTES` | request body limit for Matrix routes |
 | `MATRIX_SYNC_TOKEN_KEY` | secret (at least 32 bytes) that signs sync, history and filter tokens |
 | `MATRIX_SYNC_MAX_WAIT` | upper bound of a sync long-poll |
-| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | sync probe interval and retention of the typing change log |
+| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | validated but read nowhere; kept while deployment files set them |
 | `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_URIS`, `MATRIX_TURN_SHARED_SECRET` | enable the call routes |
 | `matrix.mentionable_actor_kinds` (`alkemio.yml`) | actor kinds that can be mentioned |
 

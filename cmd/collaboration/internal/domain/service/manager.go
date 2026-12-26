@@ -529,11 +529,39 @@ func (m *Manager) PreRegister(ctx context.Context, meta model.Metadata) error {
 	return m.deps.Metadata.Save(ctx, meta)
 }
 
-// acquire returns the live room for id, materializing one if absent. A per-id
-// singleflight coalesces concurrent first-connects onto a single materialization,
-// which runs OFF the registry lock; the lock is taken only briefly to register the
-// result, and the room is started after that. Its release callback removes it from
-// the registry, closing the lazy-create/idle-release loop.
+// acquire returns the live room for id, materializing one if absent. It never
+// hands out a room it can see is tearing down. Such a room refuses every command
+// but stays registered through its final backend and bus calls, so a caller given
+// one could only fail. The caller waits for that room to finish and acquires
+// again.
+//
+// The wait is here and not in acquireRegistered's singleflight function, because
+// that execution is shared: one caller's cancelled ctx must not decide for the
+// others. It ends once per closing room, because a room leaves the registry
+// before its done channel closes.
+func (m *Manager) acquire(ctx context.Context, id model.DocumentID, content model.ContentType, expectedEpoch uint64) (*Room, error) {
+	for {
+		room, err := m.acquireRegistered(ctx, id, content, expectedEpoch)
+		if err != nil {
+			return nil, err
+		}
+		if state := room.lc.get(); state != stateDraining && state != stateClosed {
+			return room, nil
+		}
+		select {
+		case <-room.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// acquireRegistered returns the registered room for id, whatever its lifecycle
+// state, materializing one if absent. A per-id singleflight coalesces concurrent
+// first-connects onto a single materialization, which runs OFF the registry lock;
+// the lock is taken only briefly to register the result, and the room is started
+// after that. Its release callback removes it from the registry, closing the
+// lazy-create/idle-release loop.
 // expectedEpoch is the caller's delete epoch, read before it checked that the
 // document exists. Any owner-delete since then refuses this acquisition: the
 // caller's "it exists" is stale, and admitting on a stale read is how deleted
@@ -543,7 +571,7 @@ func (m *Manager) PreRegister(ctx context.Context, meta model.Metadata) error {
 // Manager-wide. That is the deliberate trade: a rare, transient retry for one
 // connecting client in exchange for race-free invalidation of admissions that
 // crossed the per-id tombstone check before the event arrived.
-func (m *Manager) acquire(ctx context.Context, id model.DocumentID, content model.ContentType, expectedEpoch uint64) (*Room, error) {
+func (m *Manager) acquireRegistered(ctx context.Context, id model.DocumentID, content model.ContentType, expectedEpoch uint64) (*Room, error) {
 	// Materialize OFF the registry lock: newRoom does backend I/O
 	// (snapshot load, fan-out subscribe) that must NOT run under m.mu, or one
 	// unresponsive backend would wedge every Manager op — including shutdown. A
@@ -775,9 +803,14 @@ func (s *Session) Forward(frame []byte) {
 
 // Activate publishes a joined session to room broadcasts after its transport
 // has accepted the complete initial frame batch.
+//
+// A closing room refuses the command at once but tells its members why only after
+// its final save. The transport closes the socket when Activate fails, so Activate
+// waits for the room to finish: returning earlier would cut the client off without
+// the reason.
 func (s *Session) Activate(ctx context.Context) error {
 	done := make(chan error, 1)
-	if !s.room.enqueueCtx(ctx, command{kind: cmdActivate, src: s.id, done2: done}) {
+	if s.room.enqueueWithReason(ctx, command{kind: cmdActivate, src: s.id, done2: done}) == enqueueRefusedBackpressure {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

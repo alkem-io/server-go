@@ -48,7 +48,6 @@ func TestLeaveRoomUsesVerifiedActorAndCanonicalRoom(t *testing.T) {
 	Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler {
 		return gateway.Admit(next, false)
 	}, Routes: handler.Routes})
-	instance := uuid.NewString()
 	for _, tc := range []struct {
 		name, roomID, body, code string
 		auth                     bool
@@ -67,7 +66,6 @@ func TestLeaveRoomUsesVerifiedActorAndCanonicalRoom(t *testing.T) {
 			path := fmt.Sprintf("/_matrix/client/v3/rooms/%s/leave", tc.roomID)
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body))
 			req.Header.Set("X-Alkemio-Client", "web")
-			req.Header.Set("X-Alkemio-Client-Instance", instance)
 			resolver.result = app.SessionResolution{State: app.SessionAbsent}
 			if tc.auth {
 				resolver.result = identity

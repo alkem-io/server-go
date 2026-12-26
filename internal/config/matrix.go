@@ -38,11 +38,11 @@ type MatrixSync struct {
 	// wait (CS API), not a floor: a cap below it, such as under an edge proxy's response cut, is well-formed and the
 	// client simply polls again. Explicit per deployment, no default.
 	MaxWait time.Duration
-	// Poll is the interval of the process's one durable probe of the stream, typing and pending capture work (1 s
-	// initial, pending the capture-B liveness harness retune); shorter than MaxWait, or a long-poll would never see it.
+	// Poll (MATRIX_SYNC_POLL) is parsed and checked against MaxWait but read nowhere else; it sets no probe interval.
+	// It stays while deployment files set it, since an unknown setting stops Core's start.
 	Poll time.Duration
-	// TypingHorizon is parsed and validated (MATRIX_SYNC_TYPING_HORIZON) but read nowhere else; Core sizes the typing
-	// change log with MaxWait (cmd/core/main.go, redisadapter.NewTyping).
+	// TypingHorizon (MATRIX_SYNC_TYPING_HORIZON) is parsed and validated but read nowhere else, and stays for the same
+	// reason; Core keeps a room's typing entries for MaxWait past their expiry (cmd/core/main.go, redisadapter.NewTyping).
 	TypingHorizon time.Duration
 }
 

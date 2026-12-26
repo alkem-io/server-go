@@ -1044,6 +1044,11 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
    WHERE h.ref<>'actor' OR 'applicationForm'=ANY($17::text[])))
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
  GROUP BY v.entity_id
+), archived_of AS MATERIALIZED (
+ -- the faces whose archived fact is true, read once by the keys of the faces of the types that declare it
+ SELECT f.entity_id AS id FROM entity_fact f
+ WHERE f.fact_id='archived' AND (f.value).boolean_value AND f.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
+  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'))))
 ), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,$54::boolean AS banner,
   $55::uuid[] AS sections,$56::uuid[] AS choices,$57::uuid[] AS links FROM input i
@@ -1258,7 +1263,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
   WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
    JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE cs.owner_entity_id=h.id AND cs.name='default' AND h.entity_type='space' AND h.parent<>public.platform_id() AND 'settings'=ANY(q.asked)
+   WHERE 'settings'=ANY(q.asked) AND h.entity_type='space' AND h.parent<>i.platform AND cs.owner_entity_id=h.id AND cs.name='default'
     AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
   ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
  CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
@@ -1386,8 +1391,9 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  l.meta_owner,COALESCE(l.meta_carrier,'')::text AS meta_carrier,l.meta_key,
  l.meta_item,l.meta_order,l.meta_value,l.meta_text,l.meta_detail,l.meta_uri,
  l.meta_file_id,l.meta_file_mime,l.meta_file_size,COALESCE(r.kind::text,'')::text AS room_kind,
- COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values
-FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true
+ COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values,
+ (ar.id IS NOT NULL)::boolean AS archived
+FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true LEFT JOIN archived_of ar ON ar.id=l.id
  LEFT JOIN face_labels labels ON labels.entity_id=l.id
  LEFT JOIN participation pa ON pa.id=l.id AND l.ref='page'
  LEFT JOIN banner_metadata bm ON bm.id=l.banner_file_id
@@ -1560,6 +1566,7 @@ type ReadPollPageRow struct {
 	Tags                        []string
 	ProfileNames                []string
 	ProfileValues               []string
+	Archived                    bool
 }
 
 // A page explicitly selecting named poll voters adds them to its ordinary actor batch.
@@ -1732,6 +1739,7 @@ func (q *Queries) ReadPollPage(ctx context.Context, arg ReadPollPageParams) ([]R
 			&i.Tags,
 			&i.ProfileNames,
 			&i.ProfileValues,
+			&i.Archived,
 		); err != nil {
 			return nil, err
 		}
@@ -2680,6 +2688,11 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
    WHERE h.ref<>'actor' OR 'applicationForm'=ANY($17::text[])))
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
  GROUP BY v.entity_id
+), archived_of AS MATERIALIZED (
+ -- the faces whose archived fact is true, read once by the keys of the faces of the types that declare it
+ SELECT f.entity_id AS id FROM entity_fact f
+ WHERE f.fact_id='archived' AND (f.value).boolean_value AND f.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
+  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'))))
 ), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,$54::boolean AS banner,
   $55::uuid[] AS sections,$56::uuid[] AS choices,$57::uuid[] AS links FROM input i
@@ -2885,7 +2898,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
   WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
    JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE cs.owner_entity_id=h.id AND cs.name='default' AND h.entity_type='space' AND h.parent<>public.platform_id() AND 'settings'=ANY(q.asked)
+   WHERE 'settings'=ANY(q.asked) AND h.entity_type='space' AND h.parent<>i.platform AND cs.owner_entity_id=h.id AND cs.name='default'
     AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
   ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
  CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
@@ -3013,8 +3026,9 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  l.meta_owner,COALESCE(l.meta_carrier,'')::text AS meta_carrier,l.meta_key,
  l.meta_item,l.meta_order,l.meta_value,l.meta_text,l.meta_detail,l.meta_uri,
  l.meta_file_id,l.meta_file_mime,l.meta_file_size,COALESCE(r.kind::text,'')::text AS room_kind,
- COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values
-FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true
+ COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values,
+ (ar.id IS NOT NULL)::boolean AS archived
+FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true LEFT JOIN archived_of ar ON ar.id=l.id
  LEFT JOIN face_labels labels ON labels.entity_id=l.id
  LEFT JOIN participation pa ON pa.id=l.id AND l.ref='page'
  LEFT JOIN banner_metadata bm ON bm.id=l.banner_file_id
@@ -3187,6 +3201,7 @@ type ReadSubtreePageRow struct {
 	Tags                        []string
 	ProfileNames                []string
 	ProfileValues               []string
+	Archived                    bool
 }
 
 // One bound snapshot: F2 admits the root and position and supplies first+1 matching rows. F1 decides the remaining
@@ -3364,6 +3379,7 @@ func (q *Queries) ReadSubtreePage(ctx context.Context, arg ReadSubtreePageParams
 			&i.Tags,
 			&i.ProfileNames,
 			&i.ProfileValues,
+			&i.Archived,
 		); err != nil {
 			return nil, err
 		}

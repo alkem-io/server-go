@@ -126,6 +126,8 @@ func requireSeed(t *testing.T, pool *pgxpool.Pool, users int) {
 		{1, `SELECT count(*) FROM space s JOIN entity e ON e.id=s.id JOIN entity_reference r ON r.owner_entity_id=s.id
 		    JOIN entity_fact f ON f.entity_id=s.id WHERE e.handle='eco1' AND r.role='host' AND r.target_entity_id=s.account_id
 		    AND f.fact_id='parent_rights_policy' AND (f.value).string_value='closed'`},
+		{8, `SELECT count(*) FROM entity_fact WHERE fact_id='archived'`},
+		{5, `SELECT count(*) FROM entity_fact WHERE fact_id='archived' AND (value).boolean_value`},
 		{0, `SELECT count(*) FROM identity_binding`},
 		{0, `SELECT count(*) FROM outbox`},
 	} {

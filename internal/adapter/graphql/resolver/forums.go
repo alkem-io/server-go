@@ -24,7 +24,7 @@ func bootForumNode(n *app.NodeHeader, headers app.BootDocument) (model.Node, err
 }
 
 // bootForum is a Forum document: its categories are null without its READ, otherwise every readable
-// one in fixed-id order (all eight active), each with its readable posts.
+// one that is not archived, in fixed-id order, each with its readable posts.
 func bootForum(n *app.NodeHeader, headers app.BootDocument) (*model.Forum, error) {
 	result := &model.Forum{ID: n.ID, EntityType: n.Type, Can: &model.ForumCan{Privileges: orEmpty(n.Privileges)}}
 	if !n.Has("READ") {
@@ -32,6 +32,9 @@ func bootForum(n *app.NodeHeader, headers app.BootDocument) (*model.Forum, error
 	}
 	result.Categories = []model.ForumCategory{}
 	for _, child := range forumChildren(n, headers, "forum_category") {
+		if child.Archived {
+			continue
+		}
 		category, err := bootForumCategory(child, headers)
 		if err != nil {
 			return nil, err
@@ -42,7 +45,7 @@ func bootForum(n *app.NodeHeader, headers app.BootDocument) (*model.Forum, error
 }
 
 // bootForumCategory is a ForumCategory document: without its READ, archived and posts are null (masked);
-// otherwise archived is false (no category has an archived state) and posts every readable one.
+// otherwise archived is its own archived fact and posts every readable one.
 func bootForumCategory(n *app.NodeHeader, headers app.BootDocument) (*model.ForumCategory, error) {
 	if n.Handle == nil {
 		return nil, domain.ErrUnavailable
@@ -51,7 +54,7 @@ func bootForumCategory(n *app.NodeHeader, headers app.BootDocument) (*model.Foru
 	if !n.Has("READ") {
 		return result, nil
 	}
-	result.Archived = new(false)
+	result.Archived = &n.Archived
 	result.Posts = []model.Post{}
 	for _, child := range forumChildren(n, headers, "post") {
 		post, err := bootPost(child, headers)
