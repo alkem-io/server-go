@@ -2230,6 +2230,8 @@ CREATE INDEX idx_membership_offer_due ON public.membership_request
   ((CASE WHEN state='cancelled' THEN '-infinity'::timestamptz ELSE expires_at END)) WHERE kind='membership_offer';
 CREATE INDEX idx_membership_request_parent ON public.membership_request(parent_request_id)
   WHERE parent_request_id IS NOT NULL;
+-- The decider reference's ON DELETE SET NULL finds its rows by key (server-go#329).
+CREATE INDEX idx_membership_request_decided_by ON public.membership_request(decided_by) WHERE decided_by IS NOT NULL;
 
 -- share_link is dropped; a link is an offer (membership_request kind membership_offer).
 

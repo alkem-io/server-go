@@ -38,6 +38,7 @@ type RegistryData struct {
 	typeOptions      map[app.AuthorizationEntityType]map[string]json.RawMessage
 	lendingTypes     map[string]bool
 	actorTypes       map[string]bool
+	inviteeTypes     map[string]bool // actor kinds that answer an invitation as themselves (principal-capable)
 	adminActorKinds  map[app.AuthorizationEntityType]app.AuthorizationPrivilege
 	fieldPolicy      map[app.AuthorizationEntityType]app.NodeDetails
 	matrixSpaceTypes []sqlc.AuthzEntityType
@@ -181,6 +182,7 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 	r.fieldPolicy = make(map[app.AuthorizationEntityType]app.NodeDetails)
 	r.lendingTypes = make(map[string]bool)
 	r.actorTypes = make(map[string]bool)
+	r.inviteeTypes = make(map[string]bool)
 	r.adminActorKinds = make(map[app.AuthorizationEntityType]app.AuthorizationPrivilege)
 	for _, row := range types {
 		entityType := app.AuthorizationEntityType(row.EntityType)
@@ -200,6 +202,7 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 		}
 		r.lendingTypes[string(row.EntityType)] = row.CanLend
 		r.actorTypes[string(row.EntityType)] = row.IsActor
+		r.inviteeTypes[string(row.EntityType)] = row.Invitee
 		if row.IsActor && row.AdminListPrivilege.Valid {
 			r.adminActorKinds[entityType] = app.AuthorizationPrivilege(row.AdminListPrivilege.AuthzPrivilege)
 		}
