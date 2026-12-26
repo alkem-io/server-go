@@ -1,7 +1,6 @@
 object	class	bootstrap_steps	owner	basis	note
 account	instance	4,7	platform		
 activity	instance		application		
-activity_default	instance		application		
 agent	migrate+instance	2,6	platform		
 agent_config_secret_path	migrate		platform		
 ai_engine	migrate		platform		

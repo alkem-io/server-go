@@ -77,7 +77,7 @@ func (trace *nodeAboutTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn
 }
 func (trace *nodeAboutTrace) count(sql string, args []any) {
 	switch pgscope.StatementName(sql) {
-	case "ReadSubtreePage", "ReadKeyedFaces":
+	case "ReadSubtreePage", "ReadKeyedFaces", "ReadCardFaces":
 		trace.page.Store(&pgx.TraceQueryStartData{SQL: sql, Args: args})
 		trace.reads.Add(1)
 	case "ReadRouteResolution":
@@ -90,6 +90,8 @@ func (trace *nodeAboutTrace) count(sql string, args []any) {
 		trace.page.Store(&pgx.TraceQueryStartData{SQL: sql, Args: args})
 		trace.reads.Add(1)
 		trace.navigation.Add(1)
+	case "ReadLastVisibleActivity": // Space.lastActivityAt, read beside the page only when selected
+		trace.reads.Add(1)
 	case "ResolveBootPath":
 		trace.oldReads.Add(1)
 	}

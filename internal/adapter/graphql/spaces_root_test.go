@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -405,6 +406,181 @@ func TestSpaceShellFieldsOverHTTP(t *testing.T) {
 	require.Nil(t, visitorFace["activityScore"], "null without READ")
 	require.Nil(t, visitorFace["videoCallUrl"])
 	require.Nil(t, visitorFace["entitlements"])
+}
+
+// Space.lastActivityAt: the newest event in the space's own scope that the feed would show the reader (visible, less the
+// policy's excluded types, on content the reader may READ), at any age; null
+// without one and for a visitor who sees the space only at its face. A subspace's event is its own, not its parent's.
+// Selecting the field adds one statement for the whole page, and one more round, each taking twice the candidates of the
+// one before, only while a space's candidates are all on content the reader may not open.
+func TestSpaceLastActivityAtOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceDialogFixture(t)
+	ctx := t.Context()
+	on := func(scope, subject uuid.UUID, kind string, visible bool, age string) time.Time {
+		var at time.Time
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
+ VALUES($3,$4,$2,$1,$1,$5,date_trunc('milliseconds',now()-$6::interval)) RETURNING created_at`, scope, subject, kind, f.member, visible, age).Scan(&at))
+		return at.UTC()
+	}
+	event := func(scope uuid.UUID, kind string, visible bool, age string) time.Time {
+		return on(scope, scope, kind, visible, age)
+	}
+	parentLast := event(f.imported, "callout-published", true, "3 days")
+	event(f.imported, "callout-published", true, "40 days")
+	event(f.imported, "whiteboard-content-modified", true, "1 hour") // excluded by the platform policy
+	event(f.imported, "callout-published", false, "2 hours")         // not visible
+	subspaceLast := event(f.pinnedFirst, "callout-published", true, "1 minute")
+	ecoLast := event(f.eco1, "callout-published", true, "400 days") // found only by a deep window
+
+	// the viewer roots (recent spaces, the account's hosted spaces) merge their space selections into the page's
+	store := registeredStore(t, pgscope.New(f.pool))
+	reader := &app.SubtreeService{Repository: store, Accounts: store}
+	handler := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
+		Resolvers: &resolver.Resolver{Svc: &app.Services{Subtree: reader, Boot: &app.BootService{Reader: reader, Repository: store},
+			Viewer: &app.ViewerService{Reader: store, Accounts: store, Subtree: reader}}}}), true, false)
+	read := func(actor, document string, id uuid.UUID) (map[string]any, int64) {
+		var result struct {
+			Data   map[string]any
+			Errors []struct{ Message string }
+		}
+		body, err := json.Marshal(map[string]any{"query": document, "variables": map[string]any{"id": id}})
+		require.NoError(t, err)
+		before := f.trace.reads.Load()
+		request := httptest.NewRequestWithContext(app.WithActor(ctx, f.actors[actor]), http.MethodPost, "/graphql", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result), response.Body.String())
+		require.Empty(t, result.Errors, response.Body.String())
+		return result.Data, f.trace.reads.Load() - before
+	}
+	at := func(value any) *time.Time {
+		if value == nil {
+			return nil
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, value.(string))
+		require.NoError(t, err)
+		parsed = parsed.UTC()
+		return &parsed
+	}
+	const node = `query($id:UUID!){node(id:$id){id ... on Space{lastActivityAt activityScore}}}`
+	parent, parentStatements := read("member", node, f.imported)
+	require.Equal(t, parentLast, *at(parent["node"].(map[string]any)["lastActivityAt"]), "the newest visible, counted event of the space itself")
+	require.EqualValues(t, 1, parent["node"].(map[string]any)["activityScore"], "the score keeps its window and exclusions")
+
+	// one page of the parent's children, each answered by the same set read
+	const children = `query($id:UUID!){spaces(filter:{parent:$id,kind:SPACE},first:20){edges{node{id lastActivityAt}}}}`
+	page, statements := read("member", children, f.imported)
+	listed := map[uuid.UUID]*time.Time{}
+	for _, edge := range page["spaces"].(map[string]any)["edges"].([]any) {
+		face := edge.(map[string]any)["node"].(map[string]any)
+		listed[uuid.MustParse(face["id"].(string))] = at(face["lastActivityAt"])
+	}
+	require.Len(t, listed, 6)
+	require.Equal(t, subspaceLast, *listed[f.pinnedFirst], "a subspace's event is its own")
+	require.Contains(t, listed, f.unpinnedAlpha)
+	require.Nil(t, listed[f.unpinnedAlpha], "null without any event")
+	_, without := read("member", `query($id:UUID!){spaces(filter:{parent:$id,kind:SPACE},first:20){edges{node{id}}}}`, f.imported)
+	require.Equal(t, without+1, statements, "the field adds one statement for the page")
+
+	eco, _ := read("member", node, f.eco1)
+	require.Equal(t, ecoLast, *at(eco["node"].(map[string]any)["lastActivityAt"]), "an event older than a year")
+
+	// spaces listed through a relation come through the actor-face collector, which casts the selected field names to the
+	// read-field enum: before the field had its own label this read failed INTERNAL ("invalid input value for enum
+	// authz_read_field: lastActivityAt"), and read() refuses any error
+	memberOf, _ := read("member", `query($id:UUID!){node(id:$id){... on User{memberships{space{id lastActivityAt}}}}}`, f.member)
+	related := map[uuid.UUID]*time.Time{}
+	for _, membership := range memberOf["node"].(map[string]any)["memberships"].([]any) {
+		face := membership.(map[string]any)["space"].(map[string]any)
+		related[uuid.MustParse(face["id"].(string))] = at(face["lastActivityAt"])
+	}
+	require.NotNil(t, related[f.imported], "a space listed through a relation")
+	require.Equal(t, parentLast, *related[f.imported])
+	require.NotNil(t, related[f.eco1])
+	require.Equal(t, ecoLast, *related[f.eco1])
+
+	// every other way a space face is listed carries the field the same way
+	answers := func(caller, document string, id uuid.UUID, path ...string) map[uuid.UUID]*time.Time {
+		data, _ := read(caller, document, id)
+		var walk func(value any, path []string)
+		out := map[uuid.UUID]*time.Time{}
+		walk = func(value any, path []string) {
+			switch v := value.(type) {
+			case []any:
+				for _, item := range v {
+					walk(item, path)
+				}
+			case map[string]any:
+				if len(path) == 0 {
+					out[uuid.MustParse(v["id"].(string))] = at(v["lastActivityAt"])
+					return
+				}
+				walk(v[path[0]], path[1:])
+			}
+		}
+		walk(data, path)
+		return out
+	}
+	for name, c := range map[string]struct {
+		document string
+		path     []string
+		want     map[uuid.UUID]time.Time
+	}{
+		"top level": {`{spaces(filter:{kind:SPACE},first:500){edges{node{id lastActivityAt}}}}`,
+			[]string{"spaces", "edges", "node"}, map[uuid.UUID]time.Time{f.imported: parentLast, f.eco1: ecoLast}},
+		"recent spaces (merged selection)": {`{viewer{recentSpaces(first:10){space{id lastActivityAt}}}}`,
+			[]string{"viewer", "recentSpaces", "space"}, map[uuid.UUID]time.Time{f.imported: parentLast, f.eco1: ecoLast}},
+		"hosted by the viewer's account (merged selection)": {`{viewer{account{hosted{spaces{id lastActivityAt}}}}}`,
+			[]string{"viewer", "account", "hosted", "spaces"}, map[uuid.UUID]time.Time{f.imported: parentLast}},
+	} {
+		got := answers("member", c.document, f.imported, c.path...)
+		for id, want := range c.want {
+			require.Contains(t, got, id, name)
+			require.NotNil(t, got[id], name)
+			require.Equal(t, want, *got[id], name)
+		}
+	}
+
+	event(f.privateTop, "callout-published", true, "1 hour") // so only the gate keeps the visitor's answer null
+	visitorFace, _ := read("visitor", node, f.privateTop)
+	require.Nil(t, visitorFace["node"].(map[string]any)["lastActivityAt"], "null without READ")
+
+	// newer events on content the member may not open, more than one round's candidates, in front of the readable one
+	for minutes := range 9 {
+		on(f.imported, f.privateTop, "callout-published", true, fmt.Sprintf("%d minutes", minutes+1))
+	}
+	screened, rounds := read("member", node, f.imported)
+	require.Equal(t, parentLast, *at(screened["node"].(map[string]any)["lastActivityAt"]), "the feed's newest event the member may open")
+	require.Equal(t, parentStatements+1, rounds, "one more round, without the unreadable subjects")
+
+	// 72 more, three in a row on each of 24 posts the member cannot open, between those and the readable event: with the
+	// nine before, E=81 unreadable events in front; the rounds take 8, 16, 32 and 64, within 1+log2(E/8+1)
+	_, err := f.pool.Exec(ctx, `WITH posts AS (SELECT n,create_entity_with_profile('post',$2,NULL,'Hidden '||n,NULL,NULL,$3) AS id
+	 FROM generate_series(0,23) n), typed AS (INSERT INTO post(id,content_kind) SELECT id,'text' FROM posts)
+	 INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+	 SELECT 'post-created',$3,p.id,$1,$1,date_trunc('milliseconds',now()-(10+3*p.n+j)*interval '1 minute') FROM posts p CROSS JOIN generate_series(0,2) j`,
+		f.imported, f.privateTop, f.owner)
+	require.NoError(t, err)
+	crowded, crowdedRounds := read("member", node, f.imported)
+	require.Equal(t, parentLast, *at(crowded["node"].(map[string]any)["lastActivityAt"]), "past 24 subjects the member may not open")
+	require.Equal(t, parentStatements+3, crowdedRounds, "four rounds for 81 unreadable events over 25 subjects")
+
+	// the same for an admin's events on a draft post the member cannot open, in front of an event 400 days old
+	var draft uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) SELECT create_entity_with_profile('post',$1,NULL,'Draft',NULL,NULL,$2),'text'
+	 RETURNING id`, f.eco1, f.owner).Scan(&draft))
+	_, err = f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,'draft')::authz_scalar)
+	 ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, draft)
+	require.NoError(t, err)
+	for minutes := range 9 {
+		on(f.eco1, draft, "post-created", true, fmt.Sprintf("%d minutes", minutes+1))
+	}
+	unopened, _ := read("member", `query($id:UUID!){node(id:$id){id}}`, draft)
+	require.Nil(t, unopened["node"], "the member cannot open the draft")
+	drafted, _ := read("member", node, f.eco1)
+	require.Equal(t, ecoLast, *at(drafted["node"].(map[string]any)["lastActivityAt"]), "a draft the member cannot open is skipped")
 }
 
 // The client's V2DashboardRecentSpaces with the fragments it spreads, verbatim (client-web

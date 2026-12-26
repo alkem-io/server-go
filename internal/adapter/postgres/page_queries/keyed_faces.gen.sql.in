@@ -2,6 +2,11 @@
 -- name: ReadKeyedFaces :many
 {{template "page_input.sql.tmpl"}}{{template "keyed_input.sql.tmpl"}}{{template "projection.sql.tmpl" "keyed"}}
 
+-- name: ReadCardFaces :many
+-- ReadKeyedFaces for a keyed read inside the cards envelope (cardFaces): the arms its parameters and fields leave
+-- empty are compiled to an empty relation, so its plan starts and runs without them.
+{{template "page_input.sql.tmpl" "cards"}}{{template "keyed_input.sql.tmpl" "cards"}}{{template "projection.sql.tmpl" "cards"}}
+
 -- name: ReadRouteResolution :many
 -- A route selects the face of a terminal node and its ancestors.
 WITH RECURSIVE route AS MATERIALIZED (

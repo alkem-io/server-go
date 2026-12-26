@@ -37,7 +37,7 @@ func TestCardMessageTextProbesFollowPageAndSelection(t *testing.T) {
 	), inbox AS (
 	  INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,created_at)
 	  SELECT uuidv7(),$2,m.origin_server_ts,t.id,
-	    jsonb_build_object('refs',jsonb_build_object('rooms',ARRAY[$1::uuid],'messages',ARRAY[m.id])),
+	    jsonb_build_object('refs',jsonb_build_object('spaces',ARRAY[$3::uuid],'rooms',ARRAY[$1::uuid],'messages',ARRAY[m.id])),
 	    now() - m.origin_server_ts*interval '1 second'
 	  FROM originals m CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.kind='notification' AND t.name='space_communication_updates'
 	)
@@ -70,15 +70,20 @@ func TestCardMessageTextProbesFollowPageAndSelection(t *testing.T) {
 		wantRows    int
 		wantReads   int
 		wantEdits   int
+		space       *uuid.UUID
+		states      []string
 	}{
-		{"page", new(int32(11)), true, true, 11, 10, 10},
-		{"page with media kind only", new(int32(11)), false, true, 11, 10, 0},
-		{"page without message fields", new(int32(11)), false, false, 11, 0, 0},
-		{"count and mark eligibility", nil, false, false, 100, 0, 0},
+		{"page", new(int32(11)), true, true, 11, 10, 10, nil, nil},
+		{"page with media kind only", new(int32(11)), false, true, 11, 10, 0, nil, nil},
+		{"page without message fields", new(int32(11)), false, false, 11, 0, 0, nil, nil},
+		{"count and mark eligibility", nil, false, false, 100, 0, 0, nil, nil},
+		{"page in the space", new(int32(11)), true, true, 11, 10, 10, &space, []string{"unread"}},
+		{"page in another space", new(int32(11)), true, true, 0, 0, 0, new(uuid.New()), nil},
+		{"unread counts", nil, false, false, 100, 0, 0, nil, []string{"unread"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inbox.PageLimit, inbox.WithMessageText = tc.limit, tc.text
-			inbox.WithMessageMediaKind = tc.media
+			inbox.WithMessageMediaKind, inbox.Space, inbox.States = tc.media, tc.space, tc.states
 			rows, err := q.NotificationInbox(ctx, inbox)
 			require.NoError(t, err)
 			require.Len(t, rows, tc.wantRows)
@@ -168,6 +173,72 @@ func TestContactBodyProbesFollowPageAndSelection(t *testing.T) {
 					require.Empty(t, row.ContactBody)
 				}
 			}
+		})
+	}
+}
+
+// A populated inbox mixing purposes reads each purpose at most once, by key, on every page, under the generic plan a
+// cached statement runs: the retained rows are scanned once to name their purposes and once for the page, never once
+// per row or per purpose.
+func TestNotificationInboxReadsEachPurposeOnce(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	user := createTestUser(t, ctx, pool, "inbox-purposes", "inbox-purposes@example.test")
+	var space uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'inbox-purposes','Inbox purposes',$1,$2,$3)`,
+		activityFacts, user.AccountID, user.UserID).Scan(&space))
+	// a full inbox among others like it, five purposes in turn
+	_, err := pool.Exec(ctx, `WITH others AS (
+	  SELECT (create_user_graph('inbox-purposes-'||g,'inbox-purposes-'||g||'@example.test','Test','User','inbox-purposes-'||g)->>'user_id')::uuid AS id
+	  FROM generate_series(1,25) g
+	)
+	INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,created_at)
+	SELECT uuidv7(),r.id,n,t.id,jsonb_build_object('refs',jsonb_build_object('spaces',ARRAY[$2::uuid])),now()-n*interval '1 minute'
+	FROM (SELECT $1::uuid UNION ALL SELECT id FROM others) r(id) CROSS JOIN generate_series(1,100) n
+	JOIN attribute_type t ON t.namespace='core' AND t.kind='notification' AND t.name=(ARRAY['mention','forum_discussion',
+	 'platform_admin_space_created','space_communication_updates','post_published'])[n%5+1]`, user.UserID, space)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `ANALYZE notification,attribute_type`)
+	require.NoError(t, err)
+
+	tx := activityViewerTx(t, pool, user.UserID, "force_generic_plan")
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	probe := &cardMessagePlan{Tx: tx}
+	q := sqlc.New(probe)
+	inbox := sqlc.NotificationInboxParams{
+		Recipient: user.UserID, InboxDays: 90, InboxCap: 100, ContactSource: "contact.message.v1", Privilege: "READ",
+	}
+	for _, tc := range []struct {
+		name     string
+		limit    *int32
+		wantRows int
+	}{
+		{"page", new(int32(11)), 11},
+		{"max page", new(int32(100)), 100},
+		{"unpaged", nil, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inbox.PageLimit = tc.limit
+			rows, err := q.NotificationInbox(ctx, inbox)
+			require.NoError(t, err)
+			require.Len(t, rows, tc.wantRows)
+			reads := map[string]float64{}
+			var visit func(planNode)
+			visit = func(scan planNode) {
+				if scan.Relation == "attribute_type" || scan.CTE == "retained" {
+					reads[scan.Relation+scan.CTE] += scan.loops()
+				}
+				if scan.Relation == "attribute_type" { // by its key: an index or bitmap condition on the purpose id, never a scan of the table
+					require.Contains(t, scan.IndexCond+scan.RecheckCond, "id = ", "%s on attribute_type", scan.Kind)
+				}
+				for _, child := range scan.Children {
+					visit(child)
+				}
+			}
+			visit(probe.plan)
+			require.LessOrEqual(t, reads["attribute_type"], float64(5), "at most one keyed read per purpose")
+			require.Equal(t, float64(2), reads["retained"], "the retained rows read once for their purposes and once for the page")
 		})
 	}
 }

@@ -9,15 +9,6 @@ import (
 	"context"
 )
 
-const SweepActivityPartitions = `-- name: SweepActivityPartitions :exec
-SELECT ensure_partitions('activity', 3)
-`
-
-func (q *Queries) SweepActivityPartitions(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, SweepActivityPartitions)
-	return err
-}
-
 const SweepNotificationPartitions = `-- name: SweepNotificationPartitions :exec
 SELECT ensure_partitions('notification', 3)
 `

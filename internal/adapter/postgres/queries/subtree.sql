@@ -32,10 +32,11 @@ WITH RECURSIVE route AS MATERIALIZED (
   sqlc.arg(meta_only)::boolean AS meta_only,sqlc.narg(meta_tiers)::jsonb AS meta_tiers,
   sqlc.narg(meta_choice_types)::jsonb AS meta_choice_types,sqlc.narg(meta_link_tiers)::jsonb AS meta_link_tiers,
   'READ'::public.authz_privilege AS read_privilege,bound_actor() AS actor,platform_id() AS platform
- FROM (SELECT (sqlc.narg(types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND (sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[]) IS NOT FALSE
-  AND (sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND (sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE AS valid,
+ -- an absent filter is valid without reading its enum's labels from the catalog
+ FROM (SELECT (sqlc.narg(types)::text[] IS NULL OR sqlc.narg(types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND (sqlc.narg(kinds)::text[] IS NULL OR sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[])
+  AND (sqlc.narg(kind_types)::text[] IS NULL OR sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND (sqlc.narg(stop_at)::text[] IS NULL OR sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) AS valid,
   (SELECT (sqlc.narg(depths)::integer[])[array_position(sqlc.narg(depth_types)::text[],e.entity_type::text)]
    FROM entity e WHERE e.id=sqlc.narg(root)::uuid) AS list_depth) v
 ), walk AS MATERIALIZED (
@@ -83,7 +84,7 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM input i JOIN entity_type_config cfg ON cfg.entity_type='space' LEFT JOIN parent_verdicts p ON p.id=COALESCE(i.root,i.account_of)
  WHERE i.list AND (i.root IS NULL OR p.id IS NOT NULL)
 ), participation AS MATERIALIZED (
- -- Prune dated partitions and gate the scan itself, including the default partition.
+ -- Gate the scan itself: an unrequested recent list reads no activity entry.
  SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
   AND a.created_at>=CASE WHEN sqlc.arg(recent)::boolean THEN '-infinity'::timestamptz END
  WHERE sqlc.arg(recent)::boolean
@@ -167,8 +168,8 @@ WITH RECURSIVE route AS MATERIALIZED (
  UNION ALL
  -- the most active: levels 0 and 1 ranked by each space's own visible events in the window, less the
  -- platform policy's excluded types (an absent policy refuses), legacy space.service.ts:880-913; a subspace takes its
- -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list prunes every
- -- activity partition at executor start
+ -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list reads no activity
+ -- entry
  SELECT row_number() OVER (ORDER BY m.score DESC,CASE WHEN o.name='created' THEN e.created_at END,CASE WHEN o.name='ALPHABETICAL' THEN NOT s.pinned END,
    CASE WHEN o.name='CUSTOM' OR o.name='ALPHABETICAL' AND s.pinned THEN s.sort_order END,
    CASE WHEN o.name='ALPHABETICAL' AND NOT s.pinned THEN pr.display_name END COLLATE "und-x-icu",e.id),
@@ -776,12 +777,16 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  FROM tier_input t LEFT JOIN selected_fields f ON f.lead=t.lead
  GROUP BY t.lead,t.entity_type,t.privileges,t.handle_policy,t.settings_attribute
 ), tag_label AS MATERIALIZED (
- -- Only disclosed faces with a selected label field supply owner keys for the label read.
+ -- Only disclosed faces with a selected label field supply owner keys for the label read. The tiers that allow one are
+ -- mapped once for the statement, and each face looks its tier up.
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
- FROM faces h JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
+ FROM faces h CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(concat_ws(' ',a.lead,a.entity_type,a.privileges),a.allowed_fields)
+   FROM tier a WHERE a.privileges IS NOT NULL
+    AND ('tags'=ANY(a.allowed_fields) OR a.lead AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[]))
+  ->concat_ws(' ',h.ref='actor',h.entity_type,h.privileges) AS allowed_fields OFFSET 0) a
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR sqlc.narg(profile_label_names)::text[] IS NOT NULL FROM input i)
- AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[])
+ AND a.allowed_fields IS NOT NULL
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
@@ -797,7 +802,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   array_agg(s.name ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_names,
   array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_values
  FROM tag_label l JOIN tag_value v ON v.id=l.value_id JOIN tag_set s ON s.id=v.choice_set_id
- WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
+ WHERE l.allowed_fields?s.name AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
  GROUP BY l.entity_id
 ), root_status AS MATERIALIZED (
  -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.
@@ -853,13 +858,13 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
  -- types, counted once for the page's spaces by the scope index; the window is the one policy row's value carried into
- -- a fenced probe, so only the window's activity partitions are read
+ -- a fenced probe, so only the window's activity entries are read
  SELECT x.scope_id AS id,count(*) AS score
  FROM entity_type_config pc CROSS JOIN LATERAL public.space_activity_policy(pc.options) p
  CROSS JOIN LATERAL (SELECT x.scope_id FROM activity x WHERE x.scope_id=ANY(ARRAY(SELECT h.id FROM node h WHERE h.entity_type='space'))
   AND x.created_at>=now()-p."window" AND x.visibility AND x.type<>ALL(p.excluded)
-  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score prunes every
-  -- activity partition at executor start; when requested it bounds nothing and the policy window applies
+  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score reads no
+  -- activity entry; when requested it bounds nothing and the policy window applies
   AND x.created_at>=CASE WHEN 'activityScore'=ANY(sqlc.arg(fields)::text[]) OR 'activityScore'=ANY(sqlc.narg(actor_fields)::text[])
    THEN '-infinity'::timestamptz END OFFSET 0) x
  WHERE (SELECT w.activity FROM want w) AND pc.entity_type='platform'
@@ -965,16 +970,15 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), facet_target AS MATERIALIZED (
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
-), meta_choice_type AS MATERIALIZED (
- SELECT t.entity_type,k.attribute_id::uuid AS attribute_id
- FROM (SELECT DISTINCT entity_type FROM facet_target WHERE cardinality(choices)>0) t CROSS JOIN input i
- CROSS JOIN LATERAL jsonb_array_elements_text(i.meta_choice_types->t.entity_type::text) k(attribute_id)
 ), meta_set AS MATERIALIZED (
- SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
- FROM facet_target h JOIN meta_choice_type k ON k.entity_type=h.entity_type AND k.attribute_id=ANY(h.choices)
- CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
-  WHERE s.attribute_type_id=k.attribute_id
-   AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id OFFSET 0) s
+ -- The owners' sets are read once by the owners' keys. A set is kept for a selected choice attribute its owner's type
+ -- declares; each owner's type and selected attributes, and the bound declarations, are read once for the statement.
+ SELECT s.owner_entity_id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
+ FROM choice_set s CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(h.id,jsonb_build_array(h.entity_type,to_jsonb(h.choices)))
+   FROM facet_target h WHERE cardinality(h.choices)>0)->s.owner_entity_id::text AS face OFFSET 0) h
+ WHERE s.owner_entity_id=ANY(ARRAY(SELECT h.id FROM facet_target h WHERE cardinality(h.choices)>0))
+  AND (h.face->1)?s.attribute_type_id::text
+  AND ((SELECT i.meta_choice_types FROM input i)->(h.face->>0))?s.attribute_type_id::text
 ), meta_choice AS MATERIALIZED (
  SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
@@ -1057,6 +1061,20 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  SELECT t.entity_type,d.value FROM (SELECT DISTINCT a.entity_type FROM tier a WHERE 'promote'=ANY(a.allowed_fields)) t
  CROSS JOIN LATERAL (SELECT (d.default_value).boolean_value AS value FROM fact_type d
   WHERE d.fact_id='promote' AND d.entity_type=t.entity_type OFFSET 0) d
+), phase_set AS MATERIALIZED (
+ -- the default phase set of each shown subspace whose settings are asked: the spaces' sets are read once by the spaces'
+ -- keys (the fence keeps the scan on those keys alone), then the stage set named default is kept
+ SELECT s.id,s.owner FROM (SELECT s.id,s.owner_entity_id AS owner,s.attribute_type_id,s.name FROM choice_set s
+  WHERE s.owner_entity_id=ANY(ARRAY(SELECT h.id FROM faces h CROSS JOIN input i
+   WHERE h.entity_type='space' AND h.parent<>i.platform AND 'settings'=ANY(CASE WHEN h.ref='actor' THEN i.actor_fields ELSE i.fields END)
+    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))) OFFSET 0) s
+ WHERE s.name='default' AND s.attribute_type_id=(SELECT st.id FROM attribute_type st WHERE st.namespace='core' AND st.name='stage')
+), first_phase AS MATERIALIZED (
+ -- each set's first phase, the sets' phases read once by the sets' keys
+ SELECT DISTINCT ON (s.owner) s.owner AS id,c.settings->'sidebar' AS sidebar
+ FROM choice c JOIN phase_set s ON s.id=c.choice_set_id
+ WHERE c.choice_set_id=ANY(ARRAY(SELECT s.id FROM phase_set s))
+ ORDER BY s.owner,c.sort_order,c.id
 ), card AS (
  -- the values of every page space and every reference its reader may face; the others keep their identity only
  SELECT h.rank,h.id,h.link,h.held,h.ref,h.entity_type,h.handle,h.created_at,
@@ -1147,14 +1165,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  LEFT JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  LEFT JOIN LATERAL (SELECT v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=a.settings_attribute AND h.ref='actor' OFFSET 0) actor_settings ON true
- -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored
- LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
-  WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
-   JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE 'settings'=ANY(q.asked) AND h.entity_type='space' AND h.parent<>i.platform AND cs.owner_entity_id=h.id AND cs.name='default'
-    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
-  ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
- CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
+ -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored;
+ -- the shown subspaces' first phases are mapped once for the statement (a phase without a sidebar maps to JSON null)
+ CROSS JOIN LATERAL (SELECT CASE WHEN 'settings'=ANY(q.asked)
+  THEN (SELECT jsonb_object_agg(f.id,f.sidebar) FROM first_phase f)->h.id::text END AS sidebar) fp
+ CROSS JOIN LATERAL (SELECT CASE WHEN fp.sidebar IS NULL THEN s.settings
   WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',fp.sidebar)
   ELSE s.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT f.value FROM entity_fact f WHERE f.entity_id=s.id AND f.fact_id='parent_rights_policy'
@@ -1321,10 +1336,11 @@ WITH RECURSIVE route AS MATERIALIZED (
   sqlc.arg(meta_only)::boolean AS meta_only,sqlc.narg(meta_tiers)::jsonb AS meta_tiers,
   sqlc.narg(meta_choice_types)::jsonb AS meta_choice_types,sqlc.narg(meta_link_tiers)::jsonb AS meta_link_tiers,
   'READ'::public.authz_privilege AS read_privilege,bound_actor() AS actor,platform_id() AS platform
- FROM (SELECT (sqlc.narg(types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND (sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[]) IS NOT FALSE
-  AND (sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
-  AND (sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE AS valid,
+ -- an absent filter is valid without reading its enum's labels from the catalog
+ FROM (SELECT (sqlc.narg(types)::text[] IS NULL OR sqlc.narg(types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND (sqlc.narg(kinds)::text[] IS NULL OR sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[])
+  AND (sqlc.narg(kind_types)::text[] IS NULL OR sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
+  AND (sqlc.narg(stop_at)::text[] IS NULL OR sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) AS valid,
   (SELECT (sqlc.narg(depths)::integer[])[array_position(sqlc.narg(depth_types)::text[],e.entity_type::text)]
    FROM entity e WHERE e.id=sqlc.narg(root)::uuid) AS list_depth) v
 ), walk AS MATERIALIZED (
@@ -1372,7 +1388,7 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM input i JOIN entity_type_config cfg ON cfg.entity_type='space' LEFT JOIN parent_verdicts p ON p.id=COALESCE(i.root,i.account_of)
  WHERE i.list AND (i.root IS NULL OR p.id IS NOT NULL)
 ), participation AS MATERIALIZED (
- -- Prune dated partitions and gate the scan itself, including the default partition.
+ -- Gate the scan itself: an unrequested recent list reads no activity entry.
  SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
   AND a.created_at>=CASE WHEN sqlc.arg(recent)::boolean THEN '-infinity'::timestamptz END
  WHERE sqlc.arg(recent)::boolean
@@ -1456,8 +1472,8 @@ WITH RECURSIVE route AS MATERIALIZED (
  UNION ALL
  -- the most active: levels 0 and 1 ranked by each space's own visible events in the window, less the
  -- platform policy's excluded types (an absent policy refuses), legacy space.service.ts:880-913; a subspace takes its
- -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list prunes every
- -- activity partition at executor start
+ -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list reads no activity
+ -- entry
  SELECT row_number() OVER (ORDER BY m.score DESC,CASE WHEN o.name='created' THEN e.created_at END,CASE WHEN o.name='ALPHABETICAL' THEN NOT s.pinned END,
    CASE WHEN o.name='CUSTOM' OR o.name='ALPHABETICAL' AND s.pinned THEN s.sort_order END,
    CASE WHEN o.name='ALPHABETICAL' AND NOT s.pinned THEN pr.display_name END COLLATE "und-x-icu",e.id),
@@ -2117,12 +2133,16 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  FROM tier_input t LEFT JOIN selected_fields f ON f.lead=t.lead
  GROUP BY t.lead,t.entity_type,t.privileges,t.handle_policy,t.settings_attribute
 ), tag_label AS MATERIALIZED (
- -- Only disclosed faces with a selected label field supply owner keys for the label read.
+ -- Only disclosed faces with a selected label field supply owner keys for the label read. The tiers that allow one are
+ -- mapped once for the statement, and each face looks its tier up.
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
- FROM faces h JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
+ FROM faces h CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(concat_ws(' ',a.lead,a.entity_type,a.privileges),a.allowed_fields)
+   FROM tier a WHERE a.privileges IS NOT NULL
+    AND ('tags'=ANY(a.allowed_fields) OR a.lead AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[]))
+  ->concat_ws(' ',h.ref='actor',h.entity_type,h.privileges) AS allowed_fields OFFSET 0) a
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR sqlc.narg(profile_label_names)::text[] IS NOT NULL FROM input i)
- AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[])
+ AND a.allowed_fields IS NOT NULL
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
@@ -2138,7 +2158,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   array_agg(s.name ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_names,
   array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_values
  FROM tag_label l JOIN tag_value v ON v.id=l.value_id JOIN tag_set s ON s.id=v.choice_set_id
- WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
+ WHERE l.allowed_fields?s.name AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
  GROUP BY l.entity_id
 ), root_status AS MATERIALIZED (
  -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.
@@ -2194,13 +2214,13 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
  -- types, counted once for the page's spaces by the scope index; the window is the one policy row's value carried into
- -- a fenced probe, so only the window's activity partitions are read
+ -- a fenced probe, so only the window's activity entries are read
  SELECT x.scope_id AS id,count(*) AS score
  FROM entity_type_config pc CROSS JOIN LATERAL public.space_activity_policy(pc.options) p
  CROSS JOIN LATERAL (SELECT x.scope_id FROM activity x WHERE x.scope_id=ANY(ARRAY(SELECT h.id FROM node h WHERE h.entity_type='space'))
   AND x.created_at>=now()-p."window" AND x.visibility AND x.type<>ALL(p.excluded)
-  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score prunes every
-  -- activity partition at executor start; when requested it bounds nothing and the policy window applies
+  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score reads no
+  -- activity entry; when requested it bounds nothing and the policy window applies
   AND x.created_at>=CASE WHEN 'activityScore'=ANY(sqlc.arg(fields)::text[]) OR 'activityScore'=ANY(sqlc.narg(actor_fields)::text[])
    THEN '-infinity'::timestamptz END OFFSET 0) x
  WHERE (SELECT w.activity FROM want w) AND pc.entity_type='platform'
@@ -2306,17 +2326,16 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), facet_target AS MATERIALIZED (
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
-), meta_choice_type AS MATERIALIZED (
- SELECT t.entity_type,k.attribute_id::uuid AS attribute_id
- FROM (SELECT DISTINCT entity_type FROM facet_target WHERE cardinality(choices)>0) t CROSS JOIN input i
- CROSS JOIN LATERAL jsonb_array_elements_text(i.meta_choice_types->t.entity_type::text) k(attribute_id)
 ), meta_set AS MATERIALIZED (
- SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name,false AS poll_loaded
- FROM facet_target h JOIN meta_choice_type k ON k.entity_type=h.entity_type AND k.attribute_id=ANY(h.choices)
- CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
-  WHERE s.attribute_type_id=k.attribute_id
-   AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id OFFSET 0) s
- WHERE (h.id,k.attribute_id) NOT IN (SELECT p.owner,p.attribute_type_id FROM poll_set p)
+ -- The owners' sets are read once by the owners' keys. A set is kept for a selected choice attribute its owner's type
+ -- declares; each owner's type and selected attributes, and the bound declarations, are read once for the statement.
+ SELECT s.owner_entity_id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name,false AS poll_loaded
+ FROM choice_set s CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(h.id,jsonb_build_array(h.entity_type,to_jsonb(h.choices)))
+   FROM facet_target h WHERE cardinality(h.choices)>0)->s.owner_entity_id::text AS face OFFSET 0) h
+ WHERE s.owner_entity_id=ANY(ARRAY(SELECT h.id FROM facet_target h WHERE cardinality(h.choices)>0))
+  AND (h.face->1)?s.attribute_type_id::text
+  AND ((SELECT i.meta_choice_types FROM input i)->(h.face->>0))?s.attribute_type_id::text
+  AND (s.owner_entity_id,s.attribute_type_id) NOT IN (SELECT p.owner,p.attribute_type_id FROM poll_set p)
  UNION ALL SELECT p.*,true FROM poll_set p
 ), meta_choice AS MATERIALIZED (
  SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description,false AS ballots_loaded
@@ -2407,6 +2426,20 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  SELECT t.entity_type,d.value FROM (SELECT DISTINCT a.entity_type FROM tier a WHERE 'promote'=ANY(a.allowed_fields)) t
  CROSS JOIN LATERAL (SELECT (d.default_value).boolean_value AS value FROM fact_type d
   WHERE d.fact_id='promote' AND d.entity_type=t.entity_type OFFSET 0) d
+), phase_set AS MATERIALIZED (
+ -- the default phase set of each shown subspace whose settings are asked: the spaces' sets are read once by the spaces'
+ -- keys (the fence keeps the scan on those keys alone), then the stage set named default is kept
+ SELECT s.id,s.owner FROM (SELECT s.id,s.owner_entity_id AS owner,s.attribute_type_id,s.name FROM choice_set s
+  WHERE s.owner_entity_id=ANY(ARRAY(SELECT h.id FROM faces h CROSS JOIN input i
+   WHERE h.entity_type='space' AND h.parent<>i.platform AND 'settings'=ANY(CASE WHEN h.ref='actor' THEN i.actor_fields ELSE i.fields END)
+    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))) OFFSET 0) s
+ WHERE s.name='default' AND s.attribute_type_id=(SELECT st.id FROM attribute_type st WHERE st.namespace='core' AND st.name='stage')
+), first_phase AS MATERIALIZED (
+ -- each set's first phase, the sets' phases read once by the sets' keys
+ SELECT DISTINCT ON (s.owner) s.owner AS id,c.settings->'sidebar' AS sidebar
+ FROM choice c JOIN phase_set s ON s.id=c.choice_set_id
+ WHERE c.choice_set_id=ANY(ARRAY(SELECT s.id FROM phase_set s))
+ ORDER BY s.owner,c.sort_order,c.id
 ), card AS (
  -- the values of every page space and every reference its reader may face; the others keep their identity only
  SELECT h.rank,h.id,h.link,h.held,h.ref,h.entity_type,h.handle,h.created_at,
@@ -2497,14 +2530,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  LEFT JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  LEFT JOIN LATERAL (SELECT v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=a.settings_attribute AND h.ref='actor' OFFSET 0) actor_settings ON true
- -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored
- LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
-  WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
-   JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE 'settings'=ANY(q.asked) AND h.entity_type='space' AND h.parent<>i.platform AND cs.owner_entity_id=h.id AND cs.name='default'
-    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
-  ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
- CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
+ -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored;
+ -- the shown subspaces' first phases are mapped once for the statement (a phase without a sidebar maps to JSON null)
+ CROSS JOIN LATERAL (SELECT CASE WHEN 'settings'=ANY(q.asked)
+  THEN (SELECT jsonb_object_agg(f.id,f.sidebar) FROM first_phase f)->h.id::text END AS sidebar) fp
+ CROSS JOIN LATERAL (SELECT CASE WHEN fp.sidebar IS NULL THEN s.settings
   WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',fp.sidebar)
   ELSE s.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT f.value FROM entity_fact f WHERE f.entity_id=s.id AND f.fact_id='parent_rights_policy'

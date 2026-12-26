@@ -29,56 +29,56 @@
 ), host_of AS MATERIALIZED (
  -- Space.host is the owner of the hosting account.
  SELECT r.id,r.target_parent AS host FROM stored_references r WHERE r.role='host'
-), collection_parent AS MATERIALIZED (
+), collection_parent AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  SELECT p.id,p.entity_type,p.content_kind,p.sort_order,p.stage_id,p.published_by
  FROM base h CROSS JOIN input i
  CROSS JOIN LATERAL (SELECT p.id,p.entity_type,p.content_kind,p.sort_order,p.stage_id,p.published_by
   FROM post p WHERE h.entity_type=p.entity_type AND p.id=h.id
    AND p.content_kind::text=ANY(sqlc.narg(child_owner_kinds)::text[]) OFFSET 0) p
- WHERE cardinality(sqlc.narg(child_owner_kinds)::text[])>0 AND (h.held IS NULL OR i.read_privilege=ANY(h.held))
-), collection_child AS MATERIALIZED (
+ WHERE cardinality(sqlc.narg(child_owner_kinds)::text[])>0 AND (h.held IS NULL OR i.read_privilege=ANY(h.held)){{template "off_tail.sql.tmpl" .}}
+), collection_child AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- Selected board roots are page rows. Their direct child posts have no outer page cursor.
  SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
  FROM collection_parent o CROSS JOIN LATERAL (
   SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
   FROM entity e WHERE e.entity_type=o.entity_type AND e.parent_id=o.id OFFSET 0
- ) e
-), curated_ref AS MATERIALIZED (
+ ) e{{template "off_tail.sql.tmpl" .}}
+), curated_ref AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- a page space's curated references: its entity_reference rows of every role a caller may write,
  -- read once when curated is selected; each target is answered by its own verdict (refs)
  SELECT r.owner_entity_id AS id,r.target_entity_id AS target,r.role,r.sort_order
  FROM input i,base p JOIN entity_reference r ON r.owner_entity_id=p.id
   JOIN attribute_type t ON t.namespace=r.role_namespace AND t.name=r.role
- WHERE 'curated'=ANY(i.fields) AND p.entity_type='space' AND COALESCE(t.options#>>'{privileges,write}','')<>'internal'
-), template_page AS MATERIALIZED (
+ WHERE 'curated'=ANY(i.fields) AND p.entity_type='space' AND COALESCE(t.options#>>'{privileges,write}','')<>'internal'{{template "off_tail.sql.tmpl" .}}
+), template_page AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- the page's templates with their kinds, one set
  SELECT p.id,t.kind FROM base p CROSS JOIN input i
  CROSS JOIN LATERAL (SELECT t.kind FROM template t WHERE t.id=p.id OFFSET 0) t
- WHERE i.fields&&'{body,kind}'::public.authz_read_field[] AND p.entity_type='template'
-), template_root AS MATERIALIZED (
+ WHERE i.fields&&'{body,kind}'::public.authz_read_field[] AND p.entity_type='template'{{template "off_tail.sql.tmpl" .}}
+), template_root AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- the declared body root types of the page's template kinds, read by key once and reused for every template
  SELECT array_agg(k.kind) AS kinds,array_agg(k.body_root_type) AS roots FROM template_kind k
- WHERE k.kind=ANY(ARRAY(SELECT r.kind FROM template_page r)) AND (SELECT 'body'=ANY(x.fields) FROM input x)
-), template_child AS MATERIALIZED (
+ WHERE k.kind=ANY(ARRAY(SELECT r.kind FROM template_page r)) AND (SELECT 'body'=ANY(x.fields) FROM input x){{template "off_tail.sql.tmpl" .}}
+), template_child AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- A selected body is the catalogue node's containment child of the declared root type.
  SELECT r.id AS owner,r.kind,c.id,c.entity_type,c.parent_id,c.handle,c.created_at,c.created_by
  FROM template_page r
  LEFT JOIN LATERAL (SELECT c.id,c.entity_type,c.parent_id,c.handle,c.created_at,c.created_by FROM entity c
   WHERE c.entity_type=((SELECT x.roots FROM template_root x))[array_position((SELECT x.kinds FROM template_root x),r.kind)]
-  AND c.parent_id=r.id AND c.id<>r.id ORDER BY c.id LIMIT 1) c ON true
-), structural_targets AS MATERIALIZED (
+  AND c.parent_id=r.id AND c.id<>r.id ORDER BY c.id LIMIT 1) c ON true{{template "off_tail.sql.tmpl" .}}
+), structural_targets AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by,r.curated
  FROM (SELECT p.link AS id,false AS curated FROM base p,input i WHERE p.entity_type='template' AND 'scope'=ANY(i.fields)
   UNION SELECT c.target,true FROM curated_ref c) r
  CROSS JOIN LATERAL (SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
-  FROM entity e WHERE e.id=r.id OFFSET 0) e
+  FROM entity e WHERE e.id=r.id OFFSET 0) e{{template "off_tail.sql.tmpl" .}}
 ), structural_declaration AS MATERIALIZED (
  SELECT c.* FROM page_declaration c
  UNION ALL
  SELECT cfg.* FROM (SELECT DISTINCT r.entity_type FROM structural_targets r WHERE r.curated) k
  CROSS JOIN LATERAL ({{template "type_declaration.sql.tmpl" "k.entity_type"}}) cfg
  WHERE NOT EXISTS(SELECT FROM page_declaration d WHERE d.entity_type=k.entity_type)
-), structural_refs AS MATERIALIZED (
+), structural_refs AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  SELECT c.id,c.ref,c.entity_type,c.parent_id AS link,c.handle,c.created_at,c.created_by
  FROM (
   SELECT c.id,'ref'::text AS ref,c.entity_type,c.parent_id,c.handle,c.created_at,c.created_by
@@ -90,7 +90,7 @@
  UNION ALL
  SELECT e.id,CASE WHEN cfg.is_actor THEN 'actor' ELSE 'ref' END,
   e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
- FROM structural_targets e LEFT JOIN structural_declaration cfg ON e.curated AND cfg.entity_type=e.entity_type
+ FROM structural_targets e LEFT JOIN structural_declaration cfg ON e.curated AND cfg.entity_type=e.entity_type{{template "off_tail.sql.tmpl" .}}
 ), reference_owners AS MATERIALIZED (
  -- The page roots and its selected structural faces share the same stored-reference carriers.
  SELECT p.id,p.entity_type,p.created_by FROM base p
@@ -121,9 +121,9 @@
   ) po WHERE k.id NOT IN (SELECT p.id FROM collection_parent p)
  ) po LEFT JOIN LATERAL (SELECT c.value FROM choice c WHERE c.id=po.stage_id
   AND (SELECT 'stage'=ANY(i.fields) FROM input i) OFFSET 0) ch ON true
-), post_publishers AS MATERIALIZED (
+), post_publishers AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  SELECT jsonb_object_agg(p.id,p.published_by) AS actors FROM stored_posts p
- WHERE EXISTS(SELECT FROM self_reference_bindings b WHERE b.table_name='post' AND b.column_name='published_by')
+ WHERE EXISTS(SELECT FROM self_reference_bindings b WHERE b.table_name='post' AND b.column_name='published_by'){{template "off_tail.sql.tmpl" .}}
 ), target_field_rules AS MATERIALIZED (
  SELECT t.entity_type,unnest(t.read_field_privileges) AS rule FROM reference_declaration t
  WHERE t.entity_type IN (SELECT r.target_type FROM stored_references r)
@@ -211,7 +211,7 @@
  SELECT o.target,o.privilege FROM operand o WHERE o.target IS NOT NULL AND o.privilege IS NOT NULL
   AND NOT (o.target=o.id AND o.privilege IN ('READ','READ_META'))
 {{template "demand_page_fields.sql.tmpl"}}
-{{if eq . "keyed"}}{{template "demand_refs.sql.tmpl" "keyed-post-faces"}}{{else if eq . "poll"}}{{template "demand_refs.sql.tmpl" "poll-post-faces"}}{{else}}{{template "demand_refs.sql.tmpl" "post-faces"}}{{end}}
+{{if or (eq . "keyed") (eq . "cards")}}{{template "demand_refs.sql.tmpl" "keyed-post-faces"}}{{else if eq . "poll"}}{{template "demand_refs.sql.tmpl" "poll-post-faces"}}{{else}}{{template "demand_refs.sql.tmpl" "post-faces"}}{{end}}
  UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
 {{template "demand_page_privileges.sql.tmpl"}}{{template "demand_ref_fields.sql.tmpl"}}
  UNION SELECT p.id,t.privilege FROM shown p JOIN meta_tier t ON t.entity_type=p.entity_type AND NOT t.actor
@@ -220,7 +220,7 @@
 {{template "demand_home.sql.tmpl"}}
  UNION SELECT r.target,r.privilege FROM selected_reference r WHERE r.privilege IS NOT NULL AND r.target IS NOT NULL
   AND (NOT r.is_actor OR EXISTS(SELECT FROM actor_set a WHERE a.id=r.target))
-{{template "verdicts.sql.tmpl"}}{{template "answer.sql.tmpl"}}{{template "page_faces.sql.tmpl"}}), undeclared_by_type AS MATERIALIZED (
+{{template "verdicts.sql.tmpl"}}{{template "answer.sql.tmpl"}}{{template "page_faces.sql.tmpl" .}}), undeclared_by_type AS MATERIALIZED (
  SELECT jsonb_object_agg(b.entity_type,b.fields) AS fields
  FROM (SELECT b.entity_type,array_agg(b.field::text)::text AS fields FROM bound_field b
   WHERE b.read_privilege IS NULL OR NOT b.allowed_type GROUP BY b.entity_type) b
@@ -234,64 +234,64 @@
   ARRAY['settings']&&f AS facts,ARRAY['guidelines','applicationForm']&&f AS attributes
  FROM (SELECT COALESCE(i.fields::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
   COALESCE('saveAsTemplate'=ANY(i.can),false) AS save_template FROM input i) x
-), activity_of AS MATERIALIZED (
+), activity_of AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
  -- types, counted once for the page's spaces by the scope index; the window is the one policy row's value carried into
- -- a fenced probe, so only the window's activity partitions are read
+ -- a fenced probe, so only the window's activity entries are read
  SELECT x.scope_id AS id,count(*) AS score
  FROM entity_type_config pc CROSS JOIN LATERAL public.space_activity_policy(pc.options) p
  CROSS JOIN LATERAL (SELECT x.scope_id FROM activity x WHERE x.scope_id=ANY(ARRAY(SELECT h.id FROM node h WHERE h.entity_type='space'))
   AND x.created_at>=now()-p."window" AND x.visibility AND x.type<>ALL(p.excluded)
-  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score prunes every
-  -- activity partition at executor start; when requested it bounds nothing and the policy window applies
+  -- a bound from the parameters alone (NULL unless activityScore is requested), so an unrequested score reads no
+  -- activity entry; when requested it bounds nothing and the policy window applies
   AND x.created_at>=CASE WHEN 'activityScore'=ANY(sqlc.arg(fields)::text[]) OR 'activityScore'=ANY(sqlc.narg(actor_fields)::text[])
    THEN '-infinity'::timestamptz END OFFSET 0) x
  WHERE (SELECT w.activity FROM want w) AND pc.entity_type='platform'
- GROUP BY x.scope_id
-), template_source AS MATERIALIZED (
+ GROUP BY x.scope_id{{template "off_tail.sql.tmpl" .}}
+), template_source AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- saveAsTemplate's facts beside its one gate for every shown row whose type declares the rule
  -- (space and post): a live (non-authoring) source and its containing space
  SELECT h.id,h.root,e.entity_type,e.parent_id,e.authoring_scope_id IS NULL AS live FROM faces h
  CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.authoring_scope_id FROM entity e WHERE e.id=h.id OFFSET 0) e
  WHERE (SELECT w.save_template FROM want w)
-  AND h.entity_type=ANY(ARRAY(SELECT DISTINCT r.entity_type FROM type_rule r WHERE r.name::text='saveAsTemplate'))
-), template_parent AS MATERIALIZED (
+  AND h.entity_type=ANY(ARRAY(SELECT DISTINCT r.entity_type FROM type_rule r WHERE r.name::text='saveAsTemplate')){{template "off_tail.sql.tmpl" .}}
+), template_parent AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- Page parents already carry their nearest space. Supplemental references can have a parent outside the page's chains.
  SELECT p.id,CASE WHEN c.id IS NULL THEN entity_space(p.id) ELSE c.nearest END AS space
  FROM (SELECT DISTINCT t.parent_id AS id FROM template_source t WHERE t.entity_type<>'space') p
- LEFT JOIN chain c ON c.id=p.id
-), template_row AS MATERIALIZED (
+ LEFT JOIN chain c ON c.id=p.id{{template "off_tail.sql.tmpl" .}}
+), template_row AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- a row's containing space and its root: the root's entitlements are the space's (AKS01: only a root carries account_id)
  SELECT t.id,CASE WHEN t.entity_type='space' THEN t.id ELSE p.space END AS space,
   COALESCE(t.root,CASE WHEN t.entity_type='space' THEN t.id ELSE p.space END) AS root,t.live
- FROM template_source t LEFT JOIN template_parent p ON p.id=t.parent_id
-), root_entitlement AS MATERIALIZED (
+ FROM template_source t LEFT JOIN template_parent p ON p.id=t.parent_id{{template "off_tail.sql.tmpl" .}}
+), root_entitlement AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- each root's active plan entitlements, one space_entitlements call per root for the whole statement: the page spaces'
  -- entitlements and the save-as-template entitlement both read it
  SELECT k.root,ARRAY(SELECT e.entitlement FROM public.space_entitlements(k.root) e ORDER BY e.entitlement) AS entitlements
  FROM (SELECT COALESCE(h.root,h.id) AS root FROM node h WHERE (SELECT w.entitlements FROM want w) AND h.entity_type='space'
-  UNION SELECT t.root FROM template_row t WHERE t.root IS NOT NULL) k
-), entitlement_of AS MATERIALIZED (
+  UNION SELECT t.root FROM template_row t WHERE t.root IS NOT NULL) k{{template "off_tail.sql.tmpl" .}}
+), entitlement_of AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- a page space's root's active plan entitlements (space_entitlements), read once per root
  SELECT h.id,r.entitlements FROM node h JOIN root_entitlement r ON r.root=COALESCE(h.root,h.id)
- WHERE (SELECT w.entitlements FROM want w) AND h.entity_type='space'
-), page_template AS MATERIALIZED (
- SELECT h.id,h.parent FROM node h WHERE (SELECT w.template FROM want w) AND h.entity_type='template'
-), template_pack AS MATERIALIZED (
+ WHERE (SELECT w.entitlements FROM want w) AND h.entity_type='space'{{template "off_tail.sql.tmpl" .}}
+), page_template AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
+ SELECT h.id,h.parent FROM node h WHERE (SELECT w.template FROM want w) AND h.entity_type='template'{{template "off_tail.sql.tmpl" .}}
+), template_pack AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  SELECT pk.id,pk.parent_id FROM (SELECT DISTINCT h.parent FROM page_template h) scope
  CROSS JOIN LATERAL (SELECT pk.id,pk.parent_id FROM entity pk
   WHERE pk.id=scope.parent AND pk.entity_type='innovation_pack' OFFSET 0) pk
- WHERE (SELECT 'provider'=ANY(i.fields) FROM input i)
-), template_account AS MATERIALIZED (
+ WHERE (SELECT 'provider'=ANY(i.fields) FROM input i){{template "off_tail.sql.tmpl" .}}
+), template_account AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  SELECT ac.id,ac.parent_id FROM (SELECT DISTINCT p.parent_id FROM template_pack p) pk
  CROSS JOIN LATERAL (SELECT ac.id,ac.parent_id FROM entity ac
-  WHERE ac.id=pk.parent_id AND ac.entity_type='account' OFFSET 0) ac
-), template_of AS MATERIALIZED (
+  WHERE ac.id=pk.parent_id AND ac.entity_type='account' OFFSET 0) ac{{template "off_tail.sql.tmpl" .}}
+), template_of AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- Read each hosting pack and account once, even when the page contains many of their templates.
  SELECT h.id,c.kind::text AS kind,c.id AS body_id,ac.parent_id AS provider_id
  FROM page_template h LEFT JOIN template_child c ON c.owner=h.id
- LEFT JOIN template_pack pk ON pk.id=h.parent LEFT JOIN template_account ac ON ac.id=pk.parent_id
-{{template "space_setting_facts.sql.tmpl"}}), attribute_of AS MATERIALIZED (
+ LEFT JOIN template_pack pk ON pk.id=h.parent LEFT JOIN template_account ac ON ac.id=pk.parent_id{{template "off_tail.sql.tmpl" .}}
+{{template "space_setting_facts.sql.tmpl" .}}), attribute_of AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- selected stored application forms and guidelines, keyed by the disclosed page faces.
  SELECT v.entity_id AS id,(array_agg(v.value) FILTER (WHERE t.name='guidelines'))[1] AS guidelines,
   (array_agg(v.value) FILTER (WHERE t.name='application_form'))[1] AS application_form
@@ -299,7 +299,7 @@
   AND v.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
    WHERE h.ref<>'actor' OR 'applicationForm'=ANY(sqlc.narg(actor_fields)::text[])))
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
- GROUP BY v.entity_id
+ GROUP BY v.entity_id{{template "off_tail.sql.tmpl" .}}
 {{template "archived.sql.tmpl"}}), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,sqlc.arg(banner_meta)::boolean AS banner,
   sqlc.narg(meta_sections)::uuid[] AS sections,sqlc.narg(meta_choices)::uuid[] AS choices,sqlc.narg(meta_links)::uuid[] AS links FROM input i
@@ -319,17 +319,16 @@
 ), facet_target AS MATERIALIZED (
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
-), meta_choice_type AS MATERIALIZED (
- SELECT t.entity_type,k.attribute_id::uuid AS attribute_id
- FROM (SELECT DISTINCT entity_type FROM facet_target WHERE cardinality(choices)>0) t CROSS JOIN input i
- CROSS JOIN LATERAL jsonb_array_elements_text(i.meta_choice_types->t.entity_type::text) k(attribute_id)
 ), meta_set AS MATERIALIZED (
- SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name{{if eq . "poll"}},false AS poll_loaded{{end}}
- FROM facet_target h JOIN meta_choice_type k ON k.entity_type=h.entity_type AND k.attribute_id=ANY(h.choices)
- CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
-  WHERE s.attribute_type_id=k.attribute_id
-   AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id OFFSET 0) s
-{{if eq . "poll"}} WHERE (h.id,k.attribute_id) NOT IN (SELECT p.owner,p.attribute_type_id FROM poll_set p)
+ -- The owners' sets are read once by the owners' keys. A set is kept for a selected choice attribute its owner's type
+ -- declares; each owner's type and selected attributes, and the bound declarations, are read once for the statement.
+ SELECT s.owner_entity_id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name{{if eq . "poll"}},false AS poll_loaded{{end}}
+ FROM choice_set s CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(h.id,jsonb_build_array(h.entity_type,to_jsonb(h.choices)))
+   FROM facet_target h WHERE cardinality(h.choices)>0)->s.owner_entity_id::text AS face OFFSET 0) h
+ WHERE s.owner_entity_id=ANY(ARRAY(SELECT h.id FROM facet_target h WHERE cardinality(h.choices)>0))
+  AND (h.face->1)?s.attribute_type_id::text
+  AND ((SELECT i.meta_choice_types FROM input i)->(h.face->>0))?s.attribute_type_id::text
+{{if eq . "poll"}}  AND (s.owner_entity_id,s.attribute_type_id) NOT IN (SELECT p.owner,p.attribute_type_id FROM poll_set p)
  UNION ALL SELECT p.*,true FROM poll_set p
 {{end}}), meta_choice AS MATERIALIZED (
  SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description{{if eq . "poll"}},false AS ballots_loaded{{end}}
@@ -343,13 +342,13 @@
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
  WHERE h.pr_c
-), banner_metadata AS MATERIALIZED (
+), banner_metadata AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot. IS TRUE keeps
  -- the banner targets a hashed lookup: a bare IN can become a nested-loop semi-join that rescans the CTE for each profile.
  SELECT f.id,f.content_metadata FROM file f
  WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p
   WHERE (p.id IN (SELECT m.id FROM meta_target m WHERE m.banner)) IS TRUE AND p.banner_file_id IS NOT NULL
-   AND (sqlc.arg(banner_meta)::boolean OR sqlc.arg(actor_banner_meta)::boolean)))
+   AND (sqlc.arg(banner_meta)::boolean OR sqlc.arg(actor_banner_meta)::boolean))){{template "off_tail.sql.tmpl" .}}
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
   CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) THEN l.file_id END AS file_id
@@ -360,7 +359,7 @@
  CROSS JOIN LATERAL public.file_read_set(bound_actor(),x.ids) AS a(id,can_read)
  CROSS JOIN LATERAL (SELECT f.id,f.mime,f.size FROM file f WHERE f.id=a.id OFFSET 0) f
  WHERE cardinality(x.ids)>0 AND a.can_read
-{{template "preference_actors.sql.tmpl"}}), meta_value AS (
+{{template "preference_actors.sql.tmpl" .}}), meta_value AS (
  -- Extension values remain stored rows. Profile and image values travel on the face itself.
  SELECT h.id,'section'::text AS carrier,v.attribute_type_id::text AS key,NULL::uuid AS item,NULL::integer AS item_order,
   v.value,NULL::text AS text_value,NULL::text AS detail,NULL::text AS uri,
@@ -406,11 +405,25 @@
  WHERE (SELECT w.any FROM want w)
   AND NOT (ho.id IS NULL AND po.id IS NULL AND tp.id IS NULL AND ao.id IS NULL AND eo.id IS NULL
    AND fo.id IS NULL AND ax.id IS NULL)
-), promote_default AS MATERIALIZED (
+), promote_default AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- the declared promote default of each type that may answer promote, read once per type, never per row
  SELECT t.entity_type,d.value FROM (SELECT DISTINCT a.entity_type FROM tier a WHERE 'promote'=ANY(a.allowed_fields)) t
  CROSS JOIN LATERAL (SELECT (d.default_value).boolean_value AS value FROM fact_type d
-  WHERE d.fact_id='promote' AND d.entity_type=t.entity_type OFFSET 0) d
+  WHERE d.fact_id='promote' AND d.entity_type=t.entity_type OFFSET 0) d{{template "off_tail.sql.tmpl" .}}
+), phase_set AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
+ -- the default phase set of each shown subspace whose settings are asked: the spaces' sets are read once by the spaces'
+ -- keys (the fence keeps the scan on those keys alone), then the stage set named default is kept
+ SELECT s.id,s.owner FROM (SELECT s.id,s.owner_entity_id AS owner,s.attribute_type_id,s.name FROM choice_set s
+  WHERE s.owner_entity_id=ANY(ARRAY(SELECT h.id FROM faces h CROSS JOIN input i
+   WHERE h.entity_type='space' AND h.parent<>i.platform AND 'settings'=ANY(CASE WHEN h.ref='actor' THEN i.actor_fields ELSE i.fields END)
+    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))) OFFSET 0) s
+ WHERE s.name='default' AND s.attribute_type_id=(SELECT st.id FROM attribute_type st WHERE st.namespace='core' AND st.name='stage'){{template "off_tail.sql.tmpl" .}}
+), first_phase AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
+ -- each set's first phase, the sets' phases read once by the sets' keys
+ SELECT DISTINCT ON (s.owner) s.owner AS id,c.settings->'sidebar' AS sidebar
+ FROM choice c JOIN phase_set s ON s.id=c.choice_set_id
+ WHERE c.choice_set_id=ANY(ARRAY(SELECT s.id FROM phase_set s))
+ ORDER BY s.owner,c.sort_order,c.id{{template "off_tail.sql.tmpl" .}}
 ), card AS (
  -- the values of every page space and every reference its reader may face; the others keep their identity only
  SELECT h.rank,h.id,h.link,h.held,h.ref,h.entity_type,h.handle,h.created_at,
@@ -501,14 +514,11 @@
  LEFT JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  LEFT JOIN LATERAL (SELECT v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=a.settings_attribute AND h.ref='actor' OFFSET 0) actor_settings ON true
- -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored
- LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
-  WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
-   JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE 'settings'=ANY(q.asked) AND h.entity_type='space' AND h.parent<>i.platform AND cs.owner_entity_id=h.id AND cs.name='default'
-    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
-  ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
- CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
+ -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored;
+ -- the shown subspaces' first phases are mapped once for the statement (a phase without a sidebar maps to JSON null)
+ CROSS JOIN LATERAL (SELECT CASE WHEN 'settings'=ANY(q.asked)
+  THEN (SELECT jsonb_object_agg(f.id,f.sidebar) FROM first_phase f)->h.id::text END AS sidebar) fp
+ CROSS JOIN LATERAL (SELECT CASE WHEN fp.sidebar IS NULL THEN s.settings
   WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',fp.sidebar)
   ELSE s.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT f.value FROM entity_fact f WHERE f.entity_id=s.id AND f.fact_id='parent_rights_policy'
@@ -556,22 +566,22 @@
   NULL::text,NULL::boolean
  FROM listed l CROSS JOIN LATERAL (SELECT e.entity_type FROM entity e WHERE e.id=l.id OFFSET 0) e
  WHERE NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
-), catalogue_face AS MATERIALIZED (
+), catalogue_face AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- the page's packs and hubs whose face admits a catalogue field, after the tier
  SELECT f.id,f.entity_type,f.link,f.allowed_fields FROM face_output f
- WHERE f.entity_type IN ('innovation_pack','innovation_hub') AND f.allowed_fields&&'{host,listed,searchVisibility,subdomain,templateCount}'
-), catalogue_key AS MATERIALIZED (
+ WHERE f.entity_type IN ('innovation_pack','innovation_hub') AND f.allowed_fields&&'{host,listed,searchVisibility,subdomain,templateCount}'{{template "off_tail.sql.tmpl" .}}
+), catalogue_key AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- each carrier's selected keys, by type and admitted field, once: a carrier with no key is never executed
  SELECT ARRAY(SELECT l.id FROM catalogue_face l WHERE l.entity_type='innovation_pack' AND 'templateCount'=ANY(l.allowed_fields)) AS counted,
   ARRAY(SELECT l.link FROM catalogue_face l WHERE 'host'=ANY(l.allowed_fields)) AS accounts,
   ARRAY(SELECT l.id FROM catalogue_face l WHERE l.entity_type='innovation_pack' AND l.allowed_fields&&'{listed,searchVisibility}') AS packs,
-  ARRAY(SELECT l.id FROM catalogue_face l WHERE l.entity_type='innovation_hub' AND l.allowed_fields&&'{listed,searchVisibility,subdomain}') AS hubs
-), catalogue_template AS MATERIALIZED (
+  ARRAY(SELECT l.id FROM catalogue_face l WHERE l.entity_type='innovation_hub' AND l.allowed_fields&&'{listed,searchVisibility,subdomain}') AS hubs{{template "off_tail.sql.tmpl" .}}
+), catalogue_template AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
  -- the templates of the packs whose templateCount the tier admits, read once by their parent keys: a pack whose
  -- templateCount is masked reads no template and asks nothing
  SELECT t.parent_id AS pack,t.id FROM entity t WHERE cardinality((SELECT k.counted FROM catalogue_key k))>0
-  AND t.entity_type='template' AND t.parent_id=ANY((SELECT k.counted FROM catalogue_key k)::uuid[])
-), catalogue_value AS (
+  AND t.entity_type='template' AND t.parent_id=ANY((SELECT k.counted FROM catalogue_key k)::uuid[]){{template "off_tail.sql.tmpl" .}}
+), catalogue_value AS ({{template "off_head.sql.tmpl" .}}
  -- the catalogue facts travel as carriers beside the meta values, each one keyed read of one relation over its selected
  -- keys: the hosting account's owner keyed by the account, the discovery pair and the hub's subdomain
  SELECT a.id,'catalogue_host'::text AS carrier,''::text AS key,a.parent_id AS item,NULL::integer AS item_order,NULL::jsonb AS value,
@@ -591,7 +601,7 @@
  SELECT t.pack,'catalogue_templates','',NULL,count(*) FILTER (WHERE (t.id IN (SELECT r.target FROM (SELECT ARRAY(SELECT ROW(x.id,'READ')::public.authz_demand
    FROM catalogue_template x) AS list) d,public.authz_evaluate(d.list,false) r(target,privilege,allowed,proofs)
    WHERE cardinality(d.list)>0 AND r.allowed)) IS TRUE)::integer,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
- FROM catalogue_template t WHERE cardinality((SELECT k.counted FROM catalogue_key k))>0 GROUP BY t.pack
+ FROM catalogue_template t WHERE cardinality((SELECT k.counted FROM catalogue_key k))>0 GROUP BY t.pack{{template "off_tail.sql.tmpl" .}}
 ), output AS (
  -- A carrier owns its ID independently of the face next to it. Pair raw rows once for transport.
  SELECT f.*,m.id AS meta_owner,m.carrier AS meta_carrier,m.key AS meta_key,m.item AS meta_item,m.item_order AS meta_order,

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -56,6 +57,13 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		}
 		var rows []sqlc.ReadSubtreePageRow
 		switch {
+		case query.Keyed && cardFaces(params):
+			var cards []sqlc.ReadCardFacesRow
+			cards, err = bound.q.ReadCardFaces(ctx, sqlc.ReadCardFacesParams(params))
+			rows = make([]sqlc.ReadSubtreePageRow, len(cards))
+			for i, row := range cards {
+				rows[i] = sqlc.ReadSubtreePageRow(row)
+			}
 		case query.Keyed:
 			var keyed []sqlc.ReadKeyedFacesRow
 			keyed, err = bound.q.ReadKeyedFaces(ctx, sqlc.ReadKeyedFacesParams(params))
@@ -84,6 +92,33 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		registerStanding(ctx, listing.Headers, query.Selection) // the rest is read with the document's other faces, when its read scope ends
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
+}
+
+// The card envelope: the fields, actor fields and capabilities the #419 card inbox selects (notificationCardsDocument).
+var (
+	cardFields      = []string{"about", "can", "content", "contentKind", "displayName", "docType", "engine", "facets", "handle", "id", "room", "url"}
+	cardActorFields = []string{"id"}
+	cardCan         = []string{"edit", "read"}
+	noPageParams, _ = json.Marshal(sqlc.ReadSubtreePageParams{})
+)
+
+// cardFaces reports a keyed read inside the card envelope: its selection is within the card inbox's own lists and it sets
+// no parameter beyond those a card read sets (its keys, row bound, selection and the registry's meta and reference
+// declarations). ReadCardFaces compiles out the arms such a read leaves empty; any other read, including one that sets a
+// parameter or selects a field added later, stays on ReadKeyedFaces.
+func cardFaces(p sqlc.ReadSubtreePageParams) bool {
+	within := func(have, allowed []string) bool {
+		return !slices.ContainsFunc(have, func(name string) bool { return !slices.Contains(allowed, name) })
+	}
+	if !within(p.Fields, cardFields) || !within(p.ActorFields, cardActorFields) || !within(p.Can, cardCan) {
+		return false
+	}
+	rest := p
+	rest.Ids, rest.First, rest.Fields, rest.ActorFields, rest.Can, rest.Parents, rest.CommentRooms = nil, 0, nil, nil, nil, false, false
+	rest.ReferencePaths, rest.MetaTiers, rest.MetaChoiceTypes, rest.MetaLinkTiers = nil, nil, nil, nil
+	rest.MetaSections, rest.MetaChoices, rest.MetaLinks, rest.VideoCallBaseUrl = nil, nil, nil, ""
+	set, err := json.Marshal(rest)
+	return err == nil && string(set) == string(noPageParams)
 }
 
 func viewerFaceQuery(query app.SubtreeQuery, after *uuid.UUID, actor uuid.UUID) bool {
@@ -231,10 +266,48 @@ func readPageExtras(ctx context.Context, bound *BoundStore, headers app.BootDocu
 	if err := readSpaceStages(ctx, bound, headers, fields); err != nil {
 		return err
 	}
+	if slices.Contains(fields, "lastActivityAt") {
+		if err := readSpaceLastActivity(ctx, bound, headers); err != nil {
+			return err
+		}
+	}
 	if err := readSpaceChildren(ctx, bound, headers, fields); err != nil {
 		return err
 	}
 	return readSpaceStorage(ctx, bound, headers, fields)
+}
+
+// readSpaceLastActivity answers Space.lastActivityAt for the page spaces it admits: the newest event of a space's own
+// scope that the feed would show the reader (ReadLastVisibleActivity). A space whose candidates were all unreadable, with
+// older events left, is asked again below them and without their subjects, so no round reads what an earlier one read.
+// Each round takes twice the candidates of the one before (8, 16, 32 ...): a space with E unreadable events in front of its
+// newest readable one takes at most 1+log2(E/8+1) rounds.
+func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
+	var spaces, unreadable []uuid.UUID
+	var before []time.Time // empty on the first round: every space reads from now
+	for id, h := range headers {
+		if h.Type == "space" && h.CanReadField("lastActivityAt") {
+			spaces = append(spaces, id)
+		}
+	}
+	for take := int32(8); len(spaces) != 0; take *= 2 {
+		rows, err := bound.q.ReadLastVisibleActivity(ctx, sqlc.ReadLastVisibleActivityParams{Spaces: spaces, Before: before,
+			Unreadable: unreadable, Take: take})
+		if err != nil {
+			return mapErr(err)
+		}
+		spaces, before = spaces[:0], before[:0]
+		for _, row := range rows {
+			switch {
+			case row.Found:
+				headers[row.SpaceID].Details.LastActivityAt = &row.LastActivityAt
+			case row.More:
+				spaces, before = append(spaces, row.SpaceID), append(before, row.ResumeBefore)
+				unreadable = append(unreadable, row.Unreadable...)
+			}
+		}
+	}
+	return nil
 }
 
 // readSpaceChildren lists Space.subspaces' child ids, in order, for every space on the page that admits the field.
