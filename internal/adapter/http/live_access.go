@@ -1,6 +1,8 @@
 package http
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,27 +37,41 @@ func LiveAccessRoute(actor uuid.UUID, check func(context.Context, domain.LiveAcc
 	}
 }
 
-// liveAccessBatch is how many pairs one live-access call carries. The holders evaluation grows faster than the pair count
-// (100 pairs take 0.2 s, 400 take 4.7 s, 1,000 take 41 s), so a snapshot is checked in calls that each stay short.
+// liveAccessBatch is how many pairs one live-access call carries. Core weighs a call's pairs in a few statements, so a
+// call lasts about as long as it is large, and a snapshot is asked in calls that each end well within the client timeout.
 const liveAccessBatch = 100
 
-// LiveAccess answers every requested pair, a batch at a time. A batch that fails leaves its pairs unchanged and the others
-// are still checked; the error joins the failed batches, so the caller reports it and the change is tried again. The batches
-// run one after another, never together: a long evaluation holds a core and an old snapshot on the shared database.
+// comparePairs orders pairs by document, then actor.
+func comparePairs(a, b domain.LiveAccessPair) int {
+	return cmp.Or(bytes.Compare(a.Document[:], b.Document[:]), bytes.Compare(a.Actor[:], b.Actor[:]))
+}
+
+// LiveAccess answers every requested pair, a batch at a time. The pairs go in document order, so the pairs of one document
+// share a batch and Core weighs them in one statement. A batch Core answers with a failure leaves its pairs unchanged and
+// the others are still checked. A batch Core does not answer at all, with no connection or within no time the client
+// allows, ends the asking: the next batch would wait as long for the same silence, so the pairs not yet asked stay
+// unchanged too. The error joins the failed batches, so the caller reports it and the change is tried again. The client
+// asks the next batch only after the one before has been answered or has timed out.
 func (c *FileCoreClient) LiveAccess(ctx context.Context, request domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
 	levels := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(request.Pairs))
 	for _, pair := range request.Pairs {
 		levels[pair] = domain.AccessUnchanged
 	}
+	pairs := slices.Clone(request.Pairs)
+	slices.SortFunc(pairs, comparePairs)
 	var failed error
-	for pairs := range slices.Chunk(request.Pairs, liveAccessBatch) {
+	for batch := range slices.Chunk(pairs, liveAccessBatch) {
 		if err := ctx.Err(); err != nil { // the remaining pairs stay unchanged and the change is tried again
 			return levels, errors.Join(failed, err)
 		}
-		verdicts, err := c.liveAccessBatch(ctx, domain.LiveAccessRequest{Scope: request.Scope, Pairs: pairs})
+		verdicts, err := c.liveAccessBatch(ctx, domain.LiveAccessRequest{Scope: request.Scope, Pairs: batch})
 		failed = errors.Join(failed, err)
 		for _, verdict := range verdicts {
 			levels[verdict.LiveAccessPair] = verdict.Level
+		}
+		var answered *app.FileCoreFailure
+		if err != nil && !errors.As(err, &answered) {
+			return levels, failed
 		}
 	}
 	return levels, failed
