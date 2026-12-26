@@ -320,10 +320,25 @@ func activityViewerTx(t *testing.T, db interface {
 	return tx
 }
 
+// activityVacuum vacuums and analyzes until every activity page is all-visible, so each stage is read on the heap vacuum
+// leaves. A snapshot older than the stage's rows (a concurrent autovacuum ANALYZE in this database, say) keeps VACUUM
+// from marking their pages, and the reads would then count heap visits that measure vacuum timing, not the read.
 func activityVacuum(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	_, err := pool.Exec(t.Context(), `VACUUM ANALYZE activity, entity`)
-	require.NoError(t, err)
+	for {
+		_, err := pool.Exec(t.Context(), `VACUUM ANALYZE activity, entity`)
+		require.NoError(t, err)
+		var visible bool
+		require.NoError(t, pool.QueryRow(t.Context(), `SELECT relallvisible=relpages FROM pg_class WHERE oid='activity'::regclass`).Scan(&visible))
+		if visible {
+			return
+		}
+		select {
+		case <-t.Context().Done():
+			require.NoError(t, t.Context().Err(), "activity's pages never all became visible")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // activityBackground adds unrelated activity: 20,000 rows over 400 days in 150 other spaces and a subspace of each, by
