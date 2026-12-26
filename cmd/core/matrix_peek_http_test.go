@@ -58,14 +58,14 @@ func TestMatrixPeekHTTP(t *testing.T) {
 	core, err := coreServiceActor(ctx, store)
 	require.NoError(t, err)
 	auth := buildAuthConfig(ctx, cfg, store, cookies)
-	routes, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, convHostedBearer{}, nil, zap.NewNop())
+	routes, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, convHostedBearer{}, nil, noHubOrigins{}, zap.NewNop())
 	require.NoError(t, err)
 	router := chi.NewRouter()
 	routes.mount(router, zap.NewNop())
 	entry := forwardMatrixTestRequests(router, router, false)
 	ids := matrixclient.MatrixIDs{Server: "platform.test"}
 	request := func(method, path string, cookie *http.Cookie) *httptest.ResponseRecorder {
-		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(`{}`))
+		r := httptest.NewRequestWithContext(ctx, method, "https://platform.test/_matrix/client"+path, strings.NewReader(`{}`))
 		r.Header.Set("X-Alkemio-Client", "web")
 		if cookie != nil {
 			r.AddCookie(cookie)
@@ -120,7 +120,7 @@ func TestMatrixPeekHTTP(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, res.Code, res.Body.String())
 		require.Contains(t, res.Body.String(), `"M_UNKNOWN_TOKEN"`)
 	}
-	withAuthorization := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client"+publicPath+"/messages?dir=b", nil)
+	withAuthorization := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://platform.test/_matrix/client"+publicPath+"/messages?dir=b", nil)
 	withAuthorization.Header.Set("X-Alkemio-Client", "web")
 	withAuthorization.Header.Set("Authorization", "invalid")
 	res = httptest.NewRecorder()

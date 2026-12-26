@@ -69,7 +69,8 @@ func TestMatrixTypingUsesCurrentSendAuthorityAndSharedExpiry(t *testing.T) {
 	state := &matrixclient.StateHandler{Typing: &app.NativeTypingService{Repository: store, Store: writer},
 		IDs: ids, Logger: zap.NewNop(), MaxRequestBytes: 1024}
 	router := chi.NewRouter()
-	gateway, err := matrixclient.NewGateway(&matrixclient.SessionAuth{Resolver: typingSessionAbsent{}}, auth, "https://typing.test")
+	gateway, err := matrixclient.NewGateway(&matrixclient.SessionAuth{Resolver: typingSessionAbsent{}}, auth, "https://typing.test",
+		&app.BootService{Reader: &app.SubtreeService{Repository: store}})
 	require.NoError(t, err)
 	matrixclient.Mount(router, matrixclient.RouteGroup{Authenticate: func(next http.Handler) http.Handler {
 		return gateway.Admit(next, false)

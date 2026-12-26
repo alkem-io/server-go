@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,38 +13,38 @@ import (
 	"github.com/alkem-io/server-go/internal/config"
 )
 
+// oneHubOrigin is a single registered innovation hub address.
+type oneHubOrigin string
+
+func (h oneHubOrigin) IsHubOrigin(_ context.Context, origin string) (bool, error) {
+	return origin == string(h), nil
+}
+
+// A browser preflights only a request to another origin, and the session path admits a request only on its own address
+// with that address's own Origin, so every preflight a browser sends it is refused before it authenticates, and none
+// gets a CORS grant (#327). Each row sends the preflight to the address it names.
 func TestEntryCORSIsolatesMatrixSessionPreflight(t *testing.T) {
 	t.Parallel()
-	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test")
+	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test", oneHubOrigin("https://hub.platform.test"))
 	require.NoError(t, err)
-	for _, test := range []struct {
-		path    string
-		origin  string
-		headers string
-		status  int
-		allowed bool
-	}{
-		{"/_matrix/client/v3/sync", "https://platform.test", "X-Alkemio-Client", http.StatusOK, true},
-		{"/_matrix/client/v3/sync", "https://homepage.platform.test", "X-Alkemio-Client", http.StatusForbidden, false},
-		{"/_matrix/client/v3/sync", "https://foreign.test", "X-Alkemio-Client", http.StatusForbidden, false},
+	for _, tc := range []struct{ name, target, origin string }{
+		{"another site on the platform address", "https://platform.test", "https://foreign.test"},
+		{"a platform subdomain page on the platform address", "https://platform.test", "https://homepage.platform.test"},
+		{"the platform page on a registered hub's address", "https://hub.platform.test", "https://platform.test"},
+		{"the platform page on an address outside the platform domain", "https://core.internal", "https://platform.test"},
 	} {
-		t.Run(test.path+"/"+test.origin, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			h := gateway.Boundary(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
-			request := httptest.NewRequest(http.MethodOptions, test.path, nil)
-			request.Header.Set("Origin", test.origin)
+			request := httptest.NewRequest(http.MethodOptions, tc.target+"/_matrix/client/v3/sync", nil)
+			request.Header.Set("Origin", tc.origin)
 			request.Header.Set("Access-Control-Request-Method", http.MethodGet)
-			request.Header.Set("Access-Control-Request-Headers", test.headers)
+			request.Header.Set("Access-Control-Request-Headers", "X-Alkemio-Client")
 			response := httptest.NewRecorder()
 			h.ServeHTTP(response, request)
-			require.Equal(t, test.status, response.Code, response.Body.String())
+			require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
 			require.False(t, called, "preflight never authenticates or performs an operation")
-			if test.allowed {
-				require.Equal(t, test.origin, response.Header().Get("Access-Control-Allow-Origin"))
-				require.Equal(t, "true", response.Header().Get("Access-Control-Allow-Credentials"))
-			} else {
-				require.Empty(t, response.Header().Get("Access-Control-Allow-Origin"))
-			}
+			require.Empty(t, response.Header().Get("Access-Control-Allow-Origin"))
 		})
 	}
 }

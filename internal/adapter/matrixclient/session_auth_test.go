@@ -53,7 +53,7 @@ func livePlatformResolution() app.SessionResolution {
 
 func sessionRequest(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://platform.test/_matrix/client/v3/account/whoami", nil)
 	req.Header.Set("X-Alkemio-Client", "web")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -62,7 +62,7 @@ func sessionRequest(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
 
 func platformTestRouter(t *testing.T, entry *SessionAuth, peek bool, operation http.Handler) http.Handler {
 	t.Helper()
-	gateway, err := NewGateway(entry, nil, "https://platform.test")
+	gateway, err := NewGateway(entry, nil, "https://platform.test", hubOrigins(nil))
 	require.NoError(t, err)
 	return gateway.Boundary(gateway.Admit(operation, peek))
 }
@@ -115,7 +115,7 @@ func TestSessionEntryWhoamiSharesTheDeviceAndBindsTheResolvedPair(t *testing.T) 
 	devices := &platformDevicesWitness{}
 	entry := &SessionAuth{Resolver: resolver, Devices: devices, Logger: zap.NewNop()}
 	router := chi.NewRouter()
-	gateway, err := NewGateway(entry, nil, "https://platform.test")
+	gateway, err := NewGateway(entry, nil, "https://platform.test", hubOrigins(nil))
 	require.NoError(t, err)
 	Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler { return gateway.Admit(next, false) }, Routes: (CallProtocol{}).clientRoutes(MatrixIDs{Server: "test"})})
 	boundary := gateway.Boundary
@@ -162,7 +162,7 @@ func TestSessionEntryRefusesMissingBoundaryAndExpiredSession(t *testing.T) {
 	entry := &SessionAuth{Resolver: resolver, Devices: devices, Logger: zap.NewNop()}
 	operation := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("invalid entry reached an operation") })
 	response := httptest.NewRecorder()
-	missing := httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
+	missing := httptest.NewRequest(http.MethodGet, "https://platform.test/_matrix/client/v3/account/whoami", nil)
 	missing.Header.Set("X-Alkemio-Client", "external")
 	platformTestRouter(t, entry, false, operation).ServeHTTP(response, missing)
 	require.Equal(t, http.StatusForbidden, response.Code)
