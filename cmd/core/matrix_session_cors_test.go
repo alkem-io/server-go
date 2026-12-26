@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,18 +13,31 @@ import (
 	"github.com/alkem-io/server-go/internal/config"
 )
 
-// The session path admits same-origin requests only, and a browser preflights only a cross-origin request, so every
-// session preflight is refused before it authenticates, the platform's own origin included: no CORS grant (#327).
+// oneHubOrigin is a single registered innovation hub address.
+type oneHubOrigin string
+
+func (h oneHubOrigin) IsHubOrigin(_ context.Context, origin string) (bool, error) {
+	return origin == string(h), nil
+}
+
+// A browser preflights only a request to another origin, and the session path admits a request only on its own address
+// with that address's own Origin, so every preflight a browser sends it is refused before it authenticates, and none
+// gets a CORS grant (#327). Each row sends the preflight to the address it names.
 func TestEntryCORSIsolatesMatrixSessionPreflight(t *testing.T) {
 	t.Parallel()
-	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test", noHubOrigins{})
+	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test", oneHubOrigin("https://hub.platform.test"))
 	require.NoError(t, err)
-	for _, origin := range []string{"https://platform.test", "https://homepage.platform.test", "https://foreign.test"} {
-		t.Run(origin, func(t *testing.T) {
+	for _, tc := range []struct{ name, target, origin string }{
+		{"another site on the platform address", "https://platform.test", "https://foreign.test"},
+		{"a platform subdomain page on the platform address", "https://platform.test", "https://homepage.platform.test"},
+		{"the platform page on a registered hub's address", "https://hub.platform.test", "https://platform.test"},
+		{"the platform page on an address outside the platform domain", "https://core.internal", "https://platform.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			h := gateway.Boundary(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
-			request := httptest.NewRequest(http.MethodOptions, "/_matrix/client/v3/sync", nil)
-			request.Header.Set("Origin", origin)
+			request := httptest.NewRequest(http.MethodOptions, tc.target+"/_matrix/client/v3/sync", nil)
+			request.Header.Set("Origin", tc.origin)
 			request.Header.Set("Access-Control-Request-Method", http.MethodGet)
 			request.Header.Set("Access-Control-Request-Headers", "X-Alkemio-Client")
 			response := httptest.NewRecorder()
