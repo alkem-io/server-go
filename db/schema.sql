@@ -2208,9 +2208,9 @@ RETURNS bigint LANGUAGE sql STABLE SET search_path=pg_catalog,public AS $$
       AND (p_count_scope='role'::public.authz_count_scope OR a.entity_type=p_actor_type)
   ) + (
     SELECT count(*) FROM public.membership_request r JOIN public.entity a ON a.id=r.actor_id
-    JOIN public.entity re ON re.id=r.id -- the request's parent is its resource; its type keys the read to the requests
-    WHERE p_count_pending AND re.entity_type='membership_request' AND re.parent_id=p_resource
-      AND r.kind='membership_invitation'::public.authz_entity_kind AND r.state IN ('invited','accepting')
+    JOIN public.entity re ON re.id=r.id -- the request's parent is its resource
+    WHERE p_count_pending AND re.parent_id=p_resource AND r.kind='membership_invitation'::public.authz_entity_kind
+      AND r.state IN ('invited','accepting')
       AND p_role::public.authz_relation=ANY(r.roles::public.authz_relation[])
       AND r.id IS DISTINCT FROM p_exclude_request
       AND (p_exclude_actor IS NULL OR r.actor_id IS DISTINCT FROM p_exclude_actor)
