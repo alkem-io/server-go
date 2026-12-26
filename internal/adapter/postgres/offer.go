@@ -40,18 +40,6 @@ func (t *offerTransaction) OfferAdmission(ctx context.Context, target uuid.UUID,
 		GuestOnly: row.GuestOnly, EntryRole: credential.Role(row.EntryRole)}, mapErr(err)
 }
 
-// The exchange runs as platform work. The holders check uses the issuer as its bound identity.
-func (t *offerTransaction) OfferedRoleAdmission(ctx context.Context, actor uuid.UUID, offer app.Offer) (app.OfferedRoleAdmission, error) {
-	if err := pgscope.SetActorContext(ctx, t.db, app.ActingIdentity{Requester: offer.Issuer, Effective: offer.Issuer}); err != nil {
-		return app.OfferedRoleAdmission{}, mapErr(err)
-	}
-	row, err := t.q.OfferedRoleAdmission(ctx, sqlc.OfferedRoleAdmissionParams{
-		Target: offer.Target, Issuer: offer.Issuer, Actor: actor, Role: string(offer.Role), Offer: offer.ID,
-	})
-	return app.OfferedRoleAdmission{CanInvite: row.CanInvite, Declared: row.Declared,
-		Usage: app.MembershipRoleUsage{Limit: row.MaxHolders, Limited: row.Limited, Usage: row.Usage}}, mapErr(err)
-}
-
 func (t *offerTransaction) InsertOffer(ctx context.Context, offer app.Offer) error {
 	return mapErr(t.q.InsertOffer(ctx, sqlc.InsertOfferParams{ID: offer.ID, Target: offer.Target, Issuer: offer.Issuer,
 		Role: string(offer.Role), CreatedAt: offer.CreatedAt, SecretHash: offer.TokenHash[:], Deadline: offer.ExpiresAt, Uses: offer.Uses}))
@@ -67,15 +55,21 @@ func (t *offerTransaction) FindOffer(ctx context.Context, key app.OfferLookup) (
 		ExpiresAt: row.ExpiresAt}, mapErr(err)
 }
 
-func (t *offerTransaction) OfferGrantState(ctx context.Context, actor uuid.UUID, offer app.Offer, entry credential.Role) (app.OfferGrantState, error) {
-	if entry != "" {
-		row, err := t.q.OfferBearersGrantState(ctx, sqlc.OfferBearersGrantStateParams{
-			Actor: actor, Offer: offer.ID, Target: offer.Target, EntryRole: string(entry),
-		})
-		return app.OfferGrantState{Held: row.Held, UsedUp: row.UsedUp, EntryHeld: row.EntryHeld}, mapErr(err)
+// The exchange runs as platform work. The holders check of the issuer's standing runs under the issuer as bound identity.
+func (t *offerTransaction) OfferGrantState(ctx context.Context, actor uuid.UUID, offer app.Offer, mode string, entry credential.Role, standing bool) (app.OfferGrantState, error) {
+	if standing {
+		if err := pgscope.SetActorContext(ctx, t.db, app.ActingIdentity{Requester: offer.Issuer, Effective: offer.Issuer}); err != nil {
+			return app.OfferGrantState{}, mapErr(err)
+		}
 	}
-	row, err := t.q.OfferGrantState(ctx, sqlc.OfferGrantStateParams{Actor: actor, Offer: offer.ID})
-	return app.OfferGrantState{Held: row.Held, UsedUp: row.UsedUp}, mapErr(err)
+	row, err := t.q.OfferGrantState(ctx, sqlc.OfferGrantStateParams{Actor: actor, Target: offer.Target, EntryRole: string(entry),
+		Standing: standing, Issuer: offer.Issuer, Role: string(offer.Role), Offer: offer.ID, Mode: mode})
+	return app.OfferGrantState{Held: row.Held, UsedUp: row.UsedUp, EntryHeld: row.EntryHeld, CanInvite: row.CanInvite,
+		Offered: app.OfferRoleCapacity{Admitted: row.OfferedAdmitted,
+			Usage: app.MembershipRoleUsage{Limit: row.OfferedMaxHolders, Limited: row.OfferedLimited, Usage: row.OfferedUsage}},
+		Entry: app.OfferRoleCapacity{Admitted: row.EntryAdmitted,
+			Usage: app.MembershipRoleUsage{Limit: row.EntryMaxHolders, Limited: row.EntryLimited, Usage: row.EntryUsage}},
+	}, mapErr(err)
 }
 
 func (t *offerTransaction) InsertOfferGuest(ctx context.Context, deadline time.Time) (uuid.UUID, error) {

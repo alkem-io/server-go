@@ -39,25 +39,26 @@ type OfferAdmission struct {
 	EntryRole  credential.Role // the entry role the offered role requires, empty where it requires none
 }
 
+// OfferGrantState is what a redemption decides on, read before it writes. CanInvite is read only when asked for.
 type OfferGrantState struct {
-	Held, UsedUp, EntryHeld bool
+	Held, UsedUp, EntryHeld, CanInvite bool
+	Offered, Entry                     OfferRoleCapacity
 }
 
-type OfferedRoleAdmission struct {
-	CanInvite, Declared bool
-	Usage               MembershipRoleUsage
+// OfferRoleCapacity is a role's admission for the bearer on the offer's target and its holders against the role's maximum.
+type OfferRoleCapacity struct {
+	Admitted bool
+	Usage    MembershipRoleUsage
 }
 
 type OfferTransaction interface {
 	BoundAuthorization
-	MembershipGrantAdmission
 	OfferAdmission(context.Context, uuid.UUID, credential.Role) (OfferAdmission, error)
 	InsertOffer(context.Context, Offer) error
 	FindOffer(context.Context, OfferLookup) (Offer, error)
 	ListLiveOffers(context.Context, uuid.UUID) ([]Offer, error)
-	// With an entry role, count uses per bearer and read whether this bearer already holds that role.
-	OfferGrantState(ctx context.Context, actor uuid.UUID, offer Offer, entry credential.Role) (OfferGrantState, error)
-	OfferedRoleAdmission(ctx context.Context, actor uuid.UUID, offer Offer) (OfferedRoleAdmission, error)
+	// With standing, the issuer's current INVITE on the target is read too.
+	OfferGrantState(ctx context.Context, actor uuid.UUID, offer Offer, mode string, entry credential.Role, standing bool) (OfferGrantState, error)
 	InsertOfferGuest(context.Context, time.Time) (uuid.UUID, error)
 	LinkOfferGuestSession(context.Context, uuid.UUID, string) error
 	Credentials() credential.Repository
@@ -176,12 +177,15 @@ func (s OfferService) issueGuest(ctx context.Context, tx OfferTransaction, resul
 // grantOffer gives the bearer what a link offers, as an accepted invitation does: a role that requires the target's entry role
 // comes with the entry role, and only while the link's issuer still holds INVITE on the target; otherwise, or when the
 // role's maximum is reached, the bearer gets the entry role alone. So does the issuer redeeming their own link, as an invitation
-// an actor makes to itself withholds its extra roles.
+// an actor makes to itself withholds its extra roles. The issuer's standing is read once, before the writes and without a lock:
+// a revocation of it committed meanwhile leaves the bearer what redeeming just before that revocation would have, because a
+// credential keeps no tie to its issuer's standing. Either order is a valid outcome and nothing fails, so it is not a race.
 func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, mode string, entry credential.Role) error {
 	if entry == offer.Role {
 		entry = ""
 	}
-	state, err := tx.OfferGrantState(ctx, actor, offer, entry)
+	standing := entry != "" && actor != offer.Issuer
+	state, err := tx.OfferGrantState(ctx, actor, offer, mode, entry, standing)
 	if err != nil || state.Held {
 		return err
 	}
@@ -189,24 +193,20 @@ func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uui
 		return domain.ErrNotFound
 	}
 	if entry == "" {
-		return grantOfferRole(ctx, tx, offer, actor, mode, offer.Role)
+		return grantOfferRole(ctx, tx, offer, actor, offer.Role, state.Offered)
 	}
 	if !state.EntryHeld {
-		if err := grantOfferRole(ctx, tx, offer, actor, mode, entry); err != nil {
+		if err := grantOfferRole(ctx, tx, offer, actor, entry, state.Entry); err != nil {
 			return err
 		}
 	}
-	if actor == offer.Issuer {
+	if !standing || !state.CanInvite {
 		return nil
 	}
-	admission, err := tx.OfferedRoleAdmission(ctx, actor, offer)
-	if err != nil || !admission.CanInvite {
-		return err
-	}
-	if !admission.Declared {
+	if !state.Offered.Admitted {
 		return domain.ErrForbidden
 	}
-	if admission.Usage.Limited && admission.Usage.Usage >= int64(admission.Usage.Limit) {
+	if state.Offered.Usage.Limited && state.Offered.Usage.Usage >= int64(state.Offered.Usage.Limit) {
 		return nil
 	}
 	err = writeOfferRole(ctx, tx, offer, actor, offer.Role)
@@ -216,8 +216,8 @@ func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uui
 	return err
 }
 
-func grantOfferRole(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, mode string, role credential.Role) error {
-	if err := AdmitMembershipGrants(ctx, tx, actor, offer.ID, string(role), MembershipPlacement{offer.Target, mode}); err != nil {
+func grantOfferRole(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, role credential.Role, capacity OfferRoleCapacity) error {
+	if err := capacity.Usage.check(capacity.Admitted); err != nil {
 		return err
 	}
 	return writeOfferRole(ctx, tx, offer, actor, role)

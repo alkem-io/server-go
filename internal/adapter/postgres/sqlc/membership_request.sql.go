@@ -329,45 +329,50 @@ WITH target AS MATERIALIZED (
   SELECT id,value_schema#>>'{properties,membership,properties,allow_space_invitations,default}' AS default_value
   FROM attribute_type WHERE namespace='core' AND name='org_settings' OFFSET 0
  ) org ON true
- WHERE e.id=$2::uuid
+ WHERE e.id=$1::uuid
 ), roles AS MATERIALIZED (
  SELECT ((k.demand).actor_type).entity_type AS entity_type,k.policy AS rule,k.admits
  FROM authz_credential_role_selection(ARRAY(
-  SELECT ROW($2::uuid,$3::text::public.authz_credential_role,
-   ROW('exact',cfg.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
-  FROM entity_type_config cfg WHERE cfg.is_actor AND cfg.principal_capable
-   AND ($4::text IS NULL OR cfg.entity_type::text=$4::text)),false) AS k(demand,policy,admits)
-), page AS MATERIALIZED (
+  SELECT ROW($1::uuid,$3::text::public.authz_credential_role,
+   ROW('exact',kind::public.authz_entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM unnest($4::text[]) kind),false) AS k(demand,policy,admits)
+), candidates AS (
+ -- Sorted on the reads the order needs; the activity and entry-role checks run only on the rows the page takes.
  SELECT e.id,e.entity_type,p.display_name,(f.entity_id IS NULL) AS unpromoted,
-  t.parent_id,t.settings_type,t.default_value,COALESCE(t.account_id=e.parent_id,false) AS same_account
+  t.id AS resource,t.parent_id,t.settings_type,t.default_value,COALESCE(t.account_id=e.parent_id,false) AS same_account
  FROM target t CROSS JOIN roles k
- JOIN LATERAL (SELECT id,entity_type,parent_id FROM entity e WHERE e.entity_type=k.entity_type AND actor_active(e.id) OFFSET 0) e ON true
+ JOIN LATERAL (SELECT id,entity_type,parent_id FROM entity e WHERE e.entity_type=k.entity_type OFFSET 0) e ON true
  JOIN LATERAL (SELECT display_name FROM profile p WHERE p.entity_id=e.id
   AND ($5::text IS NULL OR p.display_name ILIKE '%'||$5::text||'%') OFFSET 0) p ON true
  LEFT JOIN LATERAL (SELECT entity_id FROM entity_fact f WHERE f.entity_id=e.id AND f.fact_id='promote' AND (f.value).boolean_value OFFSET 0) f ON true
- LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=e.id AND c.resource_id=t.id
-  AND c.role::public.authz_relation=$1::text::public.authz_relation AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) OFFSET 0) member ON true
  WHERE 'invite'=ANY((k.rule).entry_modes) AND k.admits
-  AND member.actor_id IS NULL
   AND (f.entity_id IS NULL,p.display_name,e.id)>(COALESCE($6::boolean,false),
    COALESCE($7::text,''),COALESCE($8::uuid,'00000000-0000-0000-0000-000000000000'::uuid))
- ORDER BY unpromoted,p.display_name,e.id LIMIT $9::integer
-), pending AS (
- SELECT r.actor_id,bool_or(r.kind='membership_invitation') AS invited,bool_or(r.kind='membership_application') AS applied
- FROM membership_request r JOIN LATERAL (SELECT parent_id FROM entity re WHERE re.id=r.id OFFSET 0) re ON true
- WHERE r.actor_id=ANY(ARRAY(SELECT id FROM page)) AND re.parent_id=$2::uuid
-  AND ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
-    OR (r.kind='membership_application' AND r.state IN ('new','approving')))
- GROUP BY r.actor_id
+ ORDER BY unpromoted,p.display_name,e.id OFFSET 0
+), page AS MATERIALIZED (
+ SELECT c.id,c.entity_type,c.display_name,c.unpromoted,c.parent_id,c.settings_type,c.default_value,c.same_account
+ FROM candidates c
+ WHERE actor_active(c.id) AND NOT EXISTS(SELECT FROM credential m WHERE m.actor_id=c.id AND m.resource_id=c.resource
+  AND m.role::public.authz_relation=$2::text::public.authz_relation
+  AND (m.expires_at IS NULL OR m.expires_at>transaction_timestamp()))
+ ORDER BY c.unpromoted,c.display_name,c.id LIMIT $9::integer
+
 )
 SELECT p.id,p.display_name::text AS display_name,p.unpromoted::boolean AS unpromoted,p.entity_type::text AS actor_type,
  (parent_member.actor_id IS NOT NULL)::boolean AS parent_member,
  COALESCE(pending.invited,false)::boolean AS invited,COALESCE(pending.applied,false)::boolean AS applied,
  COALESCE(COALESCE(setting.value#>>'{membership,allow_space_invitations}',p.default_value)::boolean,false)::boolean AS accepts_space_invitations,
  (admin.resource_id IS NOT NULL)::boolean AS has_admin,p.same_account::boolean AS same_account
-FROM page p LEFT JOIN pending ON pending.actor_id=p.id
+FROM page p
+LEFT JOIN LATERAL (
+ SELECT bool_or(r.kind='membership_invitation') AS invited,bool_or(r.kind='membership_application') AS applied
+ FROM membership_request r JOIN LATERAL (SELECT parent_id FROM entity re WHERE re.id=r.id OFFSET 0) re ON true
+ WHERE r.actor_id=p.id AND re.parent_id=$1::uuid
+  AND ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
+    OR (r.kind='membership_application' AND r.state IN ('new','approving')))
+) pending ON true
 LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=p.id AND c.resource_id=p.parent_id
- AND c.role::public.authz_relation=$1::text::public.authz_relation AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) OFFSET 0) parent_member ON true
+ AND c.role::public.authz_relation=$2::text::public.authz_relation AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) OFFSET 0) parent_member ON true
 LEFT JOIN LATERAL (SELECT value FROM entity_attribute a
  WHERE a.entity_id=p.id AND a.attribute_type_id=p.settings_type OFFSET 0) setting ON true
 LEFT JOIN LATERAL (SELECT resource_id FROM credential c WHERE c.resource_id=p.id
@@ -376,10 +381,10 @@ ORDER BY p.unpromoted,p.display_name,p.id
 `
 
 type MembershipInviteDirectoryParams struct {
-	EntryRole       string
 	Resource        uuid.UUID
+	EntryRole       string
 	Role            string
-	ActorType       *string
+	ActorKinds      []string
 	Terms           *string
 	AfterUnpromoted *bool
 	AfterName       *string
@@ -400,16 +405,17 @@ type MembershipInviteDirectoryRow struct {
 	SameAccount             bool
 }
 
-// Active actors of the principal-capable kinds an invitation to the role admits (an invitee answers as itself, so a kind
-// that cannot act, such as an account, is never listed), not yet holding the resource's entry role, by name
+// Active actors of the given principal-capable kinds (the caller's registry) an invitation to the role admits (an invitee
+// answers as itself, so a kind that cannot act, such as an account, is never listed), not yet holding the resource's entry role, by name
 // after the cursor, with the facts their invite outcomes read; the outcome and the face verdict decide the listing.
 // Promoted actors first (legacy library.service.ts:65-72 at 77fb57b60), then by name.
+// each page row's own open requests on the resource, by the actor's key
 func (q *Queries) MembershipInviteDirectory(ctx context.Context, arg MembershipInviteDirectoryParams) ([]MembershipInviteDirectoryRow, error) {
 	rows, err := q.db.Query(ctx, MembershipInviteDirectory,
-		arg.EntryRole,
 		arg.Resource,
+		arg.EntryRole,
 		arg.Role,
-		arg.ActorType,
+		arg.ActorKinds,
 		arg.Terms,
 		arg.AfterUnpromoted,
 		arg.AfterName,
@@ -725,7 +731,7 @@ WITH RECURSIVE requests AS MATERIALIZED (
 )
 SELECT a.request::uuid AS request,a.id::uuid AS space,COALESCE(a.handle,'')::text AS handle,p.display_name::text AS display_name,
  (a.depth=0 OR (COALESCE(r.invited_to_parent,false) AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=r.actor_id
-   AND c.resource_id=a.id AND c.role::text=r.membership_entry_role::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))))::boolean AS joining
+   AND c.resource_id=a.id AND c.role::public.authz_relation=r.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))))::boolean AS joining
 FROM spaces a JOIN requests r ON r.id=a.request JOIN names p ON p.entity_id=a.id
 ORDER BY a.request,a.depth DESC
 `
@@ -839,7 +845,7 @@ func (q *Queries) MembershipMissingAncestors(ctx context.Context, arg Membership
 const MembershipRequestRows = `-- name: MembershipRequestRows :many
 WITH viewer_accounts AS MATERIALIZED (
  SELECT account.id,account.parent_id FROM credential c JOIN entity account ON account.id=c.resource_id
- WHERE c.actor_id=$2::uuid AND c.role::text='admin' AND c.resource_type='account' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
+ WHERE c.actor_id=$2::uuid AND c.role::public.authz_relation='admin' AND c.resource_type='account' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
 ), viewer_addressees AS (
  SELECT parent_id AS id FROM viewer_accounts
  UNION
