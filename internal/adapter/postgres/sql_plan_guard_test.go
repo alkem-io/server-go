@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -479,19 +481,54 @@ func (n planNode) provesKey(keys indexKeyLookup) bool {
 }
 
 func (n planNode) matchingScans(id scanIdentity) []planNode {
+	return n.scansWhere(func(scan scanIdentity) bool { return scan == id })
+}
+
+func (n planNode) scansWhere(match func(scanIdentity) bool) []planNode {
 	var matches []planNode
 	// ModifyTable names the target as well as its child scan. Only the child reads it.
-	if strings.HasSuffix(n.Kind, " Scan") && id == (scanIdentity{n.Schema, n.Relation, n.Alias}) {
+	if strings.HasSuffix(n.Kind, " Scan") && match(scanIdentity{n.Schema, n.Relation, n.Alias}) {
 		matches = append(matches, n)
 	}
 	for _, child := range n.Children {
-		matches = append(matches, child.matchingScans(id)...)
+		matches = append(matches, child.scansWhere(match)...)
 	}
 	return matches
 }
 
+// PostgreSQL numbers a repeated alias (s, s_1, s_2, …) in the order of the relations one plan reads, so the executed and
+// generic plans of a statement number the same scan differently when only one keeps a trivial subquery scan. The order
+// holds: the k-th scan of a relation under one alias base in one plan is the k-th in the other.
+func (n planNode) aliasPeers(id scanIdentity) []planNode {
+	numbered := func(alias string) (string, int) {
+		if i := strings.LastIndexByte(alias, '_'); i > 0 {
+			if k, err := strconv.Atoi(alias[i+1:]); err == nil && k > 0 {
+				return alias[:i], k
+			}
+		}
+		return alias, 0
+	}
+	base, _ := numbered(id.alias)
+	peers := n.scansWhere(func(scan scanIdentity) bool {
+		b, _ := numbered(scan.alias)
+		return scan.schema == id.schema && scan.relation == id.relation && b == base
+	})
+	slices.SortStableFunc(peers, func(a, b planNode) int {
+		_, i := numbered(a.Alias)
+		_, j := numbered(b.Alias)
+		return cmp.Compare(i, j)
+	})
+	return peers
+}
+
+// A single scan, by its place among its alias peers in the executed plan; place -1 when its alias is not unique there.
+type singleScan struct {
+	scanIdentity
+	place, peers int
+}
+
 type observedPlan struct {
-	singleScans map[scanIdentity]struct{}
+	singleScans map[singleScan]struct{}
 	name        string
 	startup     bool
 	completeSet bool
@@ -729,9 +766,15 @@ func (a *planAudit) inspectActual(report func(string, ...any), name string, plan
 		// plan must prove an index on the requested key for the same scan.
 		if scan.Kind == "Seq Scan" && scan.loops() == 1 && scan.Alias != "" {
 			if observed.singleScans == nil {
-				observed.singleScans = map[scanIdentity]struct{}{}
+				observed.singleScans = map[singleScan]struct{}{}
 			}
-			observed.singleScans[scanIdentity{scan.Schema, scan.Relation, scan.Alias}] = struct{}{}
+			id := scanIdentity{scan.Schema, scan.Relation, scan.Alias}
+			peers := plan.aliasPeers(id)
+			place := slices.IndexFunc(peers, func(peer planNode) bool { return peer.Alias == scan.Alias })
+			if slices.ContainsFunc(peers[place+1:], func(peer planNode) bool { return peer.Alias == scan.Alias }) {
+				place = -1
+			}
+			observed.singleScans[singleScan{id, place, len(peers)}] = struct{}{}
 			return
 		}
 		if a.record(key, scan.loops()) {
@@ -877,10 +920,10 @@ func (a *planAudit) inspectGeneric(name string, observed observedPlan, plan plan
 	plan.inspect(name, true, false, false, func(key string, scan planNode) {
 		a.record(key, scan.loops())
 	})
-	for id := range observed.singleScans {
-		key := name + "\tSeq Scan\t" + id.relation
-		matches := plan.matchingScans(id)
-		if len(matches) != 1 || !matches[0].provesKey(keys) {
+	for single := range observed.singleScans {
+		key := name + "\tSeq Scan\t" + single.relation
+		peers := plan.aliasPeers(single.scanIdentity)
+		if single.place < 0 || len(peers) != single.peers || !peers[single.place].provesKey(keys) {
 			a.record(key, 1)
 		} else if a.report {
 			fmt.Printf("sql-plan accepted\tsingle scan with generic key\t%s\t1\n", key)
@@ -1149,6 +1192,57 @@ func TestSQLPlanSingleScanRequiresGenericPlanOfItsQuery(t *testing.T) {
 	require.Zero(t, gaps)
 	require.Equal(t, map[string]int{first: 1, second: 1}, calls)
 	require.Equal(t, map[string]float64{name + "\tSeq Scan\twidget": 1}, audit.offenders)
+}
+
+func TestSQLPlanSingleScanMatchesRenumberedAliases(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
+	// The executed plan kept a trivial subquery scan s that the generic plan dropped, so its later s aliases run one ahead.
+	// Its first widget scan walks a range under a LIMIT, which proves no key and is no single scan.
+	walk := planNode{Kind: "Index Scan", Schema: "public", Relation: "widget", Alias: "s_14", Index: "widget_created", IndexCond: "(s_14.created_at < $2)"}
+	executed := planNode{Kind: "Append", Children: []planNode{
+		{Kind: "Subquery Scan", Alias: "s", Loops: planLoops(1)},
+		{Kind: "Limit", Children: []planNode{walk}},
+		{Kind: "Seq Scan", Schema: "public", Relation: "widget", Alias: "s_16", Filter: "(s_16.id = ANY ((InitPlan 1).col1))", Loops: planLoops(1)},
+		{Kind: "Seq Scan", Schema: "public", Relation: "widget", Alias: "s_19", Filter: "(s_19.id = ANY ((InitPlan 2).col1))", Loops: planLoops(1)},
+	}}
+	genericWalk := walk
+	genericWalk.Alias, genericWalk.IndexCond = "s_13", "(s_13.created_at < $2)"
+	first := planNode{Kind: "Index Scan", Schema: "public", Relation: "widget", Alias: "s_15", Index: "widget_pkey", IndexCond: "(s_15.id = ANY ((InitPlan 1).col1))"}
+	second, unkeyed := first, first
+	second.Alias, second.IndexCond = "s_18", "(s_18.id = ANY ((InitPlan 2).col1))"
+	unkeyed.Alias, unkeyed.IndexCond = "s_18", ""
+	keys := func(_, index string) indexKeyInfo {
+		switch index {
+		case "widget_pkey":
+			return indexKeyInfo{columns: []string{"id"}, unique: [][]string{{"id"}}}
+		case "widget_created":
+			return indexKeyInfo{columns: []string{"created_at"}}
+		}
+		return indexKeyInfo{}
+	}
+	misplaced := genericWalk
+	misplaced.Alias = "s_16"
+	limited := func(scan planNode) planNode { return planNode{Kind: "Limit", Children: []planNode{scan}} }
+	for _, tc := range []struct {
+		name    string
+		generic []planNode
+		want    bool
+	}{
+		{"each renumbered scan keyed beside a range walk", []planNode{limited(genericWalk), first, second}, true},
+		{"a renumbered scan unkeyed", []planNode{limited(genericWalk), first, unkeyed}, false},
+		{"a renumbered scan missing", []planNode{limited(genericWalk), first}, false},
+		{"the range walk numbered in a single scan's place", []planNode{first, limited(misplaced), second}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			audit := planAudit{offenders: map[string]float64{}}
+			var observed observedPlan
+			audit.inspectActual(t.Errorf, "Fixture", executed, &observed)
+			audit.inspectGeneric("Fixture", observed, planNode{Kind: "Append", Children: tc.generic}, keys)
+			if got := len(audit.offenders) == 0; got != tc.want {
+				t.Fatalf("key proof = %t, want %t: %v", got, tc.want, audit.offenders)
+			}
+		})
+	}
 }
 
 func TestSQLPlanStructuralKeyOverPostgres(t *testing.T) {
