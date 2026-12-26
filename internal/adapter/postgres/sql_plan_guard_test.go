@@ -1198,7 +1198,7 @@ func TestSQLPlanSingleScanMatchesRenumberedAliases(t *testing.T) {
 	// Serial: it exercises the package-wide SQL plan audit.
 	// The executed plan kept a trivial subquery scan s that the generic plan dropped, so its later s aliases run one ahead.
 	// Its first widget scan walks a range under a LIMIT, which proves no key and is no single scan.
-	walk := planNode{Kind: "Index Scan", Schema: "public", Relation: "widget", Alias: "s_14", Index: "widget_created", IndexCond: "(s_14.created_at < $2)"}
+	walk := planNode{Kind: "Index Scan", Schema: "public", Relation: "widget", Alias: "s_14", Index: "widget_created_id", IndexCond: "(s_14.created_at < $2)"}
 	executed := planNode{Kind: "Append", Children: []planNode{
 		{Kind: "Subquery Scan", Alias: "s", Loops: planLoops(1)},
 		{Kind: "Limit", Children: []planNode{walk}},
@@ -1215,13 +1215,13 @@ func TestSQLPlanSingleScanMatchesRenumberedAliases(t *testing.T) {
 		switch index {
 		case "widget_pkey":
 			return indexKeyInfo{columns: []string{"id"}, unique: [][]string{{"id"}}}
-		case "widget_created":
-			return indexKeyInfo{columns: []string{"created_at"}}
+		case "widget_created_id": // a range on a composite index's leading key proves no key
+			return indexKeyInfo{columns: []string{"created_at", "id"}}
 		}
 		return indexKeyInfo{}
 	}
 	misplaced := genericWalk
-	misplaced.Alias = "s_16"
+	misplaced.Alias, misplaced.IndexCond = "s_16", "(s_16.created_at < $2)"
 	limited := func(scan planNode) planNode { return planNode{Kind: "Limit", Children: []planNode{scan}} }
 	for _, tc := range []struct {
 		name    string

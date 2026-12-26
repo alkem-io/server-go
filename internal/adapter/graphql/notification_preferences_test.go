@@ -71,6 +71,10 @@ VALUES($1,platform_id(),'content-full-access')`, outsider)
 	other := f.request(t, owner, update, args)
 	require.Len(t, other.Errors, 1)
 	require.Equal(t, "VALIDATION", other.Errors[0].Extensions.Code)
+	args["value"] = channels{"membership_requested\x00": {"email": false}} // the names are read in SQL, whose text holds no NUL
+	unstorable := f.request(t, owner, update, args)
+	require.Len(t, unstorable.Errors, 1)
+	require.Equal(t, "VALIDATION", unstorable.Errors[0].Extensions.Code)
 
 	args["value"] = channels{"membership_requested": {"email": true}}
 	f.request(t, owner, update, args).read(t, "setSettings", &result)
