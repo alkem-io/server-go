@@ -364,7 +364,18 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
  INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at) SELECT 'post-created',$3,p.id,$1,$1,now()-p.n*interval '1 minute' FROM posts p`,
 		crowded, hidden, stranger)
 	require.NoError(t, err)
+	// a year of other spaces' history, 40 events in each of 100 spaces: the reads below are planned with the statistics of a
+	// table they must not scan, gathered as autovacuum would gather them after this commit, so every run plans with them
+	others := make([]uuid.UUID, 100)
+	for i := range others {
+		others[i] = space(account, creator, "inherit")
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+ SELECT 'callout-published',$2,s,s,s,now()-n*interval '9 days' FROM unnest($1::uuid[]) s CROSS JOIN generate_series(1,40) n`, others, creator)
+	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
+	_, err = owner.Exec(ctx, "ANALYZE activity")
+	require.NoError(t, err)
 	// each space's candidates are one probe of the scope index below its bound, and the candidates meet the readable
 	// subjects in one hash join on the subject, not an array search for each candidate
 	explainConn, err := owner.Acquire(ctx)
@@ -406,7 +417,7 @@ func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
 	row, entries := lastActivity(active, 8, nil)
 	require.True(t, row.Found)
 	require.True(t, activeAt.Equal(row.LastActivityAt))
-	require.Equal(t, int64(2), entries, "a space reads its own two events, none of the other spaces' 63")
+	require.Equal(t, int64(2), entries, "a space reads its own two events, none of the other spaces' 4063")
 	row, entries = lastActivity(quiet, 8, nil)
 	require.True(t, row.Found)
 	require.True(t, quietAt.Equal(row.LastActivityAt), "the excluded newer event is skipped")

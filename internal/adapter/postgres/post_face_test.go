@@ -173,7 +173,10 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // once instead of a join that rescans the faces per tier.
 // 1248: the owners' choice sets are read once by the owners' keys, each owner's type and selected attributes mapped once,
 // instead of a probe per facet target that analyzed statistics turn into a sequential scan per target (+5).
-const sharedStatementPlanNodes = 1248
+// 1266: a shown subspace's first phase is read once for the statement, the spaces' default phase sets by the spaces' keys
+// and their phases by the sets' keys, and mapped by space, instead of a probe per card row that analyzed statistics turn
+// into a sequential scan per row (+18).
+const sharedStatementPlanNodes = 1266
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.
