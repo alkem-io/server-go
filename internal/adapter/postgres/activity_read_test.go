@@ -347,8 +347,13 @@ func TestActivityVacuumWaitsOutAnOlderSnapshot(t *testing.T) {
 		defer func() { _ = older.Rollback(context.WithoutCancel(ctx)) }()
 		deadline := time.After(30 * time.Second)
 		for {
+			// every way out but the counted vacuum fails the test: a released snapshot must never let it pass unproven
 			var n int64
-			if err := pool.QueryRow(ctx, vacuums).Scan(&n); err != nil || n > before {
+			if err := pool.QueryRow(ctx, vacuums).Scan(&n); err != nil {
+				t.Errorf("reading activity's vacuum count: %v", err)
+				return
+			}
+			if n > before {
 				return
 			}
 			select {
@@ -356,6 +361,7 @@ func TestActivityVacuumWaitsOutAnOlderSnapshot(t *testing.T) {
 				t.Errorf("no vacuum of activity ran under the older snapshot")
 				return
 			case <-ctx.Done():
+				t.Errorf("the test ended before a vacuum of activity ran under the older snapshot")
 				return
 			case <-time.After(20 * time.Millisecond):
 			}
