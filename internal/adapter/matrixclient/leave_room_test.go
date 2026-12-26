@@ -64,7 +64,7 @@ func TestLeaveRoomUsesVerifiedActorAndCanonicalRoom(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before := calls
 			path := fmt.Sprintf("/_matrix/client/v3/rooms/%s/leave", tc.roomID)
-			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body))
+			req := httptest.NewRequest(http.MethodPost, "https://platform.example.test"+path, strings.NewReader(tc.body))
 			req.Header.Set("X-Alkemio-Client", "web")
 			resolver.result = app.SessionResolution{State: app.SessionAbsent}
 			if tc.auth {

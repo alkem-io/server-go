@@ -3,6 +3,7 @@ package postgres
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -17,7 +18,8 @@ import (
 // A registered innovation hub's own HTTPS address carries the browser chat as the platform's does (#327), so the
 // session checks follow. Every other origin is refused before them: an unregistered subdomain, plain HTTP, another
 // port, another domain and the hub's subdomain alone. The address the edge names is held to the same rule, so an
-// unregistered subdomain's same-origin request, which sends no Origin, is refused too.
+// unregistered subdomain's request without an Origin is refused too, and each origin is admitted only on its own
+// address, where it needs no CORS grant.
 func TestMatrixGatewayAdmitsRegisteredHubOrigins(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -44,6 +46,8 @@ func TestMatrixGatewayAdmitsRegisteredHubOrigins(t *testing.T) {
 		"https://demo.platform.test.":    http.StatusForbidden,
 	} {
 		req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/_matrix/client/v3/rooms/room/send/m.room.message/txn", nil)
+		_, host, _ := strings.Cut(origin, "://")
+		req.Header.Set("X-Forwarded-Host", host) // same-origin: the edge names the origin's own address
 		req.Header.Set("Origin", origin)
 		req.Header.Set("X-Alkemio-Client", "web")
 		res := httptest.NewRecorder()
@@ -62,6 +66,8 @@ func TestMatrixGatewayAdmitsRegisteredHubOrigins(t *testing.T) {
 		{"grafana.platform.test", "https://grafana.platform.test", http.StatusForbidden},
 		{"identity.platform.test", "", http.StatusForbidden},
 		{"identity.platform.test", "https://identity.platform.test", http.StatusForbidden},
+		{"platform.test", "https://demo.platform.test", http.StatusForbidden},
+		{"demo.platform.test", "https://platform.test", http.StatusForbidden},
 	} {
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/sync", nil)
 		req.Header.Set("X-Forwarded-Host", tc.host)

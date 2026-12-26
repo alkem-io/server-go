@@ -217,7 +217,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		require.ErrorIs(t, store.SetMatrixPresence(actor, "online", "", time.Second), domain.ErrForbidden)
 	})
 	newRequest := func(method, path, body string, sessionCookie *http.Cookie) *http.Request {
-		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
+		r := httptest.NewRequestWithContext(ctx, method, "https://platform.test/_matrix/client"+path, strings.NewReader(body))
 		r.Header.Set("X-Alkemio-Client", "web")
 		if sessionCookie != nil {
 			r.AddCookie(sessionCookie)
@@ -1126,7 +1126,7 @@ func testMatrixSharedBrowserDevice(t *testing.T, router http.Handler, cookie *ht
 	const syncPath = "/v3/sync"
 	const whoami = "/v3/account/whoami"
 	request := func(path string) map[string]json.RawMessage {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_matrix/client"+path, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://platform.test/_matrix/client"+path, nil)
 		req.Header.Set("X-Alkemio-Client", "web")
 		req.AddCookie(cookie)
 		res := httptest.NewRecorder()
@@ -1167,7 +1167,7 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 			t.Helper()
 			sample = convRequestSample{}
 			started := time.Now()
-			r := httptest.NewRequestWithContext(context.WithValue(ctx, convRequestSampleKey{}, &sample), method, "/_matrix/client"+path, strings.NewReader(body))
+			r := httptest.NewRequestWithContext(context.WithValue(ctx, convRequestSampleKey{}, &sample), method, "https://platform.test/_matrix/client"+path, strings.NewReader(body))
 			r.Header.Set("X-Alkemio-Client", "web")
 			r.AddCookie(sessionCookie)
 			w := httptest.NewRecorder()
@@ -1334,7 +1334,7 @@ func testMatrixPresenceWritesDuringWaitingSync(t *testing.T, ctx context.Context
 ) {
 	t.Helper()
 	send := func(method, path, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
+		r := httptest.NewRequestWithContext(ctx, method, "https://platform.test/_matrix/client"+path, strings.NewReader(body))
 		r.Header.Set("X-Alkemio-Client", "web")
 		r.AddCookie(cookie)
 		w := httptest.NewRecorder()
@@ -1400,7 +1400,7 @@ func testMatrixPresenceAcrossCores(t *testing.T, pool *pgxpool.Pool, podA, podB 
 	client := func(sessionCookie *http.Cookie) func(pod http.Handler, method, path, body string) map[string]json.RawMessage {
 		return func(pod http.Handler, method, path, body string) map[string]json.RawMessage {
 			t.Helper()
-			r := httptest.NewRequestWithContext(t.Context(), method, "/_matrix/client"+path, strings.NewReader(body))
+			r := httptest.NewRequestWithContext(t.Context(), method, "https://platform.test/_matrix/client"+path, strings.NewReader(body))
 			r.Header.Set("X-Alkemio-Client", "web")
 			r.AddCookie(sessionCookie)
 			w := httptest.NewRecorder()
@@ -1497,7 +1497,7 @@ func testMatrixPresenceVisibilityAgrees(t *testing.T, pool *pgxpool.Pool, router
 	ctx := t.Context()
 	ids := matrixclient.MatrixIDs{Server: "platform.test"}
 	do := func(session *http.Cookie, method, path string) *httptest.ResponseRecorder {
-		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader("{}"))
+		r := httptest.NewRequestWithContext(ctx, method, "https://platform.test/_matrix/client"+path, strings.NewReader("{}"))
 		r.Header.Set("X-Alkemio-Client", "web")
 		r.AddCookie(session)
 		w := httptest.NewRecorder()
@@ -1593,7 +1593,7 @@ func testMatrixPresenceExtension(t *testing.T, pool *pgxpool.Pool, router http.H
 		sample = convRequestSample{}
 		started := time.Now()
 		r := httptest.NewRequestWithContext(context.WithValue(t.Context(), convRequestSampleKey{}, &sample), http.MethodPost,
-			"/_matrix/client/unstable/org.matrix.simplified_msc3575/sync"+query,
+			"https://platform.test/_matrix/client/unstable/org.matrix.simplified_msc3575/sync"+query,
 			strings.NewReader(`{"lists":{"all":{"ranges":[[0,99]],"timeline_limit":1}},"extensions":{`+extensions+`}}`))
 		r.Header.Set("X-Alkemio-Client", "web")
 		r.AddCookie(session)
@@ -2231,7 +2231,7 @@ func testMatrixSyncRoomSet(t *testing.T, pool *pgxpool.Pool, router http.Handler
 		updateID, spaceID := "!"+updates.String()+":platform.test", "!"+space.String()+":platform.test"
 		bearer := func(method, path, body string, status int) string {
 			t.Helper()
-			r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
+			r := httptest.NewRequestWithContext(ctx, method, "https://platform.test/_matrix/client"+path, strings.NewReader(body))
 			r.Header.Set("Authorization", "Bearer hosted-token")
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()

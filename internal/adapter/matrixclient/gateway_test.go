@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -82,19 +83,21 @@ func TestGatewayReadsTheHubsOncePerRequest(t *testing.T) {
 	require.Equal(t, 2, hubs.reads, "a routed request without an identity decides its origin itself")
 }
 
-// The session path serves the platform's address and a registered hub's own address, as the edge names it in
-// X-Forwarded-Host, from that address or the platform's origin (#327). Every subdomain of the platform receives the
-// session cookie, so one that is no registered hub is refused even for a same-origin request without an Origin.
+// One rule admits the session path (#327): a browser request is admitted only when its Origin, if any, is exactly its
+// own address, as the edge names it in X-Forwarded-Host, and that address is the platform's or a registered hub's.
+// Every other case is a refusal row here. Every admitted request is same-origin, so no response carries a CORS grant.
 func TestGatewayAdmitsThePlatformAndRegisteredHubAddresses(t *testing.T) {
 	for _, tc := range []struct {
 		name, host, origin string
 		want               int
 	}{
-		{"platform address", "platform.test", "", http.StatusOK},
-		{"platform address from a hub page", "platform.test", "https://hub.platform.test", http.StatusOK},
-		{"hub address, same origin", "hub.platform.test", "https://hub.platform.test", http.StatusOK},
+		{"platform address without an Origin", "platform.test", "", http.StatusOK},
+		{"platform address, same origin", "platform.test", "https://platform.test", http.StatusOK},
 		{"hub address without an Origin", "hub.platform.test", "", http.StatusOK},
-		{"hub address from the platform page", "hub.platform.test", "https://platform.test", http.StatusOK},
+		{"hub address, same origin", "hub.platform.test", "https://hub.platform.test", http.StatusOK},
+		{"platform address from a hub page", "platform.test", "https://hub.platform.test", http.StatusForbidden},
+		{"hub address from the platform page", "hub.platform.test", "https://platform.test", http.StatusForbidden},
+		{"hub address from another site", "hub.platform.test", "https://app.element.io", http.StatusForbidden},
 		{"unregistered subdomain without an Origin", "other.platform.test", "", http.StatusForbidden},
 		{"unregistered subdomain, same origin", "other.platform.test", "https://other.platform.test", http.StatusForbidden},
 		{"dashboard host without an Origin", "grafana.platform.test", "", http.StatusForbidden},
@@ -102,8 +105,9 @@ func TestGatewayAdmitsThePlatformAndRegisteredHubAddresses(t *testing.T) {
 		{"dashboard host from the platform page", "grafana.platform.test", "https://platform.test", http.StatusForbidden},
 		{"identity host without an Origin", "identity.platform.test", "", http.StatusForbidden},
 		{"identity host, same origin", "identity.platform.test", "https://identity.platform.test", http.StatusForbidden},
-		{"hub address from another origin", "hub.platform.test", "https://app.element.io", http.StatusForbidden},
-		{"address outside the platform domain", "core.internal", "", http.StatusOK},
+		{"address outside the platform domain without an Origin", "core.internal", "", http.StatusForbidden},
+		{"address outside the platform domain, same origin", "core.internal", "https://core.internal", http.StatusForbidden},
+		{"address outside the platform domain from the platform page", "core.internal", "https://platform.test", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			platform := &SessionAuth{Resolver: &platformResolverWitness{result: livePlatformResolution()}, Devices: &platformDevicesWitness{}, Logger: zap.NewNop()}
@@ -119,6 +123,7 @@ func TestGatewayAdmitsThePlatformAndRegisteredHubAddresses(t *testing.T) {
 			gateway.Boundary(gateway.Admit(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), false)).
 				ServeHTTP(res, req)
 			require.Equal(t, tc.want, res.Code, res.Body.String())
+			require.Empty(t, res.Header().Get("Access-Control-Allow-Origin"), "the session path grants no CORS")
 		})
 	}
 }
@@ -129,6 +134,7 @@ func TestGatewayAnswersUnavailableWhenItCannotReadTheHubs(t *testing.T) {
 	gateway, err := NewGateway(platform, nil, "https://platform.test", hubsUnavailable{})
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPut, "/_matrix/client/v3/rooms/room/send/m.room.message/txn", nil)
+	req.Header.Set("X-Forwarded-Host", "hub.platform.test")
 	req.Header.Set("Origin", "https://hub.platform.test")
 	req.Header.Set("X-Alkemio-Client", "web")
 	res := httptest.NewRecorder()
@@ -204,6 +210,7 @@ func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, endpoint, nil)
 			if tc.origin != "" {
 				req.Header.Set("Origin", tc.origin)
+				req.Header.Set("X-Forwarded-Host", strings.TrimPrefix(tc.origin, "https://")) // same-origin, as the edge names it
 			}
 			if tc.marker {
 				req.Header.Set("X-Alkemio-Client", "web")

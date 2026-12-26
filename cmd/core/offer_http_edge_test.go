@@ -47,7 +47,7 @@ func TestGatewayFailureReferences(t *testing.T) {
 		{"/_matrix/client/v3/sync", "web", "M_MISSING_TOKEN"},
 	} {
 		output.Reset()
-		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		r := httptest.NewRequest(http.MethodGet, origin+tc.path, nil)
 		r.Header.Set("Origin", origin)
 		r.Header.Set("Authorization", "malformed-auth-material")
 		r.Header.Set("X-Alkemio-Client", tc.matrixClient)

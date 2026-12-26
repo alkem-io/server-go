@@ -366,7 +366,7 @@ func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 	post := func(query string, status int) slidingTestReply {
 		t.Helper()
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/_matrix/client"+slidingSyncPath+query, strings.NewReader(body))
+		r := httptest.NewRequest(http.MethodPost, "https://platform.test/_matrix/client"+slidingSyncPath+query, strings.NewReader(body))
 		r.Header.Set("X-Alkemio-Client", "web")
 		router.ServeHTTP(w, r)
 		require.Equal(t, status, w.Code, w.Body.String())
@@ -448,7 +448,7 @@ func slidingFixture(t *testing.T, ids MatrixIDs, ctx context.Context, reader Con
 	return func(pos, body string, status int) slidingTestReply {
 		t.Helper()
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/_matrix/client"+slidingSyncPath+"?pos="+url.QueryEscape(pos), strings.NewReader(body)))
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "https://platform.test/_matrix/client"+slidingSyncPath+"?pos="+url.QueryEscape(pos), strings.NewReader(body)))
 		require.Equal(t, status, w.Code, w.Body.String())
 		var response slidingTestReply
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))

@@ -8,10 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/go-chi/cors"
-
 	"github.com/alkem-io/server-go/internal/app"
-	"github.com/alkem-io/server-go/internal/logging"
 )
 
 const GatewayIdentityHeader = "X-Alkemio-Matrix-Identity"
@@ -36,14 +33,9 @@ type HubOrigins interface {
 // originAdmitted marks a request whose address and origin Boundary has admitted, so each request reads the hubs once.
 type originAdmitted struct{}
 
+// Boundary admits the web client's session requests by allowSite's one rule, same-origin only, so they carry no CORS
+// grant; every other request takes the bearer path.
 func (g *Gateway) Boundary(next http.Handler) http.Handler {
-	web := cors.Handler(cors.Options{
-		AllowedOrigins:   []string{g.origin},
-		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		ExposedHeaders:   []string{logging.RequestHeader, logging.ErrorHeader},
-		AllowedHeaders:   []string{"Accept", "Content-Type", "X-Request-Id", "X-Alkemio-Client"},
-		AllowCredentials: true,
-	})(next)
 	stock := BearerBoundary()(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requested := strings.ToLower(r.Header.Get("Access-Control-Request-Headers"))
@@ -51,10 +43,10 @@ func (g *Gateway) Boundary(next http.Handler) http.Handler {
 			switch {
 			case r.Header.Get(GatewayIdentityHeader) != "":
 				// Forward-auth decided the address and origin when it issued this identity; the edge clears a client's own.
-				web.ServeHTTP(w, r)
+				next.ServeHTTP(w, r)
 			case g.allowSite(w, r):
 				// Decided once: the admission below reads the verdict instead of reading the hubs again.
-				web.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), originAdmitted{}, true)))
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), originAdmitted{}, true)))
 			}
 			return
 		}
@@ -116,38 +108,31 @@ func (g *Gateway) platformEntry(w http.ResponseWriter, r *http.Request, next htt
 	})).ServeHTTP(w, r)
 }
 
-// allowSite admits a browser request on the platform's address or a registered hub's own address, from that address or
-// the platform's origin (#327), reading the hubs at most once. The edge names the address the browser used in
-// X-Forwarded-Host; any other subdomain of the platform receives its session cookie too, so it is refused. An address
-// outside the platform's domain never receives that cookie.
+// allowSite admits a browser request only on its own address, the platform's or a registered hub's (#327): an Origin,
+// when present, is exactly that address's origin, so every admitted request is same-origin. The edge names the address
+// the browser used in X-Forwarded-Host; any other address is refused, with or without an Origin. The hubs are read at
+// most once.
 func (g *Gateway) allowSite(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Add("Vary", "Origin")
 	host := strings.ToLower(r.Header.Get("X-Forwarded-Host"))
 	if host == "" {
 		host = strings.ToLower(r.Host)
 	}
-	hub := ""
-	if strings.HasSuffix(host, "."+g.host) {
-		hub = "https://" + host
+	own := "https://" + host
+	if host == g.host {
+		own = g.origin // the configured scheme, plain HTTP on a local stack
 	}
 	origins := r.Header.Values("Origin")
-	if len(origins) > 1 || len(origins) == 1 && origins[0] != g.origin && hub != "" && origins[0] != hub {
-		WriteError(w, Forbidden("platform origin required"))
-		return false
-	}
-	if len(origins) == 1 && origins[0] != g.origin {
-		hub = origins[0]
-	}
-	if hub == "" {
-		return true
-	}
-	w.Header().Add("Vary", "Origin")
-	ok, err := g.hubs.IsHubOrigin(r.Context(), hub)
-	if err != nil {
-		WriteError(w, g.platform.unavailable(r.Context(), "hub origin", err))
-		return false
+	ok := len(origins) == 0 || len(origins) == 1 && origins[0] == own
+	if ok && own != g.origin {
+		var err error
+		if ok, err = g.hubs.IsHubOrigin(r.Context(), own); err != nil {
+			WriteError(w, g.platform.unavailable(r.Context(), "hub origin", err))
+			return false
+		}
 	}
 	if !ok {
-		WriteError(w, Forbidden("platform origin required"))
+		WriteError(w, Forbidden("same-origin request on the platform or a registered hub required"))
 	}
 	return ok
 }

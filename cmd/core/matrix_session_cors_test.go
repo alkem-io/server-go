@@ -12,38 +12,25 @@ import (
 	"github.com/alkem-io/server-go/internal/config"
 )
 
+// The session path admits same-origin requests only, and a browser preflights only a cross-origin request, so every
+// session preflight is refused before it authenticates, the platform's own origin included: no CORS grant (#327).
 func TestEntryCORSIsolatesMatrixSessionPreflight(t *testing.T) {
 	t.Parallel()
 	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test", noHubOrigins{})
 	require.NoError(t, err)
-	for _, test := range []struct {
-		path    string
-		origin  string
-		headers string
-		status  int
-		allowed bool
-	}{
-		{"/_matrix/client/v3/sync", "https://platform.test", "X-Alkemio-Client", http.StatusOK, true},
-		{"/_matrix/client/v3/sync", "https://homepage.platform.test", "X-Alkemio-Client", http.StatusForbidden, false},
-		{"/_matrix/client/v3/sync", "https://foreign.test", "X-Alkemio-Client", http.StatusForbidden, false},
-	} {
-		t.Run(test.path+"/"+test.origin, func(t *testing.T) {
+	for _, origin := range []string{"https://platform.test", "https://homepage.platform.test", "https://foreign.test"} {
+		t.Run(origin, func(t *testing.T) {
 			called := false
 			h := gateway.Boundary(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
-			request := httptest.NewRequest(http.MethodOptions, test.path, nil)
-			request.Header.Set("Origin", test.origin)
+			request := httptest.NewRequest(http.MethodOptions, "/_matrix/client/v3/sync", nil)
+			request.Header.Set("Origin", origin)
 			request.Header.Set("Access-Control-Request-Method", http.MethodGet)
-			request.Header.Set("Access-Control-Request-Headers", test.headers)
+			request.Header.Set("Access-Control-Request-Headers", "X-Alkemio-Client")
 			response := httptest.NewRecorder()
 			h.ServeHTTP(response, request)
-			require.Equal(t, test.status, response.Code, response.Body.String())
+			require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
 			require.False(t, called, "preflight never authenticates or performs an operation")
-			if test.allowed {
-				require.Equal(t, test.origin, response.Header().Get("Access-Control-Allow-Origin"))
-				require.Equal(t, "true", response.Header().Get("Access-Control-Allow-Credentials"))
-			} else {
-				require.Empty(t, response.Header().Get("Access-Control-Allow-Origin"))
-			}
+			require.Empty(t, response.Header().Get("Access-Control-Allow-Origin"))
 		})
 	}
 }

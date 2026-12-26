@@ -98,7 +98,7 @@ func TestMatrixDeviceReadsRefuseNonStockSessions(t *testing.T) {
 			// A gateway-admitted anonymous viewer can access peek routes only.
 			Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler { return gateway.Admit(next, true) }, Routes: devices.Mount})
 			for _, path := range []string{"/v3/devices", "/v3/pushers"} {
-				req := httptest.NewRequest(http.MethodGet, "/_matrix/client"+path, nil)
+				req := httptest.NewRequest(http.MethodGet, "https://platform.test/_matrix/client"+path, nil)
 				if tc.token != "" {
 					req.Header.Set("Authorization", "Bearer "+tc.token)
 				}
@@ -116,7 +116,7 @@ func TestMatrixDeviceReadsRefuseNonStockSessions(t *testing.T) {
 }
 
 func deviceRouteRequest(handler http.Handler, method, path string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, "/_matrix/client"+path, nil)
+	req := httptest.NewRequest(method, "https://platform.test/_matrix/client"+path, nil)
 	req.Header.Set("Authorization", "Bearer token")
 	got := httptest.NewRecorder()
 	handler.ServeHTTP(got, req)

@@ -113,7 +113,7 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 		return fmt.Sprintf(`{"is_direct":true,"preset":"trusted_private_chat","invite":[%q],"power_level_content_override":{"invite":0,"events":{"m.call.member":0}}}`, ids.User(peer))
 	}
 	newRequest := func(ctx context.Context, method, path, body string, cookie *http.Cookie) *http.Request {
-		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
+		r := httptest.NewRequestWithContext(ctx, method, "https://platform.test/_matrix/client"+path, strings.NewReader(body))
 		r.Header.Set("X-Alkemio-Client", "web")
 		r.Header.Set("Content-Type", "application/json")
 		if cookie != nil {
