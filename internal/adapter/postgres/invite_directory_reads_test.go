@@ -29,8 +29,10 @@ func TestInviteDirectoryChecksOnlyThePagesCandidates(t *testing.T) {
 	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `SET LOCAL track_functions='all'`)
 		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `SET LOCAL enable_seqscan=off`) // a 40-row table may be scanned by cost; the keyed read is the claim
+		require.NoError(t, err)
 		const work = `SELECT (SELECT COALESCE(sum(calls),0) FROM pg_stat_xact_user_functions WHERE funcname='actor_active')::bigint,
- (SELECT COALESCE(sum(idx_tup_fetch),0) FROM pg_stat_xact_user_tables WHERE relname='membership_request')::bigint`
+ (SELECT COALESCE(sum(seq_tup_read+COALESCE(idx_tup_fetch,0)),0) FROM pg_stat_xact_user_tables WHERE relname='membership_request')::bigint`
 		var calls, scans, actors int64
 		require.NoError(t, tx.QueryRow(ctx, work).Scan(&calls, &scans))
 		require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM entity WHERE entity_type='user'`).Scan(&actors))

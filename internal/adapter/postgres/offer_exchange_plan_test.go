@@ -166,7 +166,9 @@ func TestOfferAndPickerStatementsReadDeclarationsByKey(t *testing.T) {
 			require.Contains(t, cond, "role)::authz_relation =", query)
 		}
 	}
-	for _, cond := range scans(sqlc.OfferAdmission, "entity_fact") {
+	facts := scans(sqlc.OfferAdmission, "entity_fact")
+	require.NotEmpty(t, facts, "the guest gate reads the ancestors' facts")
+	for _, cond := range facts {
 		require.Contains(t, cond, "entity_id =", "the guest gate reads each ancestor's fact by key")
 	}
 	require.Empty(t, scans(sqlc.DirectCandidates, "credential_allowed_role"), "the role name is cast, not looked up among every declaration")

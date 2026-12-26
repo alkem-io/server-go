@@ -177,7 +177,9 @@ func (s OfferService) issueGuest(ctx context.Context, tx OfferTransaction, resul
 // grantOffer gives the bearer what a link offers, as an accepted invitation does: a role that requires the target's entry role
 // comes with the entry role, and only while the link's issuer still holds INVITE on the target; otherwise, or when the
 // role's maximum is reached, the bearer gets the entry role alone. So does the issuer redeeming their own link, as an invitation
-// an actor makes to itself withholds its extra roles.
+// an actor makes to itself withholds its extra roles. The issuer's standing is read once, before the writes and without a lock:
+// a revocation of it committed meanwhile leaves the bearer what redeeming just before that revocation would have, because a
+// credential keeps no tie to its issuer's standing. Either order is a valid outcome and nothing fails, so it is not a race.
 func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, mode string, entry credential.Role) error {
 	if entry == offer.Role {
 		entry = ""
