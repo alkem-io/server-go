@@ -117,6 +117,7 @@ var hotStatements = []string{
 	sqlc.ReadPlainPostFace,
 	sqlc.ReadViewerFace,
 	sqlc.ReadSubtreePage,
+	sqlc.ReadLastVisibleActivity,
 	sqlc.ReadActorAccounts,
 	sqlc.ReadActorSettingFacts,
 	sqlc.ReadActorAdmission,
