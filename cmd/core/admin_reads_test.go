@@ -324,6 +324,8 @@ func TestAdminReadsMountedInCore(t *testing.T) {
 		require.Equal(t, []uuid.UUID{supporter}, ids(page))
 		_, codes = list(t, operator, `{types:["user"], platformRole:"support"}`)
 		require.Equal(t, []string{"FORBIDDEN"}, codes, "the users admin without the role's holders-read privilege")
+		_, codes = list(t, roles, `{types:["user"], platformRole:"no-such-role"}`)
+		require.Equal(t, []string{"FORBIDDEN"}, codes, "a name that is no role declares no holders-read privilege")
 		// The role's holders-read privilege alone admits the list, without the kind's admin list privilege.
 		var tester uuid.UUID
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_organization($1,$2,p_created_by=>$3,p_creator_roles=>false)->>'organization_id')::uuid`,

@@ -283,12 +283,14 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
  FROM actor_declaration cfg
  WHERE cfg.entity_type IN (SELECT a.entity_type FROM actor_set a)
 ), bound_field AS MATERIALIZED (
- -- Attribute bindings and privileges are shared by all selected actors of the same type.
- SELECT b.entity_type,f.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
- FROM actor_attribute_bindings b
+ -- Attribute bindings and privileges are shared by all selected actors of the same type. Only the bindings the requested
+ -- fields match read their attribute type: the fenced match keeps that order whatever the statistics (#62).
+ SELECT b.entity_type,b.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
+ FROM (SELECT b.entity_type,b.binding,f.field FROM actor_attribute_bindings b
+  JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
+   ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
+  OFFSET 0) b
  CROSS JOIN LATERAL (SELECT t.read_privilege,t.allowed_entity_types FROM attribute_type t WHERE t.id=(b.binding).attribute_type_id OFFSET 0) t
- JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
-  ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
 ), home_reference_rules AS MATERIALIZED (
  -- Expand the declared reference slots and privileges once per type.
  SELECT cfg.entity_type,unnest((cfg.read_projection).reference_bindings) AS ref
@@ -733,7 +735,8 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  -- the faces whose archived fact is true, read once by the keys of the faces of the types that declare it
  SELECT f.entity_id AS id FROM entity_fact f
  WHERE f.fact_id='archived' AND (f.value).boolean_value AND f.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
-  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'))))
+  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'
+   AND t.entity_type=ANY(ARRAY(SELECT DISTINCT x.entity_type FROM faces x))))))
 ), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,sqlc.arg(banner_meta)::boolean AS banner,
   sqlc.narg(meta_sections)::uuid[] AS sections,sqlc.narg(meta_choices)::uuid[] AS choices,sqlc.narg(meta_links)::uuid[] AS links FROM input i
@@ -1130,12 +1133,14 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM face_declaration cfg
  WHERE cfg.entity_type IN (SELECT a.entity_type FROM actor_set a)
 ), bound_field AS MATERIALIZED (
- -- Attribute bindings and privileges are shared by all selected actors of the same type.
- SELECT b.entity_type,f.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
- FROM actor_attribute_bindings b
+ -- Attribute bindings and privileges are shared by all selected actors of the same type. Only the bindings the requested
+ -- fields match read their attribute type: the fenced match keeps that order whatever the statistics (#62).
+ SELECT b.entity_type,b.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
+ FROM (SELECT b.entity_type,b.binding,f.field FROM actor_attribute_bindings b
+  JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
+   ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
+  OFFSET 0) b
  CROSS JOIN LATERAL (SELECT t.read_privilege,t.allowed_entity_types FROM attribute_type t WHERE t.id=(b.binding).attribute_type_id OFFSET 0) t
- JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
-  ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
 ), read_field_type AS MATERIALIZED (
  -- Expand each type's declarations before joining them to its node and actor faces.
  SELECT k.entity_type,k.actor,(f.rule).field AS field,(f.rule).privilege AS privilege,(f.rule).field=ANY(f.platform_read_fields) AS platform_scoped,

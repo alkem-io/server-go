@@ -81,7 +81,7 @@ func (q *Queries) GetSettingType(ctx context.Context, arg GetSettingTypeParams) 
 }
 
 const NotificationPreferencePurposes = `-- name: NotificationPreferencePurposes :many
-SELECT id,name,options FROM attribute_type WHERE namespace='core' AND kind='notification'
+SELECT id,name,options FROM attribute_type WHERE namespace='core' AND name=ANY($1::text[]) AND kind='notification'
 `
 
 type NotificationPreferencePurposesRow struct {
@@ -90,8 +90,9 @@ type NotificationPreferencePurposesRow struct {
 	Options []byte
 }
 
-func (q *Queries) NotificationPreferencePurposes(ctx context.Context) ([]NotificationPreferencePurposesRow, error) {
-	rows, err := q.db.Query(ctx, NotificationPreferencePurposes)
+// The purposes a patch names, by their key.
+func (q *Queries) NotificationPreferencePurposes(ctx context.Context, names []string) ([]NotificationPreferencePurposesRow, error) {
+	rows, err := q.db.Query(ctx, NotificationPreferencePurposes, names)
 	if err != nil {
 		return nil, err
 	}

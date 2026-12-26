@@ -28,8 +28,10 @@ WITH requested AS MATERIALIZED (
         SELECT is_actor,admin_list_privilege,specialization_table FROM entity_type_config WHERE entity_type=r.entity_type OFFSET 0
     ) cfg ON true
 ), role_question AS MATERIALIZED (
+    -- The role by its key; a name that is no role finds none, as before, instead of failing the cast.
     SELECT DISTINCT r.holders_read_privilege AS privilege FROM credential_allowed_role r
-    WHERE r.resource_type='platform' AND r.resource_id IS NULL AND r.role::text=sqlc.narg('platform_role')::text
+    WHERE r.resource_type='platform' AND r.resource_id IS NULL AND r.role::public.authz_relation=(SELECT l FROM unnest(enum_range(NULL::public.authz_relation)) l
+      WHERE l::text=sqlc.narg('platform_role')::text)
 ), candidates AS MATERIALIZED (
     SELECT e.id,e.entity_type,e.handle,e.created_at,p.display_name,p.tagline,p.description,u.email,
         o.verification_state, ag.kind::public.authz_entity_kind AS agent_kind, u.first_name,u.last_name,r.specialization_table,

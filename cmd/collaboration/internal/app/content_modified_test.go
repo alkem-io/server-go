@@ -135,7 +135,7 @@ func TestWhiteboardContentModifiedActivityOverWebSocket(t *testing.T) {
 	change(reader)         // a read-only viewer's write is refused and records nothing
 	await(a, "save-error") // the board has no content file yet, so the save is refused
 	require.Zero(t, facts(), "a refused save publishes nothing")
-	settle(map[string]int{})
+	// At once, not after a settle: the room tears down after its fifth refused save in a row, about 1.5 s here (#262).
 	for i, document := range []uuid.UUID{board, framing, template} {
 		attachContent(t, pool, document, editorA, i)
 	}

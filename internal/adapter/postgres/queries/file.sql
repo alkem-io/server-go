@@ -36,8 +36,9 @@ WHERE r.content_hash=sqlc.arg(hash) AND r.target=sqlc.arg(target) AND b.content_
   AND r.state IN ('pending','failed') AND r.attempts<8
   AND (r.attempts=0 OR r.updated_at<=now()-make_interval(mins=>power(2,r.attempts)::integer))
 RETURNING b.name,b.size,
-  ARRAY(SELECT s.target FROM blob_replica s JOIN storage_target st ON st.name=s.target
-   WHERE s.content_hash=r.content_hash AND s.state='present' AND st.enabled ORDER BY st.priority,st.name)::text[] AS sources,
+  -- the enabled targets holding the blob, read by the names of its present replicas
+  ARRAY(SELECT st.name FROM storage_target st WHERE st.enabled AND st.name=ANY(ARRAY(SELECT s.target FROM blob_replica s
+   WHERE s.content_hash=r.content_hash AND s.state='present')) ORDER BY st.priority,st.name)::text[] AS sources,
   r.attempts;
 
 -- name: ConfirmBlobReplica :execrows

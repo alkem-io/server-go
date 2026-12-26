@@ -130,7 +130,8 @@ SELECT p.actor,'{}'::text[],'string'::public.authz_value_kind,'',false,'','','',
 FROM platform p;
 
 -- name: NotificationPreferencePurposes :many
-SELECT id,name,options FROM attribute_type WHERE namespace='core' AND kind='notification';
+-- The purposes a patch names, by their key.
+SELECT id,name,options FROM attribute_type WHERE namespace='core' AND name=ANY(sqlc.arg(names)::text[]) AND kind='notification';
 
 -- name: UpsertNotificationPreferences :exec
 -- A first choice inherits the purpose's defaults. Conflicting writes change only the supplied channels.

@@ -13,7 +13,7 @@ import (
 
 const SearchCategoryRows = `-- name: SearchCategoryRows :many
 SELECT c.value, c.settings FROM choice c
-JOIN choice_set s ON s.id=c.choice_set_id AND s.owner_entity_id=public.platform_id()
+JOIN choice_set s ON s.id=c.choice_set_id AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=public.platform_id()
 JOIN attribute_type t ON t.id=s.attribute_type_id AND t.namespace='core' AND t.name='search_categories'
 ORDER BY c.sort_order, c.value
 `
@@ -343,7 +343,7 @@ func (q *Queries) SearchSpineRows(ctx context.Context, arg SearchSpineRowsParams
 const SearchStageOwner = `-- name: SearchStageOwner :many
 SELECT s.owner_entity_id FROM choice_set s
 WHERE s.id=(SELECT c.choice_set_id FROM choice c WHERE c.id=$1::uuid)
- AND s.attribute_type_id=(SELECT t.id FROM attribute_type t WHERE t.namespace='core' AND t.name='stage')
+ AND EXISTS(SELECT FROM attribute_type t WHERE t.id=s.attribute_type_id AND t.namespace='core' AND t.name='stage')
 `
 
 // The entity owning the choice set a core/stage choice belongs to; no row when the id is no stage.
