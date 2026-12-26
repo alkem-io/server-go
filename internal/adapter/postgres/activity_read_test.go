@@ -336,21 +336,35 @@ func TestActivityVacuumWaitsOutAnOlderSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	_, err = older.Exec(ctx, `SELECT FROM activity LIMIT 1`)
 	require.NoError(t, err)
-	vacuuming, released := make(chan struct{}), make(chan struct{})
+	vacuums := `SELECT pg_stat_get_vacuum_count('activity'::regclass)`
+	var before int64
+	require.NoError(t, pool.QueryRow(ctx, vacuums).Scan(&before))
+	// The snapshot is released only once the stage's first vacuum of activity has run under it (VACUUM counts itself
+	// before it returns), so that vacuum cannot mark the new pages and the helper has to vacuum again.
+	released := make(chan struct{})
 	go func() {
 		defer close(released)
-		select {
-		case <-vacuuming:
-			time.Sleep(time.Second)
-		case <-ctx.Done():
+		defer func() { _ = older.Rollback(context.WithoutCancel(ctx)) }()
+		deadline := time.After(30 * time.Second)
+		for {
+			var n int64
+			if err := pool.QueryRow(ctx, vacuums).Scan(&n); err != nil || n > before {
+				return
+			}
+			select {
+			case <-deadline:
+				t.Errorf("no vacuum of activity ran under the older snapshot")
+				return
+			case <-ctx.Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
 		}
-		_ = older.Rollback(context.WithoutCancel(ctx))
 	}()
 	t.Cleanup(func() { <-released })
 	_, err = pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
  SELECT 'seen',$1::uuid,$2::uuid,$2::uuid,$2::uuid,true,now()-g*interval '1 second' FROM generate_series(1,5000) g`, user.UserID, space)
 	require.NoError(t, err)
-	close(vacuuming)
 	activityVacuum(t, pool)
 	var visible, pages int64
 	require.NoError(t, pool.QueryRow(ctx, `SELECT relallvisible,relpages FROM pg_class WHERE oid='activity'::regclass`).Scan(&visible, &pages))
