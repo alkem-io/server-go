@@ -320,6 +320,43 @@ func activityViewerTx(t *testing.T, db interface {
 	return tx
 }
 
+// The matrix reads each stage on the heap vacuum leaves. A snapshot older than the stage's rows, held while the stage
+// vacuums as a concurrent autovacuum ANALYZE holds one, must not leave those rows' pages to be fetched by the reads.
+func TestActivityVacuumWaitsOutAnOlderSnapshot(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	user := createTestUser(t, ctx, pool, "activity-vacuum", "activity-vacuum@example.test")
+	var space uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'activity-vacuum','Activity vacuum',$1,$2,$3)`,
+		activityFacts, user.AccountID, user.UserID).Scan(&space))
+	older, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	_, err = older.Exec(ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`)
+	require.NoError(t, err)
+	_, err = older.Exec(ctx, `SELECT FROM activity LIMIT 1`)
+	require.NoError(t, err)
+	vacuuming, released := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(released)
+		select {
+		case <-vacuuming:
+			time.Sleep(time.Second)
+		case <-ctx.Done():
+		}
+		_ = older.Rollback(context.WithoutCancel(ctx))
+	}()
+	t.Cleanup(func() { <-released })
+	_, err = pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility,created_at)
+ SELECT 'seen',$1::uuid,$2::uuid,$2::uuid,$2::uuid,true,now()-g*interval '1 second' FROM generate_series(1,5000) g`, user.UserID, space)
+	require.NoError(t, err)
+	close(vacuuming)
+	activityVacuum(t, pool)
+	var visible, pages int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT relallvisible,relpages FROM pg_class WHERE oid='activity'::regclass`).Scan(&visible, &pages))
+	require.Equal(t, pages, visible, "every activity page is all-visible after the stage's vacuum")
+}
+
 // activityVacuum vacuums and analyzes until every activity page is all-visible, so each stage is read on the heap vacuum
 // leaves. A snapshot older than the stage's rows (a concurrent autovacuum ANALYZE in this database, say) keeps VACUUM
 // from marking their pages, and the reads would then count heap visits that measure vacuum timing, not the read.
