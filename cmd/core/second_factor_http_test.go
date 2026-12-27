@@ -166,7 +166,7 @@ func TestSecondFactorCoverageOnMountedGatewayAndStatus(t *testing.T) {
 	require.Contains(t, refusedOffer.Body.String(), `"error":"second_factor_required"`)
 	require.Empty(t, refusedOffer.Result().Cookies())
 
-	matrix, err := matrixclient.NewGateway(&matrixclient.SessionAuth{Resolver: middleware.NewSessionResolver(auth)}, nil, "https://platform.test")
+	matrix, err := matrixclient.NewGateway(&matrixclient.SessionAuth{Resolver: middleware.NewSessionResolver(auth)}, nil, "https://platform.test", noHubOrigins{})
 	require.NoError(t, err)
 	matrixRequest := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
 	matrixRequest.AddCookie(minimal)
