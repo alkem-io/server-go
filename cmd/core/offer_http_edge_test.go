@@ -36,7 +36,7 @@ func TestGatewayFailureReferences(t *testing.T) {
 	router := chi.NewRouter()
 	router.Use(logging.HTTP(logger, true))
 	mountApplicationGateway(router, cfg, middleware.AuthConfig{}, http.NotFoundHandler(), logger)
-	gateway, err := matrixclient.NewGateway(nil, nil, origin)
+	gateway, err := matrixclient.NewGateway(nil, nil, origin, noHubOrigins{})
 	require.NoError(t, err)
 	router.With(entryCORS(cfg.Identity), gateway.Boundary).Get("/_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
 		matrixclient.WriteError(w, matrixclient.MissingToken())
@@ -47,7 +47,7 @@ func TestGatewayFailureReferences(t *testing.T) {
 		{"/_matrix/client/v3/sync", "web", "M_MISSING_TOKEN"},
 	} {
 		output.Reset()
-		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		r := httptest.NewRequest(http.MethodGet, origin+tc.path, nil)
 		r.Header.Set("Origin", origin)
 		r.Header.Set("Authorization", "malformed-auth-material")
 		r.Header.Set("X-Alkemio-Client", tc.matrixClient)
