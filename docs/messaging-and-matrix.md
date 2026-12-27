@@ -336,7 +336,7 @@ A request is admitted through exactly one of three paths (`internal/adapter/matr
 
 | Path | Credential | Conditions |
 |---|---|---|
-| Platform session | the platform session cookie | exactly one header `X-Alkemio-Client: web`; `Origin`, when present, equal to the platform origin |
+| Platform session | the platform session cookie | exactly one header `X-Alkemio-Client: web`; the request on the platform's address or a registered innovation hub's own, with `Origin`, when present, exactly that address's origin |
 | Bearer | `Authorization: Bearer <token>` or `access_token` query parameter | the token is introspected at the OAuth provider on every request, and the device grant it belongs to must be live |
 | Anonymous peek | no session cookie and no token, with the same `X-Alkemio-Client: web` header | read-only routes only |
 
@@ -344,11 +344,12 @@ Rules that apply across the paths:
 
 - A valid platform session takes precedence; a bearer token is considered only when no valid session is present.
 - A presented but invalid session, a session awaiting its second factor, or an unknown token is refused with `M_UNKNOWN_TOKEN`. It is never downgraded to anonymous.
-- If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission.
+- If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission. The same holds when the registered hubs cannot be read for a hub origin.
 - On the session path, all tabs of one platform session share one device ID, derived from the session. The server keeps nothing per tab: a web client sends `X-Alkemio-Client: web` and no instance header.
 - On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
 - Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
-- Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.
+- Cross-origin rules differ by path: the session path admits same-origin requests only and grants no CORS; bearer requests allow any origin without credentials.
+- One rule admits the session path: a browser request is admitted only on its own address, as the edge names it (`X-Forwarded-Host`), with its `Origin`, when present, exactly that address's origin, and only when that address is the platform's or a registered innovation hub's own. A hub's own address is `https://<subdomain>.<PLATFORM_DOMAIN>` with no port, for a subdomain of a registered hub: the hub host `resolve(url)` reads (`BootService.IsHubOrigin`). Any other address is refused, with or without an `Origin`: the session cookie reaches every subdomain of the platform, and only a registered hub's address serves chat. A web page on a hub opens its chat on its own address, and the edge proxy routes the hub host's chat and session paths to the platform. Each request reads the hubs at most once: forward-auth decides, its admission reuses that verdict, and the routed request carries the identity forward-auth issued.
 
 Anonymous peek covers room messages, a single event, event context, relations, threads and room state. The anonymous actor is evaluated by the same authorization rules as anyone else, so it reads exactly the rooms that are publicly readable. A room it cannot read answers `404 M_NOT_FOUND`, the same as a room that does not exist. There is no anonymous sync, membership, account data or write.
 
