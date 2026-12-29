@@ -180,7 +180,9 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1266: a walked key's type comes from one join with the carrier rows instead of an entity probe per key (+2).
 // 1250: the statement builds no JSON maps: the page keys travel as one array, and the stored references, post publishers,
 // undeclared fields, choice sets, first phases, label tiers and the chain's edges are joined as typed rows (-16).
-const sharedStatementPlanNodes = 1250
+// 1258: an id reached as an actor and as another reference answers its node face and its actor face, never one picked by
+// the plan, and reads its labels and meta carriers once for both (+8).
+const sharedStatementPlanNodes = 1258
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.

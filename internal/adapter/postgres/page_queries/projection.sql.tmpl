@@ -314,9 +314,9 @@ leaves it out, and each column it fills is the value it gives a card read (#451)
   sqlc.narg(meta_sections)::uuid[] AS sections,sqlc.narg(meta_choices)::uuid[] AS choices,sqlc.narg(meta_links)::uuid[] AS links FROM input i{{if ne . "cards"}}
  UNION ALL SELECT true,i.actor_fields,i.meta_link_tiers,sqlc.arg(actor_banner_meta)::boolean,
   sqlc.narg(actor_meta_sections)::uuid[],sqlc.narg(actor_meta_choices)::uuid[],sqlc.narg(actor_meta_links)::uuid[] FROM input i{{end}}
-), meta_target AS MATERIALIZED (
+), meta_face AS MATERIALIZED (
  -- Profile columns already travel on the face. Only separately stored carriers need targets.
- SELECT h.id,h.entity_type,q.asked,lt.allowed AS typed_links,q.banner,q.sections,q.choices,q.links
+ SELECT h.id,h.entity_type,q.actor,q.asked,lt.allowed AS typed_links,q.banner,q.sections,q.choices,q.links
  FROM meta_selection q
  CROSS JOIN LATERAL (SELECT 'about'=ANY(q.asked) AND
   (q.banner OR cardinality(q.sections||q.choices||q.links)>0) AS extensions) w
@@ -325,6 +325,16 @@ leaves it out, and each column it fills is the value it gives a card read (#451)
  CROSS JOIN LATERAL (SELECT 'links'=ANY(q.asked) AND
   (q.meta_link_tiers->>h.entity_type::text)::public.authz_privilege=ANY(h.privileges) AS allowed) lt
  WHERE w.extensions OR lt.allowed
+), meta_target AS MATERIALIZED (
+ -- an id answered by its node and its actor face reads its carriers once, for what either face asked: each face keeps only
+ -- its own when it is decoded
+ SELECT m.id,any_value(m.entity_type) AS entity_type,
+  COALESCE(min(m.asked) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.asked) FILTER (WHERE m.actor),'{}') AS asked,
+  bool_or(m.typed_links) AS typed_links,bool_or(m.banner) AS banner,
+  COALESCE(min(m.sections) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.sections) FILTER (WHERE m.actor),'{}') AS sections,
+  COALESCE(min(m.choices) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.choices) FILTER (WHERE m.actor),'{}') AS choices,
+  COALESCE(min(m.links) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.links) FILTER (WHERE m.actor),'{}') AS links
+ FROM meta_face m GROUP BY m.id
 ), facet_target AS MATERIALIZED (
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
@@ -353,7 +363,7 @@ leaves it out, and each column it fills is the value it gives a card read (#451)
  CROSS JOIN LATERAL (SELECT p.* FROM profile p WHERE p.entity_id=k.id OFFSET 0) p{{if or (eq . "subtree") (eq . "poll")}}
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
- WHERE h.pr_c{{end}}
+ WHERE h.pr_c AND h.ref='page'{{end}}
 {{if ne . "cards"}}), banner_metadata AS MATERIALIZED (
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot. IS TRUE keeps
  -- the banner targets a hashed lookup: a bare IN can become a nested-loop semi-join that rescans the CTE for each profile.
@@ -455,7 +465,7 @@ leaves it out, and each column it fills is the value it gives a card read (#451)
   {{if ne . "cards"}}CASE WHEN s.id IS NOT NULL AND h.ref='page' AND 'memberCount'=ANY(i.fields) THEN (SELECT count(*) FROM credential c WHERE c.resource_id=h.id
    AND c.role::public.authz_relation='member' AND (c.expires_at IS NULL OR c.expires_at>now())) END::bigint AS member_count{{else}}NULL::bigint AS member_count{{end}},
   -- an empty or unread list stays NULL off the page row: the row carries no value nobody reads (Go ranges over nil)
-  CASE WHEN h.ref='page' OR h.ref='parent' AND i.parent_membership_status THEN COALESCE(h.own_roles,'{}') END AS own_roles,
+  CASE WHEN h.ref='page' OR h.ref<>'actor' AND 'parent'=ANY(h.roles) AND i.parent_membership_status THEN COALESCE(h.own_roles,'{}') END AS own_roles,
   CASE WHEN h.ref='page' THEN COALESCE(h.lead_ids,'{}') END AS lead_ids,
   {{if ne . "cards"}}h.x_host AS host_id{{else}}NULL::uuid AS host_id{{end}},
   -- a fixed-handle declaration (the forum's /forum) projects its segment for the handle-less entity

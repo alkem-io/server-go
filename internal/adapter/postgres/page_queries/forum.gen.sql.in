@@ -99,7 +99,7 @@ WITH RECURSIVE input AS MATERIALIZED (
  ) f LEFT JOIN held h ON h.target=f.id
 ), faces AS MATERIALIZED (
  SELECT n.* FROM node n WHERE n.ref='page' OR n.privileges&&'{READ,READ_META}'::public.authz_privilege[]
-{{template "tiers.sql.tmpl"}}{{template "routes.sql.tmpl"}}
+{{template "tiers.sql.tmpl" "node"}}{{template "routes.sql.tmpl"}}
 {{template "root_status.sql.tmpl"}}), profile_of AS MATERIALIZED (
  SELECT p.entity_id,p.display_name,p.avatar_file_id,p.avatar_alt FROM profile p
  WHERE p.entity_id=ANY(ARRAY(SELECT f.id FROM faces f

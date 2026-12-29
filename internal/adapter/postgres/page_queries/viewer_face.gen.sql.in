@@ -57,7 +57,7 @@ WITH RECURSIVE input AS MATERIALIZED (
  FROM refs r LEFT JOIN held h ON h.target=r.id LEFT JOIN chain c ON c.id=r.id AND r.ref='parent'
 ), faces AS MATERIALIZED (
  SELECT n.* FROM node n WHERE n.privileges&&'{READ,READ_META}'::public.authz_privilege[]
-{{template "tiers.sql.tmpl"}}{{template "routes.sql.tmpl"}}), shown AS (
+{{template "tiers.sql.tmpl" "node"}}{{template "routes.sql.tmpl"}}), shown AS (
  SELECT NULL::uuid AS root,NULL::text AS vis WHERE false
 {{template "root_status.sql.tmpl"}}{{template "preference_actors.sql.tmpl"}}), meta_value AS (
  SELECT NULL::uuid AS id,NULL::text AS carrier,NULL::text AS key,NULL::uuid AS item,NULL::integer AS item_order,

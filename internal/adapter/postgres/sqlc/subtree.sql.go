@@ -809,11 +809,19 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  GROUP BY o.id,o.name HAVING bool_and(o.target IS NOT NULL OR o.resource IN ('comments','space'))
 ), node AS MATERIALIZED (
  -- one row per page space and reference with its listing privileges, decided privileges and can flags, grouped from one
- -- stream: rows are never looked up one by one, so a low row estimate cannot make this quadratic; an id reached as several references
- -- takes its root and depth from a reference that carries them (a parent's chain), never from an arbitrary one
- SELECT u.id,((array_agg(u.ref) FILTER (WHERE u.ref IS NOT NULL))[1])::text AS ref,((array_agg(u.root ORDER BY u.root IS NULL) FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS root,
-  ((array_agg(u.depth ORDER BY u.root IS NULL) FILTER (WHERE u.ref IS NOT NULL))[1])::bigint AS depth,((array_agg(u.rank) FILTER (WHERE u.ref IS NOT NULL))[1])::bigint AS rank,
-  ((array_agg(u.link) FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS link,
+ -- stream: rows are never looked up one by one, so a low row estimate cannot make this quadratic. An id reached as several
+ -- references is never answered by an arbitrary one of them: its node face takes the page row's role, else a child's, else a
+ -- parent's, else the first other reference's, and an actor reference adds its actor face (face_row); root and depth come
+ -- from a reference that carries them (a parent's chain), in that same order
+ SELECT u.id,(CASE WHEN bool_or(u.ref='page') THEN 'page' WHEN bool_or(u.ref='child') THEN 'child' WHEN bool_or(u.ref='parent') THEN 'parent'
+   ELSE min(u.ref) FILTER (WHERE u.ref<>'actor') END)::text AS ref,COALESCE(bool_or(u.ref='actor'),false) AS actor_face,
+  array_agg(DISTINCT u.ref ORDER BY u.ref) FILTER (WHERE u.ref IS NOT NULL) AS roles,
+  ((array_agg(u.root ORDER BY u.root IS NULL,CASE u.ref WHEN 'page' THEN 0 WHEN 'child' THEN 1 WHEN 'parent' THEN 2 WHEN 'actor' THEN 4 ELSE 3 END,u.ref)
+   FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS root,
+  ((array_agg(u.depth ORDER BY u.root IS NULL,CASE u.ref WHEN 'page' THEN 0 WHEN 'child' THEN 1 WHEN 'parent' THEN 2 WHEN 'actor' THEN 4 ELSE 3 END,u.ref)
+   FILTER (WHERE u.ref IS NOT NULL))[1])::bigint AS depth,max(u.rank) AS rank,
+  -- the page row's link, else a reference's: every reference carries the entity's parent
+  COALESCE((array_agg(u.link) FILTER (WHERE u.ref='page'))[1],(array_agg(u.link) FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS link,
   max(u.own_roles) AS own_roles,
   max(u.lead_ids) AS lead_ids,
   -- These columns come from the same entity row for every face of an id.
@@ -844,9 +852,19 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   UNION ALL SELECT o.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,o.roles,NULL FROM own_role o
   UNION ALL SELECT lo.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,lo.ids FROM lead_of lo) u
  GROUP BY u.id HAVING bool_or(u.ref IS NOT NULL)
+), face_row AS MATERIALIZED (
+ -- every face an id answers: its node face for the fields the page row and its other references ask, and its actor face
+ -- for those its actor references ask, each under its own tier; an id reached both ways answers both
+ SELECT n.id,n.ref,n.root,n.depth,n.rank,n.link,n.own_roles,n.lead_ids,n.entity_type,n.parent,n.handle,n.created_at,n.sp_c,n.pinned,
+  n.sort_order,n.settings,n.pr_c,n.stored_profile,n.held,n.privileges,n.can_known,n.can_true,n.roles FROM node n WHERE n.ref IS NOT NULL
+ UNION ALL
+ SELECT n.id,'actor',n.root,n.depth,NULL::bigint,n.parent,n.own_roles,n.lead_ids,n.entity_type,n.parent,n.handle,n.created_at,n.sp_c,n.pinned,
+  n.sort_order,n.settings,n.pr_c,n.stored_profile,n.held,n.privileges,n.can_known,n.can_true,n.roles FROM node n WHERE n.actor_face
 ), faces AS MATERIALIZED (
- -- Reuse the disclosed set for every face carrier. Undisclosed references keep their identity only.
- SELECT n.id, n.ref, n.root, n.depth, n.rank, n.link, n.own_roles, n.lead_ids, n.entity_type, n.parent, n.handle, n.created_at, n.sp_c, n.pinned, n.sort_order, n.settings, n.pr_c, n.stored_profile, n.held, n.privileges, n.can_known, n.can_true FROM node n WHERE n.ref='page' OR 'READ'=ANY(n.privileges) OR n.ref<>'child' AND 'READ_META'=ANY(n.privileges)
+ -- Reuse the disclosed set for every face carrier. Undisclosed references keep their identity only. A child reference
+ -- discloses only on READ; a node face that another reference also reached discloses on READ_META as that one does
+ SELECT n.id, n.ref, n.root, n.depth, n.rank, n.link, n.own_roles, n.lead_ids, n.entity_type, n.parent, n.handle, n.created_at, n.sp_c, n.pinned, n.sort_order, n.settings, n.pr_c, n.stored_profile, n.held, n.privileges, n.can_known, n.can_true, n.roles FROM face_row n WHERE n.ref='page' OR 'READ'=ANY(n.privileges)
+  OR (n.ref='actor' OR NOT n.roles<@'{child,actor}'::text[]) AND 'READ_META'=ANY(n.privileges)
 ), tier_group AS MATERIALIZED (
  -- each reference kind, entity type and privilege set the page's rows share, with its type's declared fields, those its
  -- privileges allow (a platform-scoped field by the platform's verdicts) and an actor type's bound fields they do not
@@ -854,7 +872,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  SELECT t.lead,t.entity_type,t.privileges,array_agg(f.field) AS declared,
   array_agg(f.field) FILTER (WHERE CASE WHEN f.platform_scoped THEN f.privilege=ANY(pv.held) ELSE f.privilege=ANY(t.privileges) END) AS passed,
   COALESCE(array_agg(b.field) FILTER (WHERE b.field IS NOT NULL AND NOT COALESCE(b.read_privilege=ANY(t.privileges),false)),'{}') AS denied
- FROM (SELECT DISTINCT h.ref='actor' AS lead,h.entity_type,h.privileges FROM node h) t
+ FROM (SELECT DISTINCT h.ref='actor' AS lead,h.entity_type,h.privileges FROM face_row h) t
  -- the platform's allowed privileges, read from the verdicts once per statement, never per type
  CROSS JOIN (SELECT ARRAY(SELECT v.privilege FROM verdict v,input x WHERE v.target=x.platform) AS held) pv
  LEFT JOIN read_field_type f ON f.entity_type=t.entity_type AND f.actor=t.lead
@@ -901,11 +919,13 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  WHERE s.id=ANY(ARRAY(SELECT DISTINCT v.choice_set_id FROM tag_value v))
 ), face_labels AS MATERIALIZED (
  -- Tags and actor-owned profile labels travel in stored order on the selected face.
- SELECT l.entity_id,array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name='tags')::text[] AS tags,
-  array_agg(s.name ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_names,
-  array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_values
- FROM tag_label l JOIN tag_value v ON v.id=l.value_id JOIN tag_set s ON s.id=v.choice_set_id
- WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
+ SELECT l.entity_id,array_agg(l.value ORDER BY l.sort_order,l.id) FILTER (WHERE l.name='tags')::text[] AS tags,
+  array_agg(l.name ORDER BY l.sort_order,l.id) FILTER (WHERE l.name<>'tags')::text[] AS profile_names,
+  array_agg(l.value ORDER BY l.sort_order,l.id) FILTER (WHERE l.name<>'tags')::text[] AS profile_values
+ -- an id's node and actor faces read its labels once: a label both faces allow is one value
+ FROM (SELECT DISTINCT l.entity_id,l.value_id,l.sort_order,l.actor_id,v.id,v.value,s.name FROM tag_label l JOIN tag_value v ON v.id=l.value_id
+  JOIN tag_set s ON s.id=v.choice_set_id
+  WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)) l
  GROUP BY l.entity_id
 ), root_status AS MATERIALIZED (
  -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.
@@ -1059,9 +1079,9 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   $55::uuid[] AS sections,$56::uuid[] AS choices,$57::uuid[] AS links FROM input i
  UNION ALL SELECT true,i.actor_fields,i.meta_link_tiers,$58::boolean,
   $59::uuid[],$60::uuid[],$61::uuid[] FROM input i
-), meta_target AS MATERIALIZED (
+), meta_face AS MATERIALIZED (
  -- Profile columns already travel on the face. Only separately stored carriers need targets.
- SELECT h.id,h.entity_type,q.asked,lt.allowed AS typed_links,q.banner,q.sections,q.choices,q.links
+ SELECT h.id,h.entity_type,q.actor,q.asked,lt.allowed AS typed_links,q.banner,q.sections,q.choices,q.links
  FROM meta_selection q
  CROSS JOIN LATERAL (SELECT 'about'=ANY(q.asked) AND
   (q.banner OR cardinality(q.sections||q.choices||q.links)>0) AS extensions) w
@@ -1070,6 +1090,16 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  CROSS JOIN LATERAL (SELECT 'links'=ANY(q.asked) AND
   (q.meta_link_tiers->>h.entity_type::text)::public.authz_privilege=ANY(h.privileges) AS allowed) lt
  WHERE w.extensions OR lt.allowed
+), meta_target AS MATERIALIZED (
+ -- an id answered by its node and its actor face reads its carriers once, for what either face asked: each face keeps only
+ -- its own when it is decoded
+ SELECT m.id,any_value(m.entity_type) AS entity_type,
+  COALESCE(min(m.asked) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.asked) FILTER (WHERE m.actor),'{}') AS asked,
+  bool_or(m.typed_links) AS typed_links,bool_or(m.banner) AS banner,
+  COALESCE(min(m.sections) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.sections) FILTER (WHERE m.actor),'{}') AS sections,
+  COALESCE(min(m.choices) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.choices) FILTER (WHERE m.actor),'{}') AS choices,
+  COALESCE(min(m.links) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.links) FILTER (WHERE m.actor),'{}') AS links
+ FROM meta_face m GROUP BY m.id
 ), facet_target AS MATERIALIZED (
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
@@ -1098,7 +1128,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  CROSS JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
- WHERE h.pr_c
+ WHERE h.pr_c AND h.ref='page'
 ), banner_metadata AS MATERIALIZED (
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot. IS TRUE keeps
  -- the banner targets a hashed lookup: a bare IN can become a nested-loop semi-join that rescans the CTE for each profile.
@@ -1209,7 +1239,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   CASE WHEN s.id IS NOT NULL AND h.ref='page' AND 'memberCount'=ANY(i.fields) THEN (SELECT count(*) FROM credential c WHERE c.resource_id=h.id
    AND c.role::public.authz_relation='member' AND (c.expires_at IS NULL OR c.expires_at>now())) END::bigint AS member_count,
   -- an empty or unread list stays NULL off the page row: the row carries no value nobody reads (Go ranges over nil)
-  CASE WHEN h.ref='page' OR h.ref='parent' AND i.parent_membership_status THEN COALESCE(h.own_roles,'{}') END AS own_roles,
+  CASE WHEN h.ref='page' OR h.ref<>'actor' AND 'parent'=ANY(h.roles) AND i.parent_membership_status THEN COALESCE(h.own_roles,'{}') END AS own_roles,
   CASE WHEN h.ref='page' THEN COALESCE(h.lead_ids,'{}') END AS lead_ids,
   h.x_host AS host_id,
   -- a fixed-handle declaration (the forum's /forum) projects its segment for the handle-less entity
@@ -1268,7 +1298,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  -- D5's join order first, and an actor's
  -- type config and home answer are read by actor rows only
  -- the extras ride on the narrow node row (a fenced subquery keeps the card's join list D5's)
- FROM (SELECT h.id, h.ref, h.root, h.depth, h.rank, h.link, h.own_roles, h.lead_ids, h.entity_type, h.parent, h.handle, h.created_at, h.sp_c, h.pinned, h.sort_order, h.settings, h.pr_c, h.stored_profile, h.held, h.privileges, h.can_known, h.can_true,ex.host AS x_host,ex.kind AS x_kind,ex.body_id AS x_body_id,ex.provider_id AS x_provider_id,ex.content_kind AS x_content_kind,ex.sort_order AS x_sort_order,ex.stage_id AS x_stage_id,ex.stage_name AS x_stage_name,ex.score AS x_score,ex.entitlements AS x_entitlements,
+ FROM (SELECT h.id, h.ref, h.root, h.depth, h.rank, h.link, h.own_roles, h.lead_ids, h.entity_type, h.parent, h.handle, h.created_at, h.sp_c, h.pinned, h.sort_order, h.settings, h.pr_c, h.stored_profile, h.held, h.privileges, h.can_known, h.can_true, h.roles,ex.host AS x_host,ex.kind AS x_kind,ex.body_id AS x_body_id,ex.provider_id AS x_provider_id,ex.content_kind AS x_content_kind,ex.sort_order AS x_sort_order,ex.stage_id AS x_stage_id,ex.stage_name AS x_stage_name,ex.score AS x_score,ex.entitlements AS x_entitlements,
   ex.allow_callouts AS x_allow_callouts,ex.allow_guests AS x_allow_guests,ex.allow_platform_support_as_admin AS x_allow_platform_support_as_admin,
   ex.allow_subspaces AS x_allow_subspaces,ex.inherit_membership AS x_inherit_membership,ex.membership_policy AS x_membership_policy,
   ex.subspace_invites AS x_subspace_invites,ex.guidelines AS x_guidelines,ex.application_form AS x_application_form,
@@ -1498,7 +1528,7 @@ type ReadPollPageRow struct {
 	RootVisible                 bool
 	Ended                       *bool
 	OrderName                   string
-	Rank                        *int64
+	Rank                        interface{}
 	ID                          *uuid.UUID
 	Link                        *uuid.UUID
 	Held                        []string
@@ -2485,11 +2515,19 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  GROUP BY o.id,o.name HAVING bool_and(o.target IS NOT NULL OR o.resource IN ('comments','space'))
 ), node AS MATERIALIZED (
  -- one row per page space and reference with its listing privileges, decided privileges and can flags, grouped from one
- -- stream: rows are never looked up one by one, so a low row estimate cannot make this quadratic; an id reached as several references
- -- takes its root and depth from a reference that carries them (a parent's chain), never from an arbitrary one
- SELECT u.id,((array_agg(u.ref) FILTER (WHERE u.ref IS NOT NULL))[1])::text AS ref,((array_agg(u.root ORDER BY u.root IS NULL) FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS root,
-  ((array_agg(u.depth ORDER BY u.root IS NULL) FILTER (WHERE u.ref IS NOT NULL))[1])::bigint AS depth,((array_agg(u.rank) FILTER (WHERE u.ref IS NOT NULL))[1])::bigint AS rank,
-  ((array_agg(u.link) FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS link,
+ -- stream: rows are never looked up one by one, so a low row estimate cannot make this quadratic. An id reached as several
+ -- references is never answered by an arbitrary one of them: its node face takes the page row's role, else a child's, else a
+ -- parent's, else the first other reference's, and an actor reference adds its actor face (face_row); root and depth come
+ -- from a reference that carries them (a parent's chain), in that same order
+ SELECT u.id,(CASE WHEN bool_or(u.ref='page') THEN 'page' WHEN bool_or(u.ref='child') THEN 'child' WHEN bool_or(u.ref='parent') THEN 'parent'
+   ELSE min(u.ref) FILTER (WHERE u.ref<>'actor') END)::text AS ref,COALESCE(bool_or(u.ref='actor'),false) AS actor_face,
+  array_agg(DISTINCT u.ref ORDER BY u.ref) FILTER (WHERE u.ref IS NOT NULL) AS roles,
+  ((array_agg(u.root ORDER BY u.root IS NULL,CASE u.ref WHEN 'page' THEN 0 WHEN 'child' THEN 1 WHEN 'parent' THEN 2 WHEN 'actor' THEN 4 ELSE 3 END,u.ref)
+   FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS root,
+  ((array_agg(u.depth ORDER BY u.root IS NULL,CASE u.ref WHEN 'page' THEN 0 WHEN 'child' THEN 1 WHEN 'parent' THEN 2 WHEN 'actor' THEN 4 ELSE 3 END,u.ref)
+   FILTER (WHERE u.ref IS NOT NULL))[1])::bigint AS depth,max(u.rank) AS rank,
+  -- the page row's link, else a reference's: every reference carries the entity's parent
+  COALESCE((array_agg(u.link) FILTER (WHERE u.ref='page'))[1],(array_agg(u.link) FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS link,
   max(u.own_roles) AS own_roles,
   max(u.lead_ids) AS lead_ids,
   -- These columns come from the same entity row for every face of an id.
@@ -2520,9 +2558,19 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   UNION ALL SELECT o.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,o.roles,NULL FROM own_role o
   UNION ALL SELECT lo.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,lo.ids FROM lead_of lo) u
  GROUP BY u.id HAVING bool_or(u.ref IS NOT NULL)
+), face_row AS MATERIALIZED (
+ -- every face an id answers: its node face for the fields the page row and its other references ask, and its actor face
+ -- for those its actor references ask, each under its own tier; an id reached both ways answers both
+ SELECT n.id,n.ref,n.root,n.depth,n.rank,n.link,n.own_roles,n.lead_ids,n.entity_type,n.parent,n.handle,n.created_at,n.sp_c,n.pinned,
+  n.sort_order,n.settings,n.pr_c,n.stored_profile,n.held,n.privileges,n.can_known,n.can_true,n.roles FROM node n WHERE n.ref IS NOT NULL
+ UNION ALL
+ SELECT n.id,'actor',n.root,n.depth,NULL::bigint,n.parent,n.own_roles,n.lead_ids,n.entity_type,n.parent,n.handle,n.created_at,n.sp_c,n.pinned,
+  n.sort_order,n.settings,n.pr_c,n.stored_profile,n.held,n.privileges,n.can_known,n.can_true,n.roles FROM node n WHERE n.actor_face
 ), faces AS MATERIALIZED (
- -- Reuse the disclosed set for every face carrier. Undisclosed references keep their identity only.
- SELECT n.id, n.ref, n.root, n.depth, n.rank, n.link, n.own_roles, n.lead_ids, n.entity_type, n.parent, n.handle, n.created_at, n.sp_c, n.pinned, n.sort_order, n.settings, n.pr_c, n.stored_profile, n.held, n.privileges, n.can_known, n.can_true FROM node n WHERE n.ref='page' OR 'READ'=ANY(n.privileges) OR n.ref<>'child' AND 'READ_META'=ANY(n.privileges)
+ -- Reuse the disclosed set for every face carrier. Undisclosed references keep their identity only. A child reference
+ -- discloses only on READ; a node face that another reference also reached discloses on READ_META as that one does
+ SELECT n.id, n.ref, n.root, n.depth, n.rank, n.link, n.own_roles, n.lead_ids, n.entity_type, n.parent, n.handle, n.created_at, n.sp_c, n.pinned, n.sort_order, n.settings, n.pr_c, n.stored_profile, n.held, n.privileges, n.can_known, n.can_true, n.roles FROM face_row n WHERE n.ref='page' OR 'READ'=ANY(n.privileges)
+  OR (n.ref='actor' OR NOT n.roles<@'{child,actor}'::text[]) AND 'READ_META'=ANY(n.privileges)
 ), tier_group AS MATERIALIZED (
  -- each reference kind, entity type and privilege set the page's rows share, with its type's declared fields, those its
  -- privileges allow (a platform-scoped field by the platform's verdicts) and an actor type's bound fields they do not
@@ -2530,7 +2578,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  SELECT t.lead,t.entity_type,t.privileges,array_agg(f.field) AS declared,
   array_agg(f.field) FILTER (WHERE CASE WHEN f.platform_scoped THEN f.privilege=ANY(pv.held) ELSE f.privilege=ANY(t.privileges) END) AS passed,
   COALESCE(array_agg(b.field) FILTER (WHERE b.field IS NOT NULL AND NOT COALESCE(b.read_privilege=ANY(t.privileges),false)),'{}') AS denied
- FROM (SELECT DISTINCT h.ref='actor' AS lead,h.entity_type,h.privileges FROM node h) t
+ FROM (SELECT DISTINCT h.ref='actor' AS lead,h.entity_type,h.privileges FROM face_row h) t
  -- the platform's allowed privileges, read from the verdicts once per statement, never per type
  CROSS JOIN (SELECT ARRAY(SELECT v.privilege FROM verdict v,input x WHERE v.target=x.platform) AS held) pv
  LEFT JOIN read_field_type f ON f.entity_type=t.entity_type AND f.actor=t.lead
@@ -2577,11 +2625,13 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  WHERE s.id=ANY(ARRAY(SELECT DISTINCT v.choice_set_id FROM tag_value v))
 ), face_labels AS MATERIALIZED (
  -- Tags and actor-owned profile labels travel in stored order on the selected face.
- SELECT l.entity_id,array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name='tags')::text[] AS tags,
-  array_agg(s.name ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_names,
-  array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_values
- FROM tag_label l JOIN tag_value v ON v.id=l.value_id JOIN tag_set s ON s.id=v.choice_set_id
- WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
+ SELECT l.entity_id,array_agg(l.value ORDER BY l.sort_order,l.id) FILTER (WHERE l.name='tags')::text[] AS tags,
+  array_agg(l.name ORDER BY l.sort_order,l.id) FILTER (WHERE l.name<>'tags')::text[] AS profile_names,
+  array_agg(l.value ORDER BY l.sort_order,l.id) FILTER (WHERE l.name<>'tags')::text[] AS profile_values
+ -- an id's node and actor faces read its labels once: a label both faces allow is one value
+ FROM (SELECT DISTINCT l.entity_id,l.value_id,l.sort_order,l.actor_id,v.id,v.value,s.name FROM tag_label l JOIN tag_value v ON v.id=l.value_id
+  JOIN tag_set s ON s.id=v.choice_set_id
+  WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)) l
  GROUP BY l.entity_id
 ), root_status AS MATERIALIZED (
  -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.
@@ -2735,9 +2785,9 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   $55::uuid[] AS sections,$56::uuid[] AS choices,$57::uuid[] AS links FROM input i
  UNION ALL SELECT true,i.actor_fields,i.meta_link_tiers,$58::boolean,
   $59::uuid[],$60::uuid[],$61::uuid[] FROM input i
-), meta_target AS MATERIALIZED (
+), meta_face AS MATERIALIZED (
  -- Profile columns already travel on the face. Only separately stored carriers need targets.
- SELECT h.id,h.entity_type,q.asked,lt.allowed AS typed_links,q.banner,q.sections,q.choices,q.links
+ SELECT h.id,h.entity_type,q.actor,q.asked,lt.allowed AS typed_links,q.banner,q.sections,q.choices,q.links
  FROM meta_selection q
  CROSS JOIN LATERAL (SELECT 'about'=ANY(q.asked) AND
   (q.banner OR cardinality(q.sections||q.choices||q.links)>0) AS extensions) w
@@ -2746,6 +2796,16 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  CROSS JOIN LATERAL (SELECT 'links'=ANY(q.asked) AND
   (q.meta_link_tiers->>h.entity_type::text)::public.authz_privilege=ANY(h.privileges) AS allowed) lt
  WHERE w.extensions OR lt.allowed
+), meta_target AS MATERIALIZED (
+ -- an id answered by its node and its actor face reads its carriers once, for what either face asked: each face keeps only
+ -- its own when it is decoded
+ SELECT m.id,any_value(m.entity_type) AS entity_type,
+  COALESCE(min(m.asked) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.asked) FILTER (WHERE m.actor),'{}') AS asked,
+  bool_or(m.typed_links) AS typed_links,bool_or(m.banner) AS banner,
+  COALESCE(min(m.sections) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.sections) FILTER (WHERE m.actor),'{}') AS sections,
+  COALESCE(min(m.choices) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.choices) FILTER (WHERE m.actor),'{}') AS choices,
+  COALESCE(min(m.links) FILTER (WHERE NOT m.actor),'{}')||COALESCE(min(m.links) FILTER (WHERE m.actor),'{}') AS links
+ FROM meta_face m GROUP BY m.id
 ), facet_target AS MATERIALIZED (
  SELECT h.id,h.entity_type,h.sections,h.choices FROM meta_target h
  WHERE cardinality(h.sections)>0 OR cardinality(h.choices)>0
@@ -2771,7 +2831,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  CROSS JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
- WHERE h.pr_c
+ WHERE h.pr_c AND h.ref='page'
 ), banner_metadata AS MATERIALIZED (
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot. IS TRUE keeps
  -- the banner targets a hashed lookup: a bare IN can become a nested-loop semi-join that rescans the CTE for each profile.
@@ -2876,7 +2936,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   CASE WHEN s.id IS NOT NULL AND h.ref='page' AND 'memberCount'=ANY(i.fields) THEN (SELECT count(*) FROM credential c WHERE c.resource_id=h.id
    AND c.role::public.authz_relation='member' AND (c.expires_at IS NULL OR c.expires_at>now())) END::bigint AS member_count,
   -- an empty or unread list stays NULL off the page row: the row carries no value nobody reads (Go ranges over nil)
-  CASE WHEN h.ref='page' OR h.ref='parent' AND i.parent_membership_status THEN COALESCE(h.own_roles,'{}') END AS own_roles,
+  CASE WHEN h.ref='page' OR h.ref<>'actor' AND 'parent'=ANY(h.roles) AND i.parent_membership_status THEN COALESCE(h.own_roles,'{}') END AS own_roles,
   CASE WHEN h.ref='page' THEN COALESCE(h.lead_ids,'{}') END AS lead_ids,
   h.x_host AS host_id,
   -- a fixed-handle declaration (the forum's /forum) projects its segment for the handle-less entity
@@ -2935,7 +2995,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  -- D5's join order first, and an actor's
  -- type config and home answer are read by actor rows only
  -- the extras ride on the narrow node row (a fenced subquery keeps the card's join list D5's)
- FROM (SELECT h.id, h.ref, h.root, h.depth, h.rank, h.link, h.own_roles, h.lead_ids, h.entity_type, h.parent, h.handle, h.created_at, h.sp_c, h.pinned, h.sort_order, h.settings, h.pr_c, h.stored_profile, h.held, h.privileges, h.can_known, h.can_true,ex.host AS x_host,ex.kind AS x_kind,ex.body_id AS x_body_id,ex.provider_id AS x_provider_id,ex.content_kind AS x_content_kind,ex.sort_order AS x_sort_order,ex.stage_id AS x_stage_id,ex.stage_name AS x_stage_name,ex.score AS x_score,ex.entitlements AS x_entitlements,
+ FROM (SELECT h.id, h.ref, h.root, h.depth, h.rank, h.link, h.own_roles, h.lead_ids, h.entity_type, h.parent, h.handle, h.created_at, h.sp_c, h.pinned, h.sort_order, h.settings, h.pr_c, h.stored_profile, h.held, h.privileges, h.can_known, h.can_true, h.roles,ex.host AS x_host,ex.kind AS x_kind,ex.body_id AS x_body_id,ex.provider_id AS x_provider_id,ex.content_kind AS x_content_kind,ex.sort_order AS x_sort_order,ex.stage_id AS x_stage_id,ex.stage_name AS x_stage_name,ex.score AS x_score,ex.entitlements AS x_entitlements,
   ex.allow_callouts AS x_allow_callouts,ex.allow_guests AS x_allow_guests,ex.allow_platform_support_as_admin AS x_allow_platform_support_as_admin,
   ex.allow_subspaces AS x_allow_subspaces,ex.inherit_membership AS x_inherit_membership,ex.membership_policy AS x_membership_policy,
   ex.subspace_invites AS x_subspace_invites,ex.guidelines AS x_guidelines,ex.application_form AS x_application_form,
@@ -3165,7 +3225,7 @@ type ReadSubtreePageRow struct {
 	RootVisible                 bool
 	Ended                       *bool
 	OrderName                   string
-	Rank                        *int64
+	Rank                        interface{}
 	ID                          *uuid.UUID
 	Link                        *uuid.UUID
 	Held                        []string

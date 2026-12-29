@@ -63,7 +63,9 @@ WITH RECURSIVE input AS MATERIALIZED (
   SELECT f.id FROM faces f CROSS JOIN input i WHERE f.entity_type='space'
   AND 'isContentPublic'=ANY(CASE WHEN f.ref='actor' THEN i.actor_fields ELSE i.fields END)))
 ), face_output AS (
- SELECT n.rank,n.id,n.link,n.held,n.entity_type,f.ref,f.handle,f.created_at,f.privileges::text[] AS privileges,
+ -- an id answered by both faces lists once, on its node face; its actor face takes the actor's link
+ SELECT (CASE WHEN f.ref IS DISTINCT FROM 'actor' THEN n.rank END)::bigint AS rank,n.id,(CASE WHEN f.ref='actor' THEN f.link ELSE n.link END)::uuid AS link,
+  n.held,n.entity_type,f.ref,f.handle,f.created_at,f.privileges::text[] AS privileges,
   CASE WHEN f.ref IN ('page','actor') THEN a.allowed_fields
    ELSE array_remove(array_remove(array_remove(array_remove(a.allowed_fields,'host'),'memberCount'),'membership'),'leads') END AS allowed_fields,
   f.can_known,f.can_true,CASE WHEN s.id IS NOT NULL THEN st.status END::text AS status,

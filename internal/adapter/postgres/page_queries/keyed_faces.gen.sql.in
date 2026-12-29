@@ -73,7 +73,7 @@ WITH RECURSIVE route AS MATERIALIZED (
 ), node AS MATERIALIZED (
  SELECT s.*,s.link AS parent,COALESCE(h.privileges,'{}') AS privileges
  FROM seeds s LEFT JOIN held h ON h.target=s.id
-{{template "tiers.sql.tmpl"}}{{template "routes.sql.tmpl"}}), root_status AS MATERIALIZED (
+{{template "tiers.sql.tmpl" "node"}}{{template "routes.sql.tmpl"}}), root_status AS MATERIALIZED (
  SELECT r.root,(f.value).string_value AS status
  FROM (SELECT DISTINCT n.root FROM node n WHERE n.entity_type='space') r
  CROSS JOIN LATERAL (SELECT f.value FROM entity_fact f WHERE f.entity_id=r.root AND f.fact_id='visibility' OFFSET 0) f
