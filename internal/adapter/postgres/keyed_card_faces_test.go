@@ -15,11 +15,11 @@ import (
 )
 
 // ReadCardFaces is ReadKeyedFaces planned for a card page (#451). The card inbox's selection, and each of its fields, routes
-// to it and answers as ReadKeyedFaces does, to the owner, a member of the space, a platform reader of all content and an actor who reads
+// to it and answers as ReadKeyedFaces does, to the owner, a member of the space, a platform admin and an actor who reads
 // none of it: the same faces in the same order, the same carriers and the same decoded page. The keys are page rows (a
-// space, a keyed subspace and posts of several kinds), user, organization and virtual contributor actors, with a parent
-// outside the keys, a comments room and the selected sections, choice sets, choices and links. A field, actor field or
-// capability outside the envelope keeps the read on ReadKeyedFaces.
+// space, a keyed subspace and a post of every kind), user, organization and virtual contributor (AI persona) actors, with a
+// parent outside the keys, a comments room and the selected sections, choice sets, choices and links. A field, actor field
+// or capability outside the envelope keeps the read on ReadKeyedFaces.
 func TestKeyedCardFacesAnswerAsTheKeyedRead(t *testing.T) {
 	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
@@ -49,19 +49,25 @@ func TestKeyedCardFacesAnswerAsTheKeyedRead(t *testing.T) {
 	var response uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) VALUES(
  create_entity_with_profile('post',$1,NULL,'Card response',p_created_by=>$2),'form_response') RETURNING id`, space, owner).Scan(&response))
-	// a keyed subspace with posts of two more kinds, and organization and virtual contributor actors
-	var keyedSub, textPost, linkPost, organization, agent uuid.UUID
+	// a keyed subspace holding a post of each remaining kind, and organization and virtual contributor (AI persona) actors
+	var keyedSub, organization, agent uuid.UUID
+	var kindPosts []uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,NULL,'Card keyed sub',
  '{"parent_rights_policy":"inherit","visibility":"active"}',NULL,$2)`, space, owner).Scan(&keyedSub))
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) VALUES(
- create_entity_with_profile('post',$1,NULL,'Card text post',p_created_by=>$2),'text') RETURNING id`, keyedSub, owner).Scan(&textPost))
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) VALUES(
- create_entity_with_profile('post',$1,NULL,'Card link post',p_created_by=>$2),'link') RETURNING id`, keyedSub, owner).Scan(&linkPost))
+	kinds := []string{"text", "link", "cta", "gallery", "event", "task", "task_board", "form", "contributors", "spaces"}
+	require.NoError(t, f.pool.QueryRow(ctx, `WITH k AS (SELECT k.kind,k.n FROM unnest($3::text[]) WITH ORDINALITY k(kind,n)),
+ p AS (INSERT INTO post(id,content_kind,starts_at) SELECT create_entity_with_profile('post',$1,NULL,'Card '||k.kind||' post',p_created_by=>$2),
+  k.kind::public.authz_entity_kind,CASE WHEN k.kind='event' THEN now() END FROM k RETURNING id,content_kind)
+ SELECT array_agg(p.id ORDER BY k.n) FROM p JOIN k ON k.kind=p.content_kind::text`, keyedSub, owner, kinds).Scan(&kindPosts))
+	var postKinds []string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT array_agg(kind::text ORDER BY kind::text) FROM post_kind`).Scan(&postKinds))
+	require.ElementsMatch(t, postKinds, append([]string{"document", "poll", "form_response"}, kinds...), "a post of every kind is a key")
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_organization(NULL,'Card organization',p_created_by=>$1)->>'organization_id')::uuid`,
 		owner).Scan(&organization))
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_agent_graph((SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),
  NULL,'Card VC','generic','{}','none',p_created_by=>$1)->>'agent_id')::uuid`, owner).Scan(&agent))
-	// a member of the space and a platform reader of all content read it beside its owner and a stranger
+	// a member of the space and a platform admin (content-full-access, the platform's role over all content; the platform
+	// has no plain admin role) read it beside its owner and a stranger
 	viewers := map[string]uuid.UUID{}
 	for _, role := range []string{"member", "content-full-access"} {
 		var user, resource uuid.UUID
@@ -77,7 +83,7 @@ func TestKeyedCardFacesAnswerAsTheKeyedRead(t *testing.T) {
 	require.NoError(t, err)
 	store := registeredStore(t, pgscope.New(f.pool))
 	// the first subspace is not a key: it answers as a parent of its post
-	keys := []uuid.UUID{space, owner, post, document, subPost, response, keyedSub, textPost, linkPost, organization, agent}
+	keys := append([]uuid.UUID{space, owner, post, document, subPost, response, keyedSub, organization, agent}, kindPosts...)
 	// the #419 card inbox's own selection, as its collector builds it for the face read
 	card := app.SpaceSelection{Fields: []string{"id", "url", "about", "displayName", "can", "content", "docType", "engine", "contentKind"},
 		Can: []string{"read", "edit"}, ActorFields: []string{"id"}, Parents: true, ReferencePaths: []string{"about.displayName", "can.read"},
@@ -158,7 +164,7 @@ func TestKeyedCardFacesAnswerAsTheKeyedRead(t *testing.T) {
 	for _, viewer := range []struct {
 		name string
 		id   uuid.UUID
-	}{{"owner", owner}, {"member", viewers["member"]}, {"platform content reader", viewers["content-full-access"]}, {"stranger", stranger}} {
+	}{{"owner", owner}, {"member", viewers["member"]}, {"platform admin", viewers["content-full-access"]}, {"stranger", stranger}} {
 		t.Run(viewer.name, func(t *testing.T) {
 			for _, field := range card.Fields {
 				t.Run(field, func(t *testing.T) { sameRows(t, viewer.id, with([]string{"id", field}, card.ActorFields, card.Can)) })
