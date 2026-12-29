@@ -20,7 +20,6 @@ type Identity struct {
 	UpdatedAt                   time.Time
 	PasswordCredentialUpdatedAt *time.Time
 	CredentialTypes             []string
-	SecondFactors               []string // "<type>:<time it was set up>" per second factor, so a replaced factor reads as changed
 	OIDCProviders               []string
 	EmailVerified               bool
 	FirstName                   string
@@ -43,12 +42,6 @@ const (
 	SecondFactorWebAuthn SecondFactorCredential = "webauthn"
 	SecondFactorRecovery SecondFactorCredential = "lookup_secret"
 )
-
-// Stamp is a second factor of this type as the capture compares it, "<type>:<time it was set up>", so a replaced factor
-// reads as changed.
-func (c SecondFactorCredential) Stamp(at time.Time) string {
-	return string(c) + ":" + at.UTC().Format(time.RFC3339Nano)
-}
 
 // WebAuthnKey is one key's metadata in a Kratos WebAuthn credential's configuration; Core reads no key material.
 type WebAuthnKey struct {

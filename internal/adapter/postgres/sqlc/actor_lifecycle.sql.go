@@ -723,8 +723,7 @@ func (q *Queries) RemoveFrozenActorFacts(ctx context.Context, arg RemoveFrozenAc
 }
 
 const RetireParkedIdentity = `-- name: RetireParkedIdentity :exec
-UPDATE identity_binding SET state='deleted',deleted_at=now(),provider_confirmed=false,credential_types=NULL,oidc_providers=NULL,
- second_factors=NULL
+UPDATE identity_binding SET state='deleted',deleted_at=now(),provider_confirmed=false,credential_types=NULL,oidc_providers=NULL
 WHERE actor_id=$1::uuid AND state<>'deleted'
 `
 

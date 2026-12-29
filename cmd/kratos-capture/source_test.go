@@ -182,7 +182,10 @@ func TestCaptureSource(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, batch)
 		require.Equal(t, subject, batch.IdentityID)
-		totp, webauthn, codes := identity.SecondFactorTOTP.Stamp, identity.SecondFactorWebAuthn.Stamp, identity.SecondFactorRecovery.Stamp
+		stamp := func(kind identity.SecondFactorCredential) func(time.Time) string {
+			return func(at time.Time) string { return string(kind) + ":" + at.UTC().Format(time.RFC3339Nano) }
+		}
+		totp, webauthn, codes := stamp(identity.SecondFactorTOTP), stamp(identity.SecondFactorWebAuthn), stamp(identity.SecondFactorRecovery)
 		got := make([][2][]string, 0, len(batch.SecondFactors))
 		for i, change := range batch.SecondFactors {
 			got = append(got, [2][]string{change.Before, change.After})

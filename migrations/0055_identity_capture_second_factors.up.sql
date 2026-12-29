@@ -4,7 +4,3 @@
 -- so a user who set up a second factor before this release shows it without waiting for an identity change.
 DELETE FROM public.entity_attribute WHERE entity_id=public.platform_id() AND attribute_type_id=(SELECT id FROM public.attribute_type
  WHERE namespace='identity.capture' AND name='bootstrapped_at' AND kind='setting' AND governs='value');
-
--- The capture also keeps each second factor with the time it was set up, so a factor added, removed or replaced tells the
--- person; NULL until an identity is first captured, which the walk above does without a notice.
-ALTER TABLE public.identity_binding ADD COLUMN second_factors text[];

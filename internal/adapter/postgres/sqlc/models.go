@@ -3323,7 +3323,6 @@ type IdentityBinding struct {
 	CredentialTypes           []string
 	OidcProviders             []string
 	Machine                   AuthzLifecycleMachine
-	SecondFactors             []string
 	CaptureCursor             *int64
 }
 

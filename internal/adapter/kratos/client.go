@@ -284,10 +284,8 @@ type kratosIdentity struct {
 	} `json:"verifiable_addresses"`
 }
 
-// kratosCredential is a credential's metadata, read without its configuration.
-type kratosCredential struct {
-	CreatedAt time.Time `json:"created_at"`
-}
+// kratosCredential is a credential's presence, read without its configuration.
+type kratosCredential struct{}
 
 // webauthnKeys is the WebAuthn key metadata include_credential=webauthn returns; Core reads no key material.
 type webauthnKeys struct {
@@ -318,24 +316,15 @@ func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
 		idn.PasswordCredentialUpdatedAt = &k.Credentials.Password.UpdatedAt
 		idn.CredentialTypes = append(idn.CredentialTypes, "password")
 	}
-	// Each second factor is stamped with when it was set up: Kratos writes a new credential when TOTP is enabled or the
-	// recovery codes are regenerated, and keeps the creation time when a recovery code is used (totp/settings.go,
-	// lookup/settings.go, lookup/login.go), so the stamps change exactly when the factors do.
-	idn.SecondFactors = []string{}
-	factor := func(kind identity.SecondFactorCredential, at time.Time) {
-		if !slices.Contains(idn.CredentialTypes, string(kind)) {
-			idn.CredentialTypes = append(idn.CredentialTypes, string(kind))
-		}
-		idn.SecondFactors = append(idn.SecondFactors, kind.Stamp(at))
-	}
+	// The second factors are configured methods too (#395); WebAuthn only with a key that is not a passkey.
 	if k.Credentials.TOTP != nil {
-		factor(identity.SecondFactorTOTP, k.Credentials.TOTP.CreatedAt)
+		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorTOTP))
 	}
-	for _, added := range k.Credentials.WebAuthn.secondFactors() {
-		factor(identity.SecondFactorWebAuthn, added)
+	if len(k.Credentials.WebAuthn.secondFactors()) > 0 {
+		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorWebAuthn))
 	}
 	if k.Credentials.Recovery != nil {
-		factor(identity.SecondFactorRecovery, k.Credentials.Recovery.CreatedAt)
+		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorRecovery))
 	}
 	for _, a := range k.VerifiableAddresses {
 		if strings.EqualFold(a.Value, idn.Email) {

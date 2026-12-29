@@ -222,14 +222,12 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	// Only a binding's first projection is initial: a later walk, such as migration 0055's, records the facts of any
 	// change still pending, where an initial projection would take it as the baseline and drop its fact.
 	initial := hint == nil && !t.read.Projected
-	var methods, providers, factors []string
+	var methods, providers []string
 	err := (app.IdentityProjector{}).ProjectLocked(ctx, t, func(ctx context.Context) (*identity.Identity, error) {
 		observed, err := read(ctx)
 		if err != nil || observed == nil {
 			return observed, err
 		}
-		factors = append([]string{}, observed.SecondFactors...)
-		slices.Sort(factors)
 		methods, err = normalizedIdentityMethods(observed.CredentialTypes, "password", "oidc", "passkey",
 			string(identity.SecondFactorTOTP), string(identity.SecondFactorWebAuthn), string(identity.SecondFactorRecovery))
 		if err != nil {
@@ -250,8 +248,8 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	}
 	applied, err := t.store.q.IdentityCaptureApplyMethods(ctx, sqlc.IdentityCaptureApplyMethodsParams{
 		ExternalID: t.binding.IdentityID, ActorID: t.binding.ActorID, ExpectedState: t.binding.State,
-		CredentialTypes: methods, OidcProviders: providers, SecondFactors: factors, CaptureCursor: cursor,
-		ReadCredentialTypes: t.read.CredentialTypes, ReadOidcProviders: t.read.OidcProviders, ReadSecondFactors: t.read.SecondFactors,
+		CredentialTypes: methods, OidcProviders: providers, CaptureCursor: cursor,
+		ReadCredentialTypes: t.read.CredentialTypes, ReadOidcProviders: t.read.OidcProviders,
 		ReadCaptureCursor: t.read.CaptureCursor,
 	})
 	if err != nil {

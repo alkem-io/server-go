@@ -75,8 +75,6 @@ func TestIdentityReadsRedactedCredentialMetadata(t *testing.T) {
 	require.Equal(t, time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC), *observed.PasswordCredentialUpdatedAt)
 	require.Equal(t, time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC), observed.UpdatedAt)
 	require.Equal(t, []string{"oidc", "password", "totp", "webauthn"}, observed.CredentialTypes, "second factors are configured methods too (#395)")
-	require.Equal(t, []string{"totp:2026-10-22T07:00:00.5Z", "webauthn:2026-10-22T08:00:00Z"}, observed.SecondFactors,
-		"each second factor is stamped with when it was set up, a passkey not at all")
 	require.Equal(t, []string{"github", "linkedin", "partner-SSO"}, observed.OIDCProviders)
 }
 

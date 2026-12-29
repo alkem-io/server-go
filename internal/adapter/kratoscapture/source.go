@@ -121,7 +121,7 @@ func (s *Source) secondFactorTransitions(ctx context.Context, id uuid.UUID, batc
 		}
 		out := make([]string, 0, len(at))
 		for _, t := range at {
-			out = append(out, kind.Stamp(t))
+			out = append(out, string(kind)+":"+t.UTC().Format(time.RFC3339Nano)) // a replaced factor reads as changed
 		}
 		return out
 	}

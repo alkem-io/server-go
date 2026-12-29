@@ -211,23 +211,17 @@ func TestIdentityCaptureLaterWalkKeepsPendingFacts(t *testing.T) {
 
 // The person is told of each second-factor change from the capture notices of the Kratos transaction that made it, with an
 // audit per changed method: a factor added and removed again before Core catches up tells both, as legacy's settings hook
-// did; a transaction that keeps the factors (a recovery code used) and the bootstrap walk tell nobody. The binding still
-// keeps the factors as read.
+// did; a transaction that keeps the factors (a recovery code used) and the bootstrap walk tell nobody.
 func TestIdentityCaptureTellsEachSecondFactorChange(t *testing.T) {
 	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	const totp, codes, regenerated, key = "totp:2026-12-29T08:00:00Z", "lookup_secret:2026-12-29T08:10:00Z", "lookup_secret:2026-12-29T08:20:00Z", "webauthn:2026-12-29T08:30:00Z"
 	observed := &identity.Identity{ID: binding.IdentityID, Email: email, State: "active", CredentialTypes: []string{"password"}}
-	project := func(hint *app.IdentityCaptureHint, factors ...string) {
+	project := func(hint *app.IdentityCaptureHint) {
 		t.Helper()
-		observed.SecondFactors = factors
 		require.NoError(t, store.WithIdentityCaptureWrite(t.Context(), binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
 			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, hint)
 		}))
-		var stored []string
-		require.NoError(t, pool.QueryRow(ctx, `SELECT second_factors FROM identity_binding WHERE provider='kratos' AND external_id=($1::uuid)::text`,
-			binding.IdentityID).Scan(&stored))
-		require.Equal(t, append([]string{}, factors...), stored, "the binding keeps the factors as read")
 	}
 	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	change := func(last int64, before, after []string) app.SecondFactorTransition {
@@ -246,23 +240,23 @@ func TestIdentityCaptureTellsEachSecondFactorChange(t *testing.T) {
 			require.True(t, positions[i].After(positions[i-1]), "each change is told at its own position, in order")
 		}
 	}
-	project(nil, totp)
+	project(nil)
 	told()
 	project(&app.IdentityCaptureHint{BatchIDs: []int64{1, 2}, SecondFactors: []app.SecondFactorTransition{
-		change(1, []string{}, []string{key}), change(2, []string{key}, []string{})}}, totp)
+		change(1, []string{}, []string{key}), change(2, []string{key}, []string{})}})
 	told("webauthn", "webauthn")
 	project(&app.IdentityCaptureHint{BatchIDs: []int64{3, 4, 5}, SecondFactors: []app.SecondFactorTransition{
-		change(4, []string{}, []string{codes}), change(5, []string{codes}, []string{codes})}}, codes, totp)
+		change(4, []string{}, []string{codes}), change(5, []string{codes}, []string{codes})}})
 	told("webauthn", "webauthn", "lookup_secret")
 	// The support reset is one Kratos transaction: one notice, an audit per method it removed.
 	project(&app.IdentityCaptureHint{BatchIDs: []int64{6}, SecondFactors: []app.SecondFactorTransition{
-		change(6, []string{codes, totp}, []string{regenerated})}}, regenerated)
+		change(6, []string{codes, totp}, []string{regenerated})}})
 	told("webauthn", "webauthn", "lookup_secret", "totp", "lookup_secret")
 	var notices int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1`,
 		binding.ActorID).Scan(&notices))
 	require.Equal(t, 4, notices)
-	project(nil, regenerated)
+	project(nil)
 	told("webauthn", "webauthn", "lookup_secret", "totp", "lookup_secret")
 }
 
@@ -279,48 +273,48 @@ func TestIdentityCaptureOvertakenProjectionWritesNothing(t *testing.T) {
 	// Recovery codes generated and removed again: the batch leaves the factors as they were.
 	brief := &app.IdentityCaptureHint{BatchIDs: []int64{8, 9}, SecondFactors: []app.SecondFactorTransition{
 		{Before: []string{}, After: []string{codes}, At: at, Last: 8}, {Before: []string{codes}, After: []string{}, At: at, Last: 9}}}
-	project := func(hint *app.IdentityCaptureHint, factors []string, meanwhile func()) error {
+	project := func(hint *app.IdentityCaptureHint, types []string, meanwhile func()) error {
 		return store.WithIdentityCaptureWrite(t.Context(), binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
 			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) {
 				meanwhile()
-				return &identity.Identity{ID: binding.IdentityID, Email: email, State: "active", UpdatedAt: at,
-					CredentialTypes: []string{"password"}, SecondFactors: factors}, nil
+				return &identity.Identity{ID: binding.IdentityID, Email: email, State: "active", UpdatedAt: at, CredentialTypes: types}, nil
 			}, hint)
 		})
 	}
-	told := func(facts int, cursor *int64, factors ...string) {
+	told := func(facts int, cursor *int64, types ...string) {
 		t.Helper()
 		var count int
 		var stored []string
 		var current *int64
 		require.NoError(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM outbox WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1),
- b.second_factors,b.capture_cursor FROM identity_binding b WHERE b.provider='kratos' AND b.external_id=($2::uuid)::text`,
+ b.credential_types,b.capture_cursor FROM identity_binding b WHERE b.provider='kratos' AND b.external_id=($2::uuid)::text`,
 			binding.ActorID, binding.IdentityID).Scan(&count, &stored, &current))
 		require.Equal(t, facts, count)
-		require.Equal(t, append([]string{}, factors...), stored)
+		require.Equal(t, types, stored)
 		require.Equal(t, cursor, current)
 	}
-	require.NoError(t, project(nil, []string{}, func() {}))
-	told(0, nil)
-	require.NoError(t, project(enabled, []string{totp}, func() {}))
-	told(1, new(int64(7)), totp)
-	require.NoError(t, project(enabled, []string{totp}, func() {}), "the same batch, its acknowledgement having failed")
-	told(1, new(int64(7)), totp)
+	password, withTOTP, withCodes := []string{"password"}, []string{"password", "totp"}, []string{"lookup_secret", "password"}
+	require.NoError(t, project(nil, password, func() {}))
+	told(0, nil, password...)
+	require.NoError(t, project(enabled, withTOTP, func() {}))
+	told(1, new(int64(7)), withTOTP...)
+	require.NoError(t, project(enabled, withTOTP, func() {}), "the same batch, its acknowledgement having failed")
+	told(1, new(int64(7)), withTOTP...)
 	// Two replicas read the same batch: the other commits first, so this one, which read the binding before it, writes
-	// nothing, though the factors it would write are the same.
-	require.ErrorIs(t, project(brief, []string{totp}, func() {
-		require.NoError(t, project(brief, []string{totp}, func() {}))
+	// nothing, though the methods it would write are the same.
+	require.ErrorIs(t, project(brief, withTOTP, func() {
+		require.NoError(t, project(brief, withTOTP, func() {}))
 	}), domain.ErrConflict)
-	told(3, new(int64(9)), totp)
-	require.NoError(t, project(brief, []string{totp}, func() {}), "its retry tells nothing more")
-	told(3, new(int64(9)), totp)
+	told(3, new(int64(9)), withTOTP...)
+	require.NoError(t, project(brief, withTOTP, func() {}), "its retry tells nothing more")
+	told(3, new(int64(9)), withTOTP...)
 	// The other projection's write holds the row when this one writes; this one read the provider before it.
-	require.ErrorIs(t, project(nil, []string{totp}, func() {
+	require.ErrorIs(t, project(nil, withTOTP, func() {
 		other, err := pool.Begin(ctx)
 		require.NoError(t, err)
 		var pid int32
-		require.NoError(t, other.QueryRow(ctx, `UPDATE identity_binding SET second_factors=$2 WHERE provider='kratos' AND external_id=($1::uuid)::text
- RETURNING pg_backend_pid()`, binding.IdentityID, []string{codes}).Scan(&pid))
+		require.NoError(t, other.QueryRow(ctx, `UPDATE identity_binding SET credential_types=$2 WHERE provider='kratos' AND external_id=($1::uuid)::text
+ RETURNING pg_backend_pid()`, binding.IdentityID, withCodes).Scan(&pid))
 		go func() {
 			defer func() { _ = other.Commit(ctx) }()
 			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
@@ -331,11 +325,11 @@ func TestIdentityCaptureOvertakenProjectionWritesNothing(t *testing.T) {
 			}
 		}()
 	}), domain.ErrConflict)
-	told(3, new(int64(9)), codes)
-	require.NoError(t, project(nil, []string{codes}, func() {}))
-	told(3, new(int64(9)), codes)
-	require.NoError(t, project(brief, []string{codes}, func() {}), "a batch told before the walk, read again after it")
-	told(3, new(int64(9)), codes)
+	told(3, new(int64(9)), withCodes...)
+	require.NoError(t, project(nil, withCodes, func() {}))
+	told(3, new(int64(9)), withCodes...)
+	require.NoError(t, project(brief, withCodes, func() {}), "a batch told before the walk, read again after it")
+	told(3, new(int64(9)), withCodes...)
 }
 
 func TestIdentityCaptureCheckedReconcileAuditAndRollback(t *testing.T) {

@@ -200,8 +200,8 @@ func TestSecondFactorNoticeFromTheCapture(t *testing.T) {
  WHERE subject_id=$1 AND initiator_id=$2 AND initiator_role='system' AND action='second_factor_changed' ORDER BY created_at,id)`, f.member, core).Scan(&methods))
 	require.Equal(t, []string{"totp", "lookup_secret", "lookup_secret", "totp", "totp", "totp", "webauthn", "webauthn"}, methods)
 	var stored []string
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT second_factors FROM identity_binding WHERE actor_id=$1`, f.member).Scan(&stored))
-	require.Len(t, stored, 1, "the binding keeps the factors Kratos holds now: the recovery codes")
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT credential_types FROM identity_binding WHERE actor_id=$1`, f.member).Scan(&stored))
+	require.ElementsMatch(t, []string{"password", "lookup_secret"}, stored, "the binding lists the methods Kratos holds now: of the second factors, the recovery codes")
 
 	// A capture shape upgrade, as this change's deploy installs v2 over v1: the outbox and its ids stay, so after the walk
 	// the installation starts, the next change is told past the cursor the binding kept.

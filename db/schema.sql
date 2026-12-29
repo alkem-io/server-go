@@ -1392,7 +1392,6 @@ CREATE TABLE identity_binding (
   PRIMARY KEY (provider,external_id),
   CHECK ((state='deleted') = (deleted_at IS NOT NULL)),
   machine public.authz_lifecycle_machine NOT NULL DEFAULT 'identity_binding' CHECK (machine='identity_binding'),
-  second_factors text[], -- '<type>:<time set up>' per second factor as last captured; NULL until first captured.
   capture_cursor bigint -- the last Kratos capture notice whose second-factor changes were told; NULL until one is.
 );
 CREATE INDEX idx_identity_binding_actor ON identity_binding(actor_id);
