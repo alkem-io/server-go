@@ -84,6 +84,7 @@ func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, me
 	var ring struct {
 		NotifyType       string `json:"notify_type"`
 		NotificationType string `json:"notification_type"`
+		Intent           string `json:"m.call.intent"`
 	}
 	if event.StateKey != nil || json.Unmarshal(event.Content, &ring) != nil || !app.RTCRings(event.Type, ring.NotifyType, ring.NotificationType) {
 		return nil
@@ -93,7 +94,8 @@ func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, me
 		RoomID    uuid.UUID    `json:"room_id"`
 		MessageID uuid.UUID    `json:"message_id"`
 		Refs      chatFactRefs `json:"refs"`
-	}{event.Room, message, refs})
+		Video     bool         `json:"video"` // a native app rings a video call as one (CallKit, TelecomManager)
+	}{event.Room, message, refs, ring.Intent == "video"})
 	tx := transaction{BoundStore: s}
 	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: kind.ChatCallRingingKind, AggregateID: event.Room, Payload: payload}}, nil, nil)
 }

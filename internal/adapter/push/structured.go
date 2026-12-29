@@ -1,6 +1,8 @@
 package push
 
 import (
+	"strconv"
+
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/app"
 )
@@ -17,6 +19,7 @@ func structured(ids matrixclient.MatrixIDs, message app.PushMessage) map[string]
 	}
 	if message.Caller != nil {
 		keys["type"], keys["sender_id"], keys["sender_name"] = "call", ids.User(*message.Caller), message.CallerName
+		keys["has_video"] = strconv.FormatBool(message.Video)
 	}
 	return keys
 }

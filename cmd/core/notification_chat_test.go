@@ -572,12 +572,16 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		ring := func(txn string) {
 			t.Helper()
 			_, err := store.WriteCallEvent(caller, app.CallEvent{Room: quiet, Type: "org.matrix.msc4075.rtc.notification",
-				Content: json.RawMessage(`{"notification_type":"ring","m.mentions":{"room":true}}`), Txn: txn})
+				Content: json.RawMessage(`{"notification_type":"ring","m.call.intent":"video","m.mentions":{"room":true}}`), Txn: txn})
 			require.NoError(t, err)
 			intake(quiet)
 		}
 		ring("quiet-ring")
 		require.Equal(t, 1, rings(recipient), "a ring passes the mentions-only rule")
+		var video bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT (d.payload->>'video')::boolean FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3`, quiet, kind.ChatCallPurpose, recipient).Scan(&video))
+		require.True(t, video, "a video call rings as one")
 		require.Zero(t, rings(sender), "the caller is not rung")
 		tag(quiet, app.MatrixMutedTag, http.MethodPut, []byte("{}"))
 		ring("muted-ring")

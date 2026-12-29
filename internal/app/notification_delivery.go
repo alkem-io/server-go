@@ -129,6 +129,7 @@ type PushMessage struct {
 	Purpose    string     `json:"purpose,omitempty"`
 	Caller     *uuid.UUID `json:"caller,omitempty"`
 	CallerName string     `json:"caller_name,omitempty"`
+	Video      bool       `json:"video,omitempty"`
 }
 
 type NotificationAddress struct {

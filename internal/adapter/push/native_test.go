@@ -211,7 +211,7 @@ func TestAPNsVoIPAppSendsTheCall(t *testing.T) {
 		body, err := io.ReadAll(request.Body)
 		assert.NoError(t, err)
 		assert.JSONEq(t, `{"purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
-			"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","sender_name":"Ann"}`, string(body))
+			"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","sender_name":"Ann","has_video":"true"}`, string(body))
 	}))
 	server.EnableHTTP2 = true
 	server.StartTLS()
@@ -220,7 +220,7 @@ func TestAPNsVoIPAppSendsTheCall(t *testing.T) {
 	require.NoError(t, err)
 	sender.App, sender.VoIP, sender.Matrix = true, true, matrixclient.MatrixIDs{Server: "alkemio.test"}
 	message, _ := json.Marshal(app.PushMessage{URL: "/?chat=" + room.String(), Room: &room, Event: &event, Caller: &caller,
-		CallerName: "Ann", Purpose: "user_conversation_call"})
+		CallerName: "Ann", Purpose: "user_conversation_call", Video: true})
 	require.NoError(t, sender.Send(t.Context(), "pushkit-token", "1:key", nil, message))
 }
 
@@ -248,5 +248,5 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 		"android":{"notification":{"tag":"messaging-digest-direct"}}}}`, bodies[0])
 	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high"},
 		"data":{"url":"/?chat=x","purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
-		"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","sender_name":"Ann"}}}`, bodies[1])
+		"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","sender_name":"Ann","has_video":"false"}}}`, bodies[1])
 }

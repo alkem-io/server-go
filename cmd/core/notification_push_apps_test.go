@@ -164,7 +164,8 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	assert.Equal(t, "10", ring["voip-token"].priority)
 	assert.Equal(t, "io.alkem.messenger.voip", ring["voip-token"].topic)
 	assert.Equal(t, map[string]any{"purpose": kind.ChatCallPurpose, "type": "call", "room_id": "!" + room.String() + ":alkemio.test",
-		"event_id": "$" + event.String(), "sender_id": "@" + caller.String() + ":alkemio.test", "sender_name": "Ann"}, ring["voip-token"].body)
+		"event_id": "$" + event.String(), "sender_id": "@" + caller.String() + ":alkemio.test", "sender_name": "Ann", "has_video": "false"},
+		ring["voip-token"].body)
 	fcmRing := ring["fcm-token"].body["message"].(map[string]any)
 	assert.Equal(t, map[string]any{"priority": "high"}, fcmRing["android"])
 	assert.NotContains(t, fcmRing, "notification")

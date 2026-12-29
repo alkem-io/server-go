@@ -31,6 +31,7 @@ type ChatNotificationFact struct {
 	Operation string      `json:"operation"`
 	ReplyTo   *uuid.UUID  `json:"reply_to_id"`
 	Mentioned []uuid.UUID `json:"mentioned_actor_ids"`
+	Video     bool        `json:"video"` // a ring's m.call.intent is video
 }
 
 type ChatNotificationSource struct {
@@ -136,7 +137,7 @@ func callRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ Co
 func callRing(ctx context.Context, read NotificationFaces, _ string, fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) (NotificationRenderer, error) {
 	faces, err := read(ctx, room.Author)
 	payload, _ := json.Marshal(map[string]any{"title": "", "body": "", "url": "/?chat=" + fact.Room.String(), "room": fact.Room,
-		"event": fact.Message, "caller": room.Author, "caller_name": faces[room.Author].DisplayName})
+		"event": fact.Message, "caller": room.Author, "caller_name": faces[room.Author].DisplayName, "video": fact.Video})
 	return func(_ context.Context, input NotificationRenderInput) (json.RawMessage, error) {
 		if input.Channel != "push" {
 			return nil, domain.ErrInvalid
