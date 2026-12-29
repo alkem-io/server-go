@@ -57,9 +57,11 @@ func TestSubspaceWalksReadSpacesOnly(t *testing.T) {
 	actor := app.WithActor(ctx, app.ActorContext{Requester: user.UserID, Effective: user.UserID})
 	bounded, cancel := context.WithTimeout(actor, 10*time.Second)
 	defer cancel()
-	// Every walk ends from the self-parented platform and from the deepest space.
-	scopes, err := store.ListMCPReadableActivityScopes(bounded, []uuid.UUID{root, sub, deep, platform})
+	// Every walk ends at the deepest space; the communities named are the creator's own credentials.
+	communities, scopes, err := store.ListMCPCommunityScopes(bounded, []uuid.UUID{root, sub, deep, platform})
 	require.NoError(t, err)
+	require.Len(t, communities, 3, "the platform holds no space credential")
+	require.ElementsMatch(t, []uuid.UUID{root, sub, deep}, []uuid.UUID{communities[0].ID, communities[1].ID, communities[2].ID})
 	pair := func(root, scope uuid.UUID) app.MCPActivityScope {
 		return app.MCPActivityScope{RootID: root, ScopeID: scope}
 	}

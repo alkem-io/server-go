@@ -56,27 +56,20 @@ func (s *Store) ListMCPContributionCandidates(ctx context.Context, query app.MCP
 	return result, mapErr(err)
 }
 
-func (s *Store) ListMCPCommunities(ctx context.Context) ([]app.MCPCommunity, error) {
-	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ListMCPCommunitiesRow, error) {
-		return bound.q.ListMCPCommunities(ctx, sqlc.AuthzEntityTypeSpace)
-	})
-	result := make([]app.MCPCommunity, len(rows))
-	for i, row := range rows {
-		result[i] = app.MCPCommunity(row)
-	}
-	return result, mapErr(err)
-}
-
-func (s *Store) ListMCPReadableActivityScopes(ctx context.Context, roots []uuid.UUID) ([]app.MCPActivityScope, error) {
-	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ListMCPReadableActivityScopesRow, error) {
-		return bound.q.ListMCPReadableActivityScopes(ctx, sqlc.ListMCPReadableActivityScopesParams{Roots: roots,
+func (s *Store) ListMCPCommunityScopes(ctx context.Context, communities []uuid.UUID) ([]app.MCPCommunity, []app.MCPActivityScope, error) {
+	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ListMCPCommunityScopesRow, error) {
+		return bound.q.ListMCPCommunityScopes(ctx, sqlc.ListMCPCommunityScopesParams{Communities: communities,
 			SpaceType: sqlc.AuthzEntityTypeSpace, ReadPrivilege: sqlc.AuthzPrivilegeREAD})
 	})
-	result := make([]app.MCPActivityScope, len(rows))
-	for i, row := range rows {
-		result[i] = app.MCPActivityScope(row)
+	var roots []app.MCPCommunity
+	scopes := make([]app.MCPActivityScope, len(rows))
+	for i, row := range rows { // ordered by community, its own scope among its rows
+		if len(roots) == 0 || roots[len(roots)-1].ID != row.RootID {
+			roots = append(roots, app.MCPCommunity{ID: row.RootID, Role: row.Role})
+		}
+		scopes[i] = app.MCPActivityScope{RootID: row.RootID, ScopeID: row.ScopeID}
 	}
-	return result, mapErr(err)
+	return roots, scopes, mapErr(err)
 }
 
 func (s *Store) ListMCPCommunityActivity(ctx context.Context, query app.MCPCommunityActivityQuery) ([]app.MCPCommunityActivity, error) {

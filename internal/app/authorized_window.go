@@ -217,20 +217,23 @@ func (s MCPResourceService) CommunityActivityPage(ctx context.Context, guard Gua
 			return nil, nil, domain.ErrInvalid
 		}
 	}
-	groups, err := s.activityRoots(ctx, position.After.Roots)
+	groups, scopes, err := s.activityRoots(ctx, position.After.Roots)
 	if err != nil || len(groups) == 0 {
 		return groups, nil, err
 	}
+	readable := make(map[uuid.UUID]bool, len(groups))
 	for _, group := range groups {
+		readable[group.ID] = true
 		query.Roots = append(query.Roots, group.ID)
 		if cursor != nil {
 			anchor := position.After.Roots[group.ID]
 			query.After = append(query.After, MCPCommunityActivity{CreatedAt: time.UnixMicro(anchor.Time), RowID: anchor.Row})
 		}
 	}
-	query.Scopes, err = s.Communities.ListMCPReadableActivityScopes(ctx, query.Roots)
-	if err != nil {
-		return nil, nil, err
+	for _, scope := range scopes {
+		if readable[scope.RootID] { // a community the page statement withholds keeps none of its scopes
+			query.Scopes = append(query.Scopes, scope)
+		}
 	}
 	remaining, err := s.activityWindows(ctx, guard, query, groups)
 	if len(remaining) == 0 {
@@ -240,26 +243,23 @@ func (s MCPResourceService) CommunityActivityPage(ctx context.Context, guard Gua
 	return groups, position.encode(), nil
 }
 
-func (s MCPResourceService) activityRoots(ctx context.Context, after map[uuid.UUID]mcpActivityAnchor) ([]MCPActivityGroup, error) {
-	joined, err := s.Communities.ListMCPCommunities(ctx)
-	if err != nil || len(joined) == 0 {
-		return nil, err
+func (s MCPResourceService) activityRoots(ctx context.Context, after map[uuid.UUID]mcpActivityAnchor) ([]MCPActivityGroup, []MCPActivityScope, error) {
+	var named []uuid.UUID // nil on a first page: every community
+	for id := range after {
+		named = append(named, id)
 	}
-	ids := make([]uuid.UUID, 0, len(joined))
-	roots := joined[:0]
-	for _, root := range joined {
-		if _, active := after[root.ID]; after == nil || active {
-			ids = append(ids, root.ID)
-			roots = append(roots, root)
-		}
+	roots, scopes, err := s.Communities.ListMCPCommunityScopes(ctx, named)
+	if err != nil || len(roots) == 0 {
+		return nil, nil, err
 	}
-	if len(ids) == 0 {
-		return nil, nil
+	ids := make([]uuid.UUID, len(roots))
+	for i, root := range roots {
+		ids[i] = root.ID
 	}
 	page, err := s.Boot.Reader.Page(ctx, SubtreeQuery{IDs: ids,
 		Selection: SpaceSelection{Fields: []string{"id", "displayName", "about"}}}, len(ids), nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var groups []MCPActivityGroup
 	for _, root := range roots {
@@ -267,7 +267,7 @@ func (s MCPResourceService) activityRoots(ctx context.Context, after map[uuid.UU
 			groups = append(groups, MCPActivityGroup{MCPCommunity: root, Name: *cmp.Or(h.DisplayName, new(string))})
 		}
 	}
-	return groups, nil
+	return groups, scopes, nil
 }
 
 func (s MCPResourceService) activityWindows(ctx context.Context, guard Guard, query MCPCommunityActivityQuery, groups []MCPActivityGroup) (map[uuid.UUID]mcpActivityAnchor, error) {

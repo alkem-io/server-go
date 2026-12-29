@@ -1298,8 +1298,7 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 	require.Equal(t, f.member.String(), result["userId"])
 	require.Equal(t, float64(3), result["totalSpaces"])
 	require.Equal(t, map[string]any{"totalActivities": float64(3), "myActivities": float64(1), "byType": map[string]any{"post-created": float64(3)}}, result["summary"])
-	require.Equal(t, 1, trace.statements["ListMCPCommunities"].Calls)
-	require.Equal(t, 1, trace.statements["ListMCPReadableActivityScopes"].Calls)
+	require.Equal(t, 1, trace.statements["ListMCPCommunityScopes"].Calls, "the communities and their scopes in one statement")
 	require.Equal(t, 1, trace.statements["ListMCPCommunityActivity"].Calls)
 	require.Equal(t, 1, trace.statements["DecideAccess"].Calls)
 	t.Logf("summary statements: %+v", trace.statements)
@@ -1363,7 +1362,7 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 	moderate, failure, _ := invoke("community-member", "", map[string]any{"daysBack": 365, "types": []string{"post-created"}})
 	require.Empty(t, failure)
 	require.Contains(t, moderate["hint"], "moderate engagement")
-	for _, statement := range []string{"ListMCPCommunities", "ReadSubtreePage", "ListMCPReadableActivityScopes", "ListMCPCommunityActivity", "DecideAccess"} {
+	for _, statement := range []string{"ListMCPCommunityScopes", "ReadSubtreePage", "ListMCPCommunityActivity", "DecideAccess"} {
 		faults.fail.Store(&statement)
 		_, failure, _ = invoke("community-member", "", map[string]any{"analysisType": "detailed"})
 		require.Contains(t, failure, "[UNAVAILABLE] Retry the read. If it still fails, give support the error ID.", statement)
@@ -1495,7 +1494,7 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 	require.Equal(t, true, sparse["hasMore"])
 	require.NotEmpty(t, sparse["nextCursor"])
 	require.Equal(t, 2, sparseTrace.statements["ListMCPCommunityActivity"].Calls)
-	require.Equal(t, 1, sparseTrace.statements["ListMCPReadableActivityScopes"].Calls)
+	require.Equal(t, 1, sparseTrace.statements["ListMCPCommunityScopes"].Calls, "a refill reuses the admitted scopes")
 	require.Equal(t, 1, sparseTrace.statements["DecideAccess"].Calls, "the same withheld subject is checked once")
 	require.Zero(t, sparseTrace.statements["NativeCurrentMessages"].Calls)
 	args["cursor"] = sparse["nextCursor"]

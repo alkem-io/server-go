@@ -153,30 +153,33 @@ WHERE k.kind=ANY(sqlc.arg(kinds)::text[])
 ORDER BY e.updated_at DESC,e.id DESC
 LIMIT sqlc.arg(sample)::integer;
 
--- name: ListMCPCommunities :many
--- Starts with live credentials, including space admins and leads without a member credential.
-SELECT DISTINCT ON (c.resource_id) c.resource_id AS id,c.role::text AS role
-FROM credential c
-WHERE c.actor_id=bound_actor() AND c.resource_type=sqlc.arg(space_type)::authz_entity_type
- AND (c.expires_at IS NULL OR c.expires_at>now())
-ORDER BY c.resource_id,c.created_at,c.id;
-
--- name: ListMCPReadableActivityScopes :many
--- Deal with overlapping communities in one distinct descendant verdict batch.
-WITH RECURSIVE roots AS MATERIALIZED (SELECT unnest(sqlc.arg(roots)::uuid[]) AS id), scopes AS MATERIALIZED (
- -- each root and its subspaces, walked through space nodes only; the self-parented platform stops it
+-- name: ListMCPCommunityScopes :many
+-- The caller's communities and their readable activity scopes in one read (#54). The communities are the live space
+-- credentials, including space admins and leads without a member credential; a continuation names those it still pages.
+-- Each community and its subspaces are walked through space nodes only (the self-parented platform stops a walk), and
+-- every subspace, a community that is another's subspace included, takes its READ verdict in one distinct batch. A
+-- community's own scope rides on its own READ, which the page statement decides.
+WITH RECURSIVE roots AS MATERIALIZED (
+ SELECT DISTINCT ON (c.resource_id) c.resource_id AS id,c.role::text AS role
+ FROM credential c
+ WHERE c.actor_id=bound_actor() AND c.resource_type=sqlc.arg(space_type)::authz_entity_type
+  AND (c.expires_at IS NULL OR c.expires_at>now())
+  AND (sqlc.narg(communities)::uuid[] IS NULL OR c.resource_id=ANY(sqlc.narg(communities)::uuid[]))
+ ORDER BY c.resource_id,c.created_at,c.id
+), scopes AS MATERIALIZED (
  SELECT r.id AS root_id,e.id FROM roots r JOIN entity e ON e.id=r.id AND e.entity_type=sqlc.arg(space_type)::authz_entity_type
  UNION ALL
  SELECT s.root_id,c.id FROM scopes s CROSS JOIN LATERAL (
   SELECT id FROM entity WHERE entity_type=sqlc.arg(space_type)::authz_entity_type AND parent_id=s.id AND id<>parent_id OFFSET 0) c
 ), readable AS MATERIALIZED (
  SELECT v.target FROM public.authz_evaluate(ARRAY(
-  SELECT DISTINCT ROW(s.id,sqlc.arg(read_privilege)::authz_privilege)::public.authz_demand FROM scopes s
-  WHERE NOT EXISTS(SELECT FROM roots r WHERE r.id=s.id)
+  SELECT DISTINCT ROW(s.id,sqlc.arg(read_privilege)::authz_privilege)::public.authz_demand FROM scopes s WHERE s.id<>s.root_id
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 )
-SELECT s.root_id::uuid AS root_id,s.id::uuid AS scope_id FROM scopes s
-WHERE EXISTS(SELECT FROM roots r WHERE r.id=s.id) OR EXISTS(SELECT FROM readable v WHERE v.target=s.id);
+SELECT r.id::uuid AS root_id,r.role,s.id::uuid AS scope_id FROM roots r JOIN scopes s ON s.root_id=r.id
+LEFT JOIN readable v ON v.target=s.id -- one verdict per distinct subspace
+WHERE s.id=r.id OR v.target IS NOT NULL
+ORDER BY r.id,s.id;
 
 -- name: ListMCPCommunityActivity :many
 -- The admitted scope pairs apply to both equally sized windows.
