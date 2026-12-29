@@ -32,13 +32,13 @@ WITH RECURSIVE roots AS (
  SELECT e.id FROM scopes s
  CROSS JOIN LATERAL (SELECT id FROM entity WHERE entity_type='space' AND parent_id=s.id AND id<>parent_id OFFSET 0) e
 ), scope_keys AS (
- -- One array of the scope keys, so each activity partition's covering index is read in one pass; cap is the
+ -- One array of the scope keys, so the covering scope index is read in one pass; cap is the
  -- most keys a window may give before each scope gives only its newest rows
  SELECT k.ids,$2::integer*cardinality(k.ids) AS cap FROM (SELECT ARRAY(SELECT id FROM scopes) AS ids) k
 ), filtered AS MATERIALIZED (
  -- A selected total reads the filtered keys once; the page is cut from them below and only its rows are
- -- read from the table. Read in the scope index's order under a run-time limit (NULL: none), the partitions are merged
- -- through their scope keys, so a small month is never read whole.
+ -- read from the table. Read in the scope index's order under a run-time limit (NULL: none), activity is read through
+ -- the scope keys, never whole.
  SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
  WHERE $5::boolean AND a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
   AND ($6::boolean IS NULL OR (a.actor_id=bound_actor())=$6::boolean)
@@ -47,7 +47,7 @@ WITH RECURSIVE roots AS (
  ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT NULL::bigint)
 ), windows(lo,span,c,r,n,created,rowid,subject,scope) AS (
  -- Without the total, time windows back from the cursor's month, adding their keys, until the page is full:
- -- the cursor's month on, then 1, 2, 4 ... months (the activity partitions are months), the rest after 512 months.
+ -- the cursor's month on, then 1, 2, 4 ... months, the rest after 512 months.
  -- A window is read in one pass over the scope keys, at most cap+1 of them. A window holding more keys than cap gives
  -- each scope's newest keys instead, read in index order, so a busy month costs the page, not the month. Both reads are
  -- ordered as the scope keys, so even a small month is read through them, never by time. Months older
@@ -63,7 +63,7 @@ WITH RECURSIVE roots AS (
  CROSS JOIN LATERAL (SELECT CASE WHEN w.lo='infinity' THEN date_trunc('month',COALESCE(w.c,now()))
   WHEN w.span>512 THEN '-infinity' ELSE w.lo-w.span*interval '1 month' END AS lo,
   -- the window's upper keyset bound: the cursor in the first window, the previous window's start after it. Written first in
-  -- both reads, it is the index scan's start key, so no row at or after it is read; the time bounds after it prune months.
+  -- both reads, it is the index scan's start key, so no row at or after it is read; the window's start ends the scan.
   CASE WHEN w.lo='infinity' THEN COALESCE(w.c,'infinity') ELSE w.lo END AS hi,
   CASE WHEN w.lo='infinity' THEN COALESCE(w.r,0) ELSE '-9223372036854775808'::bigint END AS hi_row) x
  CROSS JOIN LATERAL (SELECT array_agg(pa.created_at) AS created,array_agg(pa.row_id) AS rowid,array_agg(pa.subject_id) AS subject,
@@ -109,24 +109,23 @@ WITH RECURSIVE roots AS (
 ), total AS (
  SELECT count(*) AS n FROM filtered f JOIN readable scope ON scope.id=f.scope_id JOIN readable subject ON subject.id=f.subject_id
 ), page AS (
- -- only the page rows are read from the table, by their own scope, time and row keys within the months they lie in. Every
- -- index that can serve this read is bound to those keys; the primary key, the one index led by time, by its time and row
- -- pair. row_id is the table's identity, so the key arrays name only the candidates. Read in the scope index's order under
- -- a run-time limit (NULL: none), as the total, so a month of a few rows is read through its keys too, never whole.
+ -- only the page rows are read from the table, by their own scope and row keys, the two keys of the scope index: row_id
+ -- is the table's identity, so the key arrays name only the candidates. The candidates are visible rows of this
+ -- snapshot, so no visibility test lets the visible-only index serve the read through all of a scope's keys, and no
+ -- time bound gives the time-led primary key a probe for each row.
  SELECT a.created_at,a.row_id,a.subject_id,a.scope_id,a.id,a.type,a.actor_id,a.payload FROM activity a
  WHERE (NOT $11::boolean OR EXISTS(SELECT FROM readable WHERE id=$3::uuid))
-  AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.visibility
-  AND a.created_at>=(SELECT min(created_at) FROM candidates) AND a.created_at<=(SELECT max(created_at) FROM candidates)
-  AND a.created_at=ANY(ARRAY(SELECT created_at FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
- ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT NULL::bigint)
+  AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
 ), positions AS (
- SELECT page.created_at, page.row_id, page.subject_id, page.scope_id, page.id, page.type, page.actor_id, page.payload,row_number() OVER (ORDER BY created_at DESC,row_id DESC) AS position FROM page
+ -- the page is planned as one row (two key arrays of unknown length), so a join would scan readable once for each page
+ -- row; an uncorrelated IN reads it once into a hash table, whatever the estimate
+ SELECT page.created_at, page.row_id, page.subject_id, page.scope_id, page.id, page.type, page.actor_id, page.payload,row_number() OVER (ORDER BY created_at DESC,row_id DESC) AS position,
+  COALESCE(page.scope_id IN (SELECT id FROM readable) AND page.subject_id IN (SELECT id FROM readable),false) AS visible FROM page
 )
 SELECT p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.scope_id,p.payload,p.created_at,
- (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
+ COALESCE(p.visible,false)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
  COALESCE(msg.media_type,'')::text AS message_media_type,COALESCE(msg.filename,'')::text AS message_filename
 FROM total t LEFT JOIN positions p ON true
-LEFT JOIN readable scope ON scope.id=p.scope_id LEFT JOIN readable subject ON subject.id=p.subject_id
 LEFT JOIN LATERAL (
  SELECT COALESCE(edit.body,m.payload->>'body')::text AS body,m.payload->>'media_type' AS media_type,m.payload->>'filename' AS filename
  FROM message m
@@ -141,7 +140,7 @@ LEFT JOIN LATERAL (
   ORDER BY e.origin_server_ts DESC LIMIT 1
  ) edit ON true
  WHERE $1::boolean AND p.position<$2::int
-   AND scope.id IS NOT NULL AND subject.id IS NOT NULL AND p.type IN ('discussion-comment','post-comment','update-sent')
+   AND p.visible AND p.type IN ('discussion-comment','post-comment','update-sent')
    AND m.id=(p.payload->>'message_id')::uuid AND m.owner_actor_id IS NULL AND m.payload ? 'body'
    AND NOT message_redacted(m.id)
  OFFSET 0
@@ -220,6 +219,89 @@ func (q *Queries) ReadActivityPage(ctx context.Context, arg ReadActivityPagePara
 			&i.HasMessageText,
 			&i.MessageMediaType,
 			&i.MessageFilename,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ReadLastVisibleActivity = `-- name: ReadLastVisibleActivity :many
+WITH policy AS MATERIALIZED (
+ SELECT (SELECT ARRAY(SELECT t FROM unnest(p.excluded) t) FROM entity_type_config pc
+  CROSS JOIN LATERAL public.space_activity_policy(pc.options) p WHERE pc.entity_type='platform')::text[] AS excluded
+), candidates AS MATERIALIZED (
+ -- a space without any candidate keeps one row of NULLs
+ SELECT s.id,COALESCE(k.n,0)>=$1::integer AS more,k.created_at,k.subject_id
+ FROM unnest($2::uuid[]) WITH ORDINALITY s(id,ord)
+ LEFT JOIN LATERAL (SELECT x.created_at,x.subject_id,count(*) OVER () AS n FROM (
+  SELECT a.created_at,a.subject_id FROM activity a WHERE a.scope_id=s.id AND a.visibility
+   AND a.type<>ALL((SELECT p.excluded FROM policy p)::text[]) AND a.subject_id<>ALL(COALESCE($3::uuid[],'{}'))
+   AND a.created_at<COALESCE(($4::timestamptz[])[s.ord],'infinity')
+  ORDER BY a.created_at DESC LIMIT $1::integer) x) k ON true
+), readable AS MATERIALIZED (
+ -- the readable subjects as a set, joined to the candidates by key once, not searched as an array for each candidate
+ SELECT v.target AS id FROM public.authz_evaluate(ARRAY(SELECT DISTINCT ROW(c.subject_id,'READ')::public.authz_demand
+  FROM candidates c WHERE c.subject_id IS NOT NULL),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+)
+SELECT c.id::uuid AS space_id,bool_or(r.id IS NOT NULL)::boolean AS found,
+ COALESCE(max(c.created_at) FILTER (WHERE r.id IS NOT NULL),'epoch')::timestamptz AS last_activity_at,
+ COALESCE(array_agg(DISTINCT c.subject_id) FILTER (WHERE c.subject_id IS NOT NULL AND r.id IS NULL),'{}')::uuid[] AS unreadable,
+ -- the oldest candidate, inclusive: timestamps are microseconds, so below the next one is at or below it
+ (COALESCE(min(c.created_at),'epoch')+interval '1 microsecond')::timestamptz AS resume_before,
+ bool_and(c.more)::boolean AS more
+FROM candidates c LEFT JOIN readable r ON r.id=c.subject_id GROUP BY c.id
+`
+
+type ReadLastVisibleActivityParams struct {
+	Take       int32
+	Spaces     []uuid.UUID
+	Unreadable []uuid.UUID
+	Before     []time.Time
+}
+
+type ReadLastVisibleActivityRow struct {
+	SpaceID        uuid.UUID
+	Found          bool
+	LastActivityAt time.Time
+	Unreadable     []uuid.UUID
+	ResumeBefore   time.Time
+	More           bool
+}
+
+// Space.lastActivityAt of the admitted page spaces: each one's newest event of its own scope that the feed would show,
+// visible and less the activity policy's excluded types, whose subject the reader may READ. Each space reads its newest
+// events below its bound (none on its first round) in one probe of the scope index, at most take of them and skipping
+// the subjects an earlier round found unreadable, as candidates. One evaluation decides all the candidates' subjects. A
+// space whose candidates are all unreadable answers their subjects, the bound to resume from (its candidates are the
+// newest events below the old bound, so nothing above their oldest is left unread) and whether older events may remain
+// (it took take of them); the caller doubles take each round, so the rounds grow with the logarithm of the unreadable
+// events in front, not with their number.
+func (q *Queries) ReadLastVisibleActivity(ctx context.Context, arg ReadLastVisibleActivityParams) ([]ReadLastVisibleActivityRow, error) {
+	rows, err := q.db.Query(ctx, ReadLastVisibleActivity,
+		arg.Take,
+		arg.Spaces,
+		arg.Unreadable,
+		arg.Before,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadLastVisibleActivityRow
+	for rows.Next() {
+		var i ReadLastVisibleActivityRow
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Found,
+			&i.LastActivityAt,
+			&i.Unreadable,
+			&i.ResumeBefore,
+			&i.More,
 		); err != nil {
 			return nil, err
 		}

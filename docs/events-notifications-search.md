@@ -176,7 +176,7 @@ A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older th
 
 ## Activity
 
-The `activity` table is an append-only event log, range-partitioned by `created_at` with a default partition. Feeds are computed at read time from it; there are no per-user feed tables.
+The `activity` table is an append-only event log in one table, read through its scope, actor, subject and time-ordered indexes (S25-ACTIVITY-ONE-TABLE). Feeds are computed at read time from it; there are no per-user feed tables. It is kept with no retention (A1, user 2026-10-23: “A1: keep axtivity history”).
 
 The `activity.materialize` handler re-reads the source outbox row, verifies that the message matches it, redacts erased actor facts from the payload, and inserts one row whose `id`, `type`, `actor_id`, `subject_id`, `scope_id` (containing space) and `root_id` (top-level space) come from the SQL function `activity_projection`. The insert is skipped when the row already exists, when a referenced entity is gone, or when the kind's activity retention has passed. The handler reports the outcome as `applied`, `duplicate`, `invalid`, `not_selected` or `activation_age_exceeded`. After commit a `created` live signal goes to the spaces above the scope.
 
@@ -247,9 +247,9 @@ If the source or its sender has been removed or erased by the time intake runs, 
 
 A notice is listed only while its reader still holds the purpose's source privilege on each referenced space and room. A purpose that declares its source privilege uses organization references when the payload has no space reference. A contact-message notice also requires `READ` on the message's scope. Losing the privilege hides the notice without deleting it.
 
-Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page.
+Clients use `notifications` (paged; filterable by category, by state and by the source's own space as the payload's space reference names it; archived rows hidden unless the state filter names them), `viewer.unread` (unread counts in total, by category and by space), `markNotifications`, and the `notificationsUnreadCount` subscription. All of them read the retained inbox below, so a filter or count never reads past it. The inbox is the caller's own; an anonymous caller gets an empty page. A notification's `actor`, `space` and `subject` are the first actor, space and post its payload references. When selected, the page reads them once for all its rows, each under the reader's own privileges, so an inline poll or document card needs no read per notification; one the reader cannot see is null.
 
-An inbox keeps the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient). Intake keeps the size: after adding rows, it keeps each of those recipients' newest rows up to the cap. The sweep removes rows past the age and creates partitions ahead of time. The operator command `prune-notifications` applies both limits to every inbox.
+An inbox keeps the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient). Intake keeps the size: after adding rows, it keeps each of those recipients' newest rows up to the cap. The sweep removes rows past the age and creates partitions ahead of time. The operator command `prune-notifications` applies both limits to every inbox. A read of the inbox reads each distinct purpose of its retained rows once and checks all their sources in one authorization batch, so every page and filter of one inbox costs the same.
 
 ### Preferences
 

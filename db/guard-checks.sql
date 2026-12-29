@@ -343,10 +343,6 @@ DO $$ BEGIN
   INSERT INTO notification (id,recipient_id,outbox_id,type_id) SELECT uuidv7(),'00000000-0000-0000-0000-000000000010',2,id FROM attribute_type WHERE kind='message' LIMIT 1;
   RAISE EXCEPTION 'notification accepted a foreign registry kind';
 EXCEPTION WHEN foreign_key_violation THEN RAISE NOTICE 'ok notification_registry_kind_fk'; END $$;
-INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,payload) VALUES ('partition-probe','00000000-0000-0000-0000-000000000010','00000000-0000-0000-0000-000000000040','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000020','{"partition_probe":true}');
--- notification.activity_row_id is a logical reference, not an FK: moving activity must preserve identity.
-CREATE TEMP TABLE partition_activity_original AS SELECT row_id FROM activity WHERE payload @> '{"partition_probe":true}';
-SELECT assert_ok('activity_partitions_created_ok', ensure_partitions('activity',1)=2);
 SELECT assert_ok('notification_partitions_created_ok', ensure_partitions('notification',1)=2);
 ROLLBACK TO SAVEPOINT partition_fixture;
 RELEASE SAVEPOINT partition_fixture;

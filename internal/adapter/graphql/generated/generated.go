@@ -902,6 +902,7 @@ type ComplexityRoot struct {
 	}
 
 	Notification struct {
+		Actor            func(childComplexity int) int
 		Category         func(childComplexity int) int
 		CreatedAt        func(childComplexity int) int
 		ID               func(childComplexity int) int
@@ -909,7 +910,9 @@ type ComplexityRoot struct {
 		MessageText      func(childComplexity int) int
 		Payload          func(childComplexity int) int
 		ReadAt           func(childComplexity int) int
+		Space            func(childComplexity int) int
 		State            func(childComplexity int) int
+		Subject          func(childComplexity int) int
 		Type             func(childComplexity int) int
 	}
 
@@ -1191,7 +1194,7 @@ type ComplexityRoot struct {
 		MyTasks                func(childComplexity int, first *int, after *string) int
 		Node                   func(childComplexity int, id uuid.UUID) int
 		NotificationRecipients func(childComplexity int, eventData model.NotificationRecipientsInput, first *int, after *string) int
-		Notifications          func(childComplexity int, categories []model.NotificationCategory, first *int, after *string) int
+		Notifications          func(childComplexity int, categories []model.NotificationCategory, space *uuid.UUID, states []model.NotificationState, first *int, after *string) int
 		Plans                  func(childComplexity int, scope *model.PlanScope) int
 		Post                   func(childComplexity int, id uuid.UUID) int
 		ReadMeta               func(childComplexity int, ids []uuid.UUID) int
@@ -1334,6 +1337,7 @@ type ComplexityRoot struct {
 		ID              func(childComplexity int) int
 		IsContentPublic func(childComplexity int) int
 		Kind            func(childComplexity int) int
+		LastActivityAt  func(childComplexity int) int
 		Leads           func(childComplexity int) int
 		Links           func(childComplexity int) int
 		MemberCount     func(childComplexity int) int
@@ -1392,6 +1396,11 @@ type ComplexityRoot struct {
 		JoinedAt func(childComplexity int) int
 		Roles    func(childComplexity int) int
 		Space    func(childComplexity int) int
+	}
+
+	SpaceUnreadCount struct {
+		Count   func(childComplexity int) int
+		SpaceID func(childComplexity int) int
 	}
 
 	SpacesContent struct {
@@ -1500,6 +1509,7 @@ type ComplexityRoot struct {
 
 	UnreadCounts struct {
 		ByCategory    func(childComplexity int) int
+		BySpace       func(childComplexity int) int
 		Notifications func(childComplexity int) int
 	}
 
@@ -1779,7 +1789,7 @@ type QueryResolver interface {
 	Requests(ctx context.Context, resource *uuid.UUID, actor *uuid.UUID, state *model.RequestState, first *int, after *string) (*model.MembershipRequestConnection, error)
 	MentionCandidates(ctx context.Context, room uuid.UUID, prefix string, first int, after *string) (*model.ActorConnection, error)
 	NotificationRecipients(ctx context.Context, eventData model.NotificationRecipientsInput, first *int, after *string) (*model.NotificationRecipientResult, error)
-	Notifications(ctx context.Context, categories []model.NotificationCategory, first *int, after *string) (*model.NotificationConnection, error)
+	Notifications(ctx context.Context, categories []model.NotificationCategory, space *uuid.UUID, states []model.NotificationState, first *int, after *string) (*model.NotificationConnection, error)
 	Activity(ctx context.Context, space *uuid.UUID, mine *bool, roles []string, types []string, excludeTypes []string, first *int, after *string) (*model.ActivityConnection, error)
 	SpaceActivity(ctx context.Context, space uuid.UUID, types []string, first *int, after *string) (*model.ActivityConnection, error)
 	Plans(ctx context.Context, scope *model.PlanScope) ([]model.Plan, error)
@@ -5765,6 +5775,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.NodeEdge.Node(childComplexity), true
 
+	case "Notification.actor":
+		if e.ComplexityRoot.Notification.Actor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Notification.Actor(childComplexity), true
 	case "Notification.category":
 		if e.ComplexityRoot.Notification.Category == nil {
 			break
@@ -5807,12 +5823,24 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Notification.ReadAt(childComplexity), true
+	case "Notification.space":
+		if e.ComplexityRoot.Notification.Space == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Notification.Space(childComplexity), true
 	case "Notification.state":
 		if e.ComplexityRoot.Notification.State == nil {
 			break
 		}
 
 		return e.ComplexityRoot.Notification.State(childComplexity), true
+	case "Notification.subject":
+		if e.ComplexityRoot.Notification.Subject == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Notification.Subject(childComplexity), true
 	case "Notification.type":
 		if e.ComplexityRoot.Notification.Type == nil {
 			break
@@ -7075,7 +7103,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Query.Notifications(childComplexity, args["categories"].([]model.NotificationCategory), args["first"].(*int), args["after"].(*string)), true
+		return e.ComplexityRoot.Query.Notifications(childComplexity, args["categories"].([]model.NotificationCategory), args["space"].(*uuid.UUID), args["states"].([]model.NotificationState), args["first"].(*int), args["after"].(*string)), true
 	case "Query.plans":
 		if e.ComplexityRoot.Query.Plans == nil {
 			break
@@ -7753,6 +7781,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Space.Kind(childComplexity), true
+	case "Space.lastActivityAt":
+		if e.ComplexityRoot.Space.LastActivityAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Space.LastActivityAt(childComplexity), true
 	case "Space.leads":
 		if e.ComplexityRoot.Space.Leads == nil {
 			break
@@ -8038,6 +8072,19 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.SpaceMembership.Space(childComplexity), true
+
+	case "SpaceUnreadCount.count":
+		if e.ComplexityRoot.SpaceUnreadCount.Count == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SpaceUnreadCount.Count(childComplexity), true
+	case "SpaceUnreadCount.spaceId":
+		if e.ComplexityRoot.SpaceUnreadCount.SpaceID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SpaceUnreadCount.SpaceID(childComplexity), true
 
 	case "SpacesContent.hasHiddenSpaces":
 		if e.ComplexityRoot.SpacesContent.HasHiddenSpaces == nil {
@@ -8434,6 +8481,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.UnreadCounts.ByCategory(childComplexity), true
+	case "UnreadCounts.bySpace":
+		if e.ComplexityRoot.UnreadCounts.BySpace == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UnreadCounts.BySpace(childComplexity), true
 	case "UnreadCounts.notifications":
 		if e.ComplexityRoot.UnreadCounts.Notifications == nil {
 			break
@@ -9258,6 +9311,8 @@ type Space implements Node {
   videoCallUrl: String @spaceField
   memberCount: Int @spaceField
   activityScore: Int @spaceField
+  "The newest event in the space itself (not its subspaces) that its activity feed shows the reader: visible, less the activity policy's excluded types, on content the reader may open, at any age; null when there is none."
+  lastActivityAt: DateTime @spaceField
   host: Actor @spaceField
   leads: [Actor!] @spaceField
   subdomain: String @spaceField
@@ -9769,7 +9824,9 @@ extend type Query {
 
 extend type Query {
   notificationRecipients(eventData: NotificationRecipientsInput!, first: Int = 20, after: String): NotificationRecipientResult!
-  notifications(categories: [NotificationCategory!], first: Int = 20, after: String): NotificationConnection!
+  """The viewer's retained notifications, newest first. space keeps those whose source is in that space (its own
+  space, not its subspaces'). states keeps those states; without it, archived notifications are left out."""
+  notifications(categories: [NotificationCategory!], space: UUID, states: [NotificationState!], first: Int = 20, after: String): NotificationConnection!
   activity(space: UUID, mine: Boolean, roles: [String!], types: [String!], excludeTypes: [String!], first: Int = 20, after: String): ActivityConnection!
   spaceActivity(space: UUID!, types: [String!], first: Int = 20, after: String): ActivityConnection!
 }
@@ -9815,6 +9872,15 @@ type Notification {
   messageText: String
   """The attachment kind for a message that carries media."""
   messageMediaKind: NotificationMessageMediaKind
+  """The first actor the notification names, when the viewer can see it. Read in one batch for the page, and only
+  when selected."""
+  actor: Actor
+  """The first post the notification names, when the viewer can read it. Select its content for an inline poll or
+  document card. Read in one batch for the page, and only when selected."""
+  subject: Node
+  """The first space the notification names, when the viewer can see it. Read in one batch for the page, and only
+  when selected."""
+  space: Space
 }
 
 type Activity {
@@ -9835,8 +9901,15 @@ type Activity {
 
 type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String }
 
-type UnreadCounts { notifications: Int!, byCategory: [CategoryCount!]! }
+type UnreadCounts {
+  notifications: Int!
+  byCategory: [CategoryCount!]!
+  """Unread notifications per space their source is in, one entry per space with any, ordered by spaceId.
+  Notifications about no space count only in notifications and byCategory."""
+  bySpace: [SpaceUnreadCount!]!
+}
 type CategoryCount { category: NotificationCategory!, count: Int! }
+type SpaceUnreadCount { spaceId: UUID!, count: Int! }
 `, BuiltIn: false},
 	{Name: "../schema/plan.graphql", Input: `extend type Query {
   plans(scope: PlanScope): [Plan!]!
@@ -11575,6 +11648,12 @@ func (ec *executionContext) childFields_Notification(ctx context.Context, field 
 		return ec.fieldContext_Notification_messageText(ctx, field)
 	case "messageMediaKind":
 		return ec.fieldContext_Notification_messageMediaKind(ctx, field)
+	case "actor":
+		return ec.fieldContext_Notification_actor(ctx, field)
+	case "subject":
+		return ec.fieldContext_Notification_subject(ctx, field)
+	case "space":
+		return ec.fieldContext_Notification_space(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type Notification", field.Name)
 }
@@ -12347,6 +12426,8 @@ func (ec *executionContext) childFields_Space(ctx context.Context, field graphql
 		return ec.fieldContext_Space_memberCount(ctx, field)
 	case "activityScore":
 		return ec.fieldContext_Space_activityScore(ctx, field)
+	case "lastActivityAt":
+		return ec.fieldContext_Space_lastActivityAt(ctx, field)
 	case "host":
 		return ec.fieldContext_Space_host(ctx, field)
 	case "leads":
@@ -12449,6 +12530,16 @@ func (ec *executionContext) childFields_SpaceMembership(ctx context.Context, fie
 		return ec.fieldContext_SpaceMembership_joinedAt(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type SpaceMembership", field.Name)
+}
+
+func (ec *executionContext) childFields_SpaceUnreadCount(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "spaceId":
+		return ec.fieldContext_SpaceUnreadCount_spaceId(ctx, field)
+	case "count":
+		return ec.fieldContext_SpaceUnreadCount_count(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type SpaceUnreadCount", field.Name)
 }
 
 func (ec *executionContext) childFields_Stage(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -12613,6 +12704,8 @@ func (ec *executionContext) childFields_UnreadCounts(ctx context.Context, field 
 		return ec.fieldContext_UnreadCounts_notifications(ctx, field)
 	case "byCategory":
 		return ec.fieldContext_UnreadCounts_byCategory(ctx, field)
+	case "bySpace":
+		return ec.fieldContext_UnreadCounts_bySpace(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type UnreadCounts", field.Name)
 }
@@ -15914,22 +16007,38 @@ func (ec *executionContext) field_Query_notifications_args(ctx context.Context, 
 		return nil, err
 	}
 	args["categories"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "first",
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "space",
+		func(ctx context.Context, v any) (*uuid.UUID, error) {
+			return ec.unmarshalOUUID2ᚖgithubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["space"] = arg1
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "states",
+		func(ctx context.Context, v any) ([]model.NotificationState, error) {
+			return ec.unmarshalONotificationState2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationStateᚄ(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["states"] = arg2
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "first",
 		func(ctx context.Context, v any) (*int, error) {
 			return ec.unmarshalOInt2ᚖint(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["first"] = arg1
-	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "after",
+	args["first"] = arg3
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "after",
 		func(ctx context.Context, v any) (*string, error) {
 			return ec.unmarshalOString2ᚖstring(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["after"] = arg2
+	args["after"] = arg4
 	return args, nil
 }
 
@@ -34880,6 +34989,102 @@ func (ec *executionContext) fieldContext_Notification_messageMediaKind(_ context
 	return graphql.NewScalarFieldContext("Notification", field, false, false, "NotificationMessageMediaKind")
 }
 
+func (ec *executionContext) _Notification_actor(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Notification_actor(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Actor, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v model.Actor) graphql.Marshaler {
+			return ec.marshalOActor2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐActor(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Notification_actor(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Notification",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("FieldContext.Child cannot be called on type INTERFACE")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Notification_subject(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Notification_subject(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Subject, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v model.Node) graphql.Marshaler {
+			return ec.marshalONode2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNode(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Notification_subject(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Notification",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("FieldContext.Child cannot be called on type INTERFACE")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Notification_space(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Notification_space(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Space, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.Space) graphql.Marshaler {
+			return ec.marshalOSpace2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐSpace(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Notification_space(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Notification",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_Space(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _NotificationConnection_edges(ctx context.Context, field graphql.CollectedField, obj *model.NotificationConnection) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -41052,7 +41257,7 @@ func (ec *executionContext) _Query_notifications(ctx context.Context, field grap
 		},
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Query().Notifications(ctx, fc.Args["categories"].([]model.NotificationCategory), fc.Args["first"].(*int), fc.Args["after"].(*string))
+			return ec.Resolvers.Query().Notifications(ctx, fc.Args["categories"].([]model.NotificationCategory), fc.Args["space"].(*uuid.UUID), fc.Args["states"].([]model.NotificationState), fc.Args["first"].(*int), fc.Args["after"].(*string))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.NotificationConnection) graphql.Marshaler {
@@ -44426,6 +44631,42 @@ func (ec *executionContext) fieldContext_Space_activityScore(_ context.Context, 
 	return graphql.NewScalarFieldContext("Space", field, false, false, "Int")
 }
 
+func (ec *executionContext) _Space_lastActivityAt(ctx context.Context, field graphql.CollectedField, obj *model.Space) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Space_lastActivityAt(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.LastActivityAt, nil
+		},
+		func(ctx context.Context, next graphql.Resolver) graphql.Resolver {
+			directive0 := next
+
+			directive1 := func(ctx context.Context) (any, error) {
+				if ec.Directives.SpaceField == nil {
+					var zeroVal *time.Time
+					return zeroVal, errors.New("directive spaceField is not implemented")
+				}
+				return ec.Directives.SpaceField(ctx, obj, directive0)
+			}
+
+			next = directive1
+			return next
+		},
+		func(ctx context.Context, selections ast.SelectionSet, v *time.Time) graphql.Marshaler {
+			return ec.marshalODateTime2ᚖtimeᚐTime(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Space_lastActivityAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Space", field, false, false, "DateTime")
+}
+
 func (ec *executionContext) _Space_host(ctx context.Context, field graphql.CollectedField, obj *model.Space) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -45856,6 +46097,59 @@ func (ec *executionContext) _SpaceMembership_joinedAt(ctx context.Context, field
 }
 func (ec *executionContext) fieldContext_SpaceMembership_joinedAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("SpaceMembership", field, false, false, "DateTime")
+}
+
+func (ec *executionContext) _SpaceUnreadCount_spaceId(ctx context.Context, field graphql.CollectedField, obj *model.SpaceUnreadCount) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_SpaceUnreadCount_spaceId(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SpaceID, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v uuid.UUID) graphql.Marshaler {
+			return ec.marshalNUUID2githubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_SpaceUnreadCount_spaceId(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("SpaceUnreadCount", field, false, false, "UUID")
+}
+
+func (ec *executionContext) _SpaceUnreadCount_count(ctx context.Context, field graphql.CollectedField, obj *model.SpaceUnreadCount) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalNInt2int(nil, field.Selections, obj.Count)
+		if scalar != nil && scalar != graphql.Null {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_SpaceUnreadCount_count(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Count, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int) graphql.Marshaler {
+			return ec.marshalNInt2int(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_SpaceUnreadCount_count(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("SpaceUnreadCount", field, false, false, "Int")
 }
 
 func (ec *executionContext) _SpacesContent_settings(ctx context.Context, field graphql.CollectedField, obj *model.SpacesContent) (ret graphql.Marshaler) {
@@ -47696,6 +47990,38 @@ func (ec *executionContext) fieldContext_UnreadCounts_byCategory(_ context.Conte
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return ec.childFields_CategoryCount(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _UnreadCounts_bySpace(ctx context.Context, field graphql.CollectedField, obj *model.UnreadCounts) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_UnreadCounts_bySpace(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.BySpace, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []model.SpaceUnreadCount) graphql.Marshaler {
+			return ec.marshalNSpaceUnreadCount2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐSpaceUnreadCountᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_UnreadCounts_bySpace(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "UnreadCounts",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_SpaceUnreadCount(ctx, field)
 		},
 	}
 	return fc, nil
@@ -58965,6 +59291,21 @@ func (ec *executionContext) _Notification(ctx context.Context, sel ast.Selection
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
+		case "actor":
+			out.Values[i] = ec._Notification_actor(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "subject":
+			out.Values[i] = ec._Notification_subject(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "space":
+			out.Values[i] = ec._Notification_space(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -61775,6 +62116,11 @@ func (ec *executionContext) _Space(ctx context.Context, sel ast.SelectionSet, ob
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
+		case "lastActivityAt":
+			out.Values[i] = ec._Space_lastActivityAt(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
 		case "host":
 			out.Values[i] = ec._Space_host(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
@@ -62077,6 +62423,44 @@ func (ec *executionContext) _SpaceMembership(ctx context.Context, sel ast.Select
 		case "joinedAt":
 			out.Values[i] = ec._SpaceMembership_joinedAt(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var spaceUnreadCountImplementors = []string{"SpaceUnreadCount"}
+
+func (ec *executionContext) _SpaceUnreadCount(ctx context.Context, sel ast.SelectionSet, obj *model.SpaceUnreadCount) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, spaceUnreadCountImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("SpaceUnreadCount")
+		case "spaceId":
+			out.Values[i] = ec._SpaceUnreadCount_spaceId(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "count":
+			out.Values[i] = ec._SpaceUnreadCount_count(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
 		default:
@@ -62807,6 +63191,11 @@ func (ec *executionContext) _UnreadCounts(ctx context.Context, sel ast.Selection
 			}
 		case "byCategory":
 			out.Values[i] = ec._UnreadCounts_byCategory(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "bySpace":
+			out.Values[i] = ec._UnreadCounts_bySpace(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -66059,6 +66448,26 @@ func (ec *executionContext) marshalNSpaceStatus2githubᚗcomᚋalkemᚑioᚋserv
 	return v
 }
 
+func (ec *executionContext) marshalNSpaceUnreadCount2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐSpaceUnreadCount(ctx context.Context, sel ast.SelectionSet, v model.SpaceUnreadCount) graphql.Marshaler {
+	return ec._SpaceUnreadCount(ctx, sel, &v)
+}
+
+func (ec *executionContext) marshalNSpaceUnreadCount2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐSpaceUnreadCountᚄ(ctx context.Context, sel ast.SelectionSet, v []model.SpaceUnreadCount) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 8, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNSpaceUnreadCount2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐSpaceUnreadCount(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
 func (ec *executionContext) marshalNStage2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐStage(ctx context.Context, sel ast.SelectionSet, v model.Stage) graphql.Marshaler {
 	return ec._Stage(ctx, sel, &v)
 }
@@ -67338,6 +67747,42 @@ func (ec *executionContext) marshalONotificationRecipientFace2ᚖgithubᚗcomᚋ
 		return graphql.Null
 	}
 	return ec._NotificationRecipientFace(ctx, sel, v)
+}
+
+func (ec *executionContext) unmarshalONotificationState2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationStateᚄ(ctx context.Context, v any) ([]model.NotificationState, error) {
+	if v == nil {
+		return nil, nil
+	}
+	vSlice := graphql.CoerceList(v)
+	var err error
+	res := make([]model.NotificationState, len(vSlice))
+	for i := range vSlice {
+		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
+		res[i], err = ec.unmarshalNNotificationState2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationState(ctx, vSlice[i])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+func (ec *executionContext) marshalONotificationState2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationStateᚄ(ctx context.Context, sel ast.SelectionSet, v []model.NotificationState) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 8, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNNotificationState2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationState(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
 }
 
 func (ec *executionContext) marshalOPlanAssignment2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPlanAssignmentᚄ(ctx context.Context, sel ast.SelectionSet, v []model.PlanAssignment) graphql.Marshaler {

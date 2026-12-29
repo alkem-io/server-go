@@ -41,7 +41,7 @@ func TestHeldTransactionRefusesEveryNestedAcquisition(t *testing.T) {
 				return source.WithSession(ctx, 0, func(context.Context, *scope.Session) error { t.Fatal("nested session acquired"); return nil })
 			},
 			"unbound list":     func() error { _, err := source.Unbound().FileStorageTargets(ctx); return err },
-			"unbound exec":     func() error { return source.Unbound().SweepActivityPartitions(ctx) },
+			"unbound exec":     func() error { return source.Unbound().SweepNotificationPartitions(ctx) },
 			"unbound pool":     func() error { _, err := source.Unbound().LoadPublicConfig(ctx); return err },
 			"identity email":   func() error { _, err := identity.LookupUserByEmail(ctx, "unused@example.test"); return err },
 			"identity subject": func() error { _, err := identity.LookupUserByKratosID(ctx, app.ActorFrom(ctx).Effective); return err },
