@@ -113,7 +113,11 @@ func longMatrixWakePoll(t *testing.T, stack matrixMediaStack, token, method, pat
 	select {
 	case <-poll.first:
 	case <-poll.done:
-		t.Fatalf("sync returned before its first read: %s", poll.recorder.Body)
+		select {
+		case <-poll.first: // a sync that answers at once has read its snapshot before it returned
+		default:
+			t.Fatalf("sync returned before its first read: %s", poll.recorder.Body)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("sync did not read its first snapshot")
 	}
