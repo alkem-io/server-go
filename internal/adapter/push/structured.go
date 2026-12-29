@@ -11,15 +11,15 @@ import (
 // (messaging-app, seed 2026-12-29): the push's type and purpose and the Matrix ids of its room, message and a ring's
 // caller, never a name or text; the app fetches those through the Matrix API.
 func structured(ids matrixclient.MatrixIDs, message app.PushMessage) map[string]string {
-	keys := map[string]string{"purpose": message.Purpose, "type": "activity"}
+	keys := map[string]string{"purpose": message.Purpose, "type": message.Type()}
 	if message.Room != nil {
-		keys["type"], keys["room_id"] = "message", ids.Room(*message.Room)
+		keys["room_id"] = ids.Room(*message.Room)
 	}
 	if message.Event != nil {
 		keys["event_id"] = matrixclient.Event(*message.Event)
 	}
 	if message.Caller != nil {
-		keys["type"], keys["sender_id"], keys["has_video"] = "call", ids.User(*message.Caller), strconv.FormatBool(message.Video)
+		keys["sender_id"], keys["has_video"] = ids.User(*message.Caller), strconv.FormatBool(message.Video)
 	}
 	return keys
 }

@@ -27,6 +27,7 @@ type notificationTransports struct {
 	store   *postgres.Store
 	senders map[string]app.NotificationSender
 	apps    map[string]pushApp // configured push apps by id (push_apps, #264)
+	alkemio pushApp            // the Alkemio app, a native registration without an app id: its push types (#455)
 	origin  string
 
 	supportEmail string
@@ -116,16 +117,43 @@ func loadNotificationTransports(ctx context.Context, store *postgres.Store, prov
 	return s, s.loadPushApps(ctx, providers, matrix)
 }
 
-// pushApp is a configured app's sender; calls reach a voip app or an FCM app, every other purpose any app but voip.
+// pushApp is a configured app's sender; calls reach a voip app or an FCM app, every other purpose any app but voip. An
+// app with declared push types takes only those (#455).
 type pushApp struct {
-	send app.NotificationSender
-	voip bool
-	fcm  bool
+	send  app.NotificationSender
+	voip  bool
+	fcm   bool
+	types map[string]bool
+}
+
+// pushTypes is an app's declared push types (push_types, #455), nil without a list. A type the app cannot take fails
+// startup: a call needs a call-capable app, and a voip app takes calls only.
+func pushTypes(owner string, listed []string, voip, fcm bool) (map[string]bool, error) {
+	if listed == nil {
+		return nil, nil
+	}
+	takes := map[string]bool{app.PushTypeMessage: !voip, app.PushTypeActivity: !voip, app.PushTypeCall: voip || fcm}
+	types := make(map[string]bool, len(listed))
+	for _, name := range listed {
+		if !takes[name] {
+			return nil, logging.Diagnostic(owner + ": push_types cannot name " + name + " (message, activity, call; a call only for a voip or FCM app, a voip app calls only)")
+		}
+		types[name] = true
+	}
+	return types, nil
 }
 
 func (s *notificationTransports) loadPushApps(ctx context.Context, providers config.NotificationProviders, matrix matrixclient.MatrixIDs) error {
+	var err error
+	if s.alkemio.types, err = pushTypes("the Alkemio app", providers.PushTypes, false, false); err != nil {
+		return err
+	}
 	s.apps = make(map[string]pushApp, len(providers.Apps))
 	for id, configured := range providers.Apps {
+		types, err := pushTypes("push_apps "+id, configured.PushTypes, configured.VoIP, configured.Transport == "fcm")
+		if err != nil {
+			return err
+		}
 		if configured.Transport == "fcm" {
 			f := providers.FCM
 			if len(f.ServiceAccount) == 0 {
@@ -136,7 +164,7 @@ func (s *notificationTransports) loadPushApps(ctx context.Context, providers con
 				return err
 			}
 			sender := push.FCM{Client: http.DefaultClient, Endpoint: "https://fcm.googleapis.com", Project: f.Project, Tokens: tokens, App: true, Matrix: matrix}
-			s.apps[id] = pushApp{send: sender.Send, fcm: true}
+			s.apps[id] = pushApp{send: sender.Send, fcm: true, types: types}
 			continue
 		}
 		sender, err := push.NewAPNs(http.DefaultClient, configured.Endpoint, configured.Topic, configured.TeamID, configured.KeyID, configured.Key)
@@ -144,7 +172,7 @@ func (s *notificationTransports) loadPushApps(ctx context.Context, providers con
 			return fmt.Errorf("push_apps %s: %w", id, err)
 		}
 		sender.App, sender.VoIP, sender.Matrix = true, configured.VoIP, matrix
-		s.apps[id] = pushApp{send: sender.Send, voip: configured.VoIP}
+		s.apps[id] = pushApp{send: sender.Send, voip: configured.VoIP, types: types}
 	}
 	return nil
 }
@@ -180,9 +208,9 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	var failures error
 	var feedback []app.NotificationPushFeedback
 	delivered := false
-	key := row.ProviderKey()
+	key, pushType := row.ProviderKey(), message.Type()
 	for _, target := range targets {
-		configured, takes := s.takes(target, row.Purpose)
+		configured, takes := s.takes(target, row.Purpose, pushType)
 		if !takes && target.Live { // a logged-out device's registration is retired whatever the purpose
 			continue
 		}
@@ -235,17 +263,23 @@ func (s notificationTransports) pushMessage(ctx context.Context, row app.Notific
 	return message, nil
 }
 
-// takes is whether a registration takes a push of the purpose, and its configured app. A Matrix pusher takes the
-// per-event Matrix push only, which nothing else takes (#375). iOS ends an app whose VoIP push reports no call, and only
-// a configured app knows what a call push is.
-func (s notificationTransports) takes(target app.NotificationPushTarget, purpose string) (pushApp, bool) {
+// takes is whether a registration takes a push of the purpose and type, and its configured app. A Matrix pusher takes
+// the per-event Matrix push only, which nothing else takes (#375). iOS ends an app whose VoIP push reports no call, and
+// only a configured app knows what a call push is. A phone app with declared push types takes only those (#455).
+func (s notificationTransports) takes(target app.NotificationPushTarget, purpose, pushType string) (pushApp, bool) {
 	pusher := target.Class == "pusher"
 	if pusher != (purpose == kind.ChatMatrixEventPurpose) {
 		return pushApp{}, false
 	}
 	var configured pushApp
-	if target.App != nil && !pusher { // a pusher's app is its Matrix app id
+	switch {
+	case target.App != nil && !pusher: // a pusher's app is its Matrix app id
 		configured = s.apps[*target.App]
+	case target.Class == "native":
+		configured = s.alkemio
+	}
+	if configured.types != nil && !configured.types[pushType] {
+		return configured, false
 	}
 	if purpose == kind.ChatCallPurpose {
 		return configured, configured.voip || configured.fcm

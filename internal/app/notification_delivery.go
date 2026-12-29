@@ -245,6 +245,24 @@ type PushMessage struct {
 	Counts   *MatrixPushCounts `json:"counts,omitempty"`
 }
 
+// The push types a push app declares it takes (push_types, #455), as a messenger app's payload names them.
+const (
+	PushTypeMessage  = "message"
+	PushTypeActivity = "activity"
+	PushTypeCall     = "call"
+)
+
+// Type is the push's type: a ring is a call, a push naming a room a message, anything else activity.
+func (m PushMessage) Type() string {
+	switch {
+	case m.Caller != nil:
+		return PushTypeCall
+	case m.Room != nil:
+		return PushTypeMessage
+	}
+	return PushTypeActivity
+}
+
 type NotificationAddress struct {
 	Address string `json:"address"`
 }

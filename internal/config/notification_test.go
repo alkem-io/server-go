@@ -113,7 +113,8 @@ func TestPushAppsConfiguration(t *testing.T) {
   push_apps:
     io.alkem.messenger.ios: {transport: apns, topic: io.alkem.messenger, environment: production, team_id: A, key_id: K1, key_base64: dGVzdA==}
     net.antst.alkemio-dev.ios.voip.dev: {transport: apns, topic: net.antst.alkemio-dev.voip, environment: sandbox, voip: true, team_id: B, key_id: K2, key_base64: dGVzdA==}
-    io.alkem.messenger.android: {transport: fcm}
+    io.alkem.messenger.android: {transport: fcm, push_types: [message, call]}
+  push_types: [activity]
 `), 0600))
 	cfg, err := LoadCore()
 	require.NoError(t, err)
@@ -122,13 +123,18 @@ func TestPushAppsConfiguration(t *testing.T) {
 			KeyBase64: "dGVzdA==", Endpoint: "https://api.push.apple.com", Key: []byte("test")},
 		"net.antst.alkemio-dev.ios.voip.dev": {Transport: "apns", Topic: "net.antst.alkemio-dev.voip", Environment: "sandbox", VoIP: true,
 			TeamID: "B", KeyID: "K2", KeyBase64: "dGVzdA==", Endpoint: "https://api.sandbox.push.apple.com", Key: []byte("test")},
-		"io.alkem.messenger.android": {Transport: "fcm"},
+		"io.alkem.messenger.android": {Transport: "fcm", PushTypes: []string{"message", "call"}},
 	}, cfg.Notifications.Apps)
+	require.Equal(t, []string{"activity"}, cfg.Notifications.PushTypes, "the Alkemio app's push types (#455)")
 
 	t.Setenv("PUSH_APPS", `{"only":{"transport":"fcm"}}`)
 	cfg, err = LoadCore()
 	require.NoError(t, err)
 	require.Equal(t, map[string]PushApp{"only": {Transport: "fcm"}}, cfg.Notifications.Apps)
+	t.Setenv("PUSH_TYPES", "message,activity")
+	cfg, err = LoadCore()
+	require.NoError(t, err)
+	require.Equal(t, []string{"message", "activity"}, cfg.Notifications.PushTypes)
 
 	for _, refused := range []struct{ apps, want string }{
 		{`{"a":{"transport":"webpush"}}`, "apns or fcm"},

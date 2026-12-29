@@ -29,6 +29,9 @@ type NotificationProviders struct {
 	// Apps are the native push apps a registration may name (push_apps, #264); a registration without one uses APNs/FCM
 	// above. Two bundles under two Apple teams and environments are served at once.
 	Apps map[string]PushApp
+	// PushTypes are the push types the Alkemio app, a native registration without an app id, takes (push_types, #455);
+	// without the setting it takes what it took before.
+	PushTypes []string
 }
 
 // PushApp is one configured native push app, keyed by its id: an APNs app with its own topic, environment and team key
@@ -43,6 +46,8 @@ type PushApp struct {
 	KeyBase64   string `yaml:"key_base64" json:"key_base64"`
 	Endpoint    string `yaml:"-" json:"-"`
 	Key         []byte `yaml:"-" json:"-"`
+	// PushTypes are the push types the app takes (message, activity, call; #455); without a list, what it took before.
+	PushTypes []string `yaml:"push_types" json:"push_types"`
 }
 
 // apnsHosts are Apple's two push hosts, a closed set: a token minted for one environment is refused by the other.
@@ -69,6 +74,7 @@ func loadNotificationProviders(inputs *Inputs) (NotificationProviders, error) {
 	if err := providers.loadPushApps(inputs); err != nil {
 		return providers, err
 	}
+	providers.PushTypes = inputs.List("PUSH_TYPES", nil)
 	if key := inputs.Get("FCM_SERVICE_ACCOUNT_BASE64"); key != "" {
 		var err error
 		providers.FCM.ServiceAccount, err = base64.StdEncoding.DecodeString(key)

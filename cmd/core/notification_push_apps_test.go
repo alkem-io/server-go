@@ -228,6 +228,52 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT state,outcome FROM notification_delivery WHERE recipient_id=$1 AND purpose=$2
 		ORDER BY outbox_id DESC LIMIT 1`, recipient, kind.ChatCallPurpose).Scan(&state, &outcome))
 	assert.Equal(t, []string{"sent_unknown", "outcome_unknown"}, []string{state, outcome})
+
+	// Each phone app takes only the push types it declares (push_types, #455). With both apps on one phone, the messenger
+	// on [message] and the Alkemio app on [activity], each push shows once; an app without a list (here FCM) takes what it
+	// took before, and a ring still reaches only call-capable apps.
+	for claimed := true; claimed; { // the unknown ring above is due again: it has ended, so it goes nowhere
+		claimed, err = worker.DeliverNext(ctx)
+		require.NoError(t, err)
+	}
+	require.Empty(t, take())
+	transports.alkemio.types, err = pushTypes("the Alkemio app", []string{app.PushTypeActivity}, false, false)
+	require.NoError(t, err)
+	alert := transports.apps[alertApp]
+	alert.types, err = pushTypes("push_apps "+alertApp, []string{app.PushTypeMessage}, false, false)
+	require.NoError(t, err)
+	transports.apps[alertApp] = alert
+	worker.Send = transports.send
+	chatPush := map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(), "room": room}
+	deliver("user_conversation_message_direct", chatPush)
+	require.ElementsMatch(t, []string{"alert-token", "fcm-token"}, keys(take()), "a chat goes to the messenger, not the Alkemio app")
+	deliver("space_communication_updates", map[string]any{"title": "Update", "body": "A new update", "url": "/space"})
+	require.ElementsMatch(t, []string{"default-token", "fcm-token"}, keys(take()), "a notice goes to the Alkemio app, not the messenger")
+	// Each app alone keeps to its list: signed out of the messenger, the Alkemio app still takes no chat push.
+	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE endpoint='alert-token'`)
+	require.NoError(t, err)
+	deliver("user_conversation_message_direct", chatPush)
+	require.ElementsMatch(t, []string{"fcm-token"}, keys(take()), "the Alkemio app alone takes only its own types")
+}
+
+// push_types (#455): a type the app cannot take fails startup, before any sender is built: the Alkemio app and a
+// non-voip APNs app ring nowhere, a voip app takes calls only, and an unknown type means nothing.
+func TestPushTypesRefuseATypeTheAppCannotTake(t *testing.T) {
+	for _, refused := range []config.NotificationProviders{
+		{PushTypes: []string{app.PushTypeCall}},
+		{PushTypes: []string{"chat"}},
+		{Apps: map[string]config.PushApp{"voip": {Transport: "apns", VoIP: true, PushTypes: []string{app.PushTypeMessage}}}},
+		{Apps: map[string]config.PushApp{"alert": {Transport: "apns", PushTypes: []string{app.PushTypeCall}}}},
+	} {
+		_, err := loadNotificationTransports(t.Context(), nil, refused, nil, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
+		require.ErrorContains(t, err, "push_types cannot name", "%+v", refused)
+	}
+	types, err := pushTypes("push_apps android", []string{app.PushTypeMessage, app.PushTypeCall}, false, true)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{app.PushTypeMessage: true, app.PushTypeCall: true}, types, "an FCM app takes messages and calls")
+	types, err = pushTypes("the Alkemio app", nil, false, false)
+	require.NoError(t, err)
+	require.Nil(t, types, "without a list an app takes what it took before")
 }
 
 func keys(pushes map[string]recordedPush) []string {
