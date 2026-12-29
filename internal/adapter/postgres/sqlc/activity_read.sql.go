@@ -45,36 +45,56 @@ WITH RECURSIVE roots AS (
   AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
   AND ($8::text[] IS NULL OR NOT (a.type=ANY($8::text[])))
  ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT NULL::bigint)
-), windows(lo,span,c,r,n,created,rowid,subject,scope) AS (
+), windows(lo,span,c,r,n,created,rowid,subject,scope,many) AS (
  -- Without the total, time windows back from the cursor's month, adding their keys, until the page is full:
- -- the cursor's month on, then 1, 2, 4 ... months, the rest after 512 months.
+ -- the cursor's month on, then 1, 2, 4 ... months, the rest after 512 months. Months are UTC months, the month index's.
  -- A window is read in one pass over the scope keys, at most cap+1 of them. A window holding more keys than cap gives
  -- each scope's newest keys instead, read in index order, so a busy month costs the page, not the month. Both reads are
- -- ordered as the scope keys, so even a small month is read through them, never by time. Months older
- -- than the page needs are never read. The cursor rides in the rows, so each window is planned for its scope keys.
+ -- ordered as an index, so even a small month is read through the scope keys, never by time. The first two windows, one
+ -- month each, of more than one scope key (many) are read in the month index, where the month's keys of all the scopes
+ -- lie together, so the window is about one probe, not one for each scope key (#448); wider windows and a single scope
+ -- read the scope index. Months older than the page needs are never read. The cursor rides in the rows, so each window
+ -- is planned for its scope keys.
  SELECT 'infinity'::timestamptz,1,$9::timestamptz,$10::bigint,0::bigint,
-  '{}'::timestamptz[],'{}'::bigint[],'{}'::uuid[],'{}'::uuid[]
+  '{}'::timestamptz[],'{}'::bigint[],'{}'::uuid[],'{}'::uuid[],(SELECT cardinality(ids)>1 FROM scope_keys)
  WHERE NOT $5::boolean
  UNION ALL
  SELECT x.lo,CASE WHEN w.lo='infinity' THEN 1 ELSE w.span*2 END,w.c,w.r,w.n+COALESCE(cardinality(COALESCE(d.created,p.created)),0),
   w.created||COALESCE(d.created,p.created),w.rowid||COALESCE(d.rowid,p.rowid),w.subject||COALESCE(d.subject,p.subject),
-  w.scope||COALESCE(d.scope,p.scope)
+  w.scope||COALESCE(d.scope,p.scope),w.many
  FROM windows w
- CROSS JOIN LATERAL (SELECT CASE WHEN w.lo='infinity' THEN date_trunc('month',COALESCE(w.c,now()))
-  WHEN w.span>512 THEN '-infinity' ELSE w.lo-w.span*interval '1 month' END AS lo,
+ CROSS JOIN LATERAL (SELECT CASE WHEN w.lo='infinity' THEN date_trunc('month',COALESCE(w.c,now()) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+  WHEN w.span>512 THEN '-infinity' ELSE ((w.lo AT TIME ZONE 'UTC')-w.span*interval '1 month') AT TIME ZONE 'UTC' END AS lo,
+  -- a one-month window, the first two, of more than one scope key: its first and last month keys in the month index, the
+  -- first window's open while no cursor bounds it; NULL reads the scope index
+  CASE WHEN w.span>1 OR NOT w.many THEN NULL WHEN w.lo='infinity' THEN date_trunc('month',COALESCE(w.c,now()) AT TIME ZONE 'UTC')
+   ELSE (w.lo AT TIME ZONE 'UTC')-interval '1 month' END AS first_month,
+  CASE WHEN w.lo='infinity' THEN date_trunc('month',COALESCE(w.c,'infinity') AT TIME ZONE 'UTC')
+   ELSE (w.lo AT TIME ZONE 'UTC')-interval '1 month' END AS last_month,
   -- the window's upper keyset bound: the cursor in the first window, the previous window's start after it. Written first in
   -- both reads, it is the index scan's start key, so no row at or after it is read; the window's start ends the scan.
   CASE WHEN w.lo='infinity' THEN COALESCE(w.c,'infinity') ELSE w.lo END AS hi,
   CASE WHEN w.lo='infinity' THEN COALESCE(w.r,0) ELSE '-9223372036854775808'::bigint END AS hi_row) x
  CROSS JOIN LATERAL (SELECT array_agg(pa.created_at) AS created,array_agg(pa.row_id) AS rowid,array_agg(pa.subject_id) AS subject,
   array_agg(pa.scope_id) AS scope,count(*)>(SELECT cap FROM scope_keys) AS dense
-  FROM (SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
-  WHERE a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
+  -- the window's months bound the month index's keys, so the time bounds they hold are not written again; a NULL month
+  -- reads none
+  FROM ((SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
+  WHERE date_trunc('month',a.created_at AT TIME ZONE 'UTC') BETWEEN x.first_month AND x.last_month
+  AND a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
+  AND (a.created_at,a.row_id)<(x.hi,x.hi_row) AND a.created_at<=COALESCE(w.c,'infinity')
+  AND ($6::boolean IS NULL OR (a.actor_id=bound_actor())=$6::boolean)
+  AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
+  AND ($8::text[] IS NULL OR NOT (a.type=ANY($8::text[])))
+  ORDER BY date_trunc('month',a.created_at AT TIME ZONE 'UTC'),a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT cap FROM scope_keys)+1)
+  UNION ALL
+  (SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
+  WHERE x.first_month IS NULL AND a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
   AND (a.created_at,a.row_id)<(x.hi,x.hi_row) AND a.created_at>=x.lo AND a.created_at<w.lo AND a.created_at<=COALESCE(w.c,'infinity')
   AND ($6::boolean IS NULL OR (a.actor_id=bound_actor())=$6::boolean)
   AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
   AND ($8::text[] IS NULL OR NOT (a.type=ANY($8::text[])))
-  ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT cap FROM scope_keys)+1) pa) p
+  ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT cap FROM scope_keys)+1)) pa) p
  CROSS JOIN LATERAL (SELECT array_agg(da.created_at) AS created,array_agg(da.row_id) AS rowid,array_agg(da.subject_id) AS subject,
   array_agg(da.scope_id) AS scope FROM scopes s
   CROSS JOIN LATERAL (SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
@@ -89,7 +109,7 @@ WITH RECURSIVE roots AS (
 ), candidates AS MATERIALIZED (
  -- the deepest window holds every key read
  (SELECT w.created[i]::timestamptz AS created_at,w.rowid[i]::bigint AS row_id,w.subject[i]::uuid AS subject_id,w.scope[i]::uuid AS scope_id
- FROM (SELECT lo, span, c, r, n, created, rowid, subject, scope FROM windows ORDER BY lo LIMIT 1) w CROSS JOIN LATERAL generate_subscripts(w.created,1) i
+ FROM (SELECT lo, span, c, r, n, created, rowid, subject, scope, many FROM windows ORDER BY lo LIMIT 1) w CROSS JOIN LATERAL generate_subscripts(w.created,1) i
  ORDER BY 1 DESC,2 DESC LIMIT $2::integer)
  UNION ALL
  (SELECT f.created_at,f.row_id,f.subject_id,f.scope_id FROM filtered f
@@ -108,14 +128,33 @@ WITH RECURSIVE roots AS (
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 ), total AS (
  SELECT count(*) AS n FROM filtered f JOIN readable scope ON scope.id=f.scope_id JOIN readable subject ON subject.id=f.subject_id
+), page_keys AS (
+ -- the page's first and last keys, and its month when it lies in one month and holds more than one scope
+ SELECT CASE WHEN min(date_trunc('month',created_at AT TIME ZONE 'UTC'))=max(date_trunc('month',created_at AT TIME ZONE 'UTC'))
+   AND count(DISTINCT scope_id)>1 THEN min(date_trunc('month',created_at AT TIME ZONE 'UTC')) END AS month,
+  (array_agg(created_at ORDER BY created_at DESC,row_id DESC))[1] AS hi,(array_agg(row_id ORDER BY created_at DESC,row_id DESC))[1] AS hi_row,
+  (array_agg(created_at ORDER BY created_at,row_id))[1] AS lo,(array_agg(row_id ORDER BY created_at,row_id))[1] AS lo_row
+ FROM candidates
 ), page AS (
- -- only the page rows are read from the table, by their own scope and row keys, the two keys of the scope index: row_id
- -- is the table's identity, so the key arrays name only the candidates. The candidates are visible rows of this
- -- snapshot, so no visibility test lets the visible-only index serve the read through all of a scope's keys, and no
+ -- Only the page rows are read from the table. The candidates are the feed's newest keys after the cursor, so the visible
+ -- rows of their scopes between their first and last keys that pass the feed's filters are the candidates: a page of more
+ -- than one scope within one month reads them so in the month index, where its scopes' keys lie together, not one probe
+ -- for each scope (#448). Another page reads them by their own scope and row keys, the two keys of the scope index:
+ -- row_id is the table's identity, so the key arrays name only the candidates. The candidates are visible rows of this
+ -- snapshot, so no visibility test lets the visible-only index serve that read through all of a scope's keys, and no
  -- time bound gives the time-led primary key a probe for each row.
- SELECT a.created_at,a.row_id,a.subject_id,a.scope_id,a.id,a.type,a.actor_id,a.payload FROM activity a
- WHERE (NOT $11::boolean OR EXISTS(SELECT FROM readable WHERE id=$3::uuid))
-  AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
+ SELECT pr.created_at, pr.row_id, pr.subject_id, pr.scope_id, pr.id, pr.type, pr.actor_id, pr.payload FROM page_keys k CROSS JOIN LATERAL (
+  SELECT a.created_at,a.row_id,a.subject_id,a.scope_id,a.id,a.type,a.actor_id,a.payload FROM activity a
+  WHERE date_trunc('month',a.created_at AT TIME ZONE 'UTC')=k.month AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates))
+   AND (a.created_at,a.row_id)<=(k.hi,k.hi_row) AND (a.created_at,a.row_id)>=(k.lo,k.lo_row) AND a.visibility
+   AND ($6::boolean IS NULL OR (a.actor_id=bound_actor())=$6::boolean)
+   AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
+   AND ($8::text[] IS NULL OR NOT (a.type=ANY($8::text[])))
+  UNION ALL
+  SELECT a.created_at,a.row_id,a.subject_id,a.scope_id,a.id,a.type,a.actor_id,a.payload FROM activity a
+  WHERE k.month IS NULL AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
+ ) pr
+ WHERE NOT $11::boolean OR EXISTS(SELECT FROM readable WHERE id=$3::uuid)
 ), positions AS (
  -- the page is planned as one row (two key arrays of unknown length), so a join would scan readable once for each page
  -- row; an uncorrelated IN reads it once into a hash table, whatever the estimate
