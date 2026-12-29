@@ -226,7 +226,9 @@ func callRing(ctx context.Context, read NotificationFaces, _ string, fact ChatNo
 
 func mentionedUsers(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
 	audience := recipientsNamed(fact.Mentioned...).users().except(room.Author).when(room.Kind != "direct")
-	if room.Kind == "group" { // no setting of its own yet: in-app and push follow "You are mentioned", and it sends no e-mail
+	// A group-chat mention has no setting of its own yet: in-app and push follow "You are mentioned", and it sends no
+	// e-mail (S29-GROUP-MENTION-APP-PUSH).
+	if room.Kind == "group" {
 		audience.MuteRoom, audience.NoEmail = fact.Room, true
 		audience.Push, audience.Mentioned = &PushEvent{OneToOne: room.Joined == 2, Body: room.Body, Edit: fact.Edit != nil}, append([]uuid.UUID{}, fact.Mentioned...)
 	}
