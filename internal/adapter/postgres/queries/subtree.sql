@@ -792,7 +792,6 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR sqlc.narg(profile_label_names)::text[] IS NOT NULL FROM input i)
- AND a.allowed_fields IS NOT NULL
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
@@ -1111,8 +1110,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   (COALESCE(CASE WHEN COALESCE(rr.fixed_handle,h.handle) IS NOT NULL AND rr.prefix IS NOT NULL THEN up.root OR rr.global_handle END,false))::boolean AS url_root,
   -- Space.settings, the core.space_settings value, for every listed or referenced space; an actor's
   -- settings are its bound attribute value, a space actor's its core.space_settings value; each row's own tier masks it
-  CASE WHEN h.ref='actor' THEN COALESCE(actor_settings.value,CASE WHEN 'settings'=ANY(i.actor_fields) THEN ss.settings END)
-   WHEN 'settings'=ANY(i.fields) THEN ss.settings END AS settings,
+  CASE WHEN h.ref='actor' THEN COALESCE(actor_settings.value,CASE WHEN 'settings'=ANY(i.actor_fields) THEN s.settings END)
+   WHEN 'settings'=ANY(i.fields) THEN s.settings END AS settings,
   -- the actor-only values below are guarded outside their reads, so a space card runs none of them
   CASE WHEN requested_actor.id IS NOT NULL THEN
    h.x_undeclared_fields END::text[] AS undeclared_fields,
@@ -1153,7 +1152,12 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_subspace_invites END)::boolean AS subspace_invites,
   (CASE WHEN h.x_guidelines IS NOT NULL AND 'guidelines'=ANY(a.allowed_fields) THEN h.x_guidelines END)::jsonb AS guidelines,
   (CASE WHEN h.x_application_form IS NOT NULL AND 'applicationForm'=ANY(a.allowed_fields) THEN h.x_application_form END)::jsonb AS application_form,
-  (CASE WHEN s.id IS NOT NULL AND 'audience'=ANY(a.allowed_fields) THEN (parent_rights_policy.value).string_value END)::text AS parent_rights_policy
+  (CASE WHEN s.id IS NOT NULL AND 'audience'=ANY(a.allowed_fields) THEN (parent_rights_policy.value).string_value END)::text AS parent_rights_policy,
+  -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar (the phase is the one place it is stored):
+  -- Go sets it on the space row's settings, or drops the key when the first phase has none; first_phase holds only the
+  -- shown subspaces whose settings are asked, and an actor's own settings value takes no sidebar
+  (h.x_phase_owner IS NOT NULL AND (h.ref IS DISTINCT FROM 'actor' OR actor_settings.value IS NULL))::boolean AS subspace_sidebar_phase,
+  (CASE WHEN jsonb_typeof(h.x_sidebar)='array' THEN h.x_sidebar END)::jsonb AS subspace_sidebar
  -- D5's join order first, and an actor's
  -- type config and home answer are read by actor rows only
  -- the extras ride on the narrow node row (a fenced subquery keeps the card's join list D5's)
@@ -1179,12 +1183,6 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  LEFT JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  LEFT JOIN LATERAL (SELECT v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=a.settings_attribute AND h.ref='actor' OFFSET 0) actor_settings ON true
- -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored;
- -- first_phase holds only the shown subspaces whose settings are asked; it rides on the node row (a first phase without a
- -- sidebar removes the key)
- CROSS JOIN LATERAL (SELECT CASE WHEN h.x_phase_owner IS NULL THEN s.settings
-  WHEN jsonb_typeof(h.x_sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',h.x_sidebar)
-  ELSE s.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT f.value FROM entity_fact f WHERE f.entity_id=s.id AND f.fact_id='parent_rights_policy'
   AND (('isContentPublic'=ANY(q.asked) AND (h.ref IS DISTINCT FROM 'page' OR i.list_public IS NULL))
    OR 'audience'=ANY(a.allowed_fields)) OFFSET 0) parent_rights_policy ON true
@@ -1206,7 +1204,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   c.template_kind,c.body_id,c.provider_id,c.content_kind,c.stage_id,c.stage_name,
   c.activity_score,c.entitlements,c.video_call_room,c.video_call_base,
   c.allow_callouts,c.allow_guests,c.allow_platform_support_as_admin,c.allow_subspaces,c.inherit_membership,c.membership_policy,
-  c.subspace_invites,c.guidelines,c.application_form,c.parent_rights_policy,c.promote
+  c.subspace_invites,c.guidelines,c.application_form,c.parent_rights_policy,c.promote,
+  c.subspace_sidebar_phase,c.subspace_sidebar
  FROM card c
  UNION ALL
  -- a reference its reader may not face, and a listed row of a type without a page card: identity only
@@ -1217,7 +1216,7 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   NULL::text,NULL::uuid,NULL::uuid,NULL::text,NULL::uuid,NULL::text,
   NULL::bigint,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
-  NULL::text,NULL::boolean
+  NULL::text,NULL::boolean,NULL::boolean,NULL::jsonb
  FROM node h WHERE NOT EXISTS(SELECT FROM faces f WHERE f.id=h.id)
  UNION ALL
  SELECT l.rank,l.id,l.link,l.held::text[],NULL::text,e.entity_type,NULL::text,NULL::timestamptz,NULL::public.authz_privilege[],NULL::text[],NULL::text[],NULL::text[],
@@ -1227,7 +1226,7 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   NULL::text,NULL::uuid,NULL::uuid,NULL::text,NULL::uuid,NULL::text,
   NULL::bigint,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
-  NULL::text,NULL::boolean
+  NULL::text,NULL::boolean,NULL::boolean,NULL::jsonb
  -- each key's type as page_carrier read it, joined once per key: a key without an entity row has none
  FROM listed l JOIN (SELECT DISTINCT c.id,c.entity_type FROM page_carrier c WHERE c.entity_type IS NOT NULL) e ON e.id=l.id
  WHERE NOT (SELECT i.list FROM input i) AND l.id<>ALL((SELECT k.ids FROM base_keys k)::uuid[])
@@ -1309,7 +1308,7 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  l.meta_item,l.meta_order,l.meta_value,l.meta_text,l.meta_detail,l.meta_uri,
  l.meta_file_id,l.meta_file_mime,l.meta_file_size,COALESCE(r.kind::text,'')::text AS room_kind,
  COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values,
- (ar.id IS NOT NULL)::boolean AS archived
+ (ar.id IS NOT NULL)::boolean AS archived,l.subspace_sidebar_phase,l.subspace_sidebar
 FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true LEFT JOIN archived_of ar ON ar.id=l.id
  LEFT JOIN face_labels labels ON labels.entity_id=l.id
  LEFT JOIN participation pa ON pa.id=l.id AND l.ref='page'
@@ -2162,7 +2161,6 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR sqlc.narg(profile_label_names)::text[] IS NOT NULL FROM input i)
- AND a.allowed_fields IS NOT NULL
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
@@ -2490,8 +2488,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   (COALESCE(CASE WHEN COALESCE(rr.fixed_handle,h.handle) IS NOT NULL AND rr.prefix IS NOT NULL THEN up.root OR rr.global_handle END,false))::boolean AS url_root,
   -- Space.settings, the core.space_settings value, for every listed or referenced space; an actor's
   -- settings are its bound attribute value, a space actor's its core.space_settings value; each row's own tier masks it
-  CASE WHEN h.ref='actor' THEN COALESCE(actor_settings.value,CASE WHEN 'settings'=ANY(i.actor_fields) THEN ss.settings END)
-   WHEN 'settings'=ANY(i.fields) THEN ss.settings END AS settings,
+  CASE WHEN h.ref='actor' THEN COALESCE(actor_settings.value,CASE WHEN 'settings'=ANY(i.actor_fields) THEN s.settings END)
+   WHEN 'settings'=ANY(i.fields) THEN s.settings END AS settings,
   -- the actor-only values below are guarded outside their reads, so a space card runs none of them
   CASE WHEN requested_actor.id IS NOT NULL THEN
    h.x_undeclared_fields END::text[] AS undeclared_fields,
@@ -2532,7 +2530,12 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_subspace_invites END)::boolean AS subspace_invites,
   (CASE WHEN h.x_guidelines IS NOT NULL AND 'guidelines'=ANY(a.allowed_fields) THEN h.x_guidelines END)::jsonb AS guidelines,
   (CASE WHEN h.x_application_form IS NOT NULL AND 'applicationForm'=ANY(a.allowed_fields) THEN h.x_application_form END)::jsonb AS application_form,
-  (CASE WHEN s.id IS NOT NULL AND 'audience'=ANY(a.allowed_fields) THEN (parent_rights_policy.value).string_value END)::text AS parent_rights_policy
+  (CASE WHEN s.id IS NOT NULL AND 'audience'=ANY(a.allowed_fields) THEN (parent_rights_policy.value).string_value END)::text AS parent_rights_policy,
+  -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar (the phase is the one place it is stored):
+  -- Go sets it on the space row's settings, or drops the key when the first phase has none; first_phase holds only the
+  -- shown subspaces whose settings are asked, and an actor's own settings value takes no sidebar
+  (h.x_phase_owner IS NOT NULL AND (h.ref IS DISTINCT FROM 'actor' OR actor_settings.value IS NULL))::boolean AS subspace_sidebar_phase,
+  (CASE WHEN jsonb_typeof(h.x_sidebar)='array' THEN h.x_sidebar END)::jsonb AS subspace_sidebar
  -- D5's join order first, and an actor's
  -- type config and home answer are read by actor rows only
  -- the extras ride on the narrow node row (a fenced subquery keeps the card's join list D5's)
@@ -2558,12 +2561,6 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  LEFT JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  LEFT JOIN LATERAL (SELECT v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=a.settings_attribute AND h.ref='actor' OFFSET 0) actor_settings ON true
- -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored;
- -- first_phase holds only the shown subspaces whose settings are asked; it rides on the node row (a first phase without a
- -- sidebar removes the key)
- CROSS JOIN LATERAL (SELECT CASE WHEN h.x_phase_owner IS NULL THEN s.settings
-  WHEN jsonb_typeof(h.x_sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',h.x_sidebar)
-  ELSE s.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT f.value FROM entity_fact f WHERE f.entity_id=s.id AND f.fact_id='parent_rights_policy'
   AND (('isContentPublic'=ANY(q.asked) AND (h.ref IS DISTINCT FROM 'page' OR i.list_public IS NULL))
    OR 'audience'=ANY(a.allowed_fields)) OFFSET 0) parent_rights_policy ON true
@@ -2585,7 +2582,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   c.template_kind,c.body_id,c.provider_id,c.content_kind,c.stage_id,c.stage_name,
   c.activity_score,c.entitlements,c.video_call_room,c.video_call_base,
   c.allow_callouts,c.allow_guests,c.allow_platform_support_as_admin,c.allow_subspaces,c.inherit_membership,c.membership_policy,
-  c.subspace_invites,c.guidelines,c.application_form,c.parent_rights_policy,c.promote
+  c.subspace_invites,c.guidelines,c.application_form,c.parent_rights_policy,c.promote,
+  c.subspace_sidebar_phase,c.subspace_sidebar
  FROM card c
  UNION ALL
  -- a reference its reader may not face, and a listed row of a type without a page card: identity only
@@ -2596,7 +2594,7 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   NULL::text,NULL::uuid,NULL::uuid,NULL::text,NULL::uuid,NULL::text,
   NULL::bigint,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
-  NULL::text,NULL::boolean
+  NULL::text,NULL::boolean,NULL::boolean,NULL::jsonb
  FROM node h WHERE NOT EXISTS(SELECT FROM faces f WHERE f.id=h.id)
  UNION ALL
  SELECT l.rank,l.id,l.link,l.held::text[],NULL::text,e.entity_type,NULL::text,NULL::timestamptz,NULL::public.authz_privilege[],NULL::text[],NULL::text[],NULL::text[],
@@ -2606,7 +2604,7 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   NULL::text,NULL::uuid,NULL::uuid,NULL::text,NULL::uuid,NULL::text,
   NULL::bigint,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
-  NULL::text,NULL::boolean
+  NULL::text,NULL::boolean,NULL::boolean,NULL::jsonb
  -- each key's type as page_carrier read it, joined once per key: a key without an entity row has none
  FROM listed l JOIN (SELECT DISTINCT c.id,c.entity_type FROM page_carrier c WHERE c.entity_type IS NOT NULL) e ON e.id=l.id
  WHERE NOT (SELECT i.list FROM input i) AND l.id<>ALL((SELECT k.ids FROM base_keys k)::uuid[])
@@ -2688,7 +2686,7 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  l.meta_item,l.meta_order,l.meta_value,l.meta_text,l.meta_detail,l.meta_uri,
  l.meta_file_id,l.meta_file_mime,l.meta_file_size,COALESCE(r.kind::text,'')::text AS room_kind,
  COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values,
- (ar.id IS NOT NULL)::boolean AS archived
+ (ar.id IS NOT NULL)::boolean AS archived,l.subspace_sidebar_phase,l.subspace_sidebar
 FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true LEFT JOIN archived_of ar ON ar.id=l.id
  LEFT JOIN face_labels labels ON labels.entity_id=l.id
  LEFT JOIN participation pa ON pa.id=l.id AND l.ref='page'

@@ -254,7 +254,11 @@ WITH RECURSIVE input AS MATERIALIZED (
   CASE WHEN COALESCE(rr.fixed_handle,h.handle) IS NOT NULL THEN rr.prefix||ARRAY[COALESCE(rr.fixed_handle,h.handle)] END::text[] AS url_parts,
   COALESCE(CASE WHEN COALESCE(rr.fixed_handle,h.handle) IS NOT NULL AND rr.prefix IS NOT NULL
    THEN par.root OR rr.global_handle END,false)::boolean AS url_root,
-  CASE WHEN h.ref='actor' AND 'settings'=ANY(h.allowed_fields) THEN COALESCE(h.actor_settings,ss.settings) END::jsonb AS settings,
+  CASE WHEN h.ref='actor' AND 'settings'=ANY(h.allowed_fields) THEN COALESCE(h.actor_settings,sv.settings) END::jsonb AS settings,
+  -- the first phase's sidebar, which Go sets as the space row's settings.subspace_sidebar (or drops the key when the phase
+  -- has none); the actor's own settings value takes no sidebar
+  (h.actor_settings IS NULL AND COALESCE(fp.found,false))::boolean AS subspace_sidebar_phase,
+  (CASE WHEN jsonb_typeof(fp.sidebar)='array' THEN fp.sidebar END)::jsonb AS subspace_sidebar,
   CASE WHEN h.ref='actor' AND 'url'=ANY(h.allowed_fields) THEN h.handle_policy END::text AS handle_policy,
   CASE WHEN h.ref='actor' THEN ARRAY(SELECT b.field::text FROM bound_field b
    WHERE b.entity_type=h.entity_type AND (b.read_privilege IS NULL OR NOT b.allowed_type)) END::text[] AS undeclared_fields,
@@ -266,30 +270,28 @@ WITH RECURSIVE input AS MATERIALIZED (
  LEFT JOIN root_status st ON st.root=h.root
  LEFT JOIN LATERAL (SELECT s.settings FROM space s WHERE h.ref='actor' AND h.entity_type='space'
   AND s.id=h.id AND h.actor_settings IS NULL AND 'settings'=ANY(h.allowed_fields) OFFSET 0) sv ON true
- -- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does
+ -- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does (set in Go)
  LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
   WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
    JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
    WHERE cs.owner_entity_id=h.id AND cs.name='default' AND sv.settings IS NOT NULL AND h.parent<>public.platform_id()
     AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
   ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
- CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN sv.settings
-  WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(sv.settings,'{subspace_sidebar}',fp.sidebar)
-  ELSE sv.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT CASE WHEN 'firstName'=ANY(h.allowed_fields) THEN u.first_name END::text AS first_name,
   CASE WHEN 'lastName'=ANY(h.allowed_fields) THEN u.last_name END::text AS last_name
   FROM "user" u WHERE u.id=h.id AND h.ref='actor' AND h.allowed_fields&&'{firstName,lastName}' OFFSET 0) un ON true
  LEFT JOIN LATERAL (SELECT p.display_name,p.tagline,p.avatar_file_id,p.avatar_alt FROM profile p
   WHERE p.entity_id=h.id AND h.ref='actor' AND h.allowed_fields&&'{about,displayName,tagline,facets}' OFFSET 0) pr ON true
 ), output AS (
- SELECT f.id, f.link, f.entity_type, f.ref, f.handle, f.created_at, f.privileges, f.allowed_fields, f.depth, f.status, f.url_parts, f.url_root, f.settings, f.handle_policy, f.undeclared_fields, f.masked_leaves, f.home_id, f.first_name, f.last_name, f.display_name, f.tagline, f.avatar_file_id, f.avatar_alt, f.slot,m.id AS meta_owner,COALESCE(m.carrier,'')::text AS meta_carrier,m.key AS meta_key,
+ SELECT f.id, f.link, f.entity_type, f.ref, f.handle, f.created_at, f.privileges, f.allowed_fields, f.depth, f.status, f.url_parts, f.url_root, f.settings, f.subspace_sidebar_phase, f.subspace_sidebar, f.handle_policy, f.undeclared_fields, f.masked_leaves, f.home_id, f.first_name, f.last_name, f.display_name, f.tagline, f.avatar_file_id, f.avatar_alt, f.slot,m.id AS meta_owner,COALESCE(m.carrier,'')::text AS meta_carrier,m.key AS meta_key,
   m.item AS meta_item,m.value AS meta_value,m.flags AS meta_flags
- FROM (SELECT f.id, f.link, f.entity_type, f.ref, f.handle, f.created_at, f.privileges, f.allowed_fields, f.depth, f.status, f.url_parts, f.url_root, f.settings, f.handle_policy, f.undeclared_fields, f.masked_leaves, f.home_id, f.first_name, f.last_name, f.display_name, f.tagline, f.avatar_file_id, f.avatar_alt,row_number() OVER () AS slot FROM card f) f
+ FROM (SELECT f.id, f.link, f.entity_type, f.ref, f.handle, f.created_at, f.privileges, f.allowed_fields, f.depth, f.status, f.url_parts, f.url_root, f.settings, f.subspace_sidebar_phase, f.subspace_sidebar, f.handle_policy, f.undeclared_fields, f.masked_leaves, f.home_id, f.first_name, f.last_name, f.display_name, f.tagline, f.avatar_file_id, f.avatar_alt,row_number() OVER () AS slot FROM card f) f
  FULL JOIN (SELECT m.id, m.carrier, m.key, m.item, m.item_order, m.value, m.text_value, m.detail, m.uri, m.file_id, m.file_mime, m.file_size, m.flags,row_number() OVER () AS slot FROM meta_value m) m USING (slot)
 )
 SELECT o.id,o.link,o.entity_type,o.ref,o.handle,o.created_at,o.privileges,o.allowed_fields,o.depth,o.status,o.url_parts,o.url_root,
  o.settings,o.handle_policy,o.undeclared_fields,o.masked_leaves,o.home_id,o.first_name,o.last_name,o.display_name,o.tagline,o.avatar_file_id,
- o.avatar_alt,o.meta_owner,COALESCE(o.meta_carrier,'')::text AS meta_carrier,o.meta_key,o.meta_item,o.meta_value,o.meta_flags
+ o.avatar_alt,o.meta_owner,COALESCE(o.meta_carrier,'')::text AS meta_carrier,o.meta_key,o.meta_item,o.meta_value,o.meta_flags,
+ o.subspace_sidebar_phase,o.subspace_sidebar
 FROM input i LEFT JOIN output o ON true
 `
 
@@ -301,35 +303,37 @@ type ReadViewerFaceParams struct {
 }
 
 type ReadViewerFaceRow struct {
-	ID               *uuid.UUID
-	Link             *uuid.UUID
-	EntityType       NullAuthzEntityType
-	Ref              *string
-	Handle           *string
-	CreatedAt        *time.Time
-	Privileges       []string
-	AllowedFields    []string
-	Depth            *int32
-	Status           *string
-	UrlParts         []string
-	UrlRoot          *bool
-	Settings         []byte
-	HandlePolicy     *string
-	UndeclaredFields []string
-	MaskedLeaves     []string
-	HomeID           *uuid.UUID
-	FirstName        *string
-	LastName         *string
-	DisplayName      *string
-	Tagline          *string
-	AvatarFileID     *uuid.UUID
-	AvatarAlt        *string
-	MetaOwner        pgtype.UUID
-	MetaCarrier      string
-	MetaKey          *string
-	MetaItem         pgtype.UUID
-	MetaValue        []byte
-	MetaFlags        []bool
+	ID                   *uuid.UUID
+	Link                 *uuid.UUID
+	EntityType           NullAuthzEntityType
+	Ref                  *string
+	Handle               *string
+	CreatedAt            *time.Time
+	Privileges           []string
+	AllowedFields        []string
+	Depth                *int32
+	Status               *string
+	UrlParts             []string
+	UrlRoot              *bool
+	Settings             []byte
+	HandlePolicy         *string
+	UndeclaredFields     []string
+	MaskedLeaves         []string
+	HomeID               *uuid.UUID
+	FirstName            *string
+	LastName             *string
+	DisplayName          *string
+	Tagline              *string
+	AvatarFileID         *uuid.UUID
+	AvatarAlt            *string
+	MetaOwner            pgtype.UUID
+	MetaCarrier          string
+	MetaKey              *string
+	MetaItem             pgtype.UUID
+	MetaValue            []byte
+	MetaFlags            []bool
+	SubspaceSidebarPhase *bool
+	SubspaceSidebar      []byte
 }
 
 // Code generated by cmd/tools/gen-page-reads. DO NOT EDIT.
@@ -377,6 +381,8 @@ func (q *Queries) ReadViewerFace(ctx context.Context, arg ReadViewerFaceParams) 
 			&i.MetaItem,
 			&i.MetaValue,
 			&i.MetaFlags,
+			&i.SubspaceSidebarPhase,
+			&i.SubspaceSidebar,
 		); err != nil {
 			return nil, err
 		}

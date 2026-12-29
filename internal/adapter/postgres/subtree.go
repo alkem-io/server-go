@@ -236,9 +236,9 @@ func (s *Store) readRouteResolution(ctx context.Context, query app.SubtreeQuery)
 				if actor {
 					header.Details.HandlePolicy = r.HandlePolicy
 					header.Details.Actor = &app.ActorDetails{Identity: &app.ActorIdentity{}}
-					err = decodeActorSettings(header, r.Settings, nil, r.AllowedFields, s.schemas)
+					err = decodeActorSettings(header, r.Settings, subspaceSidebar{r.SubspaceSidebarPhase, r.SubspaceSidebar}, nil, r.AllowedFields, s.schemas)
 				} else {
-					err = decodeSpaceSettings(header, r.Settings, app.SpaceFacts{AllowCallouts: r.AllowCallouts, AllowGuests: r.AllowGuests,
+					err = decodeSpaceSettings(header, r.Settings, subspaceSidebar{r.SubspaceSidebarPhase, r.SubspaceSidebar}, app.SpaceFacts{AllowCallouts: r.AllowCallouts, AllowGuests: r.AllowGuests,
 						AllowPlatformSupportAsAdmin: r.AllowPlatformSupportAsAdmin, AllowSubspaces: r.AllowSubspaces,
 						InheritMembership: r.InheritMembership, MembershipPolicy: shown(r.MembershipPolicy != "", &r.MembershipPolicy),
 						SubspaceInvites: r.SubspaceInvites})
@@ -785,14 +785,18 @@ func pageFacts(header *app.NodeHeader, row sqlc.ReadSubtreePageRow) error {
 	if err := spaceValues(header, row); err != nil {
 		return err
 	}
-	return decodeSpaceSettings(header, row.Settings, app.SpaceFacts{AllowCallouts: row.AllowCallouts, AllowGuests: row.AllowGuests,
+	return decodeSpaceSettings(header, row.Settings, pageSidebar(row), app.SpaceFacts{AllowCallouts: row.AllowCallouts, AllowGuests: row.AllowGuests,
 		AllowPlatformSupportAsAdmin: row.AllowPlatformSupportAsAdmin, AllowSubspaces: row.AllowSubspaces,
 		InheritMembership: row.InheritMembership, MembershipPolicy: row.MembershipPolicy, SubspaceInvites: row.SubspaceInvites})
 }
 
-func decodeSpaceSettings(header *app.NodeHeader, settings []byte, facts app.SpaceFacts) error {
+func decodeSpaceSettings(header *app.NodeHeader, settings []byte, sidebar subspaceSidebar, facts app.SpaceFacts) error {
 	if settings == nil || !header.Details.ReadFieldVerdicts["settings"] {
 		return nil
+	}
+	settings, err := sidebar.apply(settings)
+	if err != nil {
+		return err
 	}
 	if err := json.Unmarshal(settings, &header.Details.Settings); err != nil {
 		return fmt.Errorf("space settings: %w", err)
@@ -964,13 +968,45 @@ func actorValues(h *app.NodeHeader, row sqlc.ReadSubtreePageRow, allowed []strin
 			actor.Keywords = append(actor.Keywords, row.ProfileValues[i])
 		}
 	}
-	return decodeActorSettings(h, row.Settings, row.MaskedLeaves, allowed, schemas)
+	return decodeActorSettings(h, row.Settings, pageSidebar(row), row.MaskedLeaves, allowed, schemas)
 }
 
-func decodeActorSettings(h *app.NodeHeader, value []byte, masked, allowed []string, schemas *kind.Schemas) error {
+// subspaceSidebar is a shown subspace's first-phase sidebar beside the settings its space row stores: the phase is the one
+// place the sidebar is kept, and a statement returns it as its own columns rather than merging JSON in the query.
+type subspaceSidebar struct {
+	phase bool   // a first phase applies to these settings
+	value []byte // that phase's stored sidebar, when it is an array
+}
+
+func pageSidebar(row sqlc.ReadSubtreePageRow) subspaceSidebar {
+	return subspaceSidebar{row.SubspaceSidebarPhase != nil && *row.SubspaceSidebarPhase, row.SubspaceSidebar}
+}
+
+// apply serves the sidebar as settings.subspace_sidebar, or drops the key when the first phase has none.
+func (s subspaceSidebar) apply(settings []byte) ([]byte, error) {
+	if !s.phase || settings == nil {
+		return settings, nil
+	}
+	values := map[string]json.RawMessage{}
+	if err := json.Unmarshal(settings, &values); err != nil {
+		return nil, fmt.Errorf("space settings: %w", err)
+	}
+	if s.value != nil {
+		values["subspace_sidebar"] = s.value
+	} else {
+		delete(values, "subspace_sidebar")
+	}
+	return json.Marshal(values)
+}
+
+func decodeActorSettings(h *app.NodeHeader, value []byte, sidebar subspaceSidebar, masked, allowed []string, schemas *kind.Schemas) error {
 	selected, canApply := slices.Contains(allowed, "settings"), h.Details.ReadFieldVerdicts["can.apply"]
 	if !selected && !canApply {
 		return nil
+	}
+	value, err := sidebar.apply(value)
+	if err != nil {
+		return err
 	}
 	switch h.Type {
 	case "user", "organization":

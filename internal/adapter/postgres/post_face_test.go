@@ -178,7 +178,7 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // into a sequential scan per row (+18).
 // 1264: the actor faces' declarations take their actor types as one keyed set instead of a join (#451).
 // 1266: a walked key's type comes from one join with the carrier rows instead of an entity probe per key (+2).
-// 1250: the statement builds no JSON: the page keys travel as one array, and the stored references, post publishers,
+// 1250: the statement builds no JSON maps: the page keys travel as one array, and the stored references, post publishers,
 // undeclared fields, choice sets, first phases, label tiers and the chain's edges are joined as typed rows (-16).
 const sharedStatementPlanNodes = 1250
 
