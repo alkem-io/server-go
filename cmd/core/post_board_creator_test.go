@@ -150,3 +150,37 @@ func TestFormBoardAnswersStayPrivateOverHTTP(t *testing.T) {
 	_, codes = postControlsCreate(t, f, f.member, board, answer)
 	require.Equal(t, []string{"FORBIDDEN"}, codes)
 }
+
+// An answer's author withdraws it from a form-framed board (grant 419). The same framing fact on a parent that is no
+// board gives no withdrawal: predicate 244 checks the parent's kind on its own. The parents' creator is the admin, so the
+// creator grants of the parent do not reach the answer.
+func TestFormWithdrawalNeedsABoardParentOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	ctx := t.Context()
+	for _, c := range []struct {
+		parent    string
+		withdraws bool
+	}{{"task_board", true}, {"text", false}} {
+		t.Run(c.parent, func(t *testing.T) {
+			var parent, answer uuid.UUID
+			require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Framed',p_created_by=>$2),$3) RETURNING id`, f.space, f.admin, c.parent).Scan(&parent))
+			_, err := f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ VALUES($1,'post','board_framing',ROW('string',NULL,NULL,'form')::authz_scalar)`, parent)
+			require.NoError(t, err)
+			require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Answer',p_created_by=>$2),'form_response') RETURNING id`, parent, f.member).Scan(&answer))
+			var data struct {
+				Node *struct{ Can struct{ Privileges []string } }
+			}
+			require.Empty(t, f.call(t, f.member, `query($id:UUID!){node(id:$id){... on Post{can{privileges}}}}`, map[string]any{"id": answer}, &data))
+			require.NotNil(t, data.Node, "the author reads the answer in both cases, so the DELETE assertion is not vacuous")
+			if c.withdraws {
+				require.Contains(t, data.Node.Can.Privileges, "DELETE")
+			} else {
+				require.NotContains(t, data.Node.Can.Privileges, "DELETE")
+			}
+		})
+	}
+}

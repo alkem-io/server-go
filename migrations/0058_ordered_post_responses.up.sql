@@ -124,3 +124,37 @@ BEGIN
 END $$;
 DROP FUNCTION public.post_response_check(uuid,public.authz_entity_kind);
 ALTER TABLE public.post DROP COLUMN response_kind;
+
+-- 034 authorization: the creator grants 293-296 (stamped #297-#300) lose task_board from their kind list (predicate 107).
+-- A board keeps them through its board_framing unless that is form (grants 415-418, condition 104 on post/task_board),
+-- as legacy drops a FORM callout creator's rights (callout.service.authorization.ts:283-309). A form-framed board takes
+-- its own withdrawal (419, condition 105) and READ_RESPONSES rows (420-422, conditions 106-108). These rows read
+-- board_framing, written above.
+UPDATE public.predicate SET "values"=ARRAY[ROW('string',NULL,NULL,'text')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'cta')::public.authz_scalar,ROW('string',NULL,NULL,'gallery')::public.authz_scalar,ROW('string',NULL,NULL,'poll')::public.authz_scalar,ROW('string',NULL,NULL,'contributors')::public.authz_scalar,ROW('string',NULL,NULL,'spaces')::public.authz_scalar] WHERE id=107;
+INSERT INTO public.condition_group (id) VALUES (104),(105),(106),(107),(108);
+INSERT INTO public.predicate (id,group_id,node,edge,fact,"values") VALUES
+ (240,104,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'knowledge_base')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar]),
+ (241,104,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (242,104,'self',DEFAULT,'board_framing',ARRAY[ROW('string',NULL,NULL,'text')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'cta')::public.authz_scalar,ROW('string',NULL,NULL,'gallery')::public.authz_scalar,ROW('string',NULL,NULL,'poll')::public.authz_scalar,ROW('string',NULL,NULL,'contributors')::public.authz_scalar,ROW('string',NULL,NULL,'spaces')::public.authz_scalar]),
+ (243,105,'edge','auth_source','board_framing',ARRAY[ROW('string',NULL,NULL,'form')::public.authz_scalar]),
+ (244,105,'edge','auth_source','entity_kind',ARRAY[ROW('string',NULL,NULL,'task_board')::public.authz_scalar]),
+ (245,105,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (246,106,'edge','root','visibility',ARRAY[ROW('string',NULL,NULL,'active')::public.authz_scalar,ROW('string',NULL,NULL,'demo')::public.authz_scalar,ROW('string',NULL,NULL,'inactive')::public.authz_scalar]),
+ (247,106,'self',DEFAULT,'board_framing',ARRAY[ROW('string',NULL,NULL,'form')::public.authz_scalar]),
+ (248,106,'self',DEFAULT,'response_readers',ARRAY[ROW('string',NULL,NULL,'admin')::public.authz_scalar,ROW('string',NULL,NULL,'member')::public.authz_scalar]),
+ (249,107,'edge','root','visibility',ARRAY[ROW('string',NULL,NULL,'active')::public.authz_scalar,ROW('string',NULL,NULL,'demo')::public.authz_scalar,ROW('string',NULL,NULL,'inactive')::public.authz_scalar]),
+ (250,107,'self',DEFAULT,'board_framing',ARRAY[ROW('string',NULL,NULL,'form')::public.authz_scalar]),
+ (251,107,'self',DEFAULT,'response_readers',ARRAY[ROW('string',NULL,NULL,'member')::public.authz_scalar]),
+ (252,108,'edge','root','allow_platform_support_as_admin',ARRAY[ROW('boolean','true',NULL,NULL)::public.authz_scalar]),
+ (253,108,'edge','root','visibility',ARRAY[ROW('string',NULL,NULL,'active')::public.authz_scalar,ROW('string',NULL,NULL,'demo')::public.authz_scalar,ROW('string',NULL,NULL,'inactive')::public.authz_scalar]),
+ (254,108,'self',DEFAULT,'board_framing',ARRAY[ROW('string',NULL,NULL,'form')::public.authz_scalar]),
+ (255,108,'self',DEFAULT,'response_readers',ARRAY[ROW('string',NULL,NULL,'admin')::public.authz_scalar,ROW('string',NULL,NULL,'member')::public.authz_scalar]);
+INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,privilege,cascade,condition) VALUES
+ (415,'post','task_board',DEFAULT,38,'CREATE','true',104),
+ (416,'post','task_board',DEFAULT,38,'READ','true',104),
+ (417,'post','task_board',DEFAULT,38,'UPDATE','true',104),
+ (418,'post','task_board',DEFAULT,38,'DELETE','true',104),
+ (419,'post','form_response',DEFAULT,38,'DELETE','false',105),
+ (420,'post','task_board',DEFAULT,52,'READ_RESPONSES','false',106),
+ (421,'post','task_board',DEFAULT,43,'READ_RESPONSES','false',107),
+ (422,'post','task_board',DEFAULT,7,'READ_RESPONSES','false',108);
