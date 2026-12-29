@@ -282,8 +282,8 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	comments := peekForumRoom(t, pool, sender)
 	var post uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, comments).Scan(&post))
-	stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/user/"+url.PathEscape(stack.ids.User(recipient))+
-		"/rooms/"+url.PathEscape(stack.ids.Room(comments))+"/tags/"+app.MatrixMutedTag, "recipient", "application/json", []byte("{}"), http.StatusOK)
+	stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/pushrules/global/override/"+url.PathEscape(stack.ids.Room(comments)),
+		"recipient", "application/json", muteRuleBody(stack.ids.Room(comments)), http.StatusOK)
 	stack.send(t, comments, "q6-post-mention", body, http.StatusOK)
 	intake(comments)
 	assertNoticePath(comments, post, "mention", "")
@@ -440,6 +440,16 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		stack.call(t, stack.core, method, "/_matrix/client/v3/user/"+url.PathEscape(stack.ids.User(recipient))+
 			"/rooms/"+url.PathEscape(stack.ids.Room(room))+"/tags/"+name, "recipient", "application/json", body, http.StatusOK)
 	}
+	// mute sets or clears the recipient's mute of a room: the room override push rule stock clients write (#453).
+	mute := func(room uuid.UUID, on bool) {
+		t.Helper()
+		path := "/_matrix/client/v3/pushrules/global/override/" + url.PathEscape(stack.ids.Room(room))
+		if !on {
+			stack.call(t, stack.core, http.MethodDelete, path, "recipient", "", nil, http.StatusOK)
+			return
+		}
+		stack.call(t, stack.core, http.MethodPut, path, "recipient", "application/json", muteRuleBody(stack.ids.Room(room)), http.StatusOK)
+	}
 	settle := func(actor uuid.UUID) {
 		t.Helper()
 		_, err := pool.Exec(ctx, `UPDATE entity_actor_attribute a SET value=jsonb_set(a.value,'{quiet_until}',to_jsonb(now() - interval '1 second'))
@@ -472,7 +482,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 	require.Equal(t, 1, pushes, "an unmuted group alerts")
 	require.Equal(t, "/?chat="+otherGroup.String(), path)
 
-	tag(group, "io.alkemio.muted", http.MethodPut, []byte("{}"))
+	mute(group, true)
 	stack.send(t, group, "mute-muted-only", plain, http.StatusOK)
 	intake(group)
 	settle(recipient)
@@ -501,7 +511,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 	directEmails, _ := deliveries(recipient, "direct", "email")
 	stack.send(t, direct, "mute-direct-pending", plain, http.StatusOK)
 	intake(direct)
-	tag(direct, "io.alkemio.muted", http.MethodPut, []byte("{}"))
+	mute(direct, true)
 	stack.send(t, direct, "mute-direct-after", plain, http.StatusOK)
 	intake(direct)
 	settle(recipient)
@@ -510,7 +520,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 	count, _ = deliveries(recipient, "direct", "email")
 	require.Equal(t, directEmails, count, "a muted direct room sends no email digest")
 
-	tag(direct, "io.alkemio.muted", http.MethodDelete, nil)
+	mute(direct, false)
 	tag(direct, "m.favourite", http.MethodPut, []byte("{}"))
 	stack.send(t, direct, "mute-direct-unmuted", plain, http.StatusOK)
 	intake(direct)
@@ -523,7 +533,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		unmuted, _ := convOtherActor(t, pool, "mute-mentioned", "Mute mentioned")
 		_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, unmuted, group)
 		require.NoError(t, err)
-		tag(group, app.MatrixMutedTag, http.MethodPut, []byte("{}"))
+		mute(group, true)
 		stack.send(t, group, "mute-mention", []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"muted mention","m.mentions":{"user_ids":[%q,%q]}}`,
 			stack.ids.User(recipient), stack.ids.User(unmuted))), http.StatusOK)
 		intake(group)
@@ -599,11 +609,11 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		require.True(t, video, "a video call rings as one")
 		require.Equal(t, int64(1767000030000), expires, "the ring's push expires at its sender_ts plus lifetime")
 		require.Zero(t, rings(sender), "the caller is not rung")
-		tag(quiet, app.MatrixMutedTag, http.MethodPut, []byte("{}"))
+		mute(quiet, true)
 		ring("muted-ring")
 		require.Equal(t, 1, rings(recipient), "a muted room does not ring")
 		// The per-minute push budget holds no ring back (a missed call is no notice to catch up on).
-		tag(quiet, app.MatrixMutedTag, http.MethodDelete, nil)
+		mute(quiet, false)
 		budget := func(maximum int) {
 			t.Helper()
 			_, err := pool.Exec(ctx, `UPDATE entity_type_config SET options=jsonb_set(options,'{notifications,push,max_per_minute}',to_jsonb($1::int))
@@ -623,7 +633,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 			stack.ids.User(recipient))), http.StatusOK)
 		intake(quiet)
 		require.Equal(t, 2, pushed("mention", recipient), "the rings this minute leave the slot to the mention")
-		tag(quiet, app.MatrixMutedTag, http.MethodPut, []byte("{}"))
+		mute(quiet, true)
 	})
 
 	// Keywords and the account toggles are standard push rules (#375, seed decision 2026-12-29): a keyword alerts through
@@ -1313,4 +1323,9 @@ func verifyContentRoomNotifications(t *testing.T, ctx context.Context, pool *pgx
 			require.Equal(t, 1, tracks)
 		}
 	}
+}
+
+// muteRuleBody is the room override push rule a stock client writes to mute a room (#453).
+func muteRuleBody(roomID string) []byte {
+	return fmt.Appendf(nil, `{"actions":["dont_notify"],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID)
 }

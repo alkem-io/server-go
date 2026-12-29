@@ -251,15 +251,16 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 	unmuted := app.ConversationUnread{Notifications: 1, Highlights: 1}
 	both(unmuted, "an unmuted room counts its mention")
 
-	tag := "/v3/user/" + url.PathEscape(ids.User(viewer)) + "/rooms/" + url.PathEscape(roomID) + "/tags/" + app.MatrixMutedTag
-	request(http.MethodPut, tag, "{}")
-	both(app.ConversationUnread{}, "the mute tag zeroes both counts")
-	request(http.MethodDelete, tag, "")
+	rule := "/v3/pushrules/global/override/" + url.PathEscape(roomID)
+	muteRule := fmt.Sprintf(`{"actions":["dont_notify"],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID)
+	request(http.MethodPut, rule, muteRule)
+	both(app.ConversationUnread{}, "the mute zeroes both counts")
+	request(http.MethodDelete, rule, "")
 	both(unmuted, "unmuting restores the counts")
 
 	// Syncs already holding the room hear of a mute set through the room override push rule. Classic sends the room's
-	// zero at once. Sliding sends the mute at once as the room's tags; the room's zero comes with its next update, as
-	// a sliding connection keeps no counts to compare.
+	// zero at once. Sliding sends the mute at once as its push rule, never as the internal tag (#453); the room's zero
+	// comes with its next update, as a sliding connection keeps no counts to compare.
 	var position struct {
 		NextBatch string `json:"next_batch"`
 	}
@@ -270,8 +271,7 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 		Pos string `json:"pos"`
 	}
 	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath, live), &connection))
-	rule := "/v3/pushrules/global/override/" + url.PathEscape(roomID)
-	request(http.MethodPut, rule, fmt.Sprintf(`{"actions":["dont_notify"],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID))
+	request(http.MethodPut, rule, muteRule)
 	var next struct {
 		Rooms struct {
 			Join map[string]struct {
@@ -286,12 +286,19 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 		Pos        string `json:"pos"`
 		Rooms      map[string]*app.ConversationUnread
 		Extensions struct {
-			AccountData struct{ Rooms map[string][]json.RawMessage } `json:"account_data"`
+			AccountData struct {
+				Global []json.RawMessage
+				Rooms  map[string][]json.RawMessage
+			} `json:"account_data"`
 		}
 	}
 	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(connection.Pos), live), &window))
-	require.Len(t, window.Extensions.AccountData.Rooms[roomID], 1)
-	require.Contains(t, string(window.Extensions.AccountData.Rooms[roomID][0]), app.MatrixMutedTag, "sliding sends the mute at once")
+	global, err := json.Marshal(window.Extensions.AccountData.Global)
+	require.NoError(t, err)
+	require.Contains(t, string(global), `"rule_id":"`+roomID+`"`, "sliding sends the mute at once, as its rule")
+	for _, data := range window.Extensions.AccountData.Rooms[roomID] {
+		require.NotContains(t, string(data), app.MatrixMutedTag, "the internal tag stays off the wire")
+	}
 	mention(2)
 	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(window.Pos), live), &window))
 	require.Equal(t, &app.ConversationUnread{}, window.Rooms[roomID], "the room's next sliding update counts nothing")
@@ -368,10 +375,10 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 		require.JSONEq(t, fmt.Sprintf(`{"rule_id":%q,"default":false,"enabled":true,"actions":[]}`, roomID), string(listed[0]))
 		both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "mentions-only counts the mention and the rings, not the plain message")
 	}
-	tag := "/v3/user/" + url.PathEscape(ids.User(viewer)) + "/rooms/" + url.PathEscape(roomID) + "/tags/" + app.MatrixMutedTag
-	request(http.MethodPut, tag, "{}", http.StatusOK)
+	mute := "/v3/pushrules/global/override/" + url.PathEscape(roomID)
+	request(http.MethodPut, mute, fmt.Sprintf(`{"actions":["dont_notify"],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID), http.StatusOK)
 	both(app.ConversationUnread{}, "a mute under the room rule counts nothing")
-	request(http.MethodDelete, tag, "", http.StatusOK)
+	request(http.MethodDelete, mute, "", http.StatusOK)
 	request(http.MethodDelete, rule, "", http.StatusOK)
 	require.Empty(t, roomRules())
 	both(every, "deleting the rule restores the counts")

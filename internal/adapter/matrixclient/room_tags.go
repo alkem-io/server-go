@@ -99,6 +99,10 @@ func (s *SyncRoutes) roomTag(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, InvalidParam("tag name must contain between 1 and 255 bytes"))
 		return
 	}
+	if slices.Contains(app.MatrixNotificationTags, tag) { // a room's notification level is set as its push rule (#453)
+		WriteError(w, InvalidParam("tag "+tag+" is set through the room's push rule"))
+		return
+	}
 	value, err := parseRoomTag(w, r, s.MaxRequestBytes)
 	if err == nil {
 		err = s.RoomTags.SetMatrixRoomTag(ctx, room, tag, value)

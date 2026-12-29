@@ -11,6 +11,10 @@ const MatrixMentionsOnlyTag = "io.alkemio.mentions_only"
 // seed 2026-12-29, #450). A room has one room rule: setting either form clears the other. A mute wins over both.
 const MatrixAllMessagesTag = "io.alkemio.all_messages"
 
+// MatrixNotificationTags are the private tags a room's notification level is stored as: the mute and either room rule.
+// Clients set and see them only as their push rules; the tag route neither shows nor takes them (#375, #453).
+var MatrixNotificationTags = []string{MatrixMutedTag, MatrixMentionsOnlyTag, MatrixAllMessagesTag}
+
 // MatrixRoomTag is a private Matrix tag's optional position within that tag.
 type MatrixRoomTag struct {
 	Order *float64 `json:"order,omitempty"`

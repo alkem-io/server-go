@@ -116,7 +116,7 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	require.JSONEq(t, rule, readRule())
 	require.Contains(t, string(request(writer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), `".m.rule.room_one_to_one"`)
 	require.NotContains(t, string(request(peer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), roomID)
-	require.Contains(t, string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)), app.MatrixMutedTag, "the shipped web mute reads the tag")
+	require.NotContains(t, string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)), app.MatrixMutedTag, "the mute reaches the wire as its rule only (#453)")
 	var classicPos struct {
 		NextBatch string `json:"next_batch"`
 	}
@@ -138,9 +138,12 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	request(writer, http.MethodPut, rulePath, elementX, http.StatusOK)
 	require.JSONEq(t, rule, readRule())
 	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
-	request(writer, http.MethodPut, authorTags+"/"+app.MatrixMutedTag, "{}", http.StatusOK)
-	require.JSONEq(t, rule, readRule())
-	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
+	// A notification level is set only as its push rule: the tag route takes none of its tags (#453).
+	for _, tag := range app.MatrixNotificationTags {
+		request(writer, http.MethodPut, authorTags+"/"+tag, "{}", http.StatusBadRequest)
+		request(writer, http.MethodDelete, authorTags+"/"+tag, "", http.StatusBadRequest)
+	}
+	require.Empty(t, readRule(), "a refused tag mutes nothing")
 	request(writer, http.MethodDelete, authorTags+"/m.favourite", "", http.StatusOK)
 	request(writer, http.MethodDelete, authorTags+"/u.project", "", http.StatusOK)
 	var next slidingTagsReply

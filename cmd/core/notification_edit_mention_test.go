@@ -151,8 +151,8 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		require.NoError(t, creation.AssignRole(ctx, workerActor, admin, org, "admin"))
 		room := convRoom(t, pool, author, mentioned, false)
 		members(room, muted, admin)
-		stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/user/"+url.PathEscape(stack.ids.User(muted))+
-			"/rooms/"+url.PathEscape(stack.ids.Room(room))+"/tags/"+app.MatrixMutedTag, "muted", "application/json", []byte("{}"), http.StatusOK)
+		stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/pushrules/global/override/"+url.PathEscape(stack.ids.Room(room)),
+			"muted", "application/json", muteRuleBody(stack.ids.Room(room)), http.StatusOK)
 		event := original(room, "edit-group-original")
 		named := []uuid.UUID{mentioned, author, stranger, org, muted}
 		id := edit(room, event, "edit-group-edit", "edited group text", named, named)
