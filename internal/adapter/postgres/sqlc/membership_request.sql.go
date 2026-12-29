@@ -1260,19 +1260,22 @@ func (q *Queries) SeedInvitationLanguage(ctx context.Context, arg SeedInvitation
 	return err
 }
 
-const SetMembershipRequestState = `-- name: SetMembershipRequestState :execrows
+const SetMembershipRequestState = `-- name: SetMembershipRequestState :many
 WITH request AS (
  UPDATE membership_request SET state=$1::text,
   profile_created=CASE WHEN kind='platform_invitation' THEN $1::text='archived' ELSE profile_created END,
   decided_by=COALESCE($2::uuid,decided_by),
   decided_at=CASE WHEN $2::uuid IS NULL THEN decided_at ELSE transaction_timestamp() END,
   withheld_roles=COALESCE($3::jsonb,withheld_roles)
- WHERE id=$4::uuid AND state=$5::text RETURNING id AS request_id
+ WHERE id=$4::uuid AND state=$5::text RETURNING id AS request_id,kind,actor_id
 ), fact AS (
  UPDATE entity_fact SET value=ROW('string',NULL,NULL,$1::text)::public.authz_scalar
  WHERE entity_id IN (SELECT request_id FROM request) AND fact_id='lifecycle_state' RETURNING entity_id
 )
-UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM fact)
+UPDATE entity SET updated_at=now() FROM request r LEFT JOIN entity addressee ON addressee.id=r.actor_id
+WHERE entity.id=r.request_id AND entity.id IN (SELECT entity_id FROM fact)
+RETURNING entity.parent_id::uuid AS resource,
+ COALESCE(r.kind='membership_invitation' AND addressee.entity_type IN ('organization','virtual_contributor'),false)::boolean AS account_invitation
 `
 
 type SetMembershipRequestStateParams struct {
@@ -1283,10 +1286,17 @@ type SetMembershipRequestStateParams struct {
 	FromState string
 }
 
+type SetMembershipRequestStateRow struct {
+	Resource          uuid.UUID
+	AccountInvitation bool
+}
+
 // The state, its lifecycle_state fact and the entity update time change together, only from the state
-// the flow read: no row changed means the request moved meanwhile.
-func (q *Queries) SetMembershipRequestState(ctx context.Context, arg SetMembershipRequestStateParams) (int64, error) {
-	result, err := q.db.Exec(ctx, SetMembershipRequestState,
+// the flow read: no row changed means the request moved meanwhile. An invitation held by an organization or a virtual
+// contributor lets that account's admins read its space while it is open (the invitation_account path), so a change of its
+// state is flagged with its space.
+func (q *Queries) SetMembershipRequestState(ctx context.Context, arg SetMembershipRequestStateParams) ([]SetMembershipRequestStateRow, error) {
+	rows, err := q.db.Query(ctx, SetMembershipRequestState,
 		arg.State,
 		arg.DecidedBy,
 		arg.Withheld,
@@ -1294,9 +1304,21 @@ func (q *Queries) SetMembershipRequestState(ctx context.Context, arg SetMembersh
 		arg.FromState,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []SetMembershipRequestStateRow
+	for rows.Next() {
+		var i SetMembershipRequestStateRow
+		if err := rows.Scan(&i.Resource, &i.AccountInvitation); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const ViewerOpenRequests = `-- name: ViewerOpenRequests :many
