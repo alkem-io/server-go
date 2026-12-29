@@ -34,10 +34,10 @@ func TestExplorerSelectionPreflight(t *testing.T) {
 		{"membership mode", `{spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE],membership:true}){edges{node{id}}}}`, nil, domain.ErrUnavailable},
 		{"other depth", `{spaces(filter:{kind:SPACE,depths:[1],status:[ACTIVE]}){edges{node{id}}}}`, nil, domain.ErrUnavailable},
 		{"bad later cursor", `{first:spaces` + args + `{edges{node{id}}} later:spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE]},after:"bad"){edges{node{id}}}}`, nil, domain.ErrInvalid},
-		// a page size above the list's maximum is a full page of it, never refused (#237 A-L01); below 1 is invalid
+		// a page size above the list's maximum is a full page of it, never refused (#237); below 1 is invalid
 		{"first above the maximum", `query($first:Int){spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE]},first:$first){edges{node{id}}}}`, map[string]any{"first": 1<<31 - 1}, nil},
 		{"first zero", `{spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE]},first:0){edges{node{id}}}}`, nil, domain.ErrInvalid},
-		// the most active days have no upper bound (#237 A-O33); below 1 is invalid
+		// the most active days have no upper bound (#237); below 1 is invalid
 		{"most active over ten years", `{spaces(filter:{depths:[0,1],status:[ACTIVE],mostActiveDays:5000},first:3){edges{node{id}}}}`, nil, nil},
 		{"most active zero days", `{spaces(filter:{depths:[0,1],status:[ACTIVE],mostActiveDays:0},first:3){edges{node{id}}}}`, nil, domain.ErrInvalid},
 	} {
@@ -154,7 +154,7 @@ func TestFoundationViewerSelectionPreflight(t *testing.T) {
 		// recentSpaces: the same card and its participation time, a page size CheckPage admits
 		{"recent spaces", `{viewer{recentSpaces(first:5){lastParticipatedAt space{id url about{displayName}}}}}`, nil, nil},
 		{"recent page size", `{viewer{recentSpaces(first:0){lastParticipatedAt}}}`, nil, domain.ErrInvalid},
-		{"recent above the maximum", `{viewer{recentSpaces(first:600){lastParticipatedAt}}}`, nil, nil}, // #237 A-L03: 500 of them, not refused
+		{"recent above the maximum", `{viewer{recentSpaces(first:600){lastParticipatedAt}}}`, nil, nil}, // #237: 500 of them, not refused
 		{"mixed node root", `{viewer{id} node(id:"00000000-0000-0000-0000-000000000001"){id}}`, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

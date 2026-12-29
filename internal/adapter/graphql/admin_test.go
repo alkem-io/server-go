@@ -235,7 +235,7 @@ type identitiesPage struct {
 }
 
 // identities against a live Kratos: the provider's listing filtered by verification, read page by page until first matches
-// and a lookahead are found or the listing ends (#237 A-O40: no window of provider pages ends a page short), (token, offset)
+// and a lookahead are found or the listing ends (#237: no window of provider pages ends a page short), (token, offset)
 // positions, PLATFORM_USERS_ADMIN, and UNAVAILABLE without the provider.
 func TestIdentitiesOverHTTP(t *testing.T) {
 	// Serial: it starts a Kratos container.

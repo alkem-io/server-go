@@ -83,7 +83,7 @@ func checkedDeleteBlockers(read DeleteBlockerRows, err error) (*DeletePreflight,
 func (s *DeletePreflightService) Preflight(ctx context.Context, node uuid.UUID, selection SpaceSelection) (*DeletePreflight, error) {
 	var result *DeletePreflight
 	err := s.Reader.WithReadScope(ctx, func(ctx context.Context) (err error) {
-		// every member of a group is a sample (#237 A-O03 removes legacy's list cap of 25); 0 asks for the decision alone
+		// every member of a group is a sample (#237 removes legacy's list cap of 25); 0 asks for the decision alone
 		if result, err = DeleteBlockers(ctx, s.Repo, node, math.MaxInt32); err != nil {
 			return err
 		}

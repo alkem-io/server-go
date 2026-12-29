@@ -53,7 +53,7 @@ type deletePreflightResult struct {
 }
 
 // deletePreflight(id): each declared blocker kind is a relation of the node whose
-// resource_kinds type its blocking targets; the decision and the samples cover every member (#237 A-O03 removes legacy's
+// resource_kinds type its blocking targets; the decision and the samples cover every member (#237 removes legacy's
 // cap of 25), each sample named only with a face and URL; the gate is the delete's own, masked as checkVisibleAction masks it.
 func TestDeletePreflightOverHTTP(t *testing.T) {
 	// Serial: it measures a latency budget; wall time is gated outside -race runs.

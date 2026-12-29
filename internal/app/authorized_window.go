@@ -204,7 +204,7 @@ type mcpActivityPosition struct {
 }
 
 // DaysBefore is the start of a window of days ending at now, held at year 1: nothing predates it, and an earlier time
-// overflows the microseconds of a cursor and of the database's timestamps (an MCP window has no upper bound, #237 A-O39).
+// overflows the microseconds of a cursor and of the database's timestamps (an MCP window has no upper bound, #237).
 func DaysBefore(now time.Time, days int) time.Time {
 	if since := now.AddDate(0, 0, -days); since.After(time.Time{}) {
 		return since

@@ -1,7 +1,6 @@
--- alkem-io/server-go#237 (the user, 2026-12-15: a limit stays only with a named harm and a measured number). The post lists name their
--- own page maximum in Go (SpacePostsLimit and PostResponsesLimit, the user's 500 per request until release, S23-LIST-PAGE-500) and
--- answer a larger request with a full page and a next page. The post read request domain held a second, shared ceiling of 100 that
--- refused every request above it; it keeps only the sign of the page size.
+-- alkem-io/server-go#237: the post lists name their own page maximum in Go (SpacePostsLimit and PostResponsesLimit, 500 per
+-- request) and answer a larger request with a full page and a next page. The post read request domain held a second, shared
+-- ceiling of 100 that refused every request above it; it keeps only the sign of the page size.
 ALTER DOMAIN public.post_read_request DROP CONSTRAINT post_read_request_check;
 ALTER DOMAIN public.post_read_request ADD CONSTRAINT post_read_request_check
 CHECK (COALESCE(

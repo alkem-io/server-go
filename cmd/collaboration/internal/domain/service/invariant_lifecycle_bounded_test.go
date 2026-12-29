@@ -38,7 +38,7 @@ func TestInvLifecycleBounded(t *testing.T) {
 	}
 }
 
-// TestForwardWaitsForASlotUntilTheConnectionEnds — C07. A frame that meets a
+// TestForwardWaitsForASlotUntilTheConnectionEnds: a frame that meets a
 // full command buffer waits for a slot with no private deadline: a buffer that
 // drains later still admits it, unannounced. When the connection's context ends
 // first, Forward returns.

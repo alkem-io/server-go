@@ -903,7 +903,7 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 	require.Empty(t, end)
 	require.Greater(t, len(admin), 1)
 	wide, end := readPage("list-admin", "recent", "", 5000)
-	require.Equal(t, admin, wide, "a limit above the page maximum is served, never refused (#237 A-L26)")
+	require.Equal(t, admin, wide, "a limit above the page maximum is served, never refused (#237)")
 	require.Empty(t, end)
 	adminFirst, next := readPage("list-admin", "recent", "", 1)
 	require.Equal(t, admin[:1], adminFirst)
@@ -1332,7 +1332,7 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 	require.Empty(t, failure)
 	require.Equal(t, float64(4), semantic["stats"].(map[string]any)["totalActivities"])
 	require.Contains(t, semantic["interpretation"], "Your participation rate: 25%")
-	// no 365-day ceiling (#237 A-O39): the widest window the argument takes reads all there is
+	// no 365-day ceiling (#237): the widest window the argument takes reads all there is
 	widest, failure, _ := invoke("community-member", "", map[string]any{"analysisType": "semantic", "daysBack": math.MaxInt32})
 	require.Empty(t, failure)
 	require.Equal(t, semantic["stats"], widest["stats"])
@@ -2182,13 +2182,13 @@ func TestMCPAnalyzeAuditLogOverHTTP(t *testing.T) {
 	}
 
 	empty := read("audit-reader", "", map[string]any{"action": "summary", "windowDays": 1000, "category": "email_change"})
-	require.Equal(t, float64(1000), empty["window"].(map[string]any)["days"], "a window above the old 365 days is the window asked (#237 A-O39)")
+	require.Equal(t, float64(1000), empty["window"].(map[string]any)["days"], "a window above the old 365 days is the window asked (#237)")
 	require.Equal(t, float64(0), empty["totals"].(map[string]any)["entries"])
 	require.Contains(t, empty["interpretation"].([]any)[1], "No failure")
 	historyInput := map[string]any{"action": "user_history", "subjectUserId": f.outsider, "limit": 999}
 	history := read("audit-reader", "", historyInput)
 	require.Equal(t, float64(205), history["total"])
-	require.Equal(t, float64(205), history["returned"], "999 asks above the old 200: every entry up to the 500 maximum (#237 A-L30)")
+	require.Equal(t, float64(205), history["returned"], "999 asks above the old 200: every entry up to the 500 maximum (#237)")
 	require.Equal(t, false, history["truncated"])
 	first := history["entries"].([]any)[0].(map[string]any)
 	require.Equal(t, "email_change", first["category"])

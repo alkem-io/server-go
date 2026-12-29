@@ -65,7 +65,7 @@ func (s *IdentityReadService) Identities(ctx context.Context, verification strin
 }
 
 // scan reads provider pages from at, returning at the lookahead match; otherwise the page ends at its last edge when the
-// provider has no more (#237 A-O40: no window of pages ends it short).
+// provider has no more (#237: no window of pages ends it short).
 func (s *IdentityReadService) scan(ctx context.Context, at identityPosition, verification string, first int) (*IdentityPage, error) {
 	page, next := &IdentityPage{Edges: []IdentityEdge{}}, &at
 	for read := 0; next != nil; read++ {

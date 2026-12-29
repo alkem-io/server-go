@@ -24,7 +24,7 @@ func (p *previewRepo) NotificationPreview(_ context.Context, event kind.OutboxEv
 	return nil, nil
 }
 
-// A preview names as many affected and mentioned actors as its event carries: the old 100 refused more (#237 A-O38).
+// A preview names as many affected and mentioned actors as its event carries: the old 100 refused more (#237).
 func TestNotificationPreviewAnswersEveryNamedActor(t *testing.T) {
 	ids := make([]any, 800)
 	for i := range ids {
@@ -70,7 +70,7 @@ func (allowAll) HasPrivilege(context.Context, uuid.UUID, uuid.UUID, string) (boo
 }
 
 // A filter matching 1 in 400 identities with first 3 returns its 3 rows in one request, however many provider pages lie
-// between them: no window of pages ends the page short (#237 A-O40).
+// between them: no window of pages ends the page short (#237).
 func TestIdentitiesReadUntilTheirPageIsFull(t *testing.T) {
 	provider := &identityPages{}
 	var matches []uuid.UUID
@@ -105,7 +105,7 @@ func TestIdentitiesReadUntilTheirPageIsFull(t *testing.T) {
 	require.Equal(t, 4, provider.reads, "read up to the lookahead's page, no further")
 }
 
-// An admin e-mail change takes a reason and an approver of any length: the stored audit payload is text (#237 A-O23).
+// An admin e-mail change takes a reason and an approver of any length: the stored audit payload is text (#237).
 func TestEmailChangeTakesLongReasonsAndApprovers(t *testing.T) {
 	organization := strings.Repeat("o", 300)
 	command, err := newEmailCommand(uuid.New(), "new@example.test", strings.Repeat("r", 600),

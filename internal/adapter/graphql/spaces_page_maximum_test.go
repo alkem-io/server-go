@@ -45,7 +45,7 @@ func (s *statementRows) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data 
 	s.SQLTracer.TraceQueryEnd(ctx, conn, data)
 }
 
-// Each spaces list serves a request above its own page maximum of 500 (public #237 A-L01..A-L05, the user 2026-12-29):
+// Each spaces list serves a request above its own page maximum of 500 (public #237, the user 2026-12-29):
 // spaces, subtree and walk answer 500 rows, a next page and a cursor, and paging to the end returns every row once;
 // Space.subspaces answers 500; readMeta and actors(ids) answer every id however many are named; first < 1 stays invalid.
 func TestSpaceListsServeAboveTheirMaximumOverHTTP(t *testing.T) {
@@ -134,7 +134,7 @@ func TestSpaceListsServeAboveTheirMaximumOverHTTP(t *testing.T) {
 }
 
 // actors(filter:{ids}) answers every id: the old 500 refused a longer list; its page is the list's maximum with a cursor
-// (#237 A-O38).
+// (#237).
 func TestActorsByIDTakesAnyNumberOfIDsOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)

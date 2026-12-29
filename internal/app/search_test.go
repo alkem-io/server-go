@@ -163,7 +163,7 @@ func TestSearchValidatesBeforeReachingTheIndex(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrUnavailable, "search off answers unavailable after validating")
 }
 
-// A size above a bucket's maximum is never refused (#237 A-L25): every requested bucket gets a full page of
+// A size above a bucket's maximum is never refused (#237): every requested bucket gets a full page of
 // SearchBucketLimit and a cursor while readable hits remain, and the cursor reaches the rest once; nine per bucket over the
 // five buckets, refused under the old 40 in all, is served.
 func TestSearchSizeAboveTheBucketMaximumIsAFullPage(t *testing.T) {
