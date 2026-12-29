@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"html"
-	"sync"
 	"testing"
 	"time"
 
@@ -264,11 +263,8 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 func deliverIssuedNotices(t *testing.T, ctx context.Context, f *inviteFixture) map[string]int {
 	t.Helper()
 	delivered := map[string]int{}
-	var delivering sync.Mutex // the drain sends each delivery on its own
 	delivery := &app.NotificationDeliveryWorker{Store: f.store, Policy: app.NotificationDeliveryPolicy{Attempts: 5, MaxAgeSeconds: 86400},
 		Send: func(_ context.Context, row app.NotificationDelivery) error {
-			delivering.Lock()
-			defer delivering.Unlock()
 			delivered[row.Purpose+":"+row.Channel]++
 			return nil
 		}}

@@ -23,8 +23,6 @@ import (
 	"net/textproto"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -687,15 +685,12 @@ WHERE entity_type='platform'`)
 	require.NoError(t, store.RecoverNotificationDeliveries(ctx, fixtureDeliveryPolicy.MaxAgeSeconds))
 
 	var keys []string
-	var sending sync.Mutex // the drain sends each delivery on its own
 	worker := app.NotificationDeliveryWorker{
 		Store: store, Policy: fixtureDeliveryPolicy,
 		Send: func(_ context.Context, delivery app.NotificationDelivery) error {
-			sending.Lock()
-			defer sending.Unlock()
 			var persisted int16
-			assert.NoError(t, pool.QueryRow(ctx, `SELECT attempts FROM notification_delivery WHERE outbox_id=$1 AND purpose=$2`, fact, delivery.Purpose).Scan(&persisted))
-			assert.Equal(t, delivery.Attempts, persisted)
+			require.NoError(t, pool.QueryRow(ctx, `SELECT attempts FROM notification_delivery WHERE outbox_id=$1 AND purpose=$2`, fact, delivery.Purpose).Scan(&persisted))
+			require.Equal(t, delivery.Attempts, persisted)
 			switch delivery.Purpose {
 			case "refuse":
 				return errors.New("provider refusal")
@@ -750,64 +745,13 @@ INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_sel
 SELECT source.id,'burst_'||i,$1,'actor','email' FROM source CROSS JOIN generate_series(1,101) i`, recipient)
 	require.NoError(t, err)
 
-	var sends atomic.Int32
+	sends := 0
 	worker := app.NotificationDeliveryWorker{Store: store, Policy: fixtureDeliveryPolicy, Send: func(context.Context, app.NotificationDelivery) error {
-		sends.Add(1)
+		sends++
 		return nil
 	}}
 	require.NoError(t, worker.Drain(ctx))
-	require.Equal(t, int32(101), sends.Load())
-}
-
-// One recipient's slow provider or push gateway delays no other delivery (seed 2026-12-29, #450): each claimed delivery
-// is sent on its own, and while a send hangs the drain still claims the deliveries that arrive meanwhile.
-func TestNotificationDrainSendsEachDeliveryOnItsOwn(t *testing.T) {
-	t.Parallel()
-	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
-	insert := func(purposes ...string) {
-		t.Helper()
-		_, err := pool.Exec(ctx, `WITH source AS (
- INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id
-)
-INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel)
-SELECT source.id,purpose,$1,'actor','email' FROM source CROSS JOIN unnest($2::text[]) purpose`, recipient, purposes)
-		require.NoError(t, err)
-	}
-	insert("a_stalled", "b_other") // the stalled delivery is claimed first
-	release, sent := make(chan struct{}), make(chan string, 4)
-	worker := app.NotificationDeliveryWorker{Store: store, Policy: fixtureDeliveryPolicy, Poll: 10 * time.Millisecond,
-		Send: func(_ context.Context, delivery app.NotificationDelivery) error {
-			if delivery.Purpose == "a_stalled" {
-				<-release
-			}
-			sent <- delivery.Purpose
-			return nil
-		}}
-	drained := make(chan error, 1)
-	go func() { drained <- worker.Drain(ctx) }()
-	receive := func() string {
-		t.Helper()
-		select {
-		case purpose := <-sent:
-			return purpose
-		case <-time.After(30 * time.Second):
-			t.Fatal("a delivery waited on the stalled send")
-			return ""
-		}
-	}
-	require.Equal(t, "b_other", receive(), "the other delivery goes while the first hangs")
-	require.Eventually(t, func() bool {
-		var state string
-		return pool.QueryRow(ctx, `SELECT state FROM notification_delivery WHERE purpose='b_other'`).Scan(&state) == nil && state == "sent"
-	}, 30*time.Second, 10*time.Millisecond)
-	time.Sleep(100 * time.Millisecond) // the drain has read the queue again and waits on the hanging send
-	insert("c_later")
-	require.Equal(t, "c_later", receive(), "a delivery arriving while the send hangs goes too")
-	close(release)
-	require.Equal(t, "a_stalled", receive())
-	require.NoError(t, <-drained)
-	assertNotificationDeliveryState(t, ctx, pool, "a_stalled", "sent", "", 1)
-	assertNotificationDeliveryState(t, ctx, pool, "c_later", "sent", "", 1)
+	require.Equal(t, 101, sends)
 }
 
 func assertNotificationDeliveryState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, purpose, state, outcome string, attempts int16) {

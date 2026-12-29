@@ -8,7 +8,6 @@ import (
 	"mime/quotedprintable"
 	"net/mail"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -56,7 +55,6 @@ func TestIssuedInvitationEmail(t *testing.T) {
 	request := sent[0].Request.ID
 	first := intake(request)
 	var messages []string
-	var sending sync.Mutex // the drain sends each delivery on its own
 	delivery := app.NotificationDeliveryWorker{
 		Store: f.store, Policy: app.NotificationDeliveryPolicy{Attempts: 5, MaxAgeSeconds: 86400},
 		Send: func(ctx context.Context, draft app.NotificationDelivery) error {
@@ -79,8 +77,6 @@ func TestIssuedInvitationEmail(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, string(body), "Welcome invitation")
 			require.Contains(t, string(body), origin+"/home?dialog=invitations")
-			sending.Lock()
-			defer sending.Unlock()
 			messages = append(messages, draft.ProviderKey())
 			return nil
 		},

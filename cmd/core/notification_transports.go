@@ -55,7 +55,7 @@ func notificationDeliveryWorker(ctx context.Context, store *postgres.Store, bind
 		return nil, err
 	}
 	transports.origin = strings.TrimRight(origin, "/")
-	return &app.NotificationDeliveryWorker{Store: store, Send: transports.send, Origin: transports.origin, Poll: outboxPollInterval}, nil
+	return &app.NotificationDeliveryWorker{Store: store, Send: transports.send, Origin: transports.origin}, nil
 }
 
 func (s notificationTransports) validate(ctx context.Context, channels map[string]bool) error {

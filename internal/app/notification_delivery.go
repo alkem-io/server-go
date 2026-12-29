@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,140 +48,44 @@ type NotificationDeliveryWorker struct {
 	Send   func(context.Context, NotificationDelivery) error
 	Policy NotificationDeliveryPolicy
 	Origin string
-	// Poll is how often a drain whose sends still run reads the queue again; zero reads it as each send settles only.
-	Poll time.Duration
 }
 
-// Drain delivers every due notification. Each claimed delivery is sent and finished on its own, so a slow provider or
-// push gateway delays no other delivery (seed 2026-12-29, #450): while sends run, the queue is read again as each send
-// settles and every Poll. It returns once nothing is due and no send runs, with every failure.
 func (w NotificationDeliveryWorker) Drain(ctx context.Context) error {
-	flight := inFlight{settled: make(chan struct{}, 1)}
-	err := w.drain(ctx, &flight)
-	flight.sends.Wait()
-	return errors.Join(append(flight.failures, err)...)
-}
-
-func (w NotificationDeliveryWorker) drain(ctx context.Context, flight *inFlight) error {
-	var due, more bool
+	var due, delivery bool
 	for i := 0; ctx.Err() == nil; i++ {
 		if i%100 == 0 {
 			if err := w.Store.RecoverNotificationDeliveries(ctx, w.Policy.MaxAgeSeconds); err != nil {
 				return err
 			}
-			due, more = true, true
+			due, delivery = true, true
 		}
-		var dueErr, claimErr error
+		var dueErr, deliveryErr error
 		if due {
 			due, dueErr = w.Store.MaterializeDueNotification(ctx, w.Origin)
 		}
-		if more {
-			more, claimErr = w.sendNext(ctx, flight)
+		if delivery {
+			delivery, deliveryErr = w.DeliverNext(ctx)
 		}
-		if err := errors.Join(dueErr, claimErr); err != nil {
+		if err := errors.Join(dueErr, deliveryErr); err != nil || !due && !delivery {
 			return err
-		}
-		if !due && !more {
-			if !flight.wait(ctx, w.Poll) {
-				return nil
-			}
-			due, more = true, true
 		}
 	}
 	return ctx.Err()
 }
 
-// DeliverNext claims the next due delivery, sends it and records its result; false when none is due.
 func (w NotificationDeliveryWorker) DeliverNext(ctx context.Context) (bool, error) {
-	delivery, claimed, err := w.claim(ctx)
-	if !claimed || delivery.State == "suppressed" {
-		return claimed, err
-	}
-	return true, w.deliver(ctx, delivery)
-}
-
-// sendNext claims the next due delivery and sends it on its own; false when none is due.
-func (w NotificationDeliveryWorker) sendNext(ctx context.Context, flight *inFlight) (bool, error) {
-	delivery, claimed, err := w.claim(ctx)
-	if !claimed || delivery.State == "suppressed" {
-		return claimed, err
-	}
-	flight.start()
-	go w.sendAlone(ctx, flight, delivery)
-	return true, nil
-}
-
-// sendAlone delivers a claimed delivery for a drain that does not wait on it before claiming the next.
-func (w NotificationDeliveryWorker) sendAlone(ctx context.Context, flight *inFlight, delivery NotificationDelivery) {
-	defer flight.sends.Done()
-	flight.done(w.deliver(ctx, delivery))
-}
-
-func (w NotificationDeliveryWorker) claim(ctx context.Context) (NotificationDelivery, bool, error) {
 	delivery, err := w.Store.ClaimNotificationDelivery(ctx, w.Policy)
 	if errors.Is(err, domain.ErrNotFound) {
-		return delivery, false, nil
+		return false, nil
 	}
-	return delivery, err == nil, err
-}
-
-func (w NotificationDeliveryWorker) deliver(ctx context.Context, delivery NotificationDelivery) error {
+	if err != nil || delivery.State == "suppressed" {
+		return err == nil, err
+	}
 	sendCtx, cancel := context.WithTimeout(ctx, NotificationReclaimAge)
 	sendErr := w.Send(sendCtx, delivery)
 	cancel()
 	state, outcome := deliveryResult(delivery.Attempts, w.Policy.Attempts, sendErr)
-	return w.Store.FinishNotificationDelivery(ctx, delivery, state, outcome)
-}
-
-// inFlight is a drain's running sends and their failures.
-type inFlight struct {
-	sync.Mutex
-	sends    sync.WaitGroup
-	running  int
-	failures []error
-	settled  chan struct{}
-}
-
-func (f *inFlight) start() {
-	f.sends.Add(1)
-	f.Lock()
-	f.running++
-	f.Unlock()
-}
-
-func (f *inFlight) done(err error) {
-	f.Lock()
-	f.running--
-	if err != nil {
-		f.failures = append(f.failures, err)
-	}
-	f.Unlock()
-	select {
-	case f.settled <- struct{}{}:
-	default:
-	}
-}
-
-// wait is false when no send runs; otherwise it returns once a send settles, poll passes (when set) or ctx ends.
-func (f *inFlight) wait(ctx context.Context, poll time.Duration) bool {
-	f.Lock()
-	running := f.running
-	f.Unlock()
-	if running == 0 {
-		return false
-	}
-	var tick <-chan time.Time
-	if poll > 0 {
-		timer := time.NewTimer(poll)
-		defer timer.Stop()
-		tick = timer.C
-	}
-	select {
-	case <-f.settled:
-	case <-tick:
-	case <-ctx.Done():
-	}
-	return true
+	return true, w.Store.FinishNotificationDelivery(ctx, delivery, state, outcome)
 }
 
 func deliveryResult(attempts, limit int16, err error) (string, *string) {
