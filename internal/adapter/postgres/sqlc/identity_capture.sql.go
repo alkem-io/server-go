@@ -247,8 +247,9 @@ SELECT r.actor_id::uuid AS actor_id,r.external_id::uuid AS external_id,
  r.binding_state::text AS binding_state,r.entity_type::public.authz_entity_type AS entity_type,
  COALESCE(r.parked_mode,'')::text AS parked_mode, COALESCE(r.email,'')::text AS email,
  COALESCE(r.email_verified,false)::boolean AS email_verified, COALESCE(r.terms,false)::boolean AS terms,
- r.password_cursor::timestamp AS password_cursor
+ r.password_cursor::timestamp AS password_cursor, (b.credential_types IS NOT NULL)::boolean AS projected
 FROM public.authz_identity_rows($1::uuid) r
+LEFT JOIN public.identity_binding b ON b.provider='kratos' AND b.external_id=($1::uuid)::text
 `
 
 type IdentityCaptureReadRow struct {
@@ -261,6 +262,7 @@ type IdentityCaptureReadRow struct {
 	EmailVerified  bool
 	Terms          bool
 	PasswordCursor pgtype.Timestamp
+	Projected      bool
 }
 
 func (q *Queries) IdentityCaptureRead(ctx context.Context, externalID uuid.UUID) (IdentityCaptureReadRow, error) {
@@ -276,6 +278,7 @@ func (q *Queries) IdentityCaptureRead(ctx context.Context, externalID uuid.UUID)
 		&i.EmailVerified,
 		&i.Terms,
 		&i.PasswordCursor,
+		&i.Projected,
 	)
 	return i, err
 }

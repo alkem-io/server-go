@@ -3,8 +3,9 @@ SELECT r.actor_id::uuid AS actor_id,r.external_id::uuid AS external_id,
  r.binding_state::text AS binding_state,r.entity_type::public.authz_entity_type AS entity_type,
  COALESCE(r.parked_mode,'')::text AS parked_mode, COALESCE(r.email,'')::text AS email,
  COALESCE(r.email_verified,false)::boolean AS email_verified, COALESCE(r.terms,false)::boolean AS terms,
- r.password_cursor::timestamp AS password_cursor
-FROM public.authz_identity_rows(sqlc.arg(external_id)::uuid) r;
+ r.password_cursor::timestamp AS password_cursor, (b.credential_types IS NOT NULL)::boolean AS projected
+FROM public.authz_identity_rows(sqlc.arg(external_id)::uuid) r
+LEFT JOIN public.identity_binding b ON b.provider='kratos' AND b.external_id=(sqlc.arg(external_id)::uuid)::text;
 
 -- name: IdentityCaptureApply :execrows
 UPDATE public."user" u

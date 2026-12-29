@@ -170,8 +170,38 @@ func TestIdentityCaptureProjectsCredentialMethodsWithoutAnAccountChange(t *testi
 	require.Zero(t, facts)
 }
 
+// A walk over bindings projected before, such as migration 0055's, keeps the fact of a change still pending: only a
+// binding's first projection is initial, so the first walk sets the baseline and a later one tells what changed since.
+func TestIdentityCaptureLaterWalkKeepsPendingFacts(t *testing.T) {
+	t.Parallel()
+	ctx, pool, store, binding, email := captureFixture(t)
+	first := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	second := first.Add(time.Hour)
+	observed := &identity.Identity{ID: binding.IdentityID, Email: email, State: "active", UpdatedAt: second,
+		CredentialTypes: []string{"password"}, PasswordCredentialUpdatedAt: &first}
+	walk := func() {
+		t.Helper()
+		require.NoError(t, store.WithIdentityCaptureWrite(t.Context(), binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
+			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, true)
+		}))
+	}
+	_, _, _, _, before := captureSnapshot(t, ctx, pool, binding.ActorID)
+	walk()
+	_, _, _, cursor, facts := captureSnapshot(t, ctx, pool, binding.ActorID)
+	require.True(t, cursor.Equal(first))
+	require.Equal(t, before, facts, "the first walk sets the baseline and tells nobody")
+	observed.PasswordCredentialUpdatedAt = &second // changed in Kratos while Core was down for the upgrade
+	walk()
+	_, _, _, cursor, facts = captureSnapshot(t, ctx, pool, binding.ActorID)
+	require.True(t, cursor.Equal(second))
+	var changed int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind='identity.password_changed.v1'`, binding.ActorID).Scan(&changed))
+	require.Equal(t, 1, changed, "the pending password change keeps its fact")
+	require.Equal(t, before+1, facts)
+}
+
 // The capture keeps each second factor with the time it was set up and tells the person of each change once, with an audit
-// per changed method; the first capture, an initial projection and an unchanged read tell nobody.
+// per changed method; the first projection, the first capture of the factors and an unchanged read tell nobody.
 func TestIdentityCaptureTellsEachSecondFactorChange(t *testing.T) {
 	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
@@ -195,10 +225,13 @@ func TestIdentityCaptureTellsEachSecondFactorChange(t *testing.T) {
 		require.Equal(t, append([]string{}, methods...), audited)
 	}
 	const totp, codes, regenerated, key = "totp:2026-12-29T08:00:00Z", "lookup_secret:2026-12-29T08:10:00Z", "lookup_secret:2026-12-29T08:20:00Z", "webauthn:2026-12-29T08:30:00Z"
-	project(false, totp)
+	project(true, totp)
 	told(0)
 	project(false, totp)
 	told(0)
+	// Migration 0055: a binding projected before, whose second factors were never captured; the walk tells nobody.
+	_, err := pool.Exec(ctx, `UPDATE identity_binding SET second_factors=NULL WHERE provider='kratos' AND external_id=($1::uuid)::text`, binding.IdentityID)
+	require.NoError(t, err)
 	project(true, codes, totp)
 	told(0)
 	project(false, regenerated, totp)

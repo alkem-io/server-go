@@ -27,6 +27,7 @@ type identityCaptureTx struct {
 	binding    app.IdentityCaptureBinding
 	projection app.IdentityProjection
 	live       bool
+	projected  bool // projected before, so its stored state is a baseline
 }
 
 func (s *Store) IdentityCaptureBindings(ctx context.Context) ([]app.IdentityCaptureBinding, error) {
@@ -69,7 +70,8 @@ func (s *Store) WithIdentityCaptureWrite(ctx context.Context, external uuid.UUID
 			if row.PasswordCursor.Valid {
 				projection.PasswordCredentialUpdatedAt = &row.PasswordCursor.Time
 			}
-			return fn(ctx, &identityCaptureTx{store: bound, binding: binding, projection: projection, live: row.EntityType == sqlc.AuthzEntityTypeUser})
+			return fn(ctx, &identityCaptureTx{store: bound, binding: binding, projection: projection, live: row.EntityType == sqlc.AuthzEntityTypeUser,
+				projected: row.Projected})
 		})
 	}))
 }
@@ -217,6 +219,9 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	if !t.live || t.binding.State == "deleted" {
 		return domain.ErrInvalid
 	}
+	// Only a binding's first projection is initial: a later walk, such as migration 0055's, records the facts of any
+	// change still pending, where an initial projection would take it as the baseline and drop its fact.
+	initial = initial && !t.projected
 	var methods, providers, factors []string
 	var at time.Time
 	err := (app.IdentityProjector{}).ProjectLocked(ctx, t, func(ctx context.Context) (*identity.Identity, error) {
