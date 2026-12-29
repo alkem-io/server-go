@@ -906,6 +906,18 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		put(strings.TrimPrefix(roomRule, rules), `{"actions":["notify",{"set_tweak":"sound","value":"default"}]}`)
 		_, prio = pushedAs("pusher-all-messages", string(plain))
 		require.Equal(t, "high", prio, "an all-messages room rule pushes every message, with its sound")
+		// It rings no one, though: a ring naming no one reaches no pusher and no call-capable app under "All messages".
+		_, before = latest(otherGroup, recipient)
+		_, err = store.WriteCallEvent(caller, app.CallEvent{Room: otherGroup, Type: "org.matrix.msc4075.rtc.notification", Txn: "pusher-unnamed-ring",
+			Content: json.RawMessage(`{"notification_type":"ring"}`)})
+		require.NoError(t, err)
+		intake(otherGroup)
+		_, n = latest(otherGroup, recipient)
+		require.Equal(t, before, n, "a ring naming no one pushes nothing under an all-messages room rule")
+		var rung int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3`, otherGroup, kind.ChatCallPurpose, recipient).Scan(&rung))
+		require.Zero(t, rung, "nor does it ring the recipient's apps")
 		stack.call(t, stack.core, http.MethodDelete, roomRule, "recipient", "", nil, http.StatusOK)
 		put("underride/.m.rule.message/enabled", `{"enabled":true}`)
 		_, before = latest(otherGroup, recipient)

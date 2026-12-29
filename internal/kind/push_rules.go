@@ -320,6 +320,15 @@ func (r PushRules) evaluateKind(kind string, e PushEvent) (PushOutcome, bool) {
 
 // Count is n events like e counted under the rules: their notifications and highlights.
 func (r PushRules) Count(e PushEvent, n int64) (notifications, highlights int64) {
+	// An incoming ring or call invite counts once, without a highlight, whatever its m.mentions say: the user's ruling on
+	// missed calls in the unread count (S03-REPIN-TRIAGE-RULINGS (5)). The master rule still silences it; whom it rings
+	// stays with the ring rules.
+	if e.Ring || e.CallInvite {
+		if r.settings.enabled("override", serverPushRules["override"][0]) {
+			return 0, 0
+		}
+		return n, 0
+	}
 	outcome := r.Evaluate(e)
 	if !outcome.Notify {
 		return 0, 0

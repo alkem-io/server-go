@@ -324,7 +324,7 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	insert(1, "text", `{"body":"plain",`+refs+`}`)
 	insert(2, "text", fmt.Sprintf(`{"body":"mention",%s,"mentions":{"actors":[%q]}}`, refs, viewer))
 	insert(3, "call_notify", `{"type":"org.matrix.msc4075.rtc.notification","content":{"notification_type":"ring","m.mentions":{"room":true}},`+refs+`}`)
-	// A ring naming no one rings no one, under any room rule ("All messages" too).
+	// A ring naming no one still counts once, as every incoming ring does (S03-REPIN-TRIAGE-RULINGS (5)).
 	insert(4, "call_notify", `{"type":"org.matrix.msc4075.rtc.notification","content":{"notification_type":"ring"},`+refs+`}`)
 	ids, request := matrixRulesClient(t, pool, store, viewer)
 	roomID := ids.Room(room)
@@ -352,8 +352,8 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 		require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/pushrules/", "", http.StatusOK), &rules))
 		return rules.Global["room"]
 	}
-	every := app.ConversationUnread{Notifications: 3, Highlights: 1}
-	both(every, "a room without a rule counts the message, the mention and the ring")
+	every := app.ConversationUnread{Notifications: 4, Highlights: 1}
+	both(every, "a room without a rule counts the message, the mention and both rings")
 	require.Empty(t, roomRules())
 
 	rule := "/v3/pushrules/global/room/" + url.PathEscape(roomID)
@@ -365,7 +365,7 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 		listed := roomRules()
 		require.Len(t, listed, 1)
 		require.JSONEq(t, fmt.Sprintf(`{"rule_id":%q,"default":false,"enabled":true,"actions":[]}`, roomID), string(listed[0]))
-		both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "mentions-only counts the mention and the ring, not the plain message")
+		both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "mentions-only counts the mention and the rings, not the plain message")
 	}
 	tag := "/v3/user/" + url.PathEscape(ids.User(viewer)) + "/rooms/" + url.PathEscape(roomID) + "/tags/" + app.MatrixMutedTag
 	request(http.MethodPut, tag, "{}", http.StatusOK)
@@ -394,9 +394,9 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/pushrules/", "", http.StatusOK), &listed))
 	require.Equal(t, "plain-word", listed.Global["content"][0].RuleID, "a keyword precedes the server content rules")
-	both(app.ConversationUnread{Notifications: 3, Highlights: 2}, "a keyword alerts and highlights through mentions-only")
+	both(app.ConversationUnread{Notifications: 4, Highlights: 2}, "a keyword alerts and highlights through mentions-only")
 	request(http.MethodPut, keyword+"/enabled", `{"enabled":false}`, http.StatusOK)
-	both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "a disabled keyword matches nothing")
+	both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "a disabled keyword matches nothing")
 	request(http.MethodDelete, keyword, "", http.StatusOK)
 	request(http.MethodDelete, keyword, "", http.StatusNotFound)
 	request(http.MethodDelete, rule, "", http.StatusOK)
@@ -407,7 +407,7 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	}
 	toggle("underride/.m.rule.message/enabled", `{"enabled":false}`)
 	require.JSONEq(t, `{"enabled":false}`, string(request(http.MethodGet, "/v3/pushrules/global/underride/.m.rule.message/enabled", "", http.StatusOK)))
-	both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "without the message rule a plain group message does not count")
+	both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "without the message rule a plain group message does not count")
 	// Element X's per-room "All messages" under that default is a room rule that notifies (seed 2026-12-29, #450).
 	loud := `["notify",{"set_tweak":"sound","value":"default"}]`
 	request(http.MethodPut, rule, `{"actions":`+loud+`}`, http.StatusOK)
@@ -418,15 +418,15 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	both(every, "an all-messages room rule counts the plain message again")
 	request(http.MethodPut, rule, `{"actions":[]}`, http.StatusOK)
 	require.Len(t, roomRules(), 1)
-	both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "a room has one room rule: mentions only replaces all messages")
+	both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "a room has one room rule: mentions only replaces all messages")
 	request(http.MethodPut, rule, `{"actions":["notify"]}`, http.StatusOK)
 	both(every, "all messages replaces mentions only")
 	request(http.MethodDelete, rule, "", http.StatusOK)
 	require.Empty(t, roomRules(), "deleting the room rule clears it in either form")
-	both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "without its room rule the room follows the account's rules again")
+	both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "without its room rule the room follows the account's rules again")
 	toggle("override/.m.rule.is_user_mention/actions", `{"actions":["notify"]}`)
 	require.JSONEq(t, `{"actions":["notify"]}`, string(request(http.MethodGet, "/v3/pushrules/global/override/.m.rule.is_user_mention/actions", "", http.StatusOK)))
-	both(app.ConversationUnread{Notifications: 2}, "a mention rule that only notifies does not highlight")
+	both(app.ConversationUnread{Notifications: 3}, "a mention rule that only notifies does not highlight")
 	toggle("override/.m.rule.master/enabled", `{"enabled":true}`)
 	both(app.ConversationUnread{}, "the master rule silences everything")
 	request(http.MethodPut, "/v3/pushrules/global/override/.m.rule.master/actions", `{"actions":"notify"}`, http.StatusBadRequest)
@@ -469,8 +469,8 @@ func matrixRulesClient(t *testing.T, pool *pgxpool.Pool, store *Store, viewer uu
 
 // Every server default rule counts by its conditions (#375, seed 2026-12-29: "No reduced variant"): the reader's display
 // name and user name and @room as legacy mentions an event's m.mentions turn off (MSC3952), a room mention only from a
-// sender at the room's notification level, notices, edits, member events and reactions under their own rules, and a
-// ring through its mentions.
+// sender at the room's notification level, notices, edits, member events and reactions under their own rules, and
+// every incoming ring once, whatever its mentions (S03-REPIN-TRIAGE-RULINGS (5)).
 func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -562,7 +562,7 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 		"display name": highlight, "display name, m.mentions": notify, "display name as a glob": notify, "user name": highlight,
 		"@room, admin": highlight, "@room, member": notify, "room mention, admin": highlight, "room mention, member": notify,
 		"notice": {}, "edit mentioning": {Notifications: 2, Highlights: 1}, "edit": notify, "reaction": notify, "member event": {},
-		"room ring, admin": notify, "room ring, member": {}, "ring naming the viewer": notify,
+		"room ring, admin": notify, "room ring, member": notify, "ring naming the viewer": notify,
 		"keyword": highlight, "keyword across lines": notify, "keyword inside a word": notify, "keyword by case folding": highlight, "silent keyword": {},
 	}
 	check(want, "the default rules")
