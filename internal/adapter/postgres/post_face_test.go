@@ -176,9 +176,16 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1266: a shown subspace's first phase is read once for the statement, the spaces' default phase sets by the spaces' keys
 // and their phases by the sets' keys, and mapped by space, instead of a probe per card row that analyzed statistics turn
 // into a sequential scan per row (+18).
-// 1242: the same statement planned with every table analyzed, not three, so the count no longer depends on which tables
-// autovacuum analyzed in the template (#62); the types that declare the archived fact are read by the faces' types.
-const sharedStatementPlanNodes = 1242
+// 1264: the actor faces' declarations take their actor types as one keyed set instead of a join (#451).
+// 1266: a walked key's type comes from one join with the carrier rows instead of an entity probe per key (+2).
+// 1250: the statement builds no JSON maps: the page keys travel as one array, and the stored references, post publishers,
+// undeclared fields, choice sets, first phases, label tiers and the chain's edges are joined as typed rows (-16).
+// 1258: an id reached as an actor and as another reference answers its node face and its actor face, never one picked by
+// the plan, and reads its labels and meta carriers once for both (+8).
+// 1257: the page's boards read the request's read privilege once instead of joining the input per page row (-1).
+// 1262: each label owner's labels are read once by its key and matched to the faces that allow them, instead of once per
+// face (+5).
+const sharedStatementPlanNodes = 1262
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.
@@ -196,9 +203,8 @@ func TestPostStatementReadsByKeyAndLeavesTheSharedPlan(t *testing.T) {
 		require.NoError(t, err, step)
 	}
 	require.NoError(t, tx.Commit(ctx))
-	// Complete statistics for every table, the padded one and the seeded ones: the generic plan depends on them, and any
-	// table autovacuum happened to analyze in the template or the copy would otherwise flip it (#62).
-	_, err = owner.Exec(ctx, `SET default_statistics_target=1000; ANALYZE`)
+	// Collect complete statistics for the padded table and the seeded declarations that can be autoanalyzed.
+	_, err = owner.Exec(ctx, `SET default_statistics_target=1000; ANALYZE entity, entity_type_allowed_hierarchy, attribute_type`)
 	require.NoError(t, err)
 	conn, err := owner.Acquire(ctx)
 	require.NoError(t, err)

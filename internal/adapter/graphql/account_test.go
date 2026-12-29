@@ -167,11 +167,13 @@ fragment HostedCatalogues on HostedResources {
 }
 
 // A pack and a hub read by id through the face batch (deletePreflight's samples) answer their host's selected account as
-// every other actor face of the batch does: their host faces join the batch before its accounts are placed, so the account
-// is one statement after the page, only when selected and readable; a caller who may preflight the organization
-// but not read its account gets null and no account statement.
+// every other actor face of the batch does. The organization hosts them and is an ancestor of both, so the sample page
+// reaches it as an actor and as a parent: it answers its actor face (with the account it hosts, from the page's catalogue
+// carriers) beside its node face, never one of them picked by the plan, so the counts are the same on every run: no
+// statement after the page, and none for the account; a caller who may preflight the organization but not read its
+// account gets null.
 func TestCatalogueHostAccountByIDOverHTTP(t *testing.T) {
-	// Serial: its account statement count came out short in 1 of 33 parallel runs.
+	t.Parallel()
 	f := newProfileFixture(t)
 	for kind, detail := range map[string]string{"innovation_pack": `{"listed":true,"discovery_scope":"public"}`,
 		"innovation_hub": `{"subdomain":"host-hub","listed":true,"discovery_scope":"public"}`} {
@@ -190,8 +192,8 @@ func TestCatalogueHostAccountByIDOverHTTP(t *testing.T) {
 	}
 	data, sends, accounts := read(f.operator, "id account{id}")
 	require.Equal(t, 2, strings.Count(data, `"host":{"id":"`+f.org.String()+`","account":{"id":"`+f.account.String()+`"}}`), data)
-	require.Equal(t, int64(1), accounts, "one account statement for both hosts")
-	require.Equal(t, 5, sends, "SET, preflight, sample page, host faces, accounts")
+	require.Zero(t, accounts, "the hosts' account travels on the sample page")
+	require.Equal(t, 3, sends, "SET, preflight, sample page with the host's actor face and its account")
 	data, sends, accounts = read(f.operator, "id")
 	require.Equal(t, 2, strings.Count(data, `"host":{"id":"`+f.org.String()+`"}`), data)
 	require.Zero(t, accounts)
