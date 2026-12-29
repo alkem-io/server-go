@@ -333,7 +333,7 @@ func TestUpdateCatalogueThroughPublicGraphQL(t *testing.T) {
 	require.Equal(t, "Updated hub display", updated.Data.Updated.About.DisplayName)
 	require.Equal(t, "filter-hub", updated.Data.Updated.Subdomain)
 	require.Equal(t, "HIDDEN", updated.Data.Updated.SearchVisibility)
-	require.Equal(t, 12, catalogueSQLSends(trace), "%v", trace) // the location patch reads the stored location (ProfileLocation)
+	require.Equal(t, 11, catalogueSQLSends(trace), "%v", trace)
 	const countLocationChanges = `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind=$2`
 	var locationChanges int
 	require.NoError(t, f.pool.QueryRow(ctx, countLocationChanges, publicHub, app.AboutLocationChanged).Scan(&locationChanges))
@@ -343,7 +343,7 @@ func TestUpdateCatalogueThroughPublicGraphQL(t *testing.T) {
 		"about": map[string]any{"displayName": "Updated hub display", "tagline": "Updated tagline", "location": map[string]any{"country": "NL"}}})
 	require.Empty(t, codes)
 	require.Equal(t, "Updated tagline", updated.Data.Updated.About.Tagline)
-	require.Equal(t, 10, catalogueSQLSends(trace), "%v", trace) // the unchanged location is read to be compared
+	require.Equal(t, 9, catalogueSQLSends(trace), "%v", trace)
 	require.NoError(t, f.pool.QueryRow(ctx, countLocationChanges, publicHub, app.AboutLocationChanged).Scan(&locationChanges))
 	require.Equal(t, 1, locationChanges)
 	_, codes, _ = update(f.member, publicHub, map[string]any{"statusFilter": nil, "listed": true})

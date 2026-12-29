@@ -41,14 +41,14 @@ CROSS JOIN LATERAL (
   WHERE m.id = p.message_id AND m.scope_id = p.room_id AND m.owner_actor_id IS NULL OFFSET 0
 ) m
 CROSS JOIN LATERAL (
-  SELECT NOT (m.payload @? '$.keyvalue() ? (@.key != "refs")') OR message_redacted(m.id) AS redacted
+  SELECT m.payload - 'refs' = '{}'::jsonb OR message_redacted(m.id) AS redacted
 ) removed
 LEFT JOIN LATERAL (
   SELECT e.payload
   FROM message e
   JOIN attribute_type et ON et.id = e.kind_id AND et.namespace = 'native' AND et.kind = 'message' AND et.name = 'replace'
   WHERE NOT removed.redacted AND e.scope_id = m.scope_id AND e.relation_id = m.id AND e.relation_kind = 'replace'
-    AND e.owner_actor_id IS NULL AND e.payload @? '$.keyvalue() ? (@.key != "refs")' AND NOT message_redacted(e.id)
+    AND e.owner_actor_id IS NULL AND e.payload - 'refs' <> '{}'::jsonb AND NOT message_redacted(e.id)
   ORDER BY e.origin_server_ts DESC
   LIMIT 1
 ) edit ON true

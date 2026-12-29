@@ -109,35 +109,33 @@ func (q *Queries) MatrixDeviceGrant(ctx context.Context, arg MatrixDeviceGrantPa
 
 const SetMatrixDeviceGrantState = `-- name: SetMatrixDeviceGrantState :execrows
 UPDATE entity_actor_attribute a
-SET value = a.value || $1::jsonb, updated_at = now()
+SET value = jsonb_set(a.value, '{state}', to_jsonb($1::text)), updated_at = now()
 FROM attribute_type t
 WHERE t.id = a.attribute_type_id AND t.namespace = 'core' AND t.name = 'matrix_device'
   AND a.entity_id = $2::uuid AND a.actor_id = $2::uuid
   AND a.state_key = $3::text
   AND (a.value->>'consent_request_id')::uuid = $4::uuid
   AND a.value->>'client_id' = $5::text
-  AND a.value->>'state' IS DISTINCT FROM $6::text
+  AND a.value->>'state' IS DISTINCT FROM $1::text
 `
 
 type SetMatrixDeviceGrantStateParams struct {
-	StatePatch       []byte
+	State            string
 	EffectiveID      uuid.UUID
 	DeviceID         string
 	ConsentRequestID uuid.UUID
 	ClientID         string
-	State            string
 }
 
 // Updates only an actual transition so concurrent retries cannot both append an audit.
-// The lifecycle guard refuses any undeclared transition. The state patch is {"state": state}.
+// The lifecycle guard refuses any undeclared transition.
 func (q *Queries) SetMatrixDeviceGrantState(ctx context.Context, arg SetMatrixDeviceGrantStateParams) (int64, error) {
 	result, err := q.db.Exec(ctx, SetMatrixDeviceGrantState,
-		arg.StatePatch,
+		arg.State,
 		arg.EffectiveID,
 		arg.DeviceID,
 		arg.ConsentRequestID,
 		arg.ClientID,
-		arg.State,
 	)
 	if err != nil {
 		return 0, err

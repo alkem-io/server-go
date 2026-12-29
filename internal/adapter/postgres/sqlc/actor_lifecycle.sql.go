@@ -7,7 +7,6 @@ package sqlc
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -117,24 +116,6 @@ DELETE FROM membership_request WHERE actor_id IS NULL AND email=$1::text
 
 func (q *Queries) DropAnonymousInvitationAddress(ctx context.Context, address string) error {
 	_, err := q.db.Exec(ctx, DropAnonymousInvitationAddress, address)
-	return err
-}
-
-const DropErasedActorNotifications = `-- name: DropErasedActorNotifications :exec
-WITH own_inbox AS (
- DELETE FROM notification WHERE recipient_id=ANY($1::uuid[])
-)
-UPDATE notification_delivery SET state='suppressed',payload=NULL,destination=NULL,outcome='actor_erased',updated_at=now()
-WHERE recipient_id=ANY($1::uuid[]) OR payload#>'{refs,actors}' @> ANY($2::jsonb[])
-`
-
-type DropErasedActorNotificationsParams struct {
-	Actors []uuid.UUID
-	Refs   [][]byte
-}
-
-func (q *Queries) DropErasedActorNotifications(ctx context.Context, arg DropErasedActorNotificationsParams) error {
-	_, err := q.db.Exec(ctx, DropErasedActorNotifications, arg.Actors, arg.Refs)
 	return err
 }
 
@@ -317,61 +298,6 @@ func (q *Queries) FlipActorToParked(ctx context.Context, arg FlipActorToParkedPa
 	return result.RowsAffected(), nil
 }
 
-const FrozenActorFactPayloads = `-- name: FrozenActorFactPayloads :many
-SELECT 'outbox'::text AS source,o.created_at,o.id AS row_id,'00000000-0000-0000-0000-000000000000'::uuid AS id,o.payload
-FROM outbox o
-WHERE o.payload#>'{refs,actors}' @> ANY($1::jsonb[]) AND (o.payload->'actor_facts') ?| $2::text[]
-UNION ALL
-SELECT 'activity',a.created_at,a.row_id,'00000000-0000-0000-0000-000000000000'::uuid,a.payload FROM activity a
-WHERE a.payload#>'{refs,actors}' @> ANY($1::jsonb[]) AND (a.payload->'actor_facts') ?| $2::text[]
-UNION ALL
-SELECT 'notification',n.created_at,0,n.id,n.payload FROM notification n
-WHERE n.recipient_id<>ALL($3::uuid[]) AND n.payload#>'{refs,actors}' @> ANY($1::jsonb[])
- AND (n.payload->'actor_facts') ?| $2::text[]
-ORDER BY 1,2,3,4
-`
-
-type FrozenActorFactPayloadsParams struct {
-	Refs   [][]byte
-	Keys   []string
-	Actors []uuid.UUID
-}
-
-type FrozenActorFactPayloadsRow struct {
-	Source    string
-	CreatedAt time.Time
-	RowID     int64
-	ID        uuid.UUID
-	Payload   []byte
-}
-
-// The frozen event, feed and other recipients' inbox payloads that still carry an erased actor's facts, by row key.
-func (q *Queries) FrozenActorFactPayloads(ctx context.Context, arg FrozenActorFactPayloadsParams) ([]FrozenActorFactPayloadsRow, error) {
-	rows, err := q.db.Query(ctx, FrozenActorFactPayloads, arg.Refs, arg.Keys, arg.Actors)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []FrozenActorFactPayloadsRow
-	for rows.Next() {
-		var i FrozenActorFactPayloadsRow
-		if err := rows.Scan(
-			&i.Source,
-			&i.CreatedAt,
-			&i.RowID,
-			&i.ID,
-			&i.Payload,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const InsertParkedActor = `-- name: InsertParkedActor :exec
 INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by,reason,retained,verified_by)
 SELECT actor,$1::public.authz_entity_type,$2::text,
@@ -492,7 +418,7 @@ const ReadActorMessageBodies = `-- name: ReadActorMessageBodies :many
 SELECT m.id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
 FROM message m JOIN attribute_type k ON k.id=m.kind_id
 WHERE m.sender_id=ANY($1::uuid[]) AND k.options->>'channel'='timeline'
-  AND m.payload @? '$.keyvalue() ? (@.key != "refs")'
+  AND m.payload-ARRAY['refs']<>'{}'
 `
 
 type ReadActorMessageBodiesRow struct {
@@ -767,84 +693,33 @@ func (q *Queries) ReadVCParkingState(ctx context.Context, arg ReadVCParkingState
 	return items, nil
 }
 
-const RemoveFrozenActorFacts = `-- name: RemoveFrozenActorFacts :many
+const RemoveFrozenActorFacts = `-- name: RemoveFrozenActorFacts :exec
 WITH events AS (
- UPDATE outbox o SET payload=($1::jsonb[])[array_position($2::bigint[],o.id)]
- WHERE o.id=ANY($2::bigint[])
-   AND o.payload=($3::jsonb[])[array_position($2::bigint[],o.id)]
- RETURNING 'outbox'::text AS source,o.created_at,o.id AS row_id,'00000000-0000-0000-0000-000000000000'::uuid AS id
+ UPDATE outbox SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-$3::text[])
+ WHERE payload#>'{refs,actors}' @> ANY($2::jsonb[]) AND (payload->'actor_facts') ?| $3::text[]
 ), feed AS (
- UPDATE activity a SET payload=($4::jsonb[])[array_position($5::bigint[],a.row_id)]
- WHERE a.created_at=ANY($6::timestamptz[]) AND a.row_id=ANY($5::bigint[])
-   AND a.payload=($7::jsonb[])[array_position($5::bigint[],a.row_id)]
- RETURNING 'activity'::text AS source,a.created_at,a.row_id,'00000000-0000-0000-0000-000000000000'::uuid AS id
-), inbox AS (
- UPDATE notification n SET payload=($8::jsonb[])[array_position($9::uuid[],n.id)]
- WHERE n.created_at=ANY($10::timestamptz[]) AND n.id=ANY($9::uuid[])
-   AND n.payload=($11::jsonb[])[array_position($9::uuid[],n.id)]
- RETURNING 'notification'::text AS source,n.created_at,0::bigint AS row_id,n.id
+ UPDATE activity SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-$3::text[])
+ WHERE payload#>'{refs,actors}' @> ANY($2::jsonb[]) AND (payload->'actor_facts') ?| $3::text[]
+), own_inbox AS (
+ DELETE FROM notification WHERE recipient_id=ANY($1::uuid[])
+), other_inbox AS (
+ UPDATE notification SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-$3::text[])
+ WHERE recipient_id<>ALL($1::uuid[]) AND payload#>'{refs,actors}' @> ANY($2::jsonb[])
+ AND (payload->'actor_facts') ?| $3::text[]
 )
-SELECT source, created_at, row_id, id FROM events UNION ALL SELECT source, created_at, row_id, id FROM feed UNION ALL SELECT source, created_at, row_id, id FROM inbox
+UPDATE notification_delivery SET state='suppressed',payload=NULL,destination=NULL,outcome='actor_erased',updated_at=now()
+WHERE recipient_id=ANY($1::uuid[]) OR payload#>'{refs,actors}' @> ANY($2::jsonb[])
 `
 
 type RemoveFrozenActorFactsParams struct {
-	OutboxNext     [][]byte
-	OutboxIds      []int64
-	OutboxObserved [][]byte
-	FeedNext       [][]byte
-	FeedRows       []int64
-	FeedCreated    []time.Time
-	FeedObserved   [][]byte
-	InboxNext      [][]byte
-	InboxIds       []uuid.UUID
-	InboxCreated   []time.Time
-	InboxObserved  [][]byte
+	Actors []uuid.UUID
+	Refs   [][]byte
+	Keys   []string
 }
 
-type RemoveFrozenActorFactsRow struct {
-	Source    string
-	CreatedAt time.Time
-	RowID     int64
-	ID        uuid.UUID
-}
-
-// Each payload finds its values by its row's position among its table's rows, and is replaced only over the value read
-// (FrozenActorFactPayloads); the trigger admits actor-fact removal only.
-func (q *Queries) RemoveFrozenActorFacts(ctx context.Context, arg RemoveFrozenActorFactsParams) ([]RemoveFrozenActorFactsRow, error) {
-	rows, err := q.db.Query(ctx, RemoveFrozenActorFacts,
-		arg.OutboxNext,
-		arg.OutboxIds,
-		arg.OutboxObserved,
-		arg.FeedNext,
-		arg.FeedRows,
-		arg.FeedCreated,
-		arg.FeedObserved,
-		arg.InboxNext,
-		arg.InboxIds,
-		arg.InboxCreated,
-		arg.InboxObserved,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []RemoveFrozenActorFactsRow
-	for rows.Next() {
-		var i RemoveFrozenActorFactsRow
-		if err := rows.Scan(
-			&i.Source,
-			&i.CreatedAt,
-			&i.RowID,
-			&i.ID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) RemoveFrozenActorFacts(ctx context.Context, arg RemoveFrozenActorFactsParams) error {
+	_, err := q.db.Exec(ctx, RemoveFrozenActorFacts, arg.Actors, arg.Refs, arg.Keys)
+	return err
 }
 
 const RetireParkedIdentity = `-- name: RetireParkedIdentity :exec

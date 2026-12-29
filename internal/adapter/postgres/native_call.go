@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -158,9 +157,7 @@ func (s *BoundStore) consumeCallLeave(ctx context.Context, kind, key uuid.UUID, 
 
 func (s *Store) SweepCallLeaves(ctx context.Context) error {
 	due, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.DueNativeCallLeavesRow, error) {
-		// The leave's due time is the Unix second its writer computed (app.DelayedCallLeave.Restart).
-		now := strconv.AppendInt(nil, time.Now().Unix(), 10)
-		return bound.q.DueNativeCallLeaves(ctx, sqlc.DueNativeCallLeavesParams{KindName: delayedCallKind, NowUnix: now})
+		return bound.q.DueNativeCallLeaves(ctx, delayedCallKind)
 	})
 	if err != nil {
 		return err

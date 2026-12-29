@@ -37,9 +37,9 @@ RETURNING (value->>'state')::text AS state;
 
 -- name: SetMatrixDeviceGrantState :execrows
 -- Updates only an actual transition so concurrent retries cannot both append an audit.
--- The lifecycle guard refuses any undeclared transition. The state patch is {"state": state}.
+-- The lifecycle guard refuses any undeclared transition.
 UPDATE entity_actor_attribute a
-SET value = a.value || sqlc.arg(state_patch)::jsonb, updated_at = now()
+SET value = jsonb_set(a.value, '{state}', to_jsonb(sqlc.arg(state)::text)), updated_at = now()
 FROM attribute_type t
 WHERE t.id = a.attribute_type_id AND t.namespace = 'core' AND t.name = 'matrix_device'
   AND a.entity_id = sqlc.arg(effective_id)::uuid AND a.actor_id = sqlc.arg(effective_id)::uuid

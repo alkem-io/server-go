@@ -38,14 +38,9 @@ FROM entity_actor_attribute
 WHERE entity_id=actor_id AND attribute_type_id=(
   SELECT id FROM attribute_type WHERE namespace='native' AND kind='actor_state' AND name=$1::text
 )
-  AND (value->'expires_at_unix')<=$2::jsonb
+  AND (value->'expires_at_unix')<=to_jsonb(floor(extract(epoch FROM statement_timestamp()))::bigint)
 ORDER BY (value->'expires_at_unix'),updated_at LIMIT 256
 `
-
-type DueNativeCallLeavesParams struct {
-	KindName string
-	NowUnix  []byte
-}
 
 type DueNativeCallLeavesRow struct {
 	ActorID         uuid.UUID
@@ -54,8 +49,8 @@ type DueNativeCallLeavesRow struct {
 	Value           []byte
 }
 
-func (q *Queries) DueNativeCallLeaves(ctx context.Context, arg DueNativeCallLeavesParams) ([]DueNativeCallLeavesRow, error) {
-	rows, err := q.db.Query(ctx, DueNativeCallLeaves, arg.KindName, arg.NowUnix)
+func (q *Queries) DueNativeCallLeaves(ctx context.Context, kindName string) ([]DueNativeCallLeavesRow, error) {
+	rows, err := q.db.Query(ctx, DueNativeCallLeaves, kindName)
 	if err != nil {
 		return nil, err
 	}

@@ -246,67 +246,12 @@ func (t *transaction) scrubParkedActors(ctx context.Context, ids []uuid.UUID, ad
 		keys[i] = id.String()
 		refs[i] = []byte(`["` + keys[i] + `"]`)
 	}
-	if err := t.q.DropErasedActorNotifications(ctx, sqlc.DropErasedActorNotificationsParams{Actors: ids, Refs: refs}); err != nil {
-		return err
-	}
-	if err := t.removeFrozenActorFacts(ctx, ids, keys, refs); err != nil {
+	if err := t.q.RemoveFrozenActorFacts(ctx, sqlc.RemoveFrozenActorFactsParams{
+		Actors: ids, Keys: keys, Refs: refs,
+	}); err != nil {
 		return err
 	}
 	return t.scrubActorAuditEntries(ctx, ids)
-}
-
-// frozenPayload keys a frozen outbox, activity or notification payload row.
-type frozenPayload struct {
-	source  string
-	created int64 // Unix microseconds, the partition key
-	row     int64
-	id      uuid.UUID
-}
-
-// removeFrozenActorFacts removes the erased actors' facts from the frozen payloads that carry them, the one change their
-// trigger admits; a payload another erasure scrubbed after the read is read and scrubbed again.
-func (t *transaction) removeFrozenActorFacts(ctx context.Context, actors []uuid.UUID, keys []string, refs [][]byte) error {
-	_, err := rewriteStoredJSON(ctx, func(ctx context.Context, _ []frozenPayload) ([]frozenPayload, [][]byte, error) {
-		rows, err := t.q.FrozenActorFactPayloads(ctx, sqlc.FrozenActorFactPayloadsParams{Refs: refs, Keys: keys, Actors: actors})
-		found, payloads := make([]frozenPayload, len(rows)), make([][]byte, len(rows))
-		for i, row := range rows {
-			found[i], payloads[i] = frozenPayload{row.Source, row.CreatedAt.UnixMicro(), row.RowID, row.ID}, row.Payload
-		}
-		return found, payloads, err
-	}, func(_ frozenPayload, payload map[string]json.RawMessage) (bool, error) {
-		var facts map[string]json.RawMessage
-		if err := json.Unmarshal(payload["actor_facts"], &facts); err != nil {
-			return false, err
-		}
-		for _, key := range keys {
-			delete(facts, key)
-		}
-		var err error
-		payload["actor_facts"], err = json.Marshal(facts)
-		return true, err
-	}, func(ctx context.Context, rows []frozenPayload, observed, next [][]byte) ([]frozenPayload, error) {
-		var params sqlc.RemoveFrozenActorFactsParams
-		for i, row := range rows {
-			switch created := time.UnixMicro(row.created); row.source {
-			case "outbox":
-				params.OutboxIds, params.OutboxObserved = append(params.OutboxIds, row.row), append(params.OutboxObserved, observed[i])
-				params.OutboxNext = append(params.OutboxNext, next[i])
-			case "activity":
-				params.FeedRows, params.FeedCreated = append(params.FeedRows, row.row), append(params.FeedCreated, created)
-				params.FeedObserved, params.FeedNext = append(params.FeedObserved, observed[i]), append(params.FeedNext, next[i])
-			default:
-				params.InboxIds, params.InboxCreated = append(params.InboxIds, row.id), append(params.InboxCreated, created)
-				params.InboxObserved, params.InboxNext = append(params.InboxObserved, observed[i]), append(params.InboxNext, next[i])
-			}
-		}
-		written, err := t.q.RemoveFrozenActorFacts(ctx, params)
-		done := make([]frozenPayload, len(written))
-		for i, row := range written {
-			done[i] = frozenPayload{row.Source, row.CreatedAt.UnixMicro(), row.RowID, row.ID}
-		}
-		return done, err
-	})
-	return err
 }
 
 func (t *transaction) scrubActorMessageBodies(ctx context.Context, ids []uuid.UUID) error {

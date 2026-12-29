@@ -20,11 +20,10 @@ LEFT JOIN LATERAL (
 WHERE m.id=sqlc.arg(message_id)::uuid AND r.id=sqlc.arg(room_id)::uuid
   AND NOT message_redacted(m.id) AND public.actor_active(author.id);
 
--- name: ChatMessageSender :one
-SELECT m.sender_id FROM message m WHERE m.id=sqlc.arg(message_id)::uuid;
-
 -- name: RemoveChatNotificationRows :many
-WITH copies AS (
+WITH target AS MATERIALIZED (
+    SELECT m.id,m.sender_id FROM message m WHERE m.id=sqlc.arg(message_id)::uuid
+), copies AS (
     UPDATE notification_delivery d SET state='suppressed',outcome='source_removed',
         destination=NULL,payload=NULL,updated_at=now()
     FROM outbox o,attribute_type purpose
@@ -33,9 +32,9 @@ WITH copies AS (
       AND d.state IN ('sending','sent_unknown')
       AND purpose.options#>>ARRAY['debounce',d.channel,'mode'] IS DISTINCT FROM 'digest'
 ), removed AS (
-    DELETE FROM notification n
-    WHERE (n.payload#>'{refs,actors}') @> sqlc.narg(sender_refs)::jsonb
-      AND (n.payload#>'{refs,messages}') ? sqlc.arg(message_id)::uuid::text
+    DELETE FROM notification n USING target t
+    WHERE (n.payload#>'{refs,actors}') @> to_jsonb(ARRAY[t.sender_id])
+      AND (n.payload#>'{refs,messages}') ? t.id::text
     RETURNING n.recipient_id
 )
 SELECT DISTINCT recipient_id FROM removed;

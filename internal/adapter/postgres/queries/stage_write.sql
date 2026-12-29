@@ -44,21 +44,13 @@ WHERE id=(SELECT c.id FROM choice c
 DELETE FROM choice WHERE choice_set_id=sqlc.arg(set_id)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ReorderWriteChoices :exec
-UPDATE choice c SET sort_order=(o.position-1)::integer
+UPDATE choice c SET sort_order=(o.position-1)::integer,
+ settings=CASE WHEN source.id IS NULL THEN c.settings WHEN source.settings->'sidebar' IS NULL THEN c.settings-'sidebar'
+               ELSE jsonb_set(c.settings,'{sidebar}',source.settings->'sidebar') END
 FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY o(id,position)
-WHERE c.id=o.id AND c.choice_set_id=sqlc.arg(set_id)::uuid AND c.sort_order<>(o.position-1);
-
--- name: WriteChoiceSettings :many
-SELECT c.id,c.settings FROM choice c
-WHERE c.choice_set_id=sqlc.arg(set_id)::uuid AND c.id=ANY(sqlc.arg(ids)::uuid[]) ORDER BY c.id;
-
--- name: SetWriteChoiceSettings :many
--- Each choice finds its values by its position among the ids, and is written only over the settings read. The ids are
--- the set's choices as read (WriteChoiceSettings), and no statement moves a choice to another set.
-UPDATE choice c SET settings=(sqlc.arg(next)::jsonb[])[array_position(sqlc.arg(ids)::uuid[],c.id)]
-WHERE c.id=ANY(sqlc.arg(ids)::uuid[])
-  AND c.settings=(sqlc.arg(observed)::jsonb[])[array_position(sqlc.arg(ids)::uuid[],c.id)]
-RETURNING c.id;
+LEFT JOIN choice source ON source.id=(sqlc.narg(sidebar_sources)::uuid[])[o.position] AND source.choice_set_id=sqlc.arg(set_id)::uuid
+WHERE c.id=o.id AND c.choice_set_id=sqlc.arg(set_id)::uuid
+ AND (c.sort_order<>(o.position-1) OR (source.id IS NOT NULL AND c.settings->'sidebar' IS DISTINCT FROM source.settings->'sidebar'));
 
 -- name: ReflowStagePosts :many
 WITH changed AS (

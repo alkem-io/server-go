@@ -34,8 +34,7 @@ SET value = COALESCE(sqlc.narg(value)::jsonb, value), updated_at = now()
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = sqlc.arg(purpose)::uuid
   AND state_key = sqlc.arg(delivery_key)::uuid::text
-  AND NOT EXISTS (SELECT FROM jsonb_each(value) stored FULL JOIN jsonb_each(sqlc.arg(previous)::jsonb) read USING (key)
-                  WHERE key <> 'presence' AND stored.value IS DISTINCT FROM read.value)
+  AND value - 'presence' = sqlc.arg(previous)::jsonb - 'presence'
   AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
         CASE WHEN value ? 'expires_at_unix' THEN sqlc.arg(resume_seconds)::double precision ELSE sqlc.arg(idle_seconds)::double precision END))
         > statement_timestamp();
@@ -52,7 +51,7 @@ WITH expired AS (
     UNION ALL
     (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
      WHERE entity_id = actor_id AND attribute_type_id = sqlc.arg(purpose)::uuid
-       AND (value->'expires_at_unix') <= sqlc.arg(now_unix)::jsonb
+       AND (value->'expires_at_unix') <= to_jsonb(floor(extract(epoch FROM statement_timestamp()))::bigint)
      ORDER BY (value->'expires_at_unix'), updated_at LIMIT 256)
     UNION ALL
     (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute

@@ -36,17 +36,11 @@ JOIN entity_actor_attribute tags ON tags.entity_id=pair.actor_id AND tags.actor_
   AND tags.attribute_type_id=kind.id AND tags.state_key=pair.room_id::text
 WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags';
 
--- name: MatrixMemberRoomTags :one
-SELECT tags.value FROM entity_actor_attribute tags JOIN attribute_type kind ON kind.id=tags.attribute_type_id
-WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
-  AND tags.entity_id=sqlc.arg(member)::uuid AND tags.actor_id=sqlc.arg(member)::uuid
-  AND tags.state_key=sqlc.arg(room)::uuid::text;
-
--- name: ReplaceMatrixMemberRoomTags :execrows
+-- name: RemoveMatrixMemberRoomTag :exec
 UPDATE entity_actor_attribute tags
-SET value=sqlc.arg(value)::jsonb,updated_at=now()
+SET value=tags.value #- ARRAY['tags',sqlc.arg(tag)::text],updated_at=now()
 FROM attribute_type kind
 WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
   AND tags.attribute_type_id=kind.id AND tags.entity_id=sqlc.arg(member)::uuid
   AND tags.actor_id=sqlc.arg(member)::uuid AND tags.state_key=sqlc.arg(room)::uuid::text
-  AND tags.value=sqlc.arg(observed)::jsonb;
+  AND tags.value->'tags' ? sqlc.arg(tag)::text;

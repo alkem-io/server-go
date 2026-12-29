@@ -283,12 +283,12 @@ WITH expired AS (
     UNION ALL
     (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
      WHERE entity_id = actor_id AND attribute_type_id = $1::uuid
-       AND (value->'expires_at_unix') <= $3::jsonb
+       AND (value->'expires_at_unix') <= to_jsonb(floor(extract(epoch FROM statement_timestamp()))::bigint)
      ORDER BY (value->'expires_at_unix'), updated_at LIMIT 256)
     UNION ALL
     (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute
      WHERE attribute_type_id = $1::uuid
-       AND updated_at <= statement_timestamp() - make_interval(secs => $4::double precision)
+       AND updated_at <= statement_timestamp() - make_interval(secs => $3::double precision)
        AND entity_id = actor_id AND (value->'expires_at_unix') IS NOT NULL
      ORDER BY updated_at LIMIT 256)
 )
@@ -302,19 +302,13 @@ WHERE stored.entity_id = expired.entity_id AND stored.actor_id = expired.entity_
 type SweepMatrixDeliveryParams struct {
 	Purpose       uuid.UUID
 	IdleSeconds   float64
-	NowUnix       []byte
 	ResumeSeconds float64
 }
 
 // A browser session's record goes at its session end or its resume window after the last write (#410); any other
 // record after the device idle time.
 func (q *Queries) SweepMatrixDelivery(ctx context.Context, arg SweepMatrixDeliveryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, SweepMatrixDelivery,
-		arg.Purpose,
-		arg.IdleSeconds,
-		arg.NowUnix,
-		arg.ResumeSeconds,
-	)
+	result, err := q.db.Exec(ctx, SweepMatrixDelivery, arg.Purpose, arg.IdleSeconds, arg.ResumeSeconds)
 	if err != nil {
 		return 0, err
 	}
@@ -327,8 +321,7 @@ SET value = COALESCE($1::jsonb, value), updated_at = now()
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = $2::uuid
   AND state_key = $3::uuid::text
-  AND NOT EXISTS (SELECT FROM jsonb_each(value) stored FULL JOIN jsonb_each($4::jsonb) read USING (key)
-                  WHERE key <> 'presence' AND stored.value IS DISTINCT FROM read.value)
+  AND value - 'presence' = $4::jsonb - 'presence'
   AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
         CASE WHEN value ? 'expires_at_unix' THEN $5::double precision ELSE $6::double precision END))
         > statement_timestamp()

@@ -80,9 +80,8 @@ WITH retained AS MATERIALIZED (
     SELECT id,created_at,jsonb_array_elements_text(
         COALESCE(payload#>'{refs,spaces}',
                  CASE WHEN has_source_privilege THEN payload#>'{refs,organizations}' END,
-                 '[]'))::uuid AS source_id,privilege
+                 '[]') || COALESCE(payload#>'{refs,rooms}','[]'))::uuid AS source_id,privilege
     FROM sources
-    UNION ALL SELECT id,created_at,jsonb_array_elements_text(COALESCE(payload#>'{refs,rooms}','[]'))::uuid,privilege FROM sources
     UNION ALL SELECT id,created_at,contact_scope,$8::authz_privilege FROM sources WHERE contact
 ), readable AS MATERIALIZED (
     SELECT v.target,v.privilege FROM authz_evaluate(ARRAY(SELECT DISTINCT ROW(source_id,privilege)::authz_demand

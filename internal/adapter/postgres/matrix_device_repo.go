@@ -107,12 +107,8 @@ func (r *DeviceGrantRepo) MarkDeviceGrantRevoked(ctx context.Context, g app.Devi
 }
 
 func setDeviceGrantState(ctx context.Context, q *sqlc.Queries, g app.DeviceGrant, state app.DeviceGrantState) error {
-	patch, err := json.Marshal(map[string]app.DeviceGrantState{"state": state})
-	if err != nil {
-		return err
-	}
-	n, err := q.SetMatrixDeviceGrantState(ctx, sqlc.SetMatrixDeviceGrantStateParams{StatePatch: patch, State: string(state),
-		EffectiveID: g.EffectiveID, DeviceID: g.DeviceID, ConsentRequestID: g.ConsentRequestID, ClientID: g.ClientID})
+	n, err := q.SetMatrixDeviceGrantState(ctx, sqlc.SetMatrixDeviceGrantStateParams{State: string(state), EffectiveID: g.EffectiveID,
+		DeviceID: g.DeviceID, ConsentRequestID: g.ConsentRequestID, ClientID: g.ClientID})
 	if err != nil {
 		return fmt.Errorf("device %s %s: %w", g.DeviceID, state, mapErr(err))
 	}

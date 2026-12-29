@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -123,57 +122,7 @@ func (r stageWrites) DeleteChoices(ctx context.Context, set uuid.UUID, ids []uui
 }
 
 func (r stageWrites) ReorderChoices(ctx context.Context, set uuid.UUID, ids, sidebarSources []uuid.UUID) error {
-	if err := r.q.ReorderWriteChoices(ctx, sqlc.ReorderWriteChoicesParams{SetID: set, Ids: ids}); err != nil || sidebarSources == nil {
-		return mapErr(err)
-	}
-	return mapErr(r.moveSidebars(ctx, set, ids, sidebarSources))
-}
-
-// moveSidebars gives the choice at each position the sidebar its source choice held at the first read, or none where the
-// source holds none; a choice whose settings a concurrent writer changed is read again and given the same sidebar.
-func (r stageWrites) moveSidebars(ctx context.Context, set uuid.UUID, ids, sources []uuid.UUID) error {
-	sourceOf := make(map[uuid.UUID]uuid.UUID, len(ids))
-	for i, id := range ids[:min(len(ids), len(sources))] {
-		sourceOf[id] = sources[i]
-	}
-	sidebars := make(map[uuid.UUID]json.RawMessage, len(sources))
-	_, err := rewriteStoredJSON(ctx, func(ctx context.Context, missed []uuid.UUID) ([]uuid.UUID, [][]byte, error) {
-		first, read := missed == nil, missed
-		if first {
-			read = append(slices.Clone(ids), sources...)
-		}
-		rows, err := r.q.WriteChoiceSettings(ctx, sqlc.WriteChoiceSettingsParams{SetID: set, Ids: read})
-		var keys []uuid.UUID
-		var values [][]byte
-		for _, row := range rows {
-			if first && slices.Contains(sources, row.ID) {
-				var settings map[string]json.RawMessage
-				if err := json.Unmarshal(row.Settings, &settings); err != nil {
-					return nil, nil, err
-				}
-				sidebars[row.ID] = settings["sidebar"] // nil where the source holds none
-			}
-			if _, moved := sourceOf[row.ID]; moved {
-				keys, values = append(keys, row.ID), append(values, row.Settings)
-			}
-		}
-		return keys, values, err
-	}, func(id uuid.UUID, settings map[string]json.RawMessage) (bool, error) {
-		sidebar, found := sidebars[sourceOf[id]]
-		current, held := settings["sidebar"]
-		switch {
-		case !found || (sidebar == nil && !held) || (sidebar != nil && held && bytes.Equal(current, sidebar)):
-			return false, nil
-		case sidebar == nil:
-			delete(settings, "sidebar")
-		default:
-			settings["sidebar"] = sidebar
-		}
-		return true, nil
-	}, func(ctx context.Context, keys []uuid.UUID, observed, next [][]byte) ([]uuid.UUID, error) {
-		return r.q.SetWriteChoiceSettings(ctx, sqlc.SetWriteChoiceSettingsParams{Ids: keys, Observed: observed, Next: next})
-	})
-	return err
+	return mapErr(r.q.ReorderWriteChoices(ctx, sqlc.ReorderWriteChoicesParams{SetID: set, Ids: ids, SidebarSources: sidebarSources}))
 }
 
 func (r stageWrites) Reflow(ctx context.Context, source, destination uuid.UUID) ([]uuid.UUID, error) {
