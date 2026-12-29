@@ -86,15 +86,7 @@ func connectionNodes(ctx context.Context) []ast.SelectionSet {
 }
 
 func edgeNodes(operation *graphql.OperationContext, selections ast.SelectionSet) []ast.SelectionSet {
-	var nodes []ast.SelectionSet
-	for _, field := range graphql.CollectFields(operation, selections, nil) {
-		for _, edge := range graphql.CollectFields(operation, field.Selections, nil) {
-			if field.Name == "edges" && edge.Name == "node" {
-				nodes = append(nodes, edge.Selections)
-			}
-		}
-	}
-	return nodes
+	return selectedChildren(operation, selectedChildren(operation, []ast.SelectionSet{selections}, "edges"), "node")
 }
 
 // spacesQuery is a spaces root list through the page statement's ordered listing: a space's children in its
@@ -646,7 +638,8 @@ func addAccountFields(operation *graphql.OperationContext, account ast.Selection
 	if selection.AccountHost = selection.AccountHost || selectsField(operation, "host", account); selection.AccountHost {
 		selection.HostedDepth = max(selection.HostedDepth, 1) // a host that is not the owner, an agent's, is a late row of its own
 	}
-	if hosted := hostedSelection(operation, account); hosted != nil {
+	if rows := selectedChildren(operation, []ast.SelectionSet{account}, "hosted"); len(rows) > 0 {
+		hosted := hostedSelection(operation, rows...)
 		selection.Hosted, selection.HostedDepth = app.MergeOptional(selection.Hosted, hosted), max(selection.HostedDepth, 1+hosted.HostedDepth)
 	}
 	hostFields, hostFacets := actorFieldsAndFacets(operation, selectedChildren(operation, []ast.SelectionSet{account}, "host"))

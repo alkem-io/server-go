@@ -54,24 +54,11 @@ func (r *queryResolver) Search(ctx context.Context, input model.SearchInput) ([]
 }
 
 func searchSelection(ctx context.Context) (app.SpaceSelection, bool) {
-	var nodes []ast.SelectionSet
-	count, parents := false, false
-	operation := graphql.GetOperationContext(ctx)
-	for _, field := range graphql.CollectFieldsCtx(ctx, nil) {
-		count = count || field.Name == "total"
-		if field.Name != "hits" {
-			continue
-		}
-		for _, child := range graphql.CollectFields(operation, field.Selections, nil) {
-			if child.Name == "node" || child.Name == "space" || child.Name == "parentPost" {
-				nodes = append(nodes, child.Selections)
-				parents = parents || child.Name == "space"
-			}
-		}
-	}
-	selection := nodeSelection(operation, nodes...)
-	selection.Parents = selection.Parents || parents
-	return selection, count
+	operation, field := graphql.GetOperationContext(ctx), []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}
+	hits := selectedChildren(operation, field, "hits")
+	selection := nodeSelection(operation, selectedChildren(operation, hits, "node", "space", "parentPost")...)
+	selection.Parents = selection.Parents || selectsField(operation, "space", hits...)
+	return selection, selectsField(operation, "total", field...)
 }
 
 // searchBuckets renders each hit through the face read as the requesting actor; a hit whose node that read does not

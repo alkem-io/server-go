@@ -5,7 +5,6 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/google/uuid"
-	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
@@ -94,8 +93,8 @@ func (r *queryResolver) Files(ctx context.Context, resource uuid.UUID, includeSu
 		if err != nil {
 			return err
 		}
-		files := childSelections(ctx, childSelections(ctx, []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "edges"), "node")
-		folders, uploaders := childSelections(ctx, files, "folder"), childSelections(ctx, files, "uploadedBy")
+		operation, files := graphql.GetOperationContext(ctx), connectionNodes(ctx)
+		folders, uploaders := selectedChildren(operation, files, "folder"), selectedChildren(operation, files, "uploadedBy")
 		var actors, items []uuid.UUID
 		for _, file := range page.Files {
 			if file.Folder != nil && len(folders) > 0 {
@@ -105,7 +104,6 @@ func (r *queryResolver) Files(ctx context.Context, resource uuid.UUID, includeSu
 				actors = append(actors, *file.UploadedBy)
 			}
 		}
-		operation := graphql.GetOperationContext(ctx)
 		faces, err = r.Svc.Boot.Faces(ctx, actors, items, app.MergeSelections(nodeSelection(operation, folders...), nodeSelection(operation, uploaders...)))
 		return err
 	})

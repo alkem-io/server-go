@@ -71,7 +71,7 @@ func (r *mutationResolver) SetPlatformWellKnownVirtualContributor(ctx context.Co
 
 func (r *queryResolver) DeletePreflight(ctx context.Context, id uuid.UUID) (*model.DeletePreflight, error) {
 	operation, selections := graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections
-	nodes := childSelections(ctx, childSelections(ctx, childSelections(ctx, []ast.SelectionSet{selections}, "blockers"), "samples"), "node")
+	nodes := selectedChildren(operation, selectedChildren(operation, selectedChildren(operation, []ast.SelectionSet{selections}, "blockers"), "samples"), "node")
 	p, err := r.Svc.DeletePreflight.Preflight(ctx, id, nodeSelection(operation, nodes...))
 	if err != nil {
 		return nil, err
@@ -102,11 +102,11 @@ func (r *queryResolver) DeletePreflight(ctx context.Context, id uuid.UUID) (*mod
 
 func (r *queryResolver) AuditEntries(ctx context.Context, subject, initiator *uuid.UUID, category *string, from, to *time.Time, first *int, after *string) (*model.AuditEntryConnection, error) {
 	operation := graphql.GetOperationContext(ctx)
-	nodes := childSelections(ctx, childSelections(ctx, []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "edges"), "node")
-	faces := childSelections(ctx, nodes, "initiator", "effectiveActor", "subject")
+	nodes := connectionNodes(ctx)
+	faces := selectedChildren(operation, nodes, "initiator", "effectiveActor", "subject")
 	page, err := r.Svc.AuditRead.Entries(ctx, app.AuditQuery{Subject: subject, Initiator: initiator, Category: category, From: from, To: to},
-		firstOr(first), after, app.AuditFaces{Selection: nodeSelection(operation, faces...), Subjects: len(childSelections(ctx, nodes, "subject")) > 0,
-			Initiators: len(childSelections(ctx, nodes, "initiator")) > 0, EffectiveActors: len(childSelections(ctx, nodes, "effectiveActor")) > 0})
+		firstOr(first), after, app.AuditFaces{Selection: nodeSelection(operation, faces...), Subjects: len(selectedChildren(operation, nodes, "subject")) > 0,
+			Initiators: len(selectedChildren(operation, nodes, "initiator")) > 0, EffectiveActors: len(selectedChildren(operation, nodes, "effectiveActor")) > 0})
 	if err != nil {
 		return nil, err
 	}

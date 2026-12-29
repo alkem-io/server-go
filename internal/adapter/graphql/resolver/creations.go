@@ -16,15 +16,10 @@ import (
 // blueprintResult answers a creation's result through the one node read; faceFields are read with the node whatever the
 // response selects (a document's node answers only with its face).
 func (r *Resolver) blueprintResult(ctx context.Context, result *app.CopyResult, faceFields ...string) (*model.BlueprintResult, error) {
-	var selected []ast.SelectionSet
-	for _, field := range graphql.CollectFieldsCtx(ctx, nil) {
-		if field.Name == "node" {
-			selected = append(selected, field.Selections)
-		}
-	}
+	operation := graphql.GetOperationContext(ctx)
+	selected := selectedChildren(operation, []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "node")
 	var value model.Node
 	if len(selected) > 0 {
-		operation := graphql.GetOperationContext(ctx)
 		selection := nodeSelection(operation, selected...)
 		selection.Fields = append(selection.Fields, faceFields...)
 		node, headers, err := r.Svc.Boot.Node(ctx, result.Root, selection)

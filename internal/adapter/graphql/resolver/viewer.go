@@ -184,11 +184,7 @@ func viewerSelection(operation *graphql.OperationContext, parts ...ast.Selection
 		case "recentSpaces":
 			size, _ := recentFirst(field.ArgumentMap(operation.Variables)["first"]) // validated before any root read
 			first = max(first, size)
-			for _, card := range graphql.CollectFields(operation, field.Selections, []string{"RecentSpace"}) {
-				if card.Name == "space" {
-					recentCards = append(recentCards, card.Selections)
-				}
-			}
+			recentCards = append(recentCards, contentArmSelection(operation, "RecentSpace", "space", field.Selections)...)
 		case "homeSpace":
 			homeCard = append(homeCard, field.Selections)
 			home = []string{"settings.home_space.id"}
@@ -235,7 +231,7 @@ func platformSelection(operation *graphql.OperationContext, actor ...ast.Selecti
 		}
 		selection.Fields = append(selection.Fields, app.DetailReadField(field.Name))
 		if field.Name == "hosted" { // the hosted rows' faces
-			selection.Targets = app.MergeSelections(selection.Targets, hostedRows(operation, field))
+			selection.Targets = app.MergeSelections(selection.Targets, *hostedSelection(operation, field.Selections))
 			continue
 		}
 		listed := []ast.SelectionSet{field.Selections} // spacesLed, spacesMemberOf, associates, admins, owners list their faces directly
@@ -262,21 +258,10 @@ func platformSelection(operation *graphql.OperationContext, actor ...ast.Selecti
 	return selection
 }
 
-// hostedSelection collects the space, catalogue and actor fields of the account's hosted rows in one page.
-func hostedSelection(operation *graphql.OperationContext, selections ast.SelectionSet) *app.SpaceSelection {
-	for _, field := range graphql.CollectFields(operation, selections, nil) {
-		if field.Name == "hosted" {
-			selection := hostedRows(operation, field)
-			return &selection
-		}
-	}
-	return nil
-}
-
-// hostedRows is what an account's hosted field selects of its rows: the spaces' and catalogues' faces and the agents'.
-func hostedRows(operation *graphql.OperationContext, hosted graphql.CollectedField) app.SpaceSelection {
+// hostedSelection collects the space, catalogue and actor fields of an account's hosted rows in one page.
+func hostedSelection(operation *graphql.OperationContext, hosted ...ast.SelectionSet) *app.SpaceSelection {
 	var spaces, agents []ast.SelectionSet
-	for _, kind := range graphql.CollectFields(operation, hosted.Selections, nil) {
+	for _, kind := range collectParts(operation, hosted, nil) {
 		if kind.Name == "agents" {
 			agents = append(agents, kind.Selections)
 		} else {
@@ -286,7 +271,7 @@ func hostedRows(operation *graphql.OperationContext, hosted graphql.CollectedFie
 	selection := spaceSelection(operation, spaces...)
 	fields, facets := actorFieldsAndFacets(operation, agents) // beside the packs' and homepages' hosts
 	selection.ActorFields, selection.ActorFacets = append(selection.ActorFields, fields...), append(selection.ActorFacets, facets...)
-	return selection
+	return &selection
 }
 
 func (r *Resolver) AccountSummary() generated.AccountSummaryResolver {

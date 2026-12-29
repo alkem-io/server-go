@@ -689,20 +689,9 @@ func (r *queryResolver) Templates(ctx context.Context, scope uuid.UUID, kind *mo
 }
 
 func (r *queryResolver) TemplateDefaults(ctx context.Context, scope uuid.UUID) ([]model.TemplateDefault, error) {
-	var selections []ast.SelectionSet
-	for _, field := range graphql.CollectFields(graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections, nil) {
-		if field.Name == "template" {
-			selections = append(selections, field.Selections)
-		}
-		if field.Name == "stage" {
-			for _, stageField := range graphql.CollectFields(graphql.GetOperationContext(ctx), field.Selections, nil) {
-				if stageField.Name == "defaultTemplate" {
-					selections = append(selections, stageField.Selections)
-				}
-			}
-		}
-	}
-	defaults, headers, err := r.Svc.Boot.TemplateDefaults(ctx, scope, spaceSelection(graphql.GetOperationContext(ctx), selections...))
+	operation, field := graphql.GetOperationContext(ctx), []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}
+	selections := append(selectedChildren(operation, field, "template"), selectedChildren(operation, selectedChildren(operation, field, "stage"), "defaultTemplate")...)
+	defaults, headers, err := r.Svc.Boot.TemplateDefaults(ctx, scope, spaceSelection(operation, selections...))
 	if err != nil {
 		return nil, err
 	}

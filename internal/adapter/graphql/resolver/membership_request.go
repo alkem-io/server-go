@@ -29,7 +29,7 @@ func (r *mutationResolver) Invite(ctx context.Context, resource uuid.UUID, input
 			ids = append(ids, *outcome.Request)
 		}
 	}
-	selections := childSelections(ctx, []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "request")
+	selections := selectedChildren(graphql.GetOperationContext(ctx), []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "request")
 	requests, err := r.membershipRequests(ctx, ids, selections...)
 	if err != nil {
 		return nil, err
@@ -121,11 +121,6 @@ func (r *mutationResolver) projectMembershipResult(ctx context.Context, operatio
 	return result, err
 }
 
-// childSelections lists the selections of the named child fields, one part for each place one is selected.
-func childSelections(ctx context.Context, parts []ast.SelectionSet, names ...string) []ast.SelectionSet {
-	return selectedChildren(graphql.GetOperationContext(ctx), parts, names...)
-}
-
 func selectedChildren(operation *graphql.OperationContext, parts []ast.SelectionSet, names ...string) []ast.SelectionSet {
 	var children []ast.SelectionSet
 	for _, field := range collectParts(operation, parts, nil) {
@@ -158,8 +153,8 @@ func (r *Resolver) projectRequests(ctx context.Context, views *app.RequestViews,
 // requestFaceSelection is the one page selection of a request's faces: its resource and space, and its actors.
 func requestFaceSelection(ctx context.Context, parts ...ast.SelectionSet) app.SpaceSelection {
 	operation := graphql.GetOperationContext(ctx)
-	actors := nodeSelection(operation, childSelections(ctx, parts, "actor", "createdBy", "decidedBy")...)
-	merged := app.MergeSelections(nodeSelection(operation, childSelections(ctx, parts, "resource", "space")...), actors)
+	actors := nodeSelection(operation, selectedChildren(operation, parts, "actor", "createdBy", "decidedBy")...)
+	merged := app.MergeSelections(nodeSelection(operation, selectedChildren(operation, parts, "resource", "space")...), actors)
 	merged.PlatformFields = actors.PlatformFields // the actors' relation fields ride the root's one relation statement
 	return merged
 }
@@ -231,7 +226,7 @@ func (r *queryResolver) Requests(ctx context.Context, resource, actor *uuid.UUID
 		value := strings.ToLower(string(*state))
 		in.State = &value
 	}
-	nodes := childSelections(ctx, childSelections(ctx, []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "edges"), "node")
+	nodes := connectionNodes(ctx)
 	page, err := r.Svc.Membership.RequestsPage(ctx, in, firstOr(first), after, requestFaceSelection(ctx, nodes...))
 	if err != nil {
 		return nil, err
@@ -272,7 +267,7 @@ func (r *viewerResolver) PendingApplications(ctx context.Context, _ *model.Viewe
 
 // pendingRequests answers either list from the operation's one pending read, selected for both lists the viewer asks.
 func (r *Resolver) pendingRequests(ctx context.Context, list func(*app.PendingMemberships) []uuid.UUID) ([]model.MembershipRequest, error) {
-	both := childSelections(ctx, []ast.SelectionSet{graphql.GetFieldContext(ctx).Parent.Field.Selections}, "pendingInvitations", "pendingApplications")
+	both := selectedChildren(graphql.GetOperationContext(ctx), []ast.SelectionSet{graphql.GetFieldContext(ctx).Parent.Field.Selections}, "pendingInvitations", "pendingApplications")
 	pending, err := r.Svc.Membership.PendingMemberships(ctx, requestFaceSelection(ctx, both...))
 	if err != nil {
 		return nil, err
