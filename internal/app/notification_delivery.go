@@ -149,7 +149,8 @@ type NotificationPushTarget struct {
 	Endpoint    string
 	Keys        json.RawMessage
 	App         *string
-	Live        bool // false when bound to a device that logged out: never sent to, retired as gone
+	Device      *string // the Matrix device it is bound to
+	Live        bool    // false when bound to a device that logged out: never sent to, retired as gone
 }
 
 type NotificationPushFeedback struct {
@@ -157,4 +158,5 @@ type NotificationPushFeedback struct {
 	TransportID uuid.UUID `json:"transport_id"`
 	Browser     bool      `json:"browser"`
 	Gone        bool      `json:"gone"`
+	Device      *string   `json:"device_id"` // the device binding the send read; a retirement keeps a row re-bound since
 }

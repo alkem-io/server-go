@@ -71,7 +71,7 @@ func (s notificationTransports) validate(ctx context.Context, channels map[strin
 	if err != nil {
 		return err
 	}
-	configured := false
+	configured := len(s.apps) > 0 // a configured push app is a sender of its own
 	for _, adapter := range adapters {
 		sender, known := s.senders[adapter]
 		if !known {
@@ -182,14 +182,15 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	key := row.ProviderKey()
 	for _, target := range targets {
 		configured, takes := s.takes(target, row.Purpose)
-		if !takes {
+		if !takes && target.Live { // a logged-out device's registration is retired whatever the purpose
 			continue
 		}
 		err := s.sendTarget(ctx, target, configured, key, message, row.Payload)
 		gone := errors.Is(err, app.ErrNotificationEndpointGone)
 		browser := target.Class == "browser"
 		if gone || (browser && err == nil) {
-			feedback = append(feedback, app.NotificationPushFeedback{ID: target.ID, TransportID: target.TransportID, Browser: browser, Gone: gone})
+			feedback = append(feedback, app.NotificationPushFeedback{ID: target.ID, TransportID: target.TransportID, Browser: browser, Gone: gone,
+				Device: target.Device})
 		} else {
 			failures = errors.Join(failures, err)
 		}

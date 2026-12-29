@@ -553,6 +553,15 @@ func TestNotificationProviderStartupRequiresDeclaredAdapters(t *testing.T) {
 	var providers config.NotificationProviders
 	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, nil, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.ErrorContains(t, err, "requires a configured sender")
+	appKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	appDER, err := x509.MarshalECPrivateKey(appKey)
+	require.NoError(t, err)
+	appOnly := providers
+	appOnly.Apps = map[string]config.PushApp{"io.alkem.messenger.ios": {Transport: "apns", Topic: "io.alkem.messenger", TeamID: "team",
+		KeyID: "key", Endpoint: "https://api.push.apple.com", Key: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: appDER})}}
+	_, err = notificationDeliveryWorker(ctx, store, bindings, appOnly, nil, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
+	require.NoError(t, err, "a configured push app alone is a push sender")
 	_, err = pool.Exec(ctx, "UPDATE attribute_type SET name='unimplemented' WHERE namespace='fixture' AND name='fixture_digest'")
 	require.NoError(t, err)
 	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, nil, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)

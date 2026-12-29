@@ -388,9 +388,9 @@ WITH whole AS MATERIALIZED (
     AND d.channel=sqlc.narg(mention_channel)::text AND d.state IN ('sending','sent','sent_unknown')
 )
 -- The unread events grouped by every fact a default push rule's condition tests, each group evaluated by Core under the
--- reader's rules (#375): Core's body patterns, matched case-insensitively (the body of a message some content rule
--- matches, for Core to find the first; the reader's display name; @room), the message's intentional mentions, a ring's
--- m.mentions as sent, and the sender of an event that may ask to notify the whole room, whose power level Core reads.
+-- reader's rules (#375): the message's intentional mentions, a ring's m.mentions as sent, the sender of an event that
+-- may ask to notify the whole room (whose power level Core reads), and the body of a message that Core's body rules may
+-- match (narrowed by their text, case-insensitively; Core decides on it, as it does for a single event).
 SELECT scope_id AS room_id,
   COALESCE(CASE WHEN sqlc.arg(by_thread)::boolean AND name<>'call_notify' THEN reply_root_id END,
     '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS thread_root,
@@ -400,10 +400,7 @@ SELECT scope_id AS room_id,
   (payload ? 'mentions')::boolean AS has_mentions,
   COALESCE(payload#>'{mentions,actors}' ? sqlc.arg(recipient)::uuid::text,false)::boolean AS mentions_me,
   COALESCE(payload#>'{mentions,room}'='true'::jsonb,false)::boolean AS room_mention,
-  COALESCE(payload->>'body' ~* ANY(sqlc.arg(contents)::text[]),false)::boolean AS content,
-  COALESCE(CASE WHEN payload->>'body' ~* ANY(sqlc.arg(contents)::text[]) THEN payload->>'body' END,'')::text AS content_body,
-  COALESCE(payload->>'body' ~* sqlc.narg(display_name)::text,false)::boolean AS display_name,
-  COALESCE(payload->>'body' ~* sqlc.arg(at_room)::text,false)::boolean AS at_room,
+  COALESCE(CASE WHEN payload->>'body' ~* ANY(sqlc.arg(cores)::text[]) THEN payload->>'body' END,'')::text AS body,
   COALESCE(CASE WHEN name='call_notify' OR payload#>'{mentions,room}'='true'::jsonb OR payload->>'body' ~* sqlc.arg(at_room)::text
     THEN sender_id END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS notifier,
   (CASE WHEN name='call_notify' THEN payload#>'{content,m.mentions}' END)::jsonb AS call_mentions,
@@ -414,4 +411,4 @@ FROM unread
 -- A message whose mention reached the reader on the channel, and its edits, are covered by that mention.
 WHERE NOT EXISTS (SELECT FROM mentioned WHERE mentioned.event_key IN (unread.id::text,
   CASE WHEN unread.name='replace' THEN unread.relation_id::text END))
-GROUP BY 1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17;
+GROUP BY 1,2,3,5,6,7,8,9,10,11,12,13,14;

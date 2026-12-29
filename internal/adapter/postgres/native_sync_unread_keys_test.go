@@ -133,7 +133,7 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 		t.Helper()
 		rows, err := sqlc.New(probe).NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
 			Rooms: []uuid.UUID{room, quiet}, ByThread: byThread, Recipient: viewer, CallTypes: []string{"m.call.invite"},
-			AtRoom: kind.AtRoomPattern,
+			AtRoom: kind.AtRoomCore,
 		})
 		require.NoError(t, err)
 		t.Logf("unread plan (by thread %v):%s", byThread, tree(probe.plan))

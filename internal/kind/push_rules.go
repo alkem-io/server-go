@@ -101,18 +101,18 @@ func (s PushSettings) actions(kind string, rule PushRule) []any {
 }
 
 // PushEvent is what Core's evaluation reads of an event, for one reader: the facts the default rules' conditions test.
-// A count supplies the body facts its read matched (Content, DisplayName, AtRoom); a single event supplies its Body.
 type PushEvent struct {
 	Direct, Notice, Ring, CallInvite, Edit, Member, Reaction bool
 	// Its intentional mentions (m.mentions): whether it carries them, names the reader, mentions the room.
 	HasMentions, MentionsMe, RoomMention bool
 	// The sender's power level reaches the room's notifications.room level (sender_notification_permission).
 	SenderNotifies bool
-	// 1 + the position of the first enabled content rule matching the body, 0 for none; the body contains the reader's
-	// display name; it contains @room.
-	Content             int
-	DisplayName, AtRoom bool
-	Body                string
+	// A message's body, which Evaluate matches against the body rules; "" when none of them can match it.
+	Body string
+	// What Evaluate found in the body: 1 + the position of the first enabled content rule matching it (0 for none),
+	// the reader's display name, @room.
+	content             int
+	displayName, atRoom bool
 	// The reader's notification level of the event's room.
 	Muted, MentionsOnly bool
 }
@@ -129,10 +129,9 @@ type PushOutcome struct {
 type PushRules struct {
 	settings PushSettings
 	content  []PushRule // the enabled content rules in order: the person's keywords, then .m.rule.contains_user_name
-	patterns []string   // their body patterns
 	compiled []*regexp.Regexp
-	name     string // the reader's display name pattern, "" without a name
-	named    *regexp.Regexp
+	named    *regexp.Regexp // the reader's display name, nil without one
+	cores    []string       // every body rule's text without its word boundaries, for a count read to narrow by
 }
 
 // NewPushRules is the reader's rules: their settings, their localpart (the user name rule's pattern) and their display
@@ -144,22 +143,20 @@ func NewPushRules(settings PushSettings, reader uuid.UUID, displayName string) P
 			rule.Enabled, rule.Actions = settings.enabled("content", rule), settings.actions("content", rule)
 			rule.Pattern = strings.ReplaceAll(rule.Pattern, "__localpart__", reader.String())
 		}
-		pattern := globPattern(rule.Pattern)
-		if compiled, err := regexp.Compile("(?i)" + pattern); rule.Enabled && err == nil {
-			rules.content, rules.patterns, rules.compiled = append(rules.content, rule), append(rules.patterns, pattern), append(rules.compiled, compiled)
+		if compiled, err := globRegexp(rule.Pattern); rule.Enabled && err == nil {
+			rules.content, rules.compiled = append(rules.content, rule), append(rules.compiled, compiled)
+			rules.cores = append(rules.cores, globCore(rule.Pattern))
 		}
 	}
-	if displayName != "" {
-		pattern := globPattern(displayName)
-		if compiled, err := regexp.Compile("(?i)" + pattern); err == nil {
-			rules.name, rules.named = pattern, compiled
-		}
+	if compiled, err := globRegexp(displayName); displayName != "" && err == nil {
+		rules.named, rules.cores = compiled, append(rules.cores, globCore(displayName))
 	}
+	rules.cores = append(rules.cores, globCore(atRoomGlob))
 	return rules
 }
 
-// Content is 1 + the position of the first enabled content rule matching the body, 0 for none.
-func (r PushRules) Content(body string) int {
+// contentRule is 1 + the position of the first enabled content rule matching the body, 0 for none.
+func (r PushRules) contentRule(body string) int {
 	for i, compiled := range r.compiled {
 		if compiled.MatchString(body) {
 			return i + 1
@@ -168,16 +165,18 @@ func (r PushRules) Content(body string) int {
 	return 0
 }
 
-// Patterns are the body patterns a count read matches case-insensitively: the enabled content rules' and the reader's
-// display name's ("" without one).
-func (r PushRules) Patterns() ([]string, string) {
-	return r.patterns, r.name
+// Cores are what a count read narrows by, as case-insensitive PostgreSQL patterns: a body none of them matches can match
+// no body rule. Evaluate decides on the bodies that pass, so a count and a push decide alike.
+func (r PushRules) Cores() []string {
+	return r.cores
 }
 
-// AtRoomPattern is .m.rule.roomnotif's body pattern.
-var AtRoomPattern = globPattern("@room")
+const atRoomGlob = "@room" // .m.rule.roomnotif's content.body pattern
 
-var atRoom = regexp.MustCompile("(?i)" + AtRoomPattern)
+// AtRoomCore narrows a count read to the events whose body may say @room.
+var AtRoomCore = globCore(atRoomGlob)
+
+var atRoom, _ = globRegexp(atRoomGlob)
 
 // MentionsRoom is whether an event's room mention or body asks to notify the whole room, so its sender's power level
 // decides a rule.
@@ -185,10 +184,15 @@ func MentionsRoom(roomMention bool, body string) bool {
 	return roomMention || atRoom.MatchString(body)
 }
 
-// globPattern is a Matrix glob as a regular expression: it matches a substring of the body that starts and ends at a
-// word boundary, the body's start or end or a character outside [A-Za-z0-9_] (glob-style matching of event_match on
-// content.body, of contains_display_name and of content rules).
-func globPattern(glob string) string {
+// globRegexp is a Matrix glob matched as event_match matches content.body (and contains_display_name and content rules
+// do): case-insensitively, on a substring that starts and ends at a word boundary (the body's start or end, or a
+// character other than a letter, digit or underscore), `*` and `?` standing for any characters on one line.
+func globRegexp(glob string) (*regexp.Regexp, error) {
+	return regexp.Compile(`(?i)(?:^|[^\pL\pN_])(?:` + globCore(glob) + `)(?:[^\pL\pN_]|$)`)
+}
+
+// globCore is the glob's text as a regular expression, without its word boundaries.
+func globCore(glob string) string {
 	var b strings.Builder
 	for _, r := range glob {
 		switch r {
@@ -200,7 +204,7 @@ func globPattern(glob string) string {
 			b.WriteString(regexp.QuoteMeta(string(r)))
 		}
 	}
-	return `(^|\W)(` + b.String() + `)(\W|$)`
+	return b.String()
 }
 
 // message is an m.room.message event: a message, a notice or an edit.
@@ -217,9 +221,9 @@ var pushRuleMatches = map[string]func(PushEvent) bool{
 	".org.matrix.msc4075.rule.rtc.invite_for_me":   func(e PushEvent) bool { return e.Ring && e.MentionsMe },
 	".org.matrix.msc4075.rule.rtc.invite_for_room": func(e PushEvent) bool { return e.Ring && e.RoomMention && e.SenderNotifies },
 	".m.rule.is_user_mention":                      func(e PushEvent) bool { return e.MentionsMe },
-	".m.rule.contains_display_name":                func(e PushEvent) bool { return message(e) && !e.HasMentions && e.DisplayName },
+	".m.rule.contains_display_name":                func(e PushEvent) bool { return message(e) && !e.HasMentions && e.displayName },
 	".m.rule.is_room_mention":                      func(e PushEvent) bool { return e.RoomMention && e.SenderNotifies },
-	".m.rule.roomnotif":                            func(e PushEvent) bool { return message(e) && !e.HasMentions && e.AtRoom && e.SenderNotifies },
+	".m.rule.roomnotif":                            func(e PushEvent) bool { return message(e) && !e.HasMentions && e.atRoom && e.SenderNotifies },
 	".m.rule.reaction":                             func(e PushEvent) bool { return e.Reaction },
 	".m.rule.suppress_edits":                       func(e PushEvent) bool { return e.Edit },
 	".m.rule.call":                                 func(e PushEvent) bool { return e.CallInvite },
@@ -241,7 +245,7 @@ var pushRuleMatches = map[string]func(PushEvent) bool{
 // Evaluate is the outcome of the first enabled rule that matches, in the server's order; none matching notifies nothing.
 func (r PushRules) Evaluate(e PushEvent) PushOutcome {
 	if e.Body != "" && message(e) {
-		e.Content, e.DisplayName, e.AtRoom = r.Content(e.Body), r.named != nil && r.named.MatchString(e.Body), atRoom.MatchString(e.Body)
+		e.content, e.displayName, e.atRoom = r.contentRule(e.Body), r.named != nil && r.named.MatchString(e.Body), atRoom.MatchString(e.Body)
 	}
 	for _, kind := range PushRuleKinds {
 		if outcome, decided := r.evaluateKind(kind, e); decided {
@@ -255,8 +259,8 @@ func (r PushRules) Evaluate(e PushEvent) PushOutcome {
 func (r PushRules) evaluateKind(kind string, e PushEvent) (PushOutcome, bool) {
 	switch kind {
 	case "content": // the server content rule is among r.content
-		if e.Content > 0 && (!e.HasMentions || r.content[e.Content-1].ID != ".m.rule.contains_user_name") {
-			return pushOutcome(r.content[e.Content-1].Actions), true
+		if e.content > 0 && (!e.HasMentions || r.content[e.content-1].ID != ".m.rule.contains_user_name") {
+			return pushOutcome(r.content[e.content-1].Actions), true
 		}
 		return PushOutcome{}, false
 	case "room":

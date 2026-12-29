@@ -703,7 +703,7 @@ func (s *Store) NotificationPushTargets(ctx context.Context, recipient uuid.UUID
 		targets := make([]app.NotificationPushTarget, 0, len(rows))
 		for _, row := range rows {
 			targets = append(targets, app.NotificationPushTarget{ID: row.ID, TransportID: row.TransportID, Adapter: row.Adapter, Class: row.Class,
-				Endpoint: row.Endpoint, Keys: row.Keys, App: row.App, Live: row.Live})
+				Endpoint: row.Endpoint, Keys: row.Keys, App: row.App, Device: row.DeviceID, Live: row.Live})
 		}
 		return targets, mapErr(err)
 	})

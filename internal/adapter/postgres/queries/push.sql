@@ -82,18 +82,20 @@ WITH live_devices AS MATERIALIZED (
       AND a.attribute_type_id=(SELECT id FROM attribute_type WHERE namespace='core' AND name='matrix_device')
 )
 SELECT d.id,d.transport_id,(t.options->>'adapter')::text AS adapter,(t.options->>'class')::text AS class,d.endpoint,d.keys,d.app,
-       (d.device_id IS NULL OR d.device_id IN (SELECT state_key FROM live_devices))::boolean AS live
+       d.device_id,(d.device_id IS NULL OR d.device_id IN (SELECT state_key FROM live_devices))::boolean AS live
 FROM push_subscription d JOIN attribute_type t ON t.id=d.transport_id
 WHERE d.user_id=$1::uuid AND d.status='active';
 
 -- name: RecordNotificationPush :exec
+-- A retirement deletes the registration as the send read it: one re-registered on another device meanwhile stays.
 WITH feedback AS (
     SELECT (v->>'id')::uuid AS id, (v->>'transport_id')::uuid AS transport_id,
-           (v->>'browser')::boolean AS browser, (v->>'gone')::boolean AS gone
+           (v->>'browser')::boolean AS browser, (v->>'gone')::boolean AS gone, v->>'device_id' AS device_id
     FROM jsonb_array_elements(sqlc.arg(feedback)::jsonb) v
 ), retired AS (
     DELETE FROM push_subscription d USING feedback f
     WHERE d.id=f.id AND d.user_id=sqlc.arg(actor)::uuid AND d.transport_id=f.transport_id AND NOT f.browser
+      AND d.device_id IS NOT DISTINCT FROM f.device_id
 )
 UPDATE push_subscription d
 SET status=CASE WHEN f.gone THEN 'expired' ELSE d.status END,

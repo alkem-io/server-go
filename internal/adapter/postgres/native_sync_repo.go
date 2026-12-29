@@ -413,12 +413,7 @@ func (s *BoundStore) countUnread(ctx context.Context, rules kind.PushRules, room
 		return nil, nil
 	}
 	params.Rooms = slices.Collect(maps.Keys(rooms))
-	var name string
-	params.Contents, name = rules.Patterns()
-	params.AtRoom = kind.AtRoomPattern
-	if name != "" {
-		params.DisplayName = &name
-	}
+	params.Cores, params.AtRoom = rules.Cores(), kind.AtRoomCore
 	rows, err := s.q.NativeSyncUnread(ctx, params)
 	if err != nil {
 		return nil, err
@@ -439,9 +434,6 @@ func (s *BoundStore) countUnread(ctx context.Context, rules kind.PushRules, room
 		if !counted {
 			continue
 		}
-		if row.Content {
-			event.Content = rules.Content(row.ContentBody)
-		}
 		room := rooms[row.RoomID]
 		event.Direct, event.MentionsOnly = room.direct, room.mentionsOnly
 		event.SenderNotifies = notifies[[2]uuid.UUID{row.RoomID, row.Notifier}]
@@ -461,7 +453,7 @@ func (s *BoundStore) countUnread(ctx context.Context, rules kind.PushRules, room
 // unreadEvent is a counted group's facts, false for a call signal that neither rings nor invites.
 func unreadEvent(row sqlc.NativeSyncUnreadRow, reader uuid.UUID) (kind.PushEvent, bool) {
 	event := kind.PushEvent{Notice: row.Notice, HasMentions: row.HasMentions, MentionsMe: row.MentionsMe, RoomMention: row.RoomMention,
-		DisplayName: row.DisplayName, AtRoom: row.AtRoom,
+		Body: row.Body,
 		Edit: row.Kind == "replace", Member: row.Kind == "member", Reaction: row.Kind == "reaction"}
 	switch {
 	case row.Kind != "call_notify":

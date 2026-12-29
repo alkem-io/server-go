@@ -124,6 +124,8 @@ internal/adapter/postgres/matrix_device_repo.go:decodeDeviceGrant.deviceID
 internal/adapter/postgres/notification_repo.go:BoundStore.DeviceGrant.deviceID
 # Reason: Matrix C-S device_id named by a device-bound bearer's device scope (#270); an opaque protocol identifier.
 internal/app/actor.go:MatrixDevice.ID
+# Reason: Matrix C-S device_id a push send read for its target (#270), carried in the send's feedback so a retirement deletes only a registration still bound to it; an opaque protocol identifier.
+internal/app/notification_delivery.go:NotificationPushFeedback.Device
 # Reason: Matrix C-S push rule_id, a server rule's dotted name or a client-chosen keyword rule id (#375); not an entity UUID.
 internal/kind/push_rules.go:PushRule.ID
 # Reason: Matrix C-S pusher app_id, the client's reverse-DNS app name its push gateway knows (#375); not an entity UUID.

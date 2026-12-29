@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,6 +101,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE endpoint='phone-token'`).Scan(&phoneRows))
 	require.Zero(t, phoneRows, "the logout transaction deletes the device's registration")
 	register("apns", "late-token", &alertApp, &phone) // a subscribePush that committed after the logout
+	register("apns", "late-voip-token", &voipApp, &phone)
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -156,10 +158,25 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "purpose": "user_conversation_message_direct",
 		"unread_count": fmt.Sprint(badge), "tag": "messaging-digest-direct"}}, chat["fcm-token"].body["message"], "FCM gets a data-only message")
 	var late, removed int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE endpoint='late-token'), count(*) FILTER (WHERE endpoint='removed-app-token')
-	 FROM push_subscription WHERE user_id=$1`, recipient).Scan(&late, &removed))
-	assert.Zero(t, late, "a registration of a logged-out device is retired unsent")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE endpoint IN ('late-token','late-voip-token')),
+	 count(*) FILTER (WHERE endpoint='removed-app-token') FROM push_subscription WHERE user_id=$1`, recipient).Scan(&late, &removed))
+	assert.Zero(t, late, "a registration of a logged-out device is retired unsent, a PushKit one by a chat push too")
 	assert.Equal(t, 1, removed, "a registration whose app is no longer configured is kept")
+	// A retirement removes the registration as the send read it: one re-registered on another session meanwhile stays.
+	register("apns", "rebound-token", &alertApp, &phone)
+	targets, err := store.NotificationPushTargets(ctx, recipient)
+	require.NoError(t, err)
+	stale := targets[slices.IndexFunc(targets, func(target app.NotificationPushTarget) bool { return target.Endpoint == "rebound-token" })]
+	require.False(t, stale.Live)
+	_, err = pool.Exec(ctx, `UPDATE push_subscription SET device_id=NULL WHERE endpoint='rebound-token'`) // a web session's subscribePush
+	require.NoError(t, err)
+	require.NoError(t, store.RecordNotificationPush(ctx, recipient, []app.NotificationPushFeedback{
+		{ID: stale.ID, TransportID: stale.TransportID, Gone: true, Device: stale.Device}}))
+	var rebound int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE endpoint='rebound-token'`).Scan(&rebound))
+	assert.Equal(t, 1, rebound, "the re-registered row survives the stale retirement")
+	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE endpoint='rebound-token'`)
+	require.NoError(t, err)
 	assertNotificationDeliveryState(t, ctx, pool, "user_conversation_message_direct", "sent", "", 1)
 
 	expires := time.Now().Add(30 * time.Second).UnixMilli()
