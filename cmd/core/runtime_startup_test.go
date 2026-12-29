@@ -1265,16 +1265,15 @@ func runtimeStartupHydra(t *testing.T, origin string, hook bool) (string, string
 	return issuer, admin, container
 }
 
-// awaitCoreStartup returns once core answers ready. Boot takes two to three seconds with the race detector and more than
-// five on a busy runner, so the limit only catches a boot that hangs; a boot that fails ends the wait at once. Core's own
-// log goes to a file, so both failures print it.
 // loggedCoreAddress waits for Core's listening line with message in its JSON output and returns the address it bound.
 func loggedCoreAddress(t *testing.T, output *os.File, message string) string {
 	t.Helper()
 	var port int
 	require.Eventually(t, func() bool {
 		log, err := os.ReadFile(output.Name())
-		require.NoError(t, err)
+		if !assert.NoError(t, err) { // the condition runs off the test goroutine, so it must not stop the test
+			return false
+		}
 		for line := range bytes.SplitSeq(log, []byte("\n")) {
 			var entry struct {
 				Message string
@@ -1290,6 +1289,9 @@ func loggedCoreAddress(t *testing.T, output *os.File, message string) string {
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 }
 
+// awaitCoreStartup returns once core answers ready. Boot takes two to three seconds with the race detector and more than
+// five on a busy runner, so the limit only catches a boot that hangs; a boot that fails ends the wait at once. Core's own
+// log goes to a file, so both failures print it.
 func awaitCoreStartup(t *testing.T, client *http.Client, address string, done chan int, output *os.File) {
 	t.Helper()
 	const limit = 30 * time.Second
