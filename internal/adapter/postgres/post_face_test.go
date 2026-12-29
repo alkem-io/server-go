@@ -177,7 +177,9 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // and their phases by the sets' keys, and mapped by space, instead of a probe per card row that analyzed statistics turn
 // into a sequential scan per row (+18).
 // 1264: the actor faces' declarations take their actor types as one keyed set instead of a join (#451).
-const sharedStatementPlanNodes = 1264
+// 1267: a walked key's type comes from the carrier rows mapped once for the statement instead of an entity probe per
+// key (+3).
+const sharedStatementPlanNodes = 1267
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.

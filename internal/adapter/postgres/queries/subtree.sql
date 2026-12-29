@@ -1230,8 +1230,10 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   NULL::bigint,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
   NULL::text,NULL::boolean
- FROM listed l CROSS JOIN LATERAL (SELECT e.entity_type FROM entity e WHERE e.id=l.id OFFSET 0) e
- WHERE NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
+ -- each key's type as page_carrier read it, mapped once for the statement: a key without an entity row has none
+ FROM listed l CROSS JOIN LATERAL (SELECT ((SELECT jsonb_object_agg(c.id,c.entity_type) FROM page_carrier c)->>l.id::text)::public.authz_entity_type
+  AS entity_type OFFSET 0) e
+ WHERE e.entity_type IS NOT NULL AND NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
 ), catalogue_face AS MATERIALIZED (
  -- the page's packs and hubs whose face admits a catalogue field, after the tier
  SELECT f.id,f.entity_type,f.link,f.allowed_fields FROM face_output f
@@ -2041,7 +2043,7 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   OR r.entity_type='post' AND 'post.can.privileges'=ANY(sqlc.arg(can)::text[])
   THEN enum_range(NULL::public.authz_privilege)
   WHEN r.ref='actor' AND r.id IN (SELECT id FROM poll_only_actor)
-   AND NOT EXISTS(SELECT FROM face_declaration d WHERE d.entity_type=r.entity_type AND d.read_meta_fields IS NOT NULL)
+   AND r.entity_type<>ALL(ARRAY(SELECT d.entity_type FROM face_declaration d WHERE d.read_meta_fields IS NOT NULL))
   THEN '{READ_META}'::public.authz_privilege[] ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM refs r WHERE r.ref NOT IN ('child','room_ref')
   OR r.entity_type='post' AND 'post.can.privileges'=ANY(sqlc.arg(can)::text[])
@@ -2610,8 +2612,10 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   NULL::bigint,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
   NULL::text,NULL::boolean
- FROM listed l CROSS JOIN LATERAL (SELECT e.entity_type FROM entity e WHERE e.id=l.id OFFSET 0) e
- WHERE NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
+ -- each key's type as page_carrier read it, mapped once for the statement: a key without an entity row has none
+ FROM listed l CROSS JOIN LATERAL (SELECT ((SELECT jsonb_object_agg(c.id,c.entity_type) FROM page_carrier c)->>l.id::text)::public.authz_entity_type
+  AS entity_type OFFSET 0) e
+ WHERE e.entity_type IS NOT NULL AND NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
 ), catalogue_face AS MATERIALIZED (
  -- the page's packs and hubs whose face admits a catalogue field, after the tier
  SELECT f.id,f.entity_type,f.link,f.allowed_fields FROM face_output f
