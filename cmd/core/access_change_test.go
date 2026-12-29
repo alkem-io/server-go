@@ -252,12 +252,17 @@ func TestParkedUsersLiveSessionIsEndedByTheActorScope(t *testing.T) {
 // the recheck it asks for.
 func TestInvitedAccountAdminSessionEndsWithTheInvitation(t *testing.T) {
 	t.Parallel()
-	ends := map[string]func(f accessFixture, contributor, invitation uuid.UUID) error{
-		"cancelling the invitation": func(f accessFixture, _, invitation uuid.UUID) error {
+	ends := map[string]func(f accessFixture, admin accessUser, contributor, invitation uuid.UUID) error{
+		"cancelling the invitation": func(f accessFixture, _ accessUser, _, invitation uuid.UUID) error {
 			_, err := (&app.MembershipService{Repo: f.store}).Respond(f.ctx(), invitation, "CANCEL")
 			return err
 		},
-		"parking the contributor": func(f accessFixture, contributor, _ uuid.UUID) error {
+		"declining the invitation": func(f accessFixture, admin accessUser, _, invitation uuid.UUID) error {
+			ctx := app.WithActor(f.Context(), app.ActorContext{Requester: admin.UserID, Effective: admin.UserID})
+			_, err := (&app.MembershipService{Repo: f.store}).Respond(ctx, invitation, "REJECT")
+			return err
+		},
+		"parking the contributor": func(f accessFixture, _ accessUser, contributor, _ uuid.UUID) error {
 			return f.store.WithCreation(f.ctx(), func(ctx context.Context, tx app.CreationTx) error {
 				return tx.ParkVirtualContributors(ctx, []uuid.UUID{contributor}, nil)
 			})
@@ -296,7 +301,7 @@ func TestInvitedAccountAdminSessionEndsWithTheInvitation(t *testing.T) {
 			invitation := f.invitation(invited, contributor)
 			require.NotEqual(t, domain.AccessNone, ask(), "the invited account's admin reads the subspace")
 			before := f.after()
-			require.NoError(t, end(f, contributor, invitation))
+			require.NoError(t, end(f, admin, contributor, invitation))
 			var recorded bool
 			require.NoError(t, f.pool.QueryRow(f.ctx(), `SELECT EXISTS(SELECT FROM outbox WHERE kind='access.changed.v1' AND id>$1
  AND aggregate_id=$2 AND payload->>'scope'='subtree')`, before, invited).Scan(&recorded))
