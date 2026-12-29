@@ -207,7 +207,11 @@ func TestReadSubtreePageCanOperandsAndTemplateCapture(t *testing.T) {
 // generic plan, the plan the core serves (plan_cache_mode force_generic_plan), holds no sequential scan of entity,
 // credential or entity_reference, so a one-space read stays bounded by its space and chain.
 // The statement is the shipped text sqlc generated; the padding rows are planted with triggers off in this
-// test's own database.
+// test's own database. The padded entities form a tree, as entities do: 1,541 spaces under the platform and 55,000
+// posts under them, so no parent holds most of the table and ANALYZE always sees two common types. When every padded
+// row was a post under the platform, ANALYZE counted two parents, and the generic estimate of a parent-keyed probe
+// (collection_child) followed the entity types its sample happened to catch, up to a sequential scan when it caught
+// two (#445).
 func TestReadSubtreePageGenericPlanReadsEntitiesByKey(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -216,8 +220,11 @@ func TestReadSubtreePageGenericPlanReadsEntitiesByKey(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
 	for _, step := range []string{`SET LOCAL session_replication_role=replica`,
-		`INSERT INTO entity(id,entity_type,parent_id,handle,created_by) SELECT uuidv7(),'post',platform_id(),'scale-'||g,platform_id()
- FROM generate_series(1,56541) g`,
+		`INSERT INTO entity(id,entity_type,parent_id,handle,created_by) SELECT uuidv7(),'space',platform_id(),'scale-'||g,platform_id()
+ FROM generate_series(1,1541) g`,
+		`WITH h AS (SELECT id,row_number() OVER (ORDER BY id) n FROM entity WHERE handle LIKE 'scale-%')
+ INSERT INTO entity(id,entity_type,parent_id,handle,created_by) SELECT uuidv7(),'post',h.id,'scale-'||(1541+g),platform_id()
+ FROM generate_series(1,55000) g JOIN h ON h.n=g%1541+1`,
 		`WITH p AS (SELECT id,row_number() OVER (ORDER BY id) n FROM entity WHERE handle LIKE 'scale-%')
  INSERT INTO credential(id,actor_id,resource_id,role,created_at,actor_type,resource_type)
  SELECT uuidv7(),a.id,r.id,'member',now(),'user','space' FROM p a JOIN p r ON r.n=(a.n*7)%2400+1 WHERE a.n<=13881`,
