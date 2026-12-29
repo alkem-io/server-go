@@ -116,7 +116,7 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	require.JSONEq(t, rule, readRule())
 	require.Contains(t, string(request(writer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), `".m.rule.room_one_to_one"`)
 	require.NotContains(t, string(request(peer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), roomID)
-	require.Contains(t, string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)), app.MatrixMutedTag)
+	require.NotContains(t, string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)), app.MatrixMutedTag, "the mute reaches the wire as its rule only")
 	var classicPos struct {
 		NextBatch string `json:"next_batch"`
 	}
