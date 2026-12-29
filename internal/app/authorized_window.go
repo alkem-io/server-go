@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -221,18 +223,12 @@ func (s MCPResourceService) CommunityActivityPage(ctx context.Context, guard Gua
 	if err != nil || len(groups) == 0 {
 		return groups, nil, err
 	}
-	readable := make(map[uuid.UUID]bool, len(groups))
+	query.Scopes = scopes
 	for _, group := range groups {
-		readable[group.ID] = true
 		query.Roots = append(query.Roots, group.ID)
 		if cursor != nil {
 			anchor := position.After.Roots[group.ID]
 			query.After = append(query.After, MCPCommunityActivity{CreatedAt: time.UnixMicro(anchor.Time), RowID: anchor.Row})
-		}
-	}
-	for _, scope := range scopes {
-		if readable[scope.RootID] { // a community the page statement withholds keeps none of its scopes
-			query.Scopes = append(query.Scopes, scope)
 		}
 	}
 	remaining, err := s.activityWindows(ctx, guard, query, groups)
@@ -244,10 +240,7 @@ func (s MCPResourceService) CommunityActivityPage(ctx context.Context, guard Gua
 }
 
 func (s MCPResourceService) activityRoots(ctx context.Context, after map[uuid.UUID]mcpActivityAnchor) ([]MCPActivityGroup, []MCPActivityScope, error) {
-	var named []uuid.UUID // nil on a first page: every community
-	for id := range after {
-		named = append(named, id)
-	}
+	named := slices.Collect(maps.Keys(after)) // nil on a first page: every community
 	roots, scopes, err := s.Communities.ListMCPCommunityScopes(ctx, named)
 	if err != nil || len(roots) == 0 {
 		return nil, nil, err
@@ -262,12 +255,15 @@ func (s MCPResourceService) activityRoots(ctx context.Context, after map[uuid.UU
 		return nil, nil, err
 	}
 	var groups []MCPActivityGroup
+	admitted := make(map[uuid.UUID]bool, len(roots))
 	for _, root := range roots {
 		if h := page.Headers[root.ID]; h.Has("READ") {
 			groups = append(groups, MCPActivityGroup{MCPCommunity: root, Name: *cmp.Or(h.DisplayName, new(string))})
+			admitted[root.ID] = true
 		}
 	}
-	return groups, scopes, nil
+	// a community the page statement withholds keeps none of its scopes
+	return groups, slices.DeleteFunc(scopes, func(scope MCPActivityScope) bool { return !admitted[scope.RootID] }), nil
 }
 
 func (s MCPResourceService) activityWindows(ctx context.Context, guard Guard, query MCPCommunityActivityQuery, groups []MCPActivityGroup) (map[uuid.UUID]mcpActivityAnchor, error) {

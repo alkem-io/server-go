@@ -82,11 +82,8 @@ func TestAccountReadsPlan(t *testing.T) {
 		withPlans := slices.DeleteFunc(slices.Clone(fetch), func(id uuid.UUID) bool { return !reads.requested[id].plans || reads.carried[id].plans })
 		details := len(withPlans) != 0 || slices.ContainsFunc(fetch, func(id uuid.UUID) bool { return reads.requested[id].details && !reads.carried[id].details })
 		reads.record(fetch, rows, withHosted, withPlans, details, nil)
-		planned, bare, placed := []uuid.UUID{}, []uuid.UUID{}, []uuid.UUID{}
+		planned, bare, placed := plannedOwners(reads), []uuid.UUID{}, []uuid.UUID{}
 		for owner, account := range reads.accounts {
-			if account != nil && account.AssignmentsAllowed && reads.requested[owner].plans { // from its read or the late batch
-				planned = append(planned, owner)
-			}
 			if !reads.carried[owner].hosted {
 				bare = append(bare, owner)
 			}
@@ -109,6 +106,17 @@ func TestAccountReadsPlan(t *testing.T) {
 		require.ElementsMatch(t, c.bare, bare, "%s: rows without hosted", c.name)
 		require.ElementsMatch(t, c.placed, placed, "%s: placed", c.name)
 	}
+}
+
+// plannedOwners is the owners whose readable plans a path selects, from their account read or the late batch.
+func plannedOwners(reads *accountReads) []uuid.UUID {
+	planned := []uuid.UUID{}
+	for owner, account := range reads.accounts {
+		if account != nil && account.AssignmentsAllowed && reads.requested[owner].plans {
+			planned = append(planned, owner)
+		}
+	}
+	return planned
 }
 
 // A row read without details is read again, for them alone, when a later round selects them, and keeps the hosted read

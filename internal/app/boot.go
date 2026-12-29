@@ -534,15 +534,8 @@ func (r *accountReads) record(missing []uuid.UUID, accounts map[uuid.UUID]*Viewe
 		case account == nil: // none readable, or a refused re-read keeping the row read first: nothing to complete
 			r.accounts[id], r.carried[id] = before, struct{ details, hosted, plans bool }{true, true, true}
 			continue
-		case again && details: // the row read before takes this read's whole row, keeping the hosted and plans this read lacks
-			kept, keptPlans := before.Hosted, before.Assignments
-			if *before = *account; !withHosted {
-				before.Hosted = kept
-			}
-			if !withPlans {
-				before.Assignments = keptPlans
-			}
-			account = before
+		case again && details:
+			account = completed(before, account, withHosted, withPlans)
 		case again: // read again for hosted alone (a refused hosted holds nil slices)
 			before.Hosted, account = account.Hosted, before
 		default:
@@ -557,6 +550,18 @@ func (r *accountReads) record(missing []uuid.UUID, accounts map[uuid.UUID]*Viewe
 			ids.Actors = append(ids.Actors, *account.HostID)
 		}
 	}
+}
+
+// completed is the row read before, taking a later read's whole row and keeping the hosted and plans that read lacks.
+func completed(before, account *ViewerAccount, withHosted, withPlans bool) *ViewerAccount {
+	kept, keptPlans := before.Hosted, before.Assignments
+	if *before = *account; !withHosted {
+		before.Hosted = kept
+	}
+	if !withPlans {
+		before.Assignments = keptPlans
+	}
+	return before
 }
 
 // place finishes D0 step 2 after the page, for the page and then each round of late rows: each round's actor-field demands
