@@ -99,11 +99,6 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  UNION
  SELECT e.id,e.parent_id,e.entity_type='space',e.entity_type FROM up u
  CROSS JOIN LATERAL (SELECT e.* FROM entity e WHERE e.id=u.link AND u.link<>u.id OFFSET 0) e
-), chain_edges AS MATERIALIZED (
- -- Index the already selected edges by parent so each recursive step takes only its own children.
- SELECT jsonb_object_agg(k.link,k.children) AS by_parent
- FROM (SELECT u.link,jsonb_agg(jsonb_build_array(u.id,u.space)) AS children
-  FROM up u WHERE u.id<>u.link GROUP BY u.link) k
 ), chain(id,space,root,spaces,nearest) AS (
  -- carried down from the top (parent_id = id), never climbed per row: each entity's topmost space and its count of spaces
  SELECT u.id,u.space,CASE WHEN u.space THEN u.id END,u.space::integer,CASE WHEN u.space THEN u.id END
@@ -111,9 +106,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  UNION ALL
  SELECT u.id,u.space,COALESCE(c.root,CASE WHEN u.space THEN u.id END),c.spaces+u.space::integer,
   CASE WHEN u.space THEN u.id ELSE c.nearest END
- FROM chain c CROSS JOIN JSON_TABLE(
-  (SELECT e.by_parent FROM chain_edges e)->c.id::text, '$[*]'
-  COLUMNS(id uuid PATH '$[0]',space boolean PATH '$[1]')) u
+ -- each recursive step joins only its own children among the already selected edges
+ FROM chain c JOIN (SELECT DISTINCT u.id,u.link,u.space FROM up u WHERE u.id<>u.link) u ON u.link=c.id
 ), shown AS MATERIALIZED (
  -- a row's root is the topmost space above it (itself without one), its depth the spaces above it
  SELECT b.o,b.id,b.link,b.out_link,b.held,COALESCE(c.root,b.id) AS root,COALESCE(c.spaces,0) AS depth,b.entity_type,b.handle,b.created_at,

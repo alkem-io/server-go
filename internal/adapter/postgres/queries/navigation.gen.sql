@@ -82,11 +82,6 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  CROSS JOIN LATERAL (SELECT t.read_privilege,t.allowed_entity_types FROM attribute_type t WHERE t.id=(b.binding).attribute_type_id OFFSET 0) t
  JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
   ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
-), chain_edges AS MATERIALIZED (
- -- Index the already selected edges by parent so each recursive step takes only its own children.
- SELECT jsonb_object_agg(k.link,k.children) AS by_parent
- FROM (SELECT u.link,jsonb_agg(jsonb_build_array(u.id,u.space)) AS children
-  FROM up u WHERE u.id<>u.link GROUP BY u.link) k
 ), chain(id,space,root,spaces,nearest) AS (
  -- carried down from the top (parent_id = id), never climbed per row: each entity's topmost space and its count of spaces
  SELECT u.id,u.space,CASE WHEN u.space THEN u.id END,u.space::integer,CASE WHEN u.space THEN u.id END
@@ -94,9 +89,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  UNION ALL
  SELECT u.id,u.space,COALESCE(c.root,CASE WHEN u.space THEN u.id END),c.spaces+u.space::integer,
   CASE WHEN u.space THEN u.id ELSE c.nearest END
- FROM chain c CROSS JOIN JSON_TABLE(
-  (SELECT e.by_parent FROM chain_edges e)->c.id::text, '$[*]'
-  COLUMNS(id uuid PATH '$[0]',space boolean PATH '$[1]')) u
+ -- each recursive step joins only its own children among the already selected edges
+ FROM chain c JOIN (SELECT DISTINCT u.id,u.link,u.space FROM up u WHERE u.id<>u.link) u ON u.link=c.id
 ), shown AS MATERIALIZED (
  -- a row's root is the topmost space above it (itself without one), its depth the spaces above it
  SELECT b.o,b.id,b.link,b.out_link,b.held,COALESCE(c.root,b.id) AS root,COALESCE(c.spaces,0) AS depth,b.entity_type,b.handle,b.created_at,
@@ -276,12 +270,12 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  GROUP BY t.lead,t.entity_type,t.privileges,t.handle_policy,t.settings_attribute
 ), tag_label AS MATERIALIZED (
  -- Only disclosed faces with a selected label field supply owner keys for the label read. The tiers that allow one are
- -- mapped once for the statement, and each face looks its tier up.
+ -- read once for the statement, and each face joins its tier.
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
- FROM faces h CROSS JOIN LATERAL (SELECT (SELECT jsonb_object_agg(concat_ws(' ',a.lead,a.entity_type,a.privileges),a.allowed_fields)
-   FROM tier a WHERE a.privileges IS NOT NULL
-    AND ('tags'=ANY(a.allowed_fields) OR a.lead AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[]))
-  ->concat_ws(' ',h.ref='actor',h.entity_type,h.privileges) AS allowed_fields OFFSET 0) a
+ FROM (SELECT DISTINCT h.id,h.ref,h.entity_type,h.privileges FROM faces h) h
+ JOIN (SELECT DISTINCT a.lead,a.entity_type,a.privileges,a.allowed_fields FROM tier a WHERE a.privileges IS NOT NULL
+    AND ('tags'=ANY(a.allowed_fields) OR a.lead AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[])) a
+  ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR sqlc.narg(profile_label_names)::text[] IS NOT NULL FROM input i)
  AND a.allowed_fields IS NOT NULL
@@ -300,7 +294,7 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   array_agg(s.name ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_names,
   array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_values
  FROM tag_label l JOIN tag_value v ON v.id=l.value_id JOIN tag_set s ON s.id=v.choice_set_id
- WHERE l.allowed_fields?s.name AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
+ WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
  GROUP BY l.entity_id
 ), root_status AS MATERIALIZED (
  -- Every walked card uses the visibility of its top-level space.
@@ -347,7 +341,7 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   SELECT f.id FROM faces f WHERE f.entity_type='space'))
 ), privacy AS MATERIALIZED (
  -- Reuse the requested facts by owner in the face projection.
- SELECT jsonb_object_agg(v.entity_id,(v.value).string_value='inherit') AS by_space
+ SELECT v.entity_id,(v.value).string_value='inherit' AS inherit
  FROM entity_fact v WHERE v.fact_id='parent_rights_policy' AND v.entity_id=ANY(ARRAY(
   SELECT f.id FROM faces f CROSS JOIN input i WHERE f.entity_type='space'
   AND 'isContentPublic'=ANY(CASE WHEN f.ref='actor' THEN i.actor_fields ELSE i.fields END)))
@@ -357,7 +351,7 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
    ELSE array_remove(array_remove(array_remove(array_remove(a.allowed_fields,'host'),'memberCount'),'membership'),'leads') END AS allowed_fields,
   f.can_known,f.can_true,CASE WHEN s.id IS NOT NULL THEN st.status END::text AS status,
   CASE WHEN s.id IS NOT NULL THEN f.depth END::integer AS depth,
-  ((SELECT v.by_space FROM privacy v)->>s.id::text)::boolean AS is_content_public,
+  pv.inherit AS is_content_public,
   s.pinned,s.sort_order,CASE WHEN f.ref='page' THEN COALESCE(f.own_roles,'{}') END::text[] AS own_roles,
   CASE WHEN f.ref='page' THEN COALESCE(f.lead_ids,'{}') END::uuid[] AS lead_ids,
   CASE WHEN COALESCE(rr.fixed_handle,f.handle) IS NOT NULL THEN rr.prefix||ARRAY[COALESCE(rr.fixed_handle,f.handle)] END::text[] AS url_parts,
@@ -366,6 +360,7 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  FROM node n LEFT JOIN faces f ON f.id=n.id CROSS JOIN input i
  LEFT JOIN tier a ON a.lead=(f.ref='actor') AND a.entity_type=f.entity_type AND a.privileges=f.privileges
  LEFT JOIN space_faces s ON s.id=f.id
+ LEFT JOIN (SELECT DISTINCT v.entity_id,v.inherit FROM privacy v) pv ON pv.entity_id=s.id
  LEFT JOIN root_status st ON st.root=f.root
  LEFT JOIN parent_type p ON p.id=f.parent
  LEFT JOIN route_rule rr ON rr.parent_type=p.entity_type AND rr.child_type=f.entity_type AND rr.depth=COALESCE(f.depth,0)
