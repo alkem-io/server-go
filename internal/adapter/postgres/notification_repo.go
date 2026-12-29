@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,8 +79,17 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 			return false, err
 		}
 		if message != nil {
+			// A removed message's notifications name its sender among their actor refs.
+			var senderRefs []byte
+			sender, err := bound.q.ChatMessageSender(ctx, *message)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return false, err
+			}
+			if sender != nil {
+				senderRefs = []byte(`["` + sender.String() + `"]`)
+			}
 			recipients, err := bound.q.RemoveChatNotificationRows(ctx, sqlc.RemoveChatNotificationRowsParams{
-				MessageID: *message, SourceKinds: []string{event.Kind, app.NativeMessageTextChangedKind},
+				MessageID: *message, SourceKinds: []string{event.Kind, app.NativeMessageTextChangedKind}, SenderRefs: senderRefs,
 			})
 			bound.SignalAfterCommit(app.LiveInbox, recipients, nil)
 			return false, err
@@ -618,17 +629,8 @@ func (s *Store) RecordNotificationPush(ctx context.Context, recipient uuid.UUID,
 }
 
 func (s *BoundStore) scheduleNotifications(ctx context.Context, outboxID int64, targets []notificationTarget, plans map[uuid.UUID]notificationPurposePlan) ([]bool, error) {
-	type timed struct {
-		Recipient uuid.UUID `json:"recipient"`
-		Key       string    `json:"state_key"`
-		Mode      string    `json:"mode"`
-		OutboxID  int64     `json:"outbox_id"`
-		Position  int       `json:"position"`
-		Quiet     int32     `json:"quiet"`
-		Max       int32     `json:"max"`
-	}
 	ready := make([]bool, len(targets))
-	var pending []timed
+	pending := make(map[notificationWindow]debounceSchedule)
 	for i, target := range targets {
 		plan := plans[target.row.PurposeID]
 		timing := plan.Debounce[target.channel]
@@ -646,17 +648,112 @@ func (s *BoundStore) scheduleNotifications(ctx context.Context, outboxID int64, 
 		default:
 			return nil, domain.ErrInvalid
 		}
-		pending = append(pending, timed{target.row.RecipientID, key, timing.Mode, outboxID, i, timing.Quiet, timing.Max})
+		window := notificationWindow{target.row.RecipientID, key}
+		if _, twice := pending[window]; twice { // one statement could not schedule a window twice either
+			return nil, domain.ErrInvalid
+		}
+		pending[window] = debounceSchedule{timing.Mode, i, timing.Quiet, timing.Max}
 	}
 	if len(pending) == 0 {
 		return ready, nil
 	}
-	raw, _ := json.Marshal(pending)
-	positions, err := s.q.ScheduleNotificationWindows(ctx, raw)
-	for _, position := range positions {
-		ready[position] = true
+	var now time.Time
+	var kind uuid.UUID
+	absent := make(map[notificationWindow]bool, len(pending))
+	written, err := rewriteStoredJSON(ctx, func(ctx context.Context, missed []notificationWindow) ([]notificationWindow, [][]byte, error) {
+		if missed == nil {
+			missed = slices.Collect(maps.Keys(pending))
+		}
+		var params sqlc.NotificationWindowsParams
+		for _, window := range missed {
+			params.Recipients, params.StateKeys = append(params.Recipients, window.recipient), append(params.StateKeys, window.key)
+		}
+		rows, err := s.q.NotificationWindows(ctx, params)
+		windows, values := make([]notificationWindow, len(rows)), make([][]byte, len(rows))
+		for i, row := range rows {
+			windows[i], values[i], now, kind = notificationWindow{row.Recipient, row.StateKey}, row.Value, row.Now, row.Kind
+			absent[windows[i]] = row.Value == nil
+		}
+		return windows, values, err
+	}, func(window notificationWindow, value map[string]json.RawMessage) (bool, error) {
+		return pending[window].apply(value, absent[window], now, outboxID)
+	}, func(ctx context.Context, windows []notificationWindow, observed, next [][]byte) ([]notificationWindow, error) {
+		params := sqlc.WriteNotificationWindowsParams{Kind: kind, Observed: observed, Next: next}
+		for _, window := range windows {
+			params.Recipients, params.StateKeys = append(params.Recipients, window.recipient), append(params.StateKeys, window.key)
+			params.Windows = append(params.Windows, window.recipient.String()+" "+window.key)
+		}
+		rows, err := s.q.WriteNotificationWindows(ctx, params)
+		done := make([]notificationWindow, len(rows))
+		for i, row := range rows {
+			done[i] = notificationWindow{row.ActorID, row.StateKey}
+		}
+		return done, err
+	})
+	for _, window := range written {
+		if schedule := pending[window]; schedule.mode == "leading" {
+			ready[schedule.position] = true
+		}
 	}
 	return ready, mapErr(err)
+}
+
+// notificationWindow is a recipient's debounce window: its core.notification_debounce state key.
+type notificationWindow struct {
+	recipient uuid.UUID
+	key       string
+}
+
+type debounceSchedule struct {
+	mode       string
+	position   int
+	quiet, max int32
+}
+
+// apply schedules one notification on its window at now: a leading window opens when absent or past its quiet time, and
+// the notification goes out at once; a digest window starts pending, or moves its quiet time to now plus the quiet
+// interval, but no later than its first pending time plus the maximum.
+func (d debounceSchedule) apply(window map[string]json.RawMessage, absent bool, now time.Time, outboxID int64) (bool, error) {
+	quiet := now.Add(time.Duration(d.quiet) * time.Second)
+	if d.mode == "leading" {
+		if !absent {
+			until, err := windowTime(window["quiet_until"])
+			if err != nil || until == nil || until.After(now) {
+				return false, err
+			}
+		}
+		clear(window)
+		window["last_sent_at"], window["quiet_until"] = jsonTimestamp(now), jsonTimestamp(quiet)
+		return true, nil
+	}
+	if absent {
+		window["pending_outbox_id"] = strconv.AppendInt(nil, outboxID, 10)
+		window["first_pending_at"] = jsonTimestamp(now)
+	} else if first, err := windowTime(window["first_pending_at"]); err != nil {
+		return false, err
+	} else if first != nil && first.Add(time.Duration(d.max)*time.Second).Before(quiet) {
+		quiet = first.Add(time.Duration(d.max) * time.Second)
+	}
+	window["quiet_until"] = jsonTimestamp(quiet)
+	return true, nil
+}
+
+// windowTime reads a stored window time; absent or null is nil.
+func windowTime(raw json.RawMessage) (*time.Time, error) {
+	var text *string
+	if raw == nil {
+		return nil, nil
+	}
+	if err := json.Unmarshal(raw, &text); err != nil || text == nil {
+		return nil, err
+	}
+	at, err := time.Parse(time.RFC3339Nano, *text)
+	return &at, err
+}
+
+// jsonTimestamp is a time as PostgreSQL writes a timestamptz into JSON in a UTC session.
+func jsonTimestamp(at time.Time) json.RawMessage {
+	return json.RawMessage(`"` + at.UTC().Format("2006-01-02T15:04:05.999999-07:00") + `"`)
 }
 
 func (s *Store) MaterializeDueNotification(ctx context.Context, origin string) (bool, error) {

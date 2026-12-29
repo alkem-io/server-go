@@ -188,8 +188,12 @@ func (t *membershipTx) ClaimVerifiedEmailInvitations(ctx context.Context, actor 
 }
 
 func (t *membershipTx) SeedInvitationLanguage(ctx context.Context, actor uuid.UUID, language string) error {
+	value, err := json.Marshal(map[string]any{"language": language, "language_offer_answered": true})
+	if err != nil {
+		return err
+	}
 	return mapErr(t.q.SeedInvitationLanguage(ctx, sqlc.SeedInvitationLanguageParams{
-		Actor: actor, Author: app.VerdictActor(ctx), Language: language,
+		Actor: actor, Author: app.VerdictActor(ctx), Value: value,
 	}))
 }
 

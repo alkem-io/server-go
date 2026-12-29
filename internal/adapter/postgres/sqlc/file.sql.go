@@ -737,6 +737,17 @@ func (q *Queries) FileBucketQuota(ctx context.Context, bucket uuid.UUID) (FileBu
 	return i, err
 }
 
+const FileContentMetadata = `-- name: FileContentMetadata :one
+SELECT content_metadata FROM file WHERE id=$1::uuid
+`
+
+func (q *Queries) FileContentMetadata(ctx context.Context, file uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, FileContentMetadata, file)
+	var content_metadata []byte
+	err := row.Scan(&content_metadata)
+	return content_metadata, err
+}
+
 const FileRepairSnapshots = `-- name: FileRepairSnapshots :many
 SELECT d.id AS owner,d.doc_type::text AS kind,d.content_version,f.id AS file,f.bucket_id AS bucket,
  f.content_hash AS hash,f.size,f.name,f.mime
@@ -1197,10 +1208,11 @@ UNION ALL SELECT 'reference','00000000-0000-0000-0000-000000000000'::uuid,extra.
  UNION ALL SELECT text.body FROM link l
  CROSS JOIN LATERAL unnest(ARRAY[l.uri,l.title,l.description]) AS text(body)
  WHERE l.owner_entity_id=$2::uuid AND text.body IS NOT NULL
- UNION ALL SELECT jsonb_build_object('message',r.message,'answers',r.answers)::text FROM membership_request r
- WHERE r.id=$2::uuid AND (r.message IS NOT NULL OR r.answers IS NOT NULL)
- UNION ALL SELECT jsonb_build_object('body',m.payload->>'body','formatted_body',m.payload->>'formatted_body')::text FROM message m
- WHERE m.scope_id=$2::uuid AND (m.payload->>'body' IS NOT NULL OR m.payload->>'formatted_body' IS NOT NULL)
+ UNION ALL SELECT text.body FROM membership_request r CROSS JOIN LATERAL (VALUES (r.message),(r.answers::text)) text(body)
+ WHERE r.id=$2::uuid AND text.body IS NOT NULL
+ UNION ALL SELECT text.body FROM message m
+ CROSS JOIN LATERAL (VALUES (m.payload->>'body'),(m.payload->>'formatted_body')) text(body)
+ WHERE m.scope_id=$2::uuid AND text.body IS NOT NULL
 ) extra WHERE $1::boolean
 `
 
@@ -1946,21 +1958,25 @@ func (q *Queries) SetGalleryItem(ctx context.Context, arg SetGalleryItemParams) 
 	return items, nil
 }
 
-const SetImageAspectRatio = `-- name: SetImageAspectRatio :exec
-UPDATE file SET content_metadata=content_metadata||jsonb_build_object('imageAspectRatio',$1::float8)
-WHERE id=$2::uuid
+const SetImageAspectRatio = `-- name: SetImageAspectRatio :execrows
+UPDATE file SET content_metadata=$1::jsonb
+WHERE id=$2::uuid AND content_metadata=$3::jsonb
 `
 
 type SetImageAspectRatioParams struct {
-	AspectRatio float64
-	File        uuid.UUID
+	Metadata []byte
+	File     uuid.UUID
+	Observed []byte
 }
 
 // A profile image's display aspect ratio is its file's imageAspectRatio, as the importer carries legacy visual.aspectRatio and
 // every reader of the slots reads it (file references contract (a)).
-func (q *Queries) SetImageAspectRatio(ctx context.Context, arg SetImageAspectRatioParams) error {
-	_, err := q.db.Exec(ctx, SetImageAspectRatio, arg.AspectRatio, arg.File)
-	return err
+func (q *Queries) SetImageAspectRatio(ctx context.Context, arg SetImageAspectRatioParams) (int64, error) {
+	result, err := q.db.Exec(ctx, SetImageAspectRatio, arg.Metadata, arg.File, arg.Observed)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const SetOfficePreview = `-- name: SetOfficePreview :execrows

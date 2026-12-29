@@ -3,17 +3,10 @@ UPDATE profile SET
   display_name=COALESCE(sqlc.narg(display_name)::text,display_name),
   tagline=COALESCE(sqlc.narg(tagline)::text,tagline),
   description=COALESCE(sqlc.narg(description)::text,description),
-  location=CASE WHEN sqlc.narg(location_patch)::jsonb IS NULL THEN location
-    ELSE CASE WHEN
-      COALESCE(sqlc.narg(location_patch)::jsonb->'city',location->'city','null'::jsonb) IS DISTINCT FROM COALESCE(location->'city','null'::jsonb)
-      OR COALESCE(sqlc.narg(location_patch)::jsonb->'country',location->'country','null'::jsonb) IS DISTINCT FROM COALESCE(location->'country','null'::jsonb)
-    THEN jsonb_build_object(
-      'city',COALESCE(sqlc.narg(location_patch)::jsonb->'city',location->'city'),
-      'country',COALESCE(sqlc.narg(location_patch)::jsonb->'country',location->'country')
-    ) ELSE location END
-  END,
+  location=COALESCE(sqlc.narg(location)::jsonb,location),
   updated_at=now()
 WHERE entity_id=sqlc.arg(id)::uuid
+  AND (sqlc.narg(location)::jsonb IS NULL OR location IS NOT DISTINCT FROM sqlc.narg(observed_location)::jsonb)
 RETURNING old.location IS DISTINCT FROM new.location AS location_changed;
 
 -- name: AboutLocationToGeocode :one
@@ -28,6 +21,8 @@ WHERE p.entity_id>sqlc.arg(after_id)::uuid AND e.id>sqlc.arg(after_id)::uuid
 ORDER BY p.entity_id LIMIT sqlc.arg(page_size)::int;
 
 -- name: StoreAboutCoordinates :exec
-UPDATE profile SET location=location || jsonb_build_object('lat',sqlc.arg(lat)::double precision,'lng',sqlc.arg(lng)::double precision),
-  updated_at=now()
+UPDATE profile SET location=sqlc.arg(location)::jsonb,updated_at=now()
 WHERE entity_id=sqlc.arg(id)::uuid AND location=sqlc.arg(observed_location)::jsonb;
+
+-- name: ProfileLocation :one
+SELECT location FROM profile WHERE entity_id=sqlc.arg(id)::uuid;

@@ -47,11 +47,10 @@ func (q *Queries) ActivitySource(ctx context.Context, id int64) (ActivitySourceR
 
 const MaterializeActivity = `-- name: MaterializeActivity :one
 WITH projection AS MATERIALIZED (
- SELECT (doc->>'id')::uuid AS id,doc->>'type' AS type,
-  (doc->>'actor_id')::uuid AS actor_id,(doc->>'initiator_id')::uuid AS initiator_id,
-  (doc->>'subject_id')::uuid AS subject_id,(doc->>'scope_id')::uuid AS scope_id,
-  (doc->>'root_id')::uuid AS root_id,(doc->>'created_at')::timestamptz AS created_at
- FROM (SELECT to_jsonb(activity_projection($3::text,$4::jsonb,$5::bigint,$6::jsonb))::jsonb AS doc) projected
+ SELECT p.id::uuid AS id,p.type::text AS type,p.actor_id::uuid AS actor_id,p.initiator_id::uuid AS initiator_id,
+  p.subject_id::uuid AS subject_id,p.scope_id::uuid AS scope_id,p.root_id::uuid AS root_id,p.created_at::timestamptz AS created_at
+ FROM activity_projection($3::text,$4::jsonb,$5::bigint,$6::jsonb)
+  AS p(id,type,actor_id,initiator_id,subject_id,scope_id,root_id,created_at)
 ), duplicate AS MATERIALIZED (
  SELECT 1 FROM activity a
  WHERE a.created_at=(SELECT p.created_at FROM projection p) AND a.id=(SELECT p.id FROM projection p)

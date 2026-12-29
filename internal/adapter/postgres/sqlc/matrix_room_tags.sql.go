@@ -11,6 +11,25 @@ import (
 	"github.com/google/uuid"
 )
 
+const MatrixMemberRoomTags = `-- name: MatrixMemberRoomTags :one
+SELECT tags.value FROM entity_actor_attribute tags JOIN attribute_type kind ON kind.id=tags.attribute_type_id
+WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
+  AND tags.entity_id=$1::uuid AND tags.actor_id=$1::uuid
+  AND tags.state_key=$2::uuid::text
+`
+
+type MatrixMemberRoomTagsParams struct {
+	Member uuid.UUID
+	Room   uuid.UUID
+}
+
+func (q *Queries) MatrixMemberRoomTags(ctx context.Context, arg MatrixMemberRoomTagsParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, MatrixMemberRoomTags, arg.Member, arg.Room)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
+
 const MatrixRoomTagReadable = `-- name: MatrixRoomTagReadable :one
 WITH target AS MATERIALIZED (
  SELECT e.id FROM entity e
@@ -114,25 +133,34 @@ func (q *Queries) ReadNativeRoomAccountData(ctx context.Context, arg ReadNativeR
 	return items, nil
 }
 
-const RemoveMatrixMemberRoomTag = `-- name: RemoveMatrixMemberRoomTag :exec
+const ReplaceMatrixMemberRoomTags = `-- name: ReplaceMatrixMemberRoomTags :execrows
 UPDATE entity_actor_attribute tags
-SET value=tags.value #- ARRAY['tags',$1::text],updated_at=now()
+SET value=$1::jsonb,updated_at=now()
 FROM attribute_type kind
 WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
   AND tags.attribute_type_id=kind.id AND tags.entity_id=$2::uuid
   AND tags.actor_id=$2::uuid AND tags.state_key=$3::uuid::text
-  AND tags.value->'tags' ? $1::text
+  AND tags.value=$4::jsonb
 `
 
-type RemoveMatrixMemberRoomTagParams struct {
-	Tag    string
-	Member uuid.UUID
-	Room   uuid.UUID
+type ReplaceMatrixMemberRoomTagsParams struct {
+	Value    []byte
+	Member   uuid.UUID
+	Room     uuid.UUID
+	Observed []byte
 }
 
-func (q *Queries) RemoveMatrixMemberRoomTag(ctx context.Context, arg RemoveMatrixMemberRoomTagParams) error {
-	_, err := q.db.Exec(ctx, RemoveMatrixMemberRoomTag, arg.Tag, arg.Member, arg.Room)
-	return err
+func (q *Queries) ReplaceMatrixMemberRoomTags(ctx context.Context, arg ReplaceMatrixMemberRoomTagsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, ReplaceMatrixMemberRoomTags,
+		arg.Value,
+		arg.Member,
+		arg.Room,
+		arg.Observed,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const UpdateMatrixActorState = `-- name: UpdateMatrixActorState :execrows

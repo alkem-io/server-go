@@ -168,7 +168,7 @@ WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]);
 SELECT m.id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
 FROM message m JOIN attribute_type k ON k.id=m.kind_id
 WHERE m.sender_id=ANY(sqlc.arg(actors)::uuid[]) AND k.options->>'channel'='timeline'
-  AND m.payload-ARRAY['refs']<>'{}';
+  AND m.payload @? '$.keyvalue() ? (@.key != "refs")';
 
 -- name: ScrubActorMessageBody :execrows
 -- The row's SET list names its sender for the message guard before the guard trigger reads it.
@@ -179,22 +179,47 @@ UPDATE message m SET
 FROM ROWS FROM(unnest(sqlc.arg(ids)::uuid[]),unnest(sqlc.arg(versions)::text[]),unnest(sqlc.arg(scrubbed)::jsonb[])) p(id,version,scrubbed)
 WHERE m.id=p.id AND m.sender_id=ANY(sqlc.arg(actors)::uuid[]) AND m.xmin=p.version::xid;
 
--- name: RemoveFrozenActorFacts :exec
-WITH events AS (
- UPDATE outbox SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-sqlc.arg(keys)::text[])
- WHERE payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[]) AND (payload->'actor_facts') ?| sqlc.arg(keys)::text[]
-), feed AS (
- UPDATE activity SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-sqlc.arg(keys)::text[])
- WHERE payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[]) AND (payload->'actor_facts') ?| sqlc.arg(keys)::text[]
-), own_inbox AS (
+-- name: DropErasedActorNotifications :exec
+WITH own_inbox AS (
  DELETE FROM notification WHERE recipient_id=ANY(sqlc.arg(actors)::uuid[])
-), other_inbox AS (
- UPDATE notification SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-sqlc.arg(keys)::text[])
- WHERE recipient_id<>ALL(sqlc.arg(actors)::uuid[]) AND payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[])
- AND (payload->'actor_facts') ?| sqlc.arg(keys)::text[]
 )
 UPDATE notification_delivery SET state='suppressed',payload=NULL,destination=NULL,outcome='actor_erased',updated_at=now()
 WHERE recipient_id=ANY(sqlc.arg(actors)::uuid[]) OR payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[]);
+
+-- name: FrozenActorFactPayloads :many
+-- The frozen event, feed and other recipients' inbox payloads that still carry an erased actor's facts, by row key.
+SELECT 'outbox'::text AS source,o.created_at,o.id AS row_id,'00000000-0000-0000-0000-000000000000'::uuid AS id,o.payload
+FROM outbox o
+WHERE o.payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[]) AND (o.payload->'actor_facts') ?| sqlc.arg(keys)::text[]
+UNION ALL
+SELECT 'activity',a.created_at,a.row_id,'00000000-0000-0000-0000-000000000000'::uuid,a.payload FROM activity a
+WHERE a.payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[]) AND (a.payload->'actor_facts') ?| sqlc.arg(keys)::text[]
+UNION ALL
+SELECT 'notification',n.created_at,0,n.id,n.payload FROM notification n
+WHERE n.recipient_id<>ALL(sqlc.arg(actors)::uuid[]) AND n.payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[])
+ AND (n.payload->'actor_facts') ?| sqlc.arg(keys)::text[]
+ORDER BY 1,2,3,4;
+
+-- name: RemoveFrozenActorFacts :many
+-- Each payload finds its values by its row's position among its table's rows, and is replaced only over the value read
+-- (FrozenActorFactPayloads); the trigger admits actor-fact removal only.
+WITH events AS (
+ UPDATE outbox o SET payload=(sqlc.arg(outbox_next)::jsonb[])[array_position(sqlc.arg(outbox_ids)::bigint[],o.id)]
+ WHERE o.id=ANY(sqlc.arg(outbox_ids)::bigint[])
+   AND o.payload=(sqlc.arg(outbox_observed)::jsonb[])[array_position(sqlc.arg(outbox_ids)::bigint[],o.id)]
+ RETURNING 'outbox'::text AS source,o.created_at,o.id AS row_id,'00000000-0000-0000-0000-000000000000'::uuid AS id
+), feed AS (
+ UPDATE activity a SET payload=(sqlc.arg(feed_next)::jsonb[])[array_position(sqlc.arg(feed_rows)::bigint[],a.row_id)]
+ WHERE a.created_at=ANY(sqlc.arg(feed_created)::timestamptz[]) AND a.row_id=ANY(sqlc.arg(feed_rows)::bigint[])
+   AND a.payload=(sqlc.arg(feed_observed)::jsonb[])[array_position(sqlc.arg(feed_rows)::bigint[],a.row_id)]
+ RETURNING 'activity'::text AS source,a.created_at,a.row_id,'00000000-0000-0000-0000-000000000000'::uuid AS id
+), inbox AS (
+ UPDATE notification n SET payload=(sqlc.arg(inbox_next)::jsonb[])[array_position(sqlc.arg(inbox_ids)::uuid[],n.id)]
+ WHERE n.created_at=ANY(sqlc.arg(inbox_created)::timestamptz[]) AND n.id=ANY(sqlc.arg(inbox_ids)::uuid[])
+   AND n.payload=(sqlc.arg(inbox_observed)::jsonb[])[array_position(sqlc.arg(inbox_ids)::uuid[],n.id)]
+ RETURNING 'notification'::text AS source,n.created_at,0::bigint AS row_id,n.id
+)
+SELECT * FROM events UNION ALL SELECT * FROM feed UNION ALL SELECT * FROM inbox;
 
 -- name: ReadActorScrubAuditEntries :many
 WITH addressed AS MATERIALIZED (

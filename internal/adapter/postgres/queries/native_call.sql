@@ -22,5 +22,5 @@ FROM entity_actor_attribute
 WHERE entity_id=actor_id AND attribute_type_id=(
   SELECT id FROM attribute_type WHERE namespace='native' AND kind='actor_state' AND name=sqlc.arg(kind_name)::text
 )
-  AND (value->'expires_at_unix')<=to_jsonb(floor(extract(epoch FROM statement_timestamp()))::bigint)
+  AND (value->'expires_at_unix')<=sqlc.arg(now_unix)::jsonb
 ORDER BY (value->'expires_at_unix'),updated_at LIMIT 256;

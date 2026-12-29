@@ -1240,7 +1240,7 @@ func (q *Queries) RoleCapacity(ctx context.Context, arg RoleCapacityParams) ([]R
 const SeedInvitationLanguage = `-- name: SeedInvitationLanguage :exec
 WITH written AS (
  INSERT INTO entity_attribute AS a (entity_id,attribute_type_id,value,updated_at,updated_by)
- SELECT $1::uuid,t.id,jsonb_build_object('language',$2::text,'language_offer_answered',true),now(),$3::uuid
+ SELECT $1::uuid,t.id,$2::jsonb,now(),$3::uuid
  FROM attribute_type t WHERE t.namespace='core' AND t.name='user_settings'
  ON CONFLICT (entity_id,attribute_type_id) DO UPDATE SET value=a.value || EXCLUDED.value,updated_at=now(),updated_by=EXCLUDED.updated_by
  WHERE a.value->>'language' IS NULL AND COALESCE((a.value->>'language_offer_answered')::boolean,false)=false
@@ -1250,13 +1250,13 @@ UPDATE entity SET updated_at=now() WHERE id IN (SELECT entity_id FROM written)
 `
 
 type SeedInvitationLanguageParams struct {
-	Actor    uuid.UUID
-	Language string
-	Author   uuid.UUID
+	Actor  uuid.UUID
+	Value  []byte
+	Author uuid.UUID
 }
 
 func (q *Queries) SeedInvitationLanguage(ctx context.Context, arg SeedInvitationLanguageParams) error {
-	_, err := q.db.Exec(ctx, SeedInvitationLanguage, arg.Actor, arg.Language, arg.Author)
+	_, err := q.db.Exec(ctx, SeedInvitationLanguage, arg.Actor, arg.Value, arg.Author)
 	return err
 }
 

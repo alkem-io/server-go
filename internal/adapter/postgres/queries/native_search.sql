@@ -12,7 +12,7 @@ CROSS JOIN LATERAL (
  SELECT m.* FROM message m JOIN attribute_type t ON t.id=m.kind_id
  WHERE m.id=requested.id AND m.owner_actor_id IS NULL
   AND t.namespace='native' AND t.kind='message' AND t.name IN ('text','media')
-  AND m.payload - 'refs' <> '{}'::jsonb AND NOT message_redacted(m.id) OFFSET 0
+  AND m.payload @? '$.keyvalue() ? (@.key != "refs")' AND NOT message_redacted(m.id) OFFSET 0
 ) m
 JOIN room r ON r.id=m.scope_id
 JOIN entity e ON e.id=r.id AND e.authoring_scope_id IS NULL
@@ -21,7 +21,7 @@ LEFT JOIN LATERAL (
  FROM message e JOIN attribute_type t ON t.id=e.kind_id
  WHERE e.relation_id=m.id AND e.scope_id=m.scope_id AND e.relation_kind='replace'
   AND e.owner_actor_id IS NULL AND t.namespace='native' AND t.kind='message' AND t.name='replace'
-  AND e.payload - 'refs' <> '{}'::jsonb AND NOT message_redacted(e.id)
+  AND e.payload @? '$.keyvalue() ? (@.key != "refs")' AND NOT message_redacted(e.id)
  ORDER BY e.origin_server_ts DESC LIMIT 1
 ) edit ON true;
 

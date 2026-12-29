@@ -499,11 +499,14 @@ SELECT COALESCE(t.displaced,'00000000-0000-0000-0000-000000000000')::uuid AS dis
  ))::boolean AS matrix_avatar
 FROM touched t;
 
--- name: SetImageAspectRatio :exec
+-- name: SetImageAspectRatio :execrows
 -- A profile image's display aspect ratio is its file's imageAspectRatio, as the importer carries legacy visual.aspectRatio and
 -- every reader of the slots reads it (file references contract (a)).
-UPDATE file SET content_metadata=content_metadata||jsonb_build_object('imageAspectRatio',sqlc.arg(aspect_ratio)::float8)
-WHERE id=sqlc.arg(file)::uuid;
+UPDATE file SET content_metadata=sqlc.arg(metadata)::jsonb
+WHERE id=sqlc.arg(file)::uuid AND content_metadata=sqlc.arg(observed)::jsonb;
+
+-- name: FileContentMetadata :one
+SELECT content_metadata FROM file WHERE id=sqlc.arg(file)::uuid;
 
 -- name: SetGalleryItem :many
 -- A gallery image (file references contract (c)): attaching it again changes its order, alt and ratio in place and keeps its
@@ -672,10 +675,11 @@ UNION ALL SELECT 'reference','00000000-0000-0000-0000-000000000000'::uuid,extra.
  UNION ALL SELECT text.body FROM link l
  CROSS JOIN LATERAL unnest(ARRAY[l.uri,l.title,l.description]) AS text(body)
  WHERE l.owner_entity_id=sqlc.arg(owner)::uuid AND text.body IS NOT NULL
- UNION ALL SELECT jsonb_build_object('message',r.message,'answers',r.answers)::text FROM membership_request r
- WHERE r.id=sqlc.arg(owner)::uuid AND (r.message IS NOT NULL OR r.answers IS NOT NULL)
- UNION ALL SELECT jsonb_build_object('body',m.payload->>'body','formatted_body',m.payload->>'formatted_body')::text FROM message m
- WHERE m.scope_id=sqlc.arg(owner)::uuid AND (m.payload->>'body' IS NOT NULL OR m.payload->>'formatted_body' IS NOT NULL)
+ UNION ALL SELECT text.body FROM membership_request r CROSS JOIN LATERAL (VALUES (r.message),(r.answers::text)) text(body)
+ WHERE r.id=sqlc.arg(owner)::uuid AND text.body IS NOT NULL
+ UNION ALL SELECT text.body FROM message m
+ CROSS JOIN LATERAL (VALUES (m.payload->>'body'),(m.payload->>'formatted_body')) text(body)
+ WHERE m.scope_id=sqlc.arg(owner)::uuid AND text.body IS NOT NULL
 ) extra WHERE sqlc.arg(include_reference_texts)::boolean;
 
 -- name: RewriteOwnerTexts :exec

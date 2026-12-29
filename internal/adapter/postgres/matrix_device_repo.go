@@ -106,13 +106,42 @@ func (r *DeviceGrantRepo) MarkDeviceGrantRevoked(ctx context.Context, g app.Devi
 	}))
 }
 
+// deviceGrantTransition sets a stored grant's state when it is the given family and not already in that state.
+func deviceGrantTransition(grant map[string]json.RawMessage, family app.DeviceGrantRef, state app.DeviceGrantState) (bool, error) {
+	var consent *uuid.UUID
+	var client, current *string
+	for key, into := range map[string]any{"consent_request_id": &consent, "client_id": &client, "state": &current} {
+		if raw, ok := grant[key]; ok {
+			if err := json.Unmarshal(raw, into); err != nil {
+				return false, err
+			}
+		}
+	}
+	if consent == nil || *consent != family.ConsentRequestID || client == nil || *client != family.ClientID ||
+		(current != nil && *current == string(state)) {
+		return false, nil
+	}
+	var err error
+	grant["state"], err = json.Marshal(string(state))
+	return true, err
+}
+
 func setDeviceGrantState(ctx context.Context, q *sqlc.Queries, g app.DeviceGrant, state app.DeviceGrantState) error {
-	n, err := q.SetMatrixDeviceGrantState(ctx, sqlc.SetMatrixDeviceGrantStateParams{State: string(state), EffectiveID: g.EffectiveID,
-		DeviceID: g.DeviceID, ConsentRequestID: g.ConsentRequestID, ClientID: g.ClientID})
+	// Only a transition of this grant family is written, over the value it was decided on, so concurrent retries cannot
+	// both append an audit.
+	changed, err := rewriteStoredJSONRow(ctx, func(ctx context.Context) ([]byte, error) {
+		return q.MatrixDeviceGrant(ctx, sqlc.MatrixDeviceGrantParams{EffectiveID: g.EffectiveID, DeviceID: g.DeviceID})
+	}, func(grant map[string]json.RawMessage) (bool, error) {
+		return deviceGrantTransition(grant, g.DeviceGrantRef, state)
+	},
+		func(ctx context.Context, observed, next []byte) (int64, error) {
+			return q.SetMatrixDeviceGrantState(ctx, sqlc.SetMatrixDeviceGrantStateParams{Value: next, EffectiveID: g.EffectiveID,
+				DeviceID: g.DeviceID, Observed: observed})
+		})
 	if err != nil {
 		return fmt.Errorf("device %s %s: %w", g.DeviceID, state, mapErr(err))
 	}
-	if n == 0 {
+	if !changed {
 		raw, err := q.MatrixDeviceGrant(ctx, sqlc.MatrixDeviceGrantParams{EffectiveID: g.EffectiveID, DeviceID: g.DeviceID})
 		if err == nil {
 			grant, err := decodeDeviceGrant(g.EffectiveID, g.DeviceID, raw)

@@ -99,8 +99,8 @@ func writeProfilePatch(ctx context.Context, b *BoundStore, id uuid.UUID, p *app.
 	if err != nil {
 		return nil, err
 	}
+	var address map[string]*string
 	if len(p.Location) != 0 {
-		var address map[string]*string
 		if err := json.Unmarshal(p.Location, &address); err != nil {
 			return nil, fmt.Errorf("about location: %w", domain.ErrInvalid)
 		}
@@ -110,18 +110,69 @@ func writeProfilePatch(ctx context.Context, b *BoundStore, id uuid.UUID, p *app.
 			}
 		}
 	}
-	changed, err := b.q.PatchProfile(ctx, sqlc.PatchProfileParams{ID: id, DisplayName: p.DisplayName,
-		Tagline: p.Tagline, Description: description, LocationPatch: p.Location})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	params := sqlc.PatchProfileParams{ID: id, DisplayName: p.DisplayName, Tagline: p.Tagline, Description: description}
+	changed := false
+	write := func(ctx context.Context, observed, next []byte) (int64, error) {
+		params.ObservedLocation, params.Location = observed, next
+		var err error
+		changed, err = b.q.PatchProfile(ctx, params)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		return 1, err
 	}
-	if err != nil {
-		return nil, err
+	written := false
+	if len(address) != 0 { // an empty patch names no key and changes nothing
+		var err error
+		written, err = rewriteStoredJSONRow(ctx, func(ctx context.Context) ([]byte, error) { return b.q.ProfileLocation(ctx, id) },
+			func(location map[string]json.RawMessage) (bool, error) { return patchAddress(location, address) }, write)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !written {
+		if _, err := write(ctx, nil, nil); err != nil {
+			return nil, err
+		}
 	}
 	if !changed {
 		return nil, nil
 	}
 	return []kind.OutboxEvent{app.AboutLocationFact(id)}, nil
+}
+
+// patchAddress applies an About address patch to the stored location: city and country take the patch's value where it
+// names the key and the stored one otherwise, and a changed address replaces the location, dropping the old address's
+// coordinates. A stored value that is not a string or null differs from every patch value.
+func patchAddress(location map[string]json.RawMessage, patch map[string]*string) (bool, error) {
+	address, changed := make(map[string]json.RawMessage, 2), false
+	for _, key := range []string{"city", "country"} {
+		value, named := patch[key]
+		if !named {
+			address[key] = location[key]
+			continue
+		}
+		var err error
+		if address[key], err = json.Marshal(value); err != nil {
+			return false, err
+		}
+		var stored *string
+		same := location[key] == nil && value == nil
+		if location[key] != nil && json.Unmarshal(location[key], &stored) == nil {
+			same = (stored == nil && value == nil) || (stored != nil && value != nil && *stored == *value)
+		}
+		changed = changed || !same
+	}
+	if changed {
+		clear(location)
+		for key, value := range address {
+			if value == nil {
+				value = json.RawMessage("null")
+			}
+			location[key] = value
+		}
+	}
+	return changed, nil
 }
 
 func renameActor(ctx context.Context, tx *pgscope.View, id uuid.UUID, handle *string) error {

@@ -61,26 +61,20 @@ UPDATE profile SET
   display_name=COALESCE($1::text,display_name),
   tagline=COALESCE($2::text,tagline),
   description=COALESCE($3::text,description),
-  location=CASE WHEN $4::jsonb IS NULL THEN location
-    ELSE CASE WHEN
-      COALESCE($4::jsonb->'city',location->'city','null'::jsonb) IS DISTINCT FROM COALESCE(location->'city','null'::jsonb)
-      OR COALESCE($4::jsonb->'country',location->'country','null'::jsonb) IS DISTINCT FROM COALESCE(location->'country','null'::jsonb)
-    THEN jsonb_build_object(
-      'city',COALESCE($4::jsonb->'city',location->'city'),
-      'country',COALESCE($4::jsonb->'country',location->'country')
-    ) ELSE location END
-  END,
+  location=COALESCE($4::jsonb,location),
   updated_at=now()
 WHERE entity_id=$5::uuid
+  AND ($4::jsonb IS NULL OR location IS NOT DISTINCT FROM $6::jsonb)
 RETURNING old.location IS DISTINCT FROM new.location AS location_changed
 `
 
 type PatchProfileParams struct {
-	DisplayName   *string
-	Tagline       *string
-	Description   *string
-	LocationPatch []byte
-	ID            uuid.UUID
+	DisplayName      *string
+	Tagline          *string
+	Description      *string
+	Location         []byte
+	ID               uuid.UUID
+	ObservedLocation []byte
 }
 
 func (q *Queries) PatchProfile(ctx context.Context, arg PatchProfileParams) (bool, error) {
@@ -88,33 +82,38 @@ func (q *Queries) PatchProfile(ctx context.Context, arg PatchProfileParams) (boo
 		arg.DisplayName,
 		arg.Tagline,
 		arg.Description,
-		arg.LocationPatch,
+		arg.Location,
 		arg.ID,
+		arg.ObservedLocation,
 	)
 	var location_changed bool
 	err := row.Scan(&location_changed)
 	return location_changed, err
 }
 
+const ProfileLocation = `-- name: ProfileLocation :one
+SELECT location FROM profile WHERE entity_id=$1::uuid
+`
+
+func (q *Queries) ProfileLocation(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, ProfileLocation, id)
+	var location []byte
+	err := row.Scan(&location)
+	return location, err
+}
+
 const StoreAboutCoordinates = `-- name: StoreAboutCoordinates :exec
-UPDATE profile SET location=location || jsonb_build_object('lat',$1::double precision,'lng',$2::double precision),
-  updated_at=now()
-WHERE entity_id=$3::uuid AND location=$4::jsonb
+UPDATE profile SET location=$1::jsonb,updated_at=now()
+WHERE entity_id=$2::uuid AND location=$3::jsonb
 `
 
 type StoreAboutCoordinatesParams struct {
-	Lat              float64
-	Lng              float64
+	Location         []byte
 	ID               uuid.UUID
 	ObservedLocation []byte
 }
 
 func (q *Queries) StoreAboutCoordinates(ctx context.Context, arg StoreAboutCoordinatesParams) error {
-	_, err := q.db.Exec(ctx, StoreAboutCoordinates,
-		arg.Lat,
-		arg.Lng,
-		arg.ID,
-		arg.ObservedLocation,
-	)
+	_, err := q.db.Exec(ctx, StoreAboutCoordinates, arg.Location, arg.ID, arg.ObservedLocation)
 	return err
 }

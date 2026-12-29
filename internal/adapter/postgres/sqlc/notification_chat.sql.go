@@ -11,6 +11,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const ChatMessageSender = `-- name: ChatMessageSender :one
+SELECT m.sender_id FROM message m WHERE m.id=$1::uuid
+`
+
+func (q *Queries) ChatMessageSender(ctx context.Context, messageID uuid.UUID) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, ChatMessageSender, messageID)
+	var sender_id *uuid.UUID
+	err := row.Scan(&sender_id)
+	return sender_id, err
+}
+
 const NotificationChatSource = `-- name: NotificationChatSource :one
 SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::text AS parent_type,
        author.id AS author_id, author.entity_type::text AS author_type,
@@ -160,32 +171,31 @@ func (q *Queries) NotificationDigestRooms(ctx context.Context, arg NotificationD
 }
 
 const RemoveChatNotificationRows = `-- name: RemoveChatNotificationRows :many
-WITH target AS MATERIALIZED (
-    SELECT m.id,m.sender_id FROM message m WHERE m.id=$1::uuid
-), copies AS (
+WITH copies AS (
     UPDATE notification_delivery d SET state='suppressed',outcome='source_removed',
         destination=NULL,payload=NULL,updated_at=now()
     FROM outbox o,attribute_type purpose
     WHERE d.outbox_id=o.id AND purpose.kind='notification' AND purpose.name=d.purpose
-      AND o.kind=ANY($2::text[]) AND o.payload->>'message_id'=$1::uuid::text
+      AND o.kind=ANY($1::text[]) AND o.payload->>'message_id'=$2::uuid::text
       AND d.state IN ('sending','sent_unknown')
       AND purpose.options#>>ARRAY['debounce',d.channel,'mode'] IS DISTINCT FROM 'digest'
 ), removed AS (
-    DELETE FROM notification n USING target t
-    WHERE (n.payload#>'{refs,actors}') @> to_jsonb(ARRAY[t.sender_id])
-      AND (n.payload#>'{refs,messages}') ? t.id::text
+    DELETE FROM notification n
+    WHERE (n.payload#>'{refs,actors}') @> $3::jsonb
+      AND (n.payload#>'{refs,messages}') ? $2::uuid::text
     RETURNING n.recipient_id
 )
 SELECT DISTINCT recipient_id FROM removed
 `
 
 type RemoveChatNotificationRowsParams struct {
-	MessageID   uuid.UUID
 	SourceKinds []string
+	MessageID   uuid.UUID
+	SenderRefs  []byte
 }
 
 func (q *Queries) RemoveChatNotificationRows(ctx context.Context, arg RemoveChatNotificationRowsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, RemoveChatNotificationRows, arg.MessageID, arg.SourceKinds)
+	rows, err := q.db.Query(ctx, RemoveChatNotificationRows, arg.SourceKinds, arg.MessageID, arg.SenderRefs)
 	if err != nil {
 		return nil, err
 	}

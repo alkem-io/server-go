@@ -52,29 +52,33 @@ func (q *Queries) CheckConversationCreation(ctx context.Context, invitees []uuid
 }
 
 const FindDirectConversation = `-- name: FindDirectConversation :one
-SELECT r.id, EXISTS (
-  SELECT FROM credential c WHERE c.resource_id = r.id AND c.actor_id = bound_actor()
+SELECT pair.key AS pair_key, existing.id, EXISTS (
+  SELECT FROM credential c WHERE c.resource_id = existing.id AND c.actor_id = bound_actor()
     AND (c.expires_at IS NULL OR c.expires_at > now())
 )::boolean AS joined
-FROM room r JOIN entity e ON e.id = r.id
-WHERE r.kind = 'direct' AND e.parent_id = $1::uuid
-  AND r.pair_key = conversation_pair(bound_actor(), $2::uuid)
+FROM (SELECT conversation_pair(bound_actor(), $1::uuid) AS key) pair
+LEFT JOIN LATERAL (
+  SELECT r.id FROM room r JOIN entity e ON e.id = r.id
+  WHERE r.kind = 'direct' AND e.parent_id = $2::uuid AND r.pair_key = pair.key
+) existing ON true
 `
 
 type FindDirectConversationParams struct {
-	Parent  uuid.UUID
 	Invitee uuid.UUID
+	Parent  uuid.UUID
 }
 
 type FindDirectConversationRow struct {
-	ID     uuid.UUID
-	Joined bool
+	PairKey string
+	ID      uuid.UUID
+	Joined  bool
 }
 
+// The pair's key, which a new direct room stores, and its existing room if any.
 func (q *Queries) FindDirectConversation(ctx context.Context, arg FindDirectConversationParams) (FindDirectConversationRow, error) {
-	row := q.db.QueryRow(ctx, FindDirectConversation, arg.Parent, arg.Invitee)
+	row := q.db.QueryRow(ctx, FindDirectConversation, arg.Invitee, arg.Parent)
 	var i FindDirectConversationRow
-	err := row.Scan(&i.ID, &i.Joined)
+	err := row.Scan(&i.PairKey, &i.ID, &i.Joined)
 	return i, err
 }
 
@@ -119,20 +123,16 @@ func (q *Queries) GrantConversationParticipants(ctx context.Context, arg GrantCo
 const InsertConversationRoom = `-- name: InsertConversationRoom :exec
 SELECT create_entity_with_profile('room',$1::uuid,NULL,$2::text,
  $3::text,p_created_by=>$4::uuid,p_id=>$5::uuid,
- p_detail=>jsonb_build_object(
-  'kind',CASE WHEN $6::boolean THEN 'direct' ELSE 'group' END,
-  'pair_key',CASE WHEN $6::boolean THEN conversation_pair(bound_actor(), $7::uuid) END
- ))
+ p_detail=>$6::jsonb)
 `
 
 type InsertConversationRoomParams struct {
-	Parent       uuid.UUID
-	DisplayName  *string
-	Tagline      *string
-	Author       uuid.UUID
-	Room         uuid.UUID
-	Direct       bool
-	FirstInvitee uuid.UUID
+	Parent      uuid.UUID
+	DisplayName *string
+	Tagline     *string
+	Author      uuid.UUID
+	Room        uuid.UUID
+	Detail      []byte
 }
 
 func (q *Queries) InsertConversationRoom(ctx context.Context, arg InsertConversationRoomParams) error {
@@ -142,8 +142,7 @@ func (q *Queries) InsertConversationRoom(ctx context.Context, arg InsertConversa
 		arg.Tagline,
 		arg.Author,
 		arg.Room,
-		arg.Direct,
-		arg.FirstInvitee,
+		arg.Detail,
 	)
 	return err
 }

@@ -313,23 +313,18 @@ func (q *Queries) RemoveActorChoices(ctx context.Context, arg RemoveActorChoices
 }
 
 const ReorderWriteChoices = `-- name: ReorderWriteChoices :exec
-UPDATE choice c SET sort_order=(o.position-1)::integer,
- settings=CASE WHEN source.id IS NULL THEN c.settings WHEN source.settings->'sidebar' IS NULL THEN c.settings-'sidebar'
-               ELSE jsonb_set(c.settings,'{sidebar}',source.settings->'sidebar') END
+UPDATE choice c SET sort_order=(o.position-1)::integer
 FROM unnest($2::uuid[]) WITH ORDINALITY o(id,position)
-LEFT JOIN choice source ON source.id=($3::uuid[])[o.position] AND source.choice_set_id=$1::uuid
-WHERE c.id=o.id AND c.choice_set_id=$1::uuid
- AND (c.sort_order<>(o.position-1) OR (source.id IS NOT NULL AND c.settings->'sidebar' IS DISTINCT FROM source.settings->'sidebar'))
+WHERE c.id=o.id AND c.choice_set_id=$1::uuid AND c.sort_order<>(o.position-1)
 `
 
 type ReorderWriteChoicesParams struct {
-	SetID          uuid.UUID
-	Ids            []uuid.UUID
-	SidebarSources []uuid.UUID
+	SetID uuid.UUID
+	Ids   []uuid.UUID
 }
 
 func (q *Queries) ReorderWriteChoices(ctx context.Context, arg ReorderWriteChoicesParams) error {
-	_, err := q.db.Exec(ctx, ReorderWriteChoices, arg.SetID, arg.Ids, arg.SidebarSources)
+	_, err := q.db.Exec(ctx, ReorderWriteChoices, arg.SetID, arg.Ids)
 	return err
 }
 
@@ -345,6 +340,41 @@ type SelectStageForSpaceParams struct {
 func (q *Queries) SelectStageForSpace(ctx context.Context, arg SelectStageForSpaceParams) error {
 	_, err := q.db.Exec(ctx, SelectStageForSpace, arg.Stage, arg.Space)
 	return err
+}
+
+const SetWriteChoiceSettings = `-- name: SetWriteChoiceSettings :many
+UPDATE choice c SET settings=($1::jsonb[])[array_position($2::uuid[],c.id)]
+WHERE c.id=ANY($2::uuid[])
+  AND c.settings=($3::jsonb[])[array_position($2::uuid[],c.id)]
+RETURNING c.id
+`
+
+type SetWriteChoiceSettingsParams struct {
+	Next     [][]byte
+	Ids      []uuid.UUID
+	Observed [][]byte
+}
+
+// Each choice finds its values by its position among the ids, and is written only over the settings read. The ids are
+// the set's choices as read (WriteChoiceSettings), and no statement moves a choice to another set.
+func (q *Queries) SetWriteChoiceSettings(ctx context.Context, arg SetWriteChoiceSettingsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, SetWriteChoiceSettings, arg.Next, arg.Ids, arg.Observed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const StageWriteSet = `-- name: StageWriteSet :one
@@ -430,6 +460,41 @@ type WriteChoiceSetSettingsParams struct {
 func (q *Queries) WriteChoiceSetSettings(ctx context.Context, arg WriteChoiceSetSettingsParams) error {
 	_, err := q.db.Exec(ctx, WriteChoiceSetSettings, arg.Settings, arg.ID)
 	return err
+}
+
+const WriteChoiceSettings = `-- name: WriteChoiceSettings :many
+SELECT c.id,c.settings FROM choice c
+WHERE c.choice_set_id=$1::uuid AND c.id=ANY($2::uuid[]) ORDER BY c.id
+`
+
+type WriteChoiceSettingsParams struct {
+	SetID uuid.UUID
+	Ids   []uuid.UUID
+}
+
+type WriteChoiceSettingsRow struct {
+	ID       uuid.UUID
+	Settings []byte
+}
+
+func (q *Queries) WriteChoiceSettings(ctx context.Context, arg WriteChoiceSettingsParams) ([]WriteChoiceSettingsRow, error) {
+	rows, err := q.db.Query(ctx, WriteChoiceSettings, arg.SetID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WriteChoiceSettingsRow
+	for rows.Next() {
+		var i WriteChoiceSettingsRow
+		if err := rows.Scan(&i.ID, &i.Settings); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const WriteChoiceValues = `-- name: WriteChoiceValues :many

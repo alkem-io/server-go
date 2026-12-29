@@ -148,7 +148,7 @@ CROSS JOIN LATERAL (
   JOIN attribute_type t ON t.id = m.kind_id
   CROSS JOIN LATERAL (
     SELECT CASE WHEN t.name IN ('text', 'media', 'replace')
-                     AND m.payload = jsonb_build_object('refs', m.payload->'refs') THEN true
+                     AND m.payload ? 'refs' AND NOT (m.payload @? '$.keyvalue() ? (@.key != "refs")') THEN true
                 ELSE message_redacted(m.id) END AS redacted
   ) deletion
   LEFT JOIN LATERAL (
@@ -221,7 +221,7 @@ JOIN message root ON root.id = reply.reply_root_id AND root.scope_id = reply.sco
 WHERE reply.scope_id = sqlc.arg(room_id)::uuid AND reply.owner_actor_id IS NULL
   AND reply.reply_root_id IS NOT NULL
   AND NOT message_redacted(reply.id)
-  AND reply.payload IS DISTINCT FROM jsonb_build_object('refs', reply.payload->'refs')
+  AND (NOT (reply.payload ? 'refs') OR reply.payload @? '$.keyvalue() ? (@.key != "refs")')
 GROUP BY root.id, root.sender_id
 HAVING (NOT sqlc.arg(participated)::boolean OR root.sender_id = bound_actor()
         OR bool_or(reply.sender_id = bound_actor()))
@@ -276,7 +276,7 @@ WITH RECURSIVE relation_tree(id, origin_server_ts, rel, depth) AS (
   ) child
   WHERE parent.depth < sqlc.arg(depth)::integer AND child.scope_id = sqlc.arg(room_id)::uuid
     AND child.owner_actor_id IS NULL AND NOT message_redacted(child.id)
-    AND child.payload IS DISTINCT FROM jsonb_build_object('refs', child.payload->'refs')
+    AND (NOT (child.payload ? 'refs') OR child.payload @? '$.keyvalue() ? (@.key != "refs")')
 )
 SELECT id, origin_server_ts FROM relation_tree
 WHERE depth > 0 AND rel = ANY(sqlc.arg(kinds)::text[])
@@ -291,7 +291,7 @@ LIMIT sqlc.arg(page_size)::bigint;
 -- The newest unredacted edit of an event by its relation key: the replies and reactions of a thread root are never visited.
 SELECT e.id FROM message e
 WHERE e.relation_id = sqlc.arg(event_id)::uuid AND e.relation_kind = 'replace' AND e.scope_id = sqlc.arg(room_id)::uuid
-  AND e.owner_actor_id IS NULL AND e.payload IS DISTINCT FROM jsonb_build_object('refs', e.payload->'refs')
+  AND e.owner_actor_id IS NULL AND (NOT (e.payload ? 'refs') OR e.payload @? '$.keyvalue() ? (@.key != "refs")')
   AND NOT message_redacted(e.id)
 ORDER BY e.origin_server_ts DESC
 LIMIT 1;
@@ -314,7 +314,7 @@ LEFT JOIN LATERAL (
   FROM message reply
   WHERE reply.reply_root_id = root.id AND reply.scope_id = root.scope_id AND reply.owner_actor_id IS NULL
     AND NOT message_redacted(reply.id)
-    AND reply.payload IS DISTINCT FROM jsonb_build_object('refs', reply.payload->'refs')
+    AND (NOT (reply.payload ? 'refs') OR reply.payload @? '$.keyvalue() ? (@.key != "refs")')
 ) threads ON true
 LEFT JOIN LATERAL (
   SELECT reaction.payload->>'key' AS key, count(*) AS count,
@@ -360,7 +360,7 @@ WITH whole AS MATERIALIZED (
   WHERE m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM sqlc.arg(recipient)::uuid
     AND NOT message_redacted(m.id)
     AND (kind.name='call_notify' AND m.payload->>'type'=ANY(sqlc.arg(call_types)::text[])
-      OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
+      OR kind.name IN ('text','media','sticker') AND (NOT (m.payload ? 'refs') OR m.payload @? '$.keyvalue() ? (@.key != "refs")')
         AND m.payload->>'text_type' IS DISTINCT FROM 'notice')
 ), lane_receipts AS MATERIALIZED (
   -- The reader's receipt of each main or thread lane that has a row after the room-wide receipt.

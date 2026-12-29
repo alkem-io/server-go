@@ -31,10 +31,29 @@ func (s *Store) LeaveNativeConversation(ctx context.Context, room uuid.UUID) err
 	}))
 }
 
+// clearConversationMute removes the leaver's mute tag from its own tags of the room.
 func (s *BoundStore) clearConversationMute(ctx context.Context, room, member uuid.UUID) error {
-	return s.q.RemoveMatrixMemberRoomTag(ctx, sqlc.RemoveMatrixMemberRoomTagParams{
-		Room: room, Member: member, Tag: app.MatrixMutedTag,
+	_, err := rewriteStoredJSONRow(ctx, func(ctx context.Context) ([]byte, error) {
+		return s.q.MatrixMemberRoomTags(ctx, sqlc.MatrixMemberRoomTagsParams{Member: member, Room: room})
+	}, func(value map[string]json.RawMessage) (bool, error) {
+		var tags map[string]json.RawMessage
+		if value["tags"] == nil {
+			return false, nil
+		}
+		if err := json.Unmarshal(value["tags"], &tags); err != nil {
+			return false, err
+		}
+		if _, muted := tags[app.MatrixMutedTag]; !muted {
+			return false, nil
+		}
+		delete(tags, app.MatrixMutedTag)
+		var err error
+		value["tags"], err = json.Marshal(tags)
+		return true, err
+	}, func(ctx context.Context, observed, next []byte) (int64, error) {
+		return s.q.ReplaceMatrixMemberRoomTags(ctx, sqlc.ReplaceMatrixMemberRoomTagsParams{Room: room, Member: member, Observed: observed, Value: next})
 	})
+	return err
 }
 
 func (s *BoundStore) recordConversationMembership(ctx context.Context, room, member uuid.UUID, membership string) error {

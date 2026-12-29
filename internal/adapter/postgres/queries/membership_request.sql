@@ -125,7 +125,7 @@ FROM claimed LEFT JOIN offers ON offers.correlation_id=claimed.id;
 -- name: SeedInvitationLanguage :exec
 WITH written AS (
  INSERT INTO entity_attribute AS a (entity_id,attribute_type_id,value,updated_at,updated_by)
- SELECT sqlc.arg(actor)::uuid,t.id,jsonb_build_object('language',sqlc.arg(language)::text,'language_offer_answered',true),now(),sqlc.arg(author)::uuid
+ SELECT sqlc.arg(actor)::uuid,t.id,sqlc.arg(value)::jsonb,now(),sqlc.arg(author)::uuid
  FROM attribute_type t WHERE t.namespace='core' AND t.name='user_settings'
  ON CONFLICT (entity_id,attribute_type_id) DO UPDATE SET value=a.value || EXCLUDED.value,updated_at=now(),updated_by=EXCLUDED.updated_by
  WHERE a.value->>'language' IS NULL AND COALESCE((a.value->>'language_offer_answered')::boolean,false)=false

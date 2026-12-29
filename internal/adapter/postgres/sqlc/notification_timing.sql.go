@@ -12,52 +12,48 @@ import (
 	"github.com/google/uuid"
 )
 
-const ScheduleNotificationWindows = `-- name: ScheduleNotificationWindows :many
-WITH plan AS MATERIALIZED (
-    SELECT (v->>'recipient')::uuid AS recipient,v->>'state_key' AS state_key,v->>'mode' AS mode,
-           (v->>'position')::int AS position,(v->>'outbox_id')::bigint AS outbox_id,
-           (v->>'quiet')::int AS quiet,(v->>'max')::int AS max,t.id AS type_id
-    FROM jsonb_array_elements($1::jsonb) v
-    CROSS JOIN attribute_type t
-    WHERE t.namespace='core' AND t.name='notification_debounce' AND t.kind='actor_state'
-), armed AS (
-    INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,state_key,value)
-    SELECT p.recipient,p.recipient,p.type_id,p.state_key,jsonb_build_object('last_sent_at',statement_timestamp(),
-              'quiet_until',statement_timestamp()+make_interval(secs=>p.quiet))
-    FROM plan p WHERE p.mode='leading'
-    ON CONFLICT(entity_id,actor_id,attribute_type_id,state_key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()
-    WHERE (entity_actor_attribute.value->>'quiet_until')::timestamptz<=statement_timestamp()
-    RETURNING actor_id,state_key
-), pending AS (
-    INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,state_key,value)
-    SELECT p.recipient,p.recipient,p.type_id,p.state_key,
-           jsonb_build_object('pending_outbox_id',p.outbox_id,'first_pending_at',statement_timestamp(),
-               'quiet_until',statement_timestamp()+make_interval(secs=>p.quiet))
-    FROM plan p WHERE p.mode='digest'
-    ON CONFLICT(entity_id,actor_id,attribute_type_id,state_key) DO UPDATE SET
-        value=jsonb_set(entity_actor_attribute.value,'{quiet_until}',to_jsonb(LEAST(
-            (EXCLUDED.value->>'quiet_until')::timestamptz,
-            (entity_actor_attribute.value->>'first_pending_at')::timestamptz+make_interval(secs=>(
-                SELECT p.max FROM plan p WHERE p.recipient=EXCLUDED.actor_id AND p.state_key=EXCLUDED.state_key
-            ))))),
-        updated_at=now()
-)
-SELECT p.position FROM plan p JOIN armed a ON a.actor_id=p.recipient AND a.state_key=p.state_key
+const NotificationWindows = `-- name: NotificationWindows :many
+SELECT k.recipient::uuid AS recipient,t.id AS kind,k.state_key::text AS state_key,a.value,statement_timestamp()::timestamptz AS now
+FROM ROWS FROM(unnest($1::uuid[]),unnest($2::text[])) k(recipient,state_key)
+CROSS JOIN attribute_type t
+LEFT JOIN entity_actor_attribute a ON (a.entity_id,a.actor_id,a.attribute_type_id,a.state_key)=(k.recipient,k.recipient,t.id,k.state_key)
+WHERE t.namespace='core' AND t.name='notification_debounce' AND t.kind='actor_state'
+ORDER BY k.recipient,k.state_key
 `
 
-func (q *Queries) ScheduleNotificationWindows(ctx context.Context, schedules []byte) ([]int32, error) {
-	rows, err := q.db.Query(ctx, ScheduleNotificationWindows, schedules)
+type NotificationWindowsParams struct {
+	Recipients []uuid.UUID
+	StateKeys  []string
+}
+
+type NotificationWindowsRow struct {
+	Recipient uuid.UUID
+	Kind      uuid.UUID
+	StateKey  string
+	Value     []byte
+	Now       time.Time
+}
+
+// Each requested debounce window's stored value, absent as NULL, and the statement time the new windows start at.
+func (q *Queries) NotificationWindows(ctx context.Context, arg NotificationWindowsParams) ([]NotificationWindowsRow, error) {
+	rows, err := q.db.Query(ctx, NotificationWindows, arg.Recipients, arg.StateKeys)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []int32
+	var items []NotificationWindowsRow
 	for rows.Next() {
-		var position int32
-		if err := rows.Scan(&position); err != nil {
+		var i NotificationWindowsRow
+		if err := rows.Scan(
+			&i.Recipient,
+			&i.Kind,
+			&i.StateKey,
+			&i.Value,
+			&i.Now,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, position)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -113,4 +109,67 @@ func (q *Queries) TakeDueNotificationDigest(ctx context.Context) (TakeDueNotific
 		&i.Email,
 	)
 	return i, err
+}
+
+const WriteNotificationWindows = `-- name: WriteNotificationWindows :many
+WITH inserted AS (
+    INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,state_key,value)
+    SELECT i.recipient,i.recipient,$1::uuid,i.state_key,i.next
+    FROM ROWS FROM(unnest($2::uuid[]),unnest($3::text[]),unnest($4::jsonb[]),
+      unnest($5::jsonb[])) i(recipient,state_key,observed,next)
+    WHERE i.observed IS NULL
+    ON CONFLICT(entity_id,actor_id,attribute_type_id,state_key) DO NOTHING
+    RETURNING actor_id,state_key
+), replaced AS (
+    UPDATE entity_actor_attribute a
+    SET value=($5::jsonb[])[array_position($6::text[],a.entity_id::text||' '||a.state_key)],updated_at=now()
+    WHERE a.entity_id=ANY($2::uuid[]) AND a.actor_id=ANY($2::uuid[])
+      AND a.attribute_type_id=$1::uuid AND a.state_key=ANY($3::text[]) AND a.actor_id=a.entity_id
+      AND a.value=($4::jsonb[])[array_position($6::text[],a.entity_id::text||' '||a.state_key)]
+    RETURNING a.actor_id,a.state_key
+)
+SELECT actor_id,state_key FROM inserted UNION ALL SELECT actor_id,state_key FROM replaced
+`
+
+type WriteNotificationWindowsParams struct {
+	Kind       uuid.UUID
+	Recipients []uuid.UUID
+	StateKeys  []string
+	Observed   [][]byte
+	Next       [][]byte
+	Windows    []string
+}
+
+type WriteNotificationWindowsRow struct {
+	ActorID  uuid.UUID
+	StateKey string
+}
+
+// A window absent at the read is inserted; a stored one is replaced only over the value read. A window is its recipient
+// and state key, and finds its values by its position among the windows.
+func (q *Queries) WriteNotificationWindows(ctx context.Context, arg WriteNotificationWindowsParams) ([]WriteNotificationWindowsRow, error) {
+	rows, err := q.db.Query(ctx, WriteNotificationWindows,
+		arg.Kind,
+		arg.Recipients,
+		arg.StateKeys,
+		arg.Observed,
+		arg.Next,
+		arg.Windows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WriteNotificationWindowsRow
+	for rows.Next() {
+		var i WriteNotificationWindowsRow
+		if err := rows.Scan(&i.ActorID, &i.StateKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -25,21 +25,21 @@ SELECT messaging.id AS parent_id,
 FROM messaging;
 
 -- name: FindDirectConversation :one
-SELECT r.id, EXISTS (
-  SELECT FROM credential c WHERE c.resource_id = r.id AND c.actor_id = bound_actor()
+-- The pair's key, which a new direct room stores, and its existing room if any.
+SELECT pair.key AS pair_key, existing.id, EXISTS (
+  SELECT FROM credential c WHERE c.resource_id = existing.id AND c.actor_id = bound_actor()
     AND (c.expires_at IS NULL OR c.expires_at > now())
 )::boolean AS joined
-FROM room r JOIN entity e ON e.id = r.id
-WHERE r.kind = 'direct' AND e.parent_id = sqlc.arg(parent)::uuid
-  AND r.pair_key = conversation_pair(bound_actor(), sqlc.arg(invitee)::uuid);
+FROM (SELECT conversation_pair(bound_actor(), sqlc.arg(invitee)::uuid) AS key) pair
+LEFT JOIN LATERAL (
+  SELECT r.id FROM room r JOIN entity e ON e.id = r.id
+  WHERE r.kind = 'direct' AND e.parent_id = sqlc.arg(parent)::uuid AND r.pair_key = pair.key
+) existing ON true;
 
 -- name: InsertConversationRoom :exec
 SELECT create_entity_with_profile('room',sqlc.arg(parent)::uuid,NULL,sqlc.narg(display_name)::text,
  sqlc.narg(tagline)::text,p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(room)::uuid,
- p_detail=>jsonb_build_object(
-  'kind',CASE WHEN sqlc.arg(direct)::boolean THEN 'direct' ELSE 'group' END,
-  'pair_key',CASE WHEN sqlc.arg(direct)::boolean THEN conversation_pair(bound_actor(), sqlc.arg(first_invitee)::uuid) END
- ));
+ p_detail=>sqlc.arg(detail)::jsonb);
 
 -- name: GrantConversationParticipants :one
 WITH granted AS (

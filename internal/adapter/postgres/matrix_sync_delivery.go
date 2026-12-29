@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -78,7 +79,7 @@ func (s *Store) SweepMatrixDelivery(ctx context.Context) (int64, error) {
 			return 0, err
 		}
 		return bound.q.SweepMatrixDelivery(ctx, sqlc.SweepMatrixDeliveryParams{Purpose: purpose, IdleSeconds: idle.Seconds(),
-			ResumeSeconds: app.MatrixDeliveryResume.Seconds()})
+			ResumeSeconds: app.MatrixDeliveryResume.Seconds(), NowUnix: strconv.AppendInt(nil, time.Now().Unix(), 10)})
 	})
 }
 
