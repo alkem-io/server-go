@@ -128,6 +128,19 @@ func TestFCMSendsHTTPV1AlertAndKeepsBindingOnNotFound(t *testing.T) {
 	}
 }
 
+// Android keeps one tray entry per tag, so a tagged push replaces the older unattended one.
+func TestFCMCarriesReplaceTagToAndroid(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		body, err := io.ReadAll(request.Body)
+		assert.NoError(t, err)
+		assert.JSONEq(t, `{"message":{"token":"device-token","notification":{"title":"Team chat","body":"2 new messages"},"data":{"url":"https://example.test/?chat=room"},"android":{"notification":{"tag":"messaging-digest-group"}}}}`, string(body))
+	}))
+	defer server.Close()
+	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"})}
+	digest := json.RawMessage(`{"title":"Team chat","body":"2 new messages","url":"https://example.test/?chat=room","tag":"messaging-digest-group"}`)
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, digest))
+}
+
 func TestFCMRefusedTokenExchangeBeforeProviderDispatch(t *testing.T) {
 	tokenServer := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		assert.Equal(t, "/oauth", request.URL.Path)
