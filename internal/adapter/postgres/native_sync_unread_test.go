@@ -508,13 +508,15 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 		"room ring, admin":         room([3]string{"call_notify", "admin", ring(`{"room":true}`)}),
 		"room ring, member":        room([3]string{"call_notify", "member", ring(`{"room":true}`)}),
 		"ring naming the viewer":   room([3]string{"call_notify", "member", ring(fmt.Sprintf(`{"user_ids":[%q]}`, ids.User(viewer)))}),
-		"keyword":                  room([3]string{"text", "member", text("the Plain-Word.", "")}),
-		"keyword across lines":     room([3]string{"text", "member", text("the plain\nword", "")}),
-		"keyword inside a word":    room([3]string{"text", "member", text("plain-wordé", "")}),
+		"keyword":                  room([3]string{"text", "member", text("the Plain-Words.", "")}),
+		"keyword across lines":     room([3]string{"text", "member", text("the plain\nwords", "")}),
+		"keyword inside a word":    room([3]string{"text", "member", text("plain-wordsé", "")}),
+		"keyword by case folding":  room([3]string{"text", "member", text("the plain-wordſ", "")}),
 	}
 	// A keyword is matched as a push matches it (Core decides both): `*` stays on one line, a word boundary is a
-	// character other than a letter, digit or underscore.
-	request(http.MethodPut, "/v3/pushrules/global/content/plain", `{"pattern":"plain*word","actions":["notify",{"set_tweak":"highlight"}]}`, http.StatusOK)
+	// character other than a letter, digit or underscore, and case folds as Go folds it (ſ is s), whatever the
+	// database's locale.
+	request(http.MethodPut, "/v3/pushrules/global/content/plain", `{"pattern":"plain*words","actions":["notify",{"set_tweak":"highlight"}]}`, http.StatusOK)
 	check := func(want map[string]app.ConversationUnread, what string) {
 		t.Helper()
 		var sync struct {
@@ -537,7 +539,7 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 		"@room, admin": highlight, "@room, member": notify, "room mention, admin": highlight, "room mention, member": notify,
 		"notice": {}, "edit mentioning": {Notifications: 2, Highlights: 1}, "edit": notify, "reaction": notify, "member event": {},
 		"room ring, admin": notify, "room ring, member": {}, "ring naming the viewer": notify,
-		"keyword": highlight, "keyword across lines": notify, "keyword inside a word": notify,
+		"keyword": highlight, "keyword across lines": notify, "keyword inside a word": notify, "keyword by case folding": highlight,
 	}
 	check(want, "the default rules")
 	for path, actions := range map[string]string{

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -145,13 +146,13 @@ func NewPushRules(settings PushSettings, reader uuid.UUID, displayName string) P
 		}
 		if compiled, err := globRegexp(rule.Pattern); rule.Enabled && err == nil {
 			rules.content, rules.compiled = append(rules.content, rule), append(rules.compiled, compiled)
-			rules.cores = append(rules.cores, globCore(rule.Pattern))
+			rules.cores = append(rules.cores, prefilter(rule.Pattern))
 		}
 	}
 	if compiled, err := globRegexp(displayName); displayName != "" && err == nil {
-		rules.named, rules.cores = compiled, append(rules.cores, globCore(displayName))
+		rules.named, rules.cores = compiled, append(rules.cores, prefilter(displayName))
 	}
-	rules.cores = append(rules.cores, globCore(atRoomGlob))
+	rules.cores = append(rules.cores, AtRoomCore)
 	return rules
 }
 
@@ -174,7 +175,7 @@ func (r PushRules) Cores() []string {
 const atRoomGlob = "@room" // .m.rule.roomnotif's content.body pattern
 
 // AtRoomCore narrows a count read to the events whose body may say @room.
-var AtRoomCore = globCore(atRoomGlob)
+var AtRoomCore = prefilter(atRoomGlob)
 
 var atRoom, _ = globRegexp(atRoomGlob)
 
@@ -189,6 +190,29 @@ func MentionsRoom(roomMention bool, body string) bool {
 // character other than a letter, digit or underscore), `*` and `?` standing for any characters on one line.
 func globRegexp(glob string) (*regexp.Regexp, error) {
 	return regexp.Compile(`(?i)(?:^|[^\pL\pN_])(?:` + globCore(glob) + `)(?:[^\pL\pN_]|$)`)
+}
+
+// prefilter is the glob's text as a PostgreSQL pattern that matches at least what globRegexp matches, whatever the
+// database's locale: no word boundaries, and each letter the class of every rune Go's case folding equates with it.
+func prefilter(glob string) string {
+	var b strings.Builder
+	for _, r := range glob {
+		switch {
+		case r == '*':
+			b.WriteString(".*")
+		case r == '?':
+			b.WriteString(".")
+		case unicode.SimpleFold(r) != r:
+			b.WriteString("[" + string(r))
+			for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+				b.WriteRune(f)
+			}
+			b.WriteByte(']')
+		default:
+			b.WriteString(regexp.QuoteMeta(string(r)))
+		}
+	}
+	return b.String()
 }
 
 // globCore is the glob's text as a regular expression, without its word boundaries.
