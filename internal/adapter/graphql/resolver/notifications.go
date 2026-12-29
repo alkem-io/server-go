@@ -41,10 +41,10 @@ func (r *queryResolver) Notifications(ctx context.Context, categories []model.No
 		Categories:       lowerEnums(categories),
 		States:           lowerEnums(states),
 		Space:            space,
-		MessageText:      selectsField(operation, nodes, "messageText"),
-		MessageMediaKind: selectsField(operation, nodes, "messageMediaKind"),
-		Payload:          selectsField(operation, nodes, "payload"),
-	}, referenceSelection(ctx, nodes, "Notification"))
+		MessageText:      selectsField(operation, "messageText", nodes...),
+		MessageMediaKind: selectsField(operation, "messageMediaKind", nodes...),
+		Payload:          selectsField(operation, "payload", nodes...),
+	}, referenceSelection(ctx, "Notification", nodes...))
 	if err != nil {
 		return nil, err
 	}

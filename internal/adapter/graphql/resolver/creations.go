@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/99designs/gqlgen/graphql"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
@@ -15,23 +16,17 @@ import (
 // blueprintResult answers a creation's result through the one node read; faceFields are read with the node whatever the
 // response selects (a document's node answers only with its face).
 func (r *Resolver) blueprintResult(ctx context.Context, result *app.CopyResult, faceFields ...string) (*model.BlueprintResult, error) {
-	var selected graphql.CollectedField
-	for _, field := range graphql.CollectFieldsCtx(ctx, nil) {
-		if field.Name == "node" {
-			selected.Field = field.Field
-			selected.Selections = append(selected.Selections, field.Selections...)
-		}
-	}
+	operation := graphql.GetOperationContext(ctx)
+	selected := selectedChildren(operation, []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "node")
 	var value model.Node
-	if selected.Field != nil {
-		operation := graphql.GetOperationContext(ctx)
-		selection := nodeSelection(operation, selected.Selections)
+	if len(selected) > 0 {
+		selection := nodeSelection(operation, selected...)
 		selection.Fields = append(selection.Fields, faceFields...)
 		node, headers, err := r.Svc.Boot.Node(ctx, result.Root, selection)
 		if err != nil {
 			return nil, err
 		}
-		value, err = boundedNode(operation, selected.Selections, node, headers)
+		value, err = boundedNode(operation, node, headers, selected...)
 		if err != nil {
 			return nil, err
 		}

@@ -51,7 +51,7 @@ func (r *queryResolver) SpacePosts(ctx context.Context, space uuid.UUID, stage *
 		size = *first
 	}
 	fields := selectedPostReadFields(ctx, true)
-	fields.TagCounts = selectsField(graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections, "tagCounts")
+	fields.TagCounts = selectsField(graphql.GetOperationContext(ctx), "tagCounts", graphql.GetFieldContext(ctx).Field.Selections)
 	result, err := r.Svc.Post.Read(ctx, app.PostFilter{Parent: &space, Stage: stage, Kinds: kinds, ResponseKinds: responseKinds, Tags: tags, Labels: labels, Order: ordering}, size, after, app.BootFieldsFrom(ctx).PostSelections, fields)
 	if err != nil {
 		return nil, err
@@ -232,11 +232,11 @@ func postSelectionKey(alias string, args map[string]any) (string, error) {
 	return alias + ":" + string(raw), nil
 }
 
-func postSelections(ctx context.Context, selections ast.SelectionSet) ([]app.PostSelection, error) {
+func postSelections(ctx context.Context, fields []graphql.CollectedField) ([]app.PostSelection, error) {
 	result := []app.PostSelection{}
 	oc := graphql.GetOperationContext(ctx)
-	for _, field := range graphql.CollectFields(oc, selections, nil) {
-		children, err := postSelections(ctx, field.Selections)
+	for _, field := range fields {
+		children, err := postSelections(ctx, graphql.CollectFields(oc, field.Selections, nil))
 		if err != nil {
 			return nil, err
 		}
@@ -660,7 +660,7 @@ func (r *mutationResolver) DeletePost(ctx context.Context, id uuid.UUID) (*model
 			if err != nil {
 				return nil, err
 			}
-			result.Parent, err = boundedNode(operation, field.Selections, n, headers)
+			result.Parent, err = boundedNode(operation, n, headers, field.Selections)
 			return result, err
 		}
 	}
@@ -669,7 +669,7 @@ func (r *mutationResolver) DeletePost(ctx context.Context, id uuid.UUID) (*model
 
 func (r *mutationResolver) MovePost(ctx context.Context, id uuid.UUID, parent, stage *uuid.UUID) (*model.MovePostResult, error) {
 	type projection struct {
-		fields    ast.SelectionSet
+		fields    []ast.SelectionSet
 		responses []app.PostSelection
 	}
 	selections := map[string]projection{}
@@ -677,12 +677,12 @@ func (r *mutationResolver) MovePost(ctx context.Context, id uuid.UUID, parent, s
 		selected := selections[field.Name]
 		if field.Name == "post" || field.Name == "fromParent" {
 			// Parse response arguments in their original GraphQL selection scope.
-			responses, err := postSelections(ctx, field.Selections)
+			responses, err := postSelections(ctx, graphql.CollectFields(graphql.GetOperationContext(ctx), field.Selections, nil))
 			if err != nil {
 				return nil, err
 			}
 			selected.responses = append(selected.responses, responses...)
-			selected.fields = append(selected.fields, field.Selections...)
+			selected.fields = append(selected.fields, field.Selections)
 		}
 		selections[field.Name] = selected
 	}
@@ -710,7 +710,7 @@ func (r *mutationResolver) MovePost(ctx context.Context, id uuid.UUID, parent, s
 		if !selected || read.id == nil {
 			continue
 		}
-		*read.result, err = query.readPost(ctx, *read.id, nil, selection.responses, postReadFields(operation, selection.fields, false))
+		*read.result, err = query.readPost(ctx, *read.id, nil, selection.responses, postReadFields(operation, false, selection.fields...))
 		if err != nil {
 			return nil, err
 		}
@@ -728,37 +728,37 @@ func (r *mutationResolver) ReorderPosts(ctx context.Context, in model.ReorderInp
 
 func selectedPostReadFields(ctx context.Context, allowOrderOnly bool) app.PostReadFields {
 	if root := graphql.GetFieldContext(ctx); root != nil {
-		return postReadFields(graphql.GetOperationContext(ctx), root.Field.Selections, allowOrderOnly)
+		return postReadFields(graphql.GetOperationContext(ctx), allowOrderOnly, root.Field.Selections)
 	}
 	return app.PostReadFields{Selected: []string{}}
 }
 
-func postReadFields(operation *graphql.OperationContext, selections ast.SelectionSet, allowOrderOnly bool) app.PostReadFields {
-	fields := collectPostReadFields(operation, selections)
+func postReadFields(operation *graphql.OperationContext, allowOrderOnly bool, parts ...ast.SelectionSet) app.PostReadFields {
+	collected := collectParts(operation, parts, nil)
+	fields := collectPostReadFields(operation, collected)
 	fields.OrderOnly = allowOrderOnly && !slices.ContainsFunc(fields.Selected, func(name string) bool {
 		return name != "id" && name != "sortOrder" && name != "__typename"
 	})
 	if !fields.OrderOnly {
-		selectPostHeaders(operation, selections, &fields)
+		selectPostHeaders(operation, collected, &fields)
 	}
 	return fields
 }
 
-func selectPostHeaders(operation *graphql.OperationContext, selections ast.SelectionSet, fields *app.PostReadFields) {
-	selection := spaceSelection(operation, postHeaderFields(operation, selections))
+func selectPostHeaders(operation *graphql.OperationContext, collected []graphql.CollectedField, fields *app.PostReadFields) {
+	posts := postHeaderFields(operation, collected)
+	selection := spaceSelectionOf(operation, func([]string) []graphql.CollectedField { return posts })
 	selection.Can = slices.DeleteFunc(selection.Can, func(field string) bool { return field == app.PostPrivilegeSet })
 	selection.Parents = selection.Parents || fields.Content
 	fields.HeaderSelection = &selection
 }
 
-func selectCardResponses(ctx context.Context, selections ast.SelectionSet, selection *app.SpaceSelection) error {
+func selectCardResponses(ctx context.Context, parts []ast.SelectionSet, selection *app.SpaceSelection) error {
 	operation := graphql.GetOperationContext(ctx)
-	var requests ast.SelectionSet
-	for _, field := range graphql.CollectFields(operation, selections, []string{"Node", "Post"}) {
+	var requests []graphql.CollectedField
+	for _, field := range collectParts(operation, parts, []string{"Node", "Post"}) {
 		if field.Name == "responses" && field.ObjectDefinition != nil && field.ObjectDefinition.Name == "Post" {
-			merged := *field.Field
-			merged.SelectionSet = field.Selections
-			requests = append(requests, &merged)
+			requests = append(requests, field)
 		}
 	}
 	if len(requests) == 0 {
@@ -774,13 +774,14 @@ func selectCardResponses(ctx context.Context, selections ast.SelectionSet, selec
 	return nil
 }
 
-func postHeaderFields(operation *graphql.OperationContext, fields ast.SelectionSet) ast.SelectionSet {
-	var posts ast.SelectionSet
-	for _, field := range graphql.CollectFields(operation, fields, nil) {
+// postHeaderFields are the fields declared on Post anywhere in the collected fields, as collected.
+func postHeaderFields(operation *graphql.OperationContext, collected []graphql.CollectedField) []graphql.CollectedField {
+	var posts []graphql.CollectedField
+	for _, field := range collected {
 		if field.ObjectDefinition != nil && field.ObjectDefinition.Name == "Post" {
-			posts = append(posts, field.Field)
+			posts = append(posts, field)
 		}
-		posts = append(posts, postHeaderFields(operation, field.Selections)...)
+		posts = append(posts, postHeaderFields(operation, graphql.CollectFields(operation, field.Selections, nil))...)
 	}
 	return posts
 }
@@ -790,14 +791,14 @@ var postContentReadFields = map[string]map[string]string{
 	"SpacesContent":       {"selectedIds": "selectedIds"},
 }
 
-func collectPostReadFields(op *graphql.OperationContext, selections ast.SelectionSet) app.PostReadFields {
+func collectPostReadFields(op *graphql.OperationContext, collected []graphql.CollectedField) app.PostReadFields {
 	const taskContext, parentContext = "task", "parentPost"
 	fields := map[string][]string{"Post": {}, taskContext: {}}
 	var contributors contributorSelection
-	var spaces ast.SelectionSet
-	var collect func(ast.SelectionSet, string)
-	collect = func(selection ast.SelectionSet, postContext string) {
-		for _, field := range graphql.CollectFields(op, selection, nil) {
+	var spaces []ast.SelectionSet
+	var collect func([]graphql.CollectedField, string)
+	collect = func(collected []graphql.CollectedField, postContext string) {
+		for _, field := range collected {
 			if field.Name == "offers" {
 				fields["Document"] = appendSelectionField(fields["Document"], "docType")
 				continue
@@ -817,7 +818,7 @@ func collectPostReadFields(op *graphql.OperationContext, selections ast.Selectio
 			}
 			if field.Name == "content" {
 				contributors.collect(op, field.Selections)
-				spaces = append(spaces, contentArmSelection(op, field.Selections, "SpacesContent", "spaces")...)
+				spaces = append(spaces, contentArmSelection(op, "SpacesContent", "spaces", field.Selections)...)
 			}
 			fields[kind] = append(fields[kind], field.Name)
 			childContext := postContext
@@ -826,10 +827,10 @@ func collectPostReadFields(op *graphql.OperationContext, selections ast.Selectio
 			} else if kind == "TaskBoardContent" && field.Name == "tasks" {
 				childContext = taskContext
 			}
-			collect(field.Selections, childContext)
+			collect(graphql.CollectFields(op, field.Selections, nil), childContext)
 		}
 	}
-	collect(selections, "Post")
+	collect(collected, "Post")
 	post, task, parent := fields["Post"], fields[taskContext], fields[parentContext]
 	board := fields["TaskBoardContent"]
 	poll, options := fields["PollContent"], fields["PollOption"]
@@ -840,12 +841,12 @@ func collectPostReadFields(op *graphql.OperationContext, selections ast.Selectio
 			return slices.Contains(fields, name)
 		})
 	}
-	contributorFaces := slices.ContainsFunc(graphql.CollectFields(op, contributors.actors, actorTypes), func(field graphql.CollectedField) bool {
+	contributorFaces := slices.ContainsFunc(collectParts(op, contributors.actors, actorTypes), func(field graphql.CollectedField) bool {
 		return !slices.Contains([]string{"id", "__typename", "actorType", "entityType"}, field.Name)
 	})
 	return app.PostReadFields{
 		Selected: post, TaskSelected: task, ParentSelected: parent, DocumentFields: fields["Document"],
-		ContributorRefsOnly: !contributorFaces, ContributorRelations: platformSelection(op, contributors.actors),
+		ContributorRefsOnly: !contributorFaces, ContributorRelations: platformSelection(op, contributors.actors...),
 		ContributorTypes: contributors.typeFilter(),
 		PostCan:          slices.Concat(fields["PostCan"], fields[parentContext+"Can"]),
 		TaskCan:          fields[taskContext+"Can"],

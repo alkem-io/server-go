@@ -20,9 +20,9 @@ func TestOwnerHostedSelectionCarriesParentsHostAndLeads(t *testing.T) {
  ... on Space{host{... on Organization{account{hosted{spaces{id parent{id} host{id} leads{id}} homepages{id curated{role}}}}}}}}}`, nil)
 	require.Empty(t, errs)
 	operation := &graphql.OperationContext{Doc: document, Operation: document.Operations[0]}
-	host := selectedChildren(operation, document.Operations[0].SelectionSet[0].(*ast.Field).SelectionSet, "host")
+	host := selectedChildren(operation, []ast.SelectionSet{document.Operations[0].SelectionSet[0].(*ast.Field).SelectionSet}, "host")
 	var selection app.SpaceSelection
-	selectOwnerAccount(operation, "host", host, &selection)
+	selectOwnerAccount(operation, "host", &selection, host...)
 	require.True(t, selection.Parents)
 	require.True(t, selection.Host)
 	require.True(t, selection.Leads)

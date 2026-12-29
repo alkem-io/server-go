@@ -24,7 +24,7 @@ func (r *queryResolver) libraryCatalogue(ctx context.Context, filter model.Libra
 		query.Account = filter.Scope
 	}
 	face := catalogueNodes[query.EntityType]
-	page, err := r.Svc.Boot.LibraryCatalogue(ctx, query, firstOr(first), after, spaceSelection(graphql.GetOperationContext(ctx), connectionNodes(ctx)))
+	page, err := r.Svc.Boot.LibraryCatalogue(ctx, query, firstOr(first), after, spaceSelection(graphql.GetOperationContext(ctx), connectionNodes(ctx)...))
 	if err != nil {
 		return nil, err
 	}
