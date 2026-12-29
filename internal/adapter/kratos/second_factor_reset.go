@@ -20,8 +20,10 @@ import (
 // RemoveSecondFactors removes TOTP, the recovery codes and every WebAuthn key that is not a passkey in one admin PATCH,
 // so Kratos stores the reset as one change and the capture tells the person once (the user, 2026-12-29). It removes
 // what Kratos's own credential delete removes (identity/identity.go deleteCredentialWebAuthFromIdentity): the WebAuthn
-// credential as a whole when no passkey is left, else only its other keys, read from their metadata. Like that delete,
-// it writes without a version check, so a key the person removes at the same instant can shift the indices.
+// credential as a whole when no passkey is left, else only its other keys, by index from the read just before. Kratos
+// has no conditional write and refuses the JSON Patch test operation, so a WebAuthn key the person adds or removes
+// between the read and the PATCH can put a passkey under a removed index or path, where that delete reads in its own
+// request; the person would need a settings session at their highest sign-in level within those milliseconds.
 func (c *Client) RemoveSecondFactors(ctx context.Context, id uuid.UUID) ([]identity.SecondFactorCredential, error) {
 	raw, err := c.resetAdmin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
 	if errors.Is(err, domain.ErrNotFound) {

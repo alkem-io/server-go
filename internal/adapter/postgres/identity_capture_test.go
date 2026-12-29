@@ -248,6 +248,57 @@ func TestIdentityCaptureTellsEachSecondFactorChange(t *testing.T) {
 	told(3, "lookup_secret", "lookup_secret", "totp", "webauthn", "webauthn")
 }
 
+// A projection that another one overtook after it read the binding writes nothing and tells nobody, whether the other
+// committed before its write or while its write waited for the row; its retry reads the newer state.
+func TestIdentityCaptureOvertakenProjectionWritesNothing(t *testing.T) {
+	t.Parallel()
+	ctx, pool, store, binding, email := captureFixture(t)
+	const totp, codes, regenerated = "totp:2026-12-29T08:00:00Z", "lookup_secret:2026-12-29T08:10:00Z", "lookup_secret:2026-12-29T08:20:00Z"
+	project := func(factors []string, meanwhile func()) error {
+		return store.WithIdentityCaptureWrite(t.Context(), binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
+			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) {
+				meanwhile()
+				return &identity.Identity{ID: binding.IdentityID, Email: email, State: "active", UpdatedAt: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC),
+					CredentialTypes: []string{"password"}, SecondFactors: factors}, nil
+			}, false)
+		})
+	}
+	told := func(facts int, factors ...string) {
+		t.Helper()
+		var count int
+		var stored []string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM outbox WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1),
+ (SELECT second_factors FROM identity_binding WHERE provider='kratos' AND external_id=($2::uuid)::text)`, binding.ActorID, binding.IdentityID).Scan(&count, &stored))
+		require.Equal(t, facts, count)
+		require.Equal(t, factors, stored)
+	}
+	require.NoError(t, project([]string{totp}, func() {}))
+	told(0, totp)
+	// The other projection commits first; this one read the provider before it and would write the old set back.
+	require.ErrorIs(t, project([]string{totp}, func() { require.NoError(t, project([]string{codes, totp}, func() {})) }), domain.ErrConflict)
+	told(1, codes, totp)
+	// The other projection's write holds the row when this one writes the same change.
+	require.ErrorIs(t, project([]string{regenerated, totp}, func() {
+		other, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		var pid int32
+		require.NoError(t, other.QueryRow(ctx, `UPDATE identity_binding SET second_factors=$2 WHERE provider='kratos' AND external_id=($1::uuid)::text
+ RETURNING pg_backend_pid()`, binding.IdentityID, []string{regenerated, totp}).Scan(&pid))
+		go func() {
+			defer func() { _ = other.Commit(ctx) }()
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				var waiting bool
+				if pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting) != nil || waiting {
+					return
+				}
+			}
+		}()
+	}), domain.ErrConflict)
+	told(1, regenerated, totp)
+	require.NoError(t, project([]string{regenerated, totp}, func() {}))
+	told(1, regenerated, totp)
+}
+
 func TestIdentityCaptureCheckedReconcileAuditAndRollback(t *testing.T) {
 	t.Parallel()
 	ctx, pool, store, binding, _ := captureFixture(t)

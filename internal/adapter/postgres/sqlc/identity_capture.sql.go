@@ -51,50 +51,47 @@ func (q *Queries) IdentityCaptureApply(ctx context.Context, arg IdentityCaptureA
 	return result.RowsAffected(), nil
 }
 
-const IdentityCaptureApplyMethods = `-- name: IdentityCaptureApplyMethods :one
-WITH binding AS MATERIALIZED (
- SELECT b.provider,b.external_id,b.second_factors
- FROM public.identity_binding b
- JOIN public.entity e ON e.id=b.actor_id AND e.entity_type='user' AND e.authoring_scope_id IS NULL
- WHERE b.provider='kratos' AND b.external_id=($1::uuid)::text
-  AND b.actor_id=$2::uuid AND b.state=$3::text
-  AND b.state IN ('bound','unconfirmed')
-), changed AS (
- UPDATE public.identity_binding b SET credential_types=$4::text[],
-  oidc_providers=$5::text[], second_factors=$6::text[]
- FROM binding WHERE b.provider=binding.provider AND b.external_id=binding.external_id
-  AND (b.credential_types,b.oidc_providers,b.second_factors) IS DISTINCT FROM
-    ($4::text[],$5::text[],$6::text[])
-)
-SELECT EXISTS(SELECT FROM binding)::boolean AS matched,(SELECT second_factors FROM binding)::text[] AS prior_second_factors
+const IdentityCaptureApplyMethods = `-- name: IdentityCaptureApplyMethods :execrows
+UPDATE public.identity_binding b SET credential_types=$1::text[],
+ oidc_providers=$2::text[], second_factors=$3::text[]
+FROM public.entity e
+WHERE e.id=b.actor_id AND e.entity_type='user' AND e.authoring_scope_id IS NULL
+ AND b.provider='kratos' AND b.external_id=($4::uuid)::text
+ AND b.actor_id=$5::uuid AND b.state=$6::text AND b.state IN ('bound','unconfirmed')
+ AND (b.credential_types,b.oidc_providers,b.second_factors) IS NOT DISTINCT FROM
+  ($7::text[],$8::text[],$9::text[])
 `
 
 type IdentityCaptureApplyMethodsParams struct {
-	ExternalID      uuid.UUID
-	ActorID         uuid.UUID
-	ExpectedState   string
-	CredentialTypes []string
-	OidcProviders   []string
-	SecondFactors   []string
+	CredentialTypes     []string
+	OidcProviders       []string
+	SecondFactors       []string
+	ExternalID          uuid.UUID
+	ActorID             uuid.UUID
+	ExpectedState       string
+	ReadCredentialTypes []string
+	ReadOidcProviders   []string
+	ReadSecondFactors   []string
 }
 
-type IdentityCaptureApplyMethodsRow struct {
-	Matched            bool
-	PriorSecondFactors []string
-}
-
-func (q *Queries) IdentityCaptureApplyMethods(ctx context.Context, arg IdentityCaptureApplyMethodsParams) (IdentityCaptureApplyMethodsRow, error) {
-	row := q.db.QueryRow(ctx, IdentityCaptureApplyMethods,
-		arg.ExternalID,
-		arg.ActorID,
-		arg.ExpectedState,
+// A projection writes the methods only over those it read before it asked the provider: one that another projection
+// overtook matches no row and is retried, so neither a stale set nor a second-factor change is written twice.
+func (q *Queries) IdentityCaptureApplyMethods(ctx context.Context, arg IdentityCaptureApplyMethodsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, IdentityCaptureApplyMethods,
 		arg.CredentialTypes,
 		arg.OidcProviders,
 		arg.SecondFactors,
+		arg.ExternalID,
+		arg.ActorID,
+		arg.ExpectedState,
+		arg.ReadCredentialTypes,
+		arg.ReadOidcProviders,
+		arg.ReadSecondFactors,
 	)
-	var i IdentityCaptureApplyMethodsRow
-	err := row.Scan(&i.Matched, &i.PriorSecondFactors)
-	return i, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const IdentityCaptureBinding = `-- name: IdentityCaptureBinding :one
@@ -247,22 +244,26 @@ SELECT r.actor_id::uuid AS actor_id,r.external_id::uuid AS external_id,
  r.binding_state::text AS binding_state,r.entity_type::public.authz_entity_type AS entity_type,
  COALESCE(r.parked_mode,'')::text AS parked_mode, COALESCE(r.email,'')::text AS email,
  COALESCE(r.email_verified,false)::boolean AS email_verified, COALESCE(r.terms,false)::boolean AS terms,
- r.password_cursor::timestamp AS password_cursor, (b.credential_types IS NOT NULL)::boolean AS projected
+ r.password_cursor::timestamp AS password_cursor, (b.credential_types IS NOT NULL)::boolean AS projected,
+ b.credential_types::text[] AS credential_types, b.oidc_providers::text[] AS oidc_providers, b.second_factors::text[] AS second_factors
 FROM public.authz_identity_rows($1::uuid) r
 LEFT JOIN public.identity_binding b ON b.provider='kratos' AND b.external_id=($1::uuid)::text
 `
 
 type IdentityCaptureReadRow struct {
-	ActorID        uuid.UUID
-	ExternalID     uuid.UUID
-	BindingState   string
-	EntityType     AuthzEntityType
-	ParkedMode     string
-	Email          string
-	EmailVerified  bool
-	Terms          bool
-	PasswordCursor pgtype.Timestamp
-	Projected      bool
+	ActorID         uuid.UUID
+	ExternalID      uuid.UUID
+	BindingState    string
+	EntityType      AuthzEntityType
+	ParkedMode      string
+	Email           string
+	EmailVerified   bool
+	Terms           bool
+	PasswordCursor  pgtype.Timestamp
+	Projected       bool
+	CredentialTypes []string
+	OidcProviders   []string
+	SecondFactors   []string
 }
 
 func (q *Queries) IdentityCaptureRead(ctx context.Context, externalID uuid.UUID) (IdentityCaptureReadRow, error) {
@@ -279,6 +280,9 @@ func (q *Queries) IdentityCaptureRead(ctx context.Context, externalID uuid.UUID)
 		&i.Terms,
 		&i.PasswordCursor,
 		&i.Projected,
+		&i.CredentialTypes,
+		&i.OidcProviders,
+		&i.SecondFactors,
 	)
 	return i, err
 }

@@ -27,7 +27,7 @@ type identityCaptureTx struct {
 	binding    app.IdentityCaptureBinding
 	projection app.IdentityProjection
 	live       bool
-	projected  bool // projected before, so its stored state is a baseline
+	read       sqlc.IdentityCaptureReadRow // the binding as stored when the transaction began
 }
 
 func (s *Store) IdentityCaptureBindings(ctx context.Context) ([]app.IdentityCaptureBinding, error) {
@@ -71,7 +71,7 @@ func (s *Store) WithIdentityCaptureWrite(ctx context.Context, external uuid.UUID
 				projection.PasswordCredentialUpdatedAt = &row.PasswordCursor.Time
 			}
 			return fn(ctx, &identityCaptureTx{store: bound, binding: binding, projection: projection, live: row.EntityType == sqlc.AuthzEntityTypeUser,
-				projected: row.Projected})
+				read: row})
 		})
 	}))
 }
@@ -221,7 +221,7 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	}
 	// Only a binding's first projection is initial: a later walk, such as migration 0055's, records the facts of any
 	// change still pending, where an initial projection would take it as the baseline and drop its fact.
-	initial = initial && !t.projected
+	initial = initial && !t.read.Projected
 	var methods, providers, factors []string
 	var at time.Time
 	err := (app.IdentityProjector{}).ProjectLocked(ctx, t, func(ctx context.Context) (*identity.Identity, error) {
@@ -248,15 +248,16 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	applied, err := t.store.q.IdentityCaptureApplyMethods(ctx, sqlc.IdentityCaptureApplyMethodsParams{
 		ExternalID: t.binding.IdentityID, ActorID: t.binding.ActorID, ExpectedState: t.binding.State,
 		CredentialTypes: methods, OidcProviders: providers, SecondFactors: factors,
+		ReadCredentialTypes: t.read.CredentialTypes, ReadOidcProviders: t.read.OidcProviders, ReadSecondFactors: t.read.SecondFactors,
 	})
 	if err != nil {
 		return mapErr(err)
 	}
-	if !applied.Matched {
+	if applied == 0 {
 		return domain.ErrConflict
 	}
 	// The person hears of a second-factor change from this transaction, whatever path changed it in Kratos.
-	entries, events, err := app.SecondFactorChange(t.binding.ActorID, applied.PriorSecondFactors, factors, at, initial)
+	entries, events, err := app.SecondFactorChange(t.binding.ActorID, t.read.SecondFactors, factors, at, initial)
 	if err != nil {
 		return err
 	}
