@@ -109,6 +109,8 @@ func identityProjectionFacts(current, next IdentityProjection, observed *identit
 
 // SecondFactorChange is the method audits and the security notice (L252) for a change of the captured second factors,
 // read as "<type>:<time set up>" stamps; nothing while they are first captured (no prior) or in an initial projection.
+// The platform observed the change at the provider and cannot tell who made it, so the audit is the system's; a support
+// reset keeps its own attributed audit.
 func SecondFactorChange(actor uuid.UUID, prior, next []string, at time.Time, initial bool) ([]*audit.Write, []kind.OutboxEvent, error) {
 	if initial || prior == nil || slices.Equal(prior, next) {
 		return nil, nil, nil
@@ -123,7 +125,7 @@ func SecondFactorChange(actor uuid.UUID, prior, next []string, at time.Time, ini
 		}
 		payload, _ := json.Marshal(map[string]string{"method": string(method)})
 		entries = append(entries, &audit.Write{Category: audit.CategoryAuthentication, Action: "second_factor_changed",
-			Outcome: audit.OutcomeCompleted, InitiatorRole: audit.InitiatorSelf, SubjectID: &actor, Payload: payload})
+			Outcome: audit.OutcomeCompleted, InitiatorRole: audit.InitiatorSystem, SubjectID: &actor, Payload: payload})
 	}
 	event, err := identityProjectionFact(IdentityProjection{ActorID: actor}, "identity.second_factor_changed.v1", at, nil)
 	return entries, []kind.OutboxEvent{event}, err

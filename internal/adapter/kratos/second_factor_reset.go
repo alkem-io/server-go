@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,12 +17,54 @@ import (
 	"github.com/alkem-io/server-go/internal/identity"
 )
 
-func (c *Client) DeleteSecondFactor(ctx context.Context, id uuid.UUID, factor identity.SecondFactorCredential) (bool, error) {
-	_, err := c.resetAdmin(ctx, http.MethodDelete, "/"+id.String()+"/credentials/"+string(factor), nil)
+// RemoveSecondFactors removes TOTP, the recovery codes and every WebAuthn key that is not a passkey in one admin PATCH,
+// so Kratos stores the reset as one change and the capture tells the person once (the user, 2026-12-29). It removes
+// what Kratos's own credential delete removes (identity/identity.go deleteCredentialWebAuthFromIdentity): the WebAuthn
+// credential as a whole when no passkey is left, else only its other keys, read from their metadata. Like that delete,
+// it writes without a version check, so a key the person removes at the same instant can shift the indices.
+func (c *Client) RemoveSecondFactors(ctx context.Context, id uuid.UUID) ([]identity.SecondFactorCredential, error) {
+	raw, err := c.resetAdmin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
 	if errors.Is(err, domain.ErrNotFound) {
-		return false, nil
+		return nil, nil
 	}
-	return err == nil, err
+	var current kratosIdentity
+	if err == nil {
+		err = json.Unmarshal(raw, &current)
+	}
+	if err != nil || current.ID != id {
+		return nil, errors.Join(err, domain.ErrUnavailable)
+	}
+	var removed []identity.SecondFactorCredential
+	var patch []map[string]string
+	remove := func(factor identity.SecondFactorCredential, path string) {
+		if !slices.Contains(removed, factor) {
+			removed = append(removed, factor)
+		}
+		patch = append(patch, map[string]string{"op": "remove", "path": path})
+	}
+	if current.Credentials.TOTP != nil {
+		remove(identity.SecondFactorTOTP, "/credentials/totp")
+	}
+	if keys := current.Credentials.WebAuthn; keys != nil && len(keys.secondFactors()) == len(keys.Config.Credentials) {
+		remove(identity.SecondFactorWebAuthn, "/credentials/webauthn")
+	} else if keys != nil {
+		for i := len(keys.Config.Credentials) - 1; i >= 0; i-- { // from the end, so each index still names its key
+			if !keys.Config.Credentials[i].Passwordless {
+				remove(identity.SecondFactorWebAuthn, "/credentials/webauthn/config/credentials/"+strconv.Itoa(i))
+			}
+		}
+	}
+	if current.Credentials.Recovery != nil {
+		remove(identity.SecondFactorRecovery, "/credentials/lookup_secret")
+	}
+	if len(patch) == 0 {
+		return nil, nil
+	}
+	body, _ := json.Marshal(patch)
+	if _, err := c.resetAdmin(ctx, http.MethodPatch, "/"+id.String(), body); err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 func (c *Client) RevokeResetSessions(ctx context.Context, id uuid.UUID) (int, error) {

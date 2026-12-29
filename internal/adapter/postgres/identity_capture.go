@@ -258,16 +258,17 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	return t.recordObservation(ctx, entries, events)
 }
 
-// recordObservation writes what the person did at the provider, attributed to them, with its facts.
+// recordObservation writes what the platform observed at the provider, as the core service actor, with its facts.
 func (t *identityCaptureTx) recordObservation(ctx context.Context, entries []*audit.Write, events []kind.OutboxEvent) error {
-	actor := app.ActingIdentity{Requester: t.binding.ActorID, Effective: t.binding.ActorID}
-	for _, entry := range entries {
-		payload, err := admitAudit(ctx, t.store.q, entry, entry.Outcome)
+	if len(entries) > 0 {
+		core, err := t.store.ServiceActor(ctx, "core")
 		if err != nil {
 			return err
 		}
-		if err := insertAudit(ctx, t.store.q, entry, actor, payload, nil); err != nil {
-			return err
+		for _, entry := range entries {
+			if err := appendAudit(ctx, t.store.q, entry, app.ActingIdentity{Requester: core, Effective: core}); err != nil {
+				return err
+			}
 		}
 	}
 	return t.Enqueue(ctx, events)

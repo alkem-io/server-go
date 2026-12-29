@@ -168,8 +168,8 @@ func TestSecondFactorNoticeFromTheCapture(t *testing.T) {
 	settle(4, "disabling TOTP notifies")
 	var methods []string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT payload->>'method' FROM audit_entry
- WHERE subject_id=$1 AND initiator_id=$1 AND effective_actor_id=$1 AND initiator_role='self'
- AND category='authentication' AND action='second_factor_changed' AND outcome='completed' ORDER BY created_at)`, f.member).Scan(&methods))
+ WHERE subject_id=$1 AND initiator_id=$2 AND effective_actor_id=$2 AND initiator_role='system'
+ AND category='authentication' AND action='second_factor_changed' AND outcome='completed' ORDER BY created_at)`, f.member, core).Scan(&methods))
 	require.Equal(t, []string{"totp", "lookup_secret", "lookup_secret", "totp"}, methods, "each notice carries its method audit (L252)")
 
 	stopWorker()

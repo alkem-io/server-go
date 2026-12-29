@@ -189,8 +189,8 @@ func TestIdentityCaptureTellsEachSecondFactorChange(t *testing.T) {
 		var count int
 		var audited []string
 		require.NoError(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM outbox WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1),
- ARRAY(SELECT payload->>'method' FROM audit_entry WHERE subject_id=$1 AND action='second_factor_changed' AND initiator_id=$1 ORDER BY 1)`,
-			binding.ActorID).Scan(&count, &audited))
+ ARRAY(SELECT payload->>'method' FROM audit_entry WHERE subject_id=$1 AND action='second_factor_changed'
+ AND initiator_id=$2 AND initiator_role='system' ORDER BY 1)`, binding.ActorID, captureCore).Scan(&count, &audited))
 		require.Equal(t, facts, count)
 		require.Equal(t, append([]string{}, methods...), audited)
 	}
