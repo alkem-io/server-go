@@ -140,11 +140,11 @@ func TestServeReportsABusyPortAndStopsOnCancel(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = busy.Close() }()
-	require.Error(t, serve(t.Context(), &http.Server{Addr: busy.Addr().String(), ReadHeaderTimeout: time.Second}, zap.NewNop()))
+	require.Error(t, serve(t.Context(), "public", &http.Server{Addr: busy.Addr().String(), ReadHeaderTimeout: time.Second}, zap.NewNop()))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.NoError(t, serve(ctx, &http.Server{Addr: freeAddress(t), ReadHeaderTimeout: time.Second}, zap.NewNop()))
+	require.NoError(t, serve(ctx, "public", &http.Server{Addr: freeAddress(t), ReadHeaderTimeout: time.Second}, zap.NewNop()))
 }
 
 // TestRunServesThroughCoreVerdict starts the binary against a real database: a file request is answered

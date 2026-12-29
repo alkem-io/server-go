@@ -389,7 +389,7 @@ File container (`internal/config/file.go` and neighbours):
 | `DATABASE_URL`, `DB_TRANSACTION_TIMEOUT` | required | Database. |
 | `CORE_INTERNAL_URL` | required | Core's internal origin, for verdicts. |
 | `FILE_CORE_TIMEOUT` | `10s` | Timeout of a call to core. |
-| `FILE_PORT`, `FILE_INTERNAL_ADDRESS` | `4003`, `:8443` | Listeners. |
+| `FILE_PORT`, `FILE_INTERNAL_ADDRESS` | `4003`, `:8443` | Listeners. Port 0 lets the kernel pick a free port; each listener's `file server listening` log line reports the port it bound (`listener`, `port`). |
 | `FILE_CACHE_DIR`, `FILE_CACHE_BYTES` | required | Local cache and staging directory; cache size. |
 | `FILE_REPLICA_INTERVAL` | required | Pause between replication passes. |
 | `FILE_STORAGE_CREDENTIALS` | empty | S3 credentials per target. |

@@ -101,7 +101,10 @@ func TestLogDiagnosticFieldsRespectTheirContract(t *testing.T) {
 		zap.String("operationName", strings.Repeat("x", 129)), zap.String("validationRule", strings.Repeat("x", 129)),
 		zap.String("operationFields", strings.Repeat("x", 513)), zap.String("queryShape", strings.Repeat("x", 513)),
 		zap.String("reason", "private@example.test"))
+	logger.Info("file server listening", zap.String("listener", "internal"), zap.Int("port", 8443))
+	logger.Info("file server listening", zap.String("listener", "private@example.test"))
 	require.Contains(t, output.String(), `"reason":"state_mismatch"`)
+	require.Contains(t, output.String(), `"listener":"internal","port":8443`)
 	for _, omitted := range []string{"private@example.test", "phase", "operationName", "operationType", "operationFields", "queryShape", "validationRule"} {
 		require.NotContains(t, output.String(), omitted)
 	}

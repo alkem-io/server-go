@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -954,22 +953,12 @@ func runtimeStartupFileAccess(t *testing.T, owner *pgxpool.Pool, runtimeURL, add
 	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "github.com/alkem-io/server-go/cmd/file") // #nosec G204 -- fixed package and temporary output.
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, "build cmd/file: %s", output)
-	filePort := runtimeStartupPort(t)
 	server := exec.CommandContext(ctx, binary) // #nosec G204 -- the binary built above.
 	server.Env = append(os.Environ(), "DATABASE_URL="+runtimeURL, "DB_TRANSACTION_TIMEOUT=30s", "CORE_INTERNAL_URL=http://"+internal,
-		"FILE_CACHE_DIR="+t.TempDir(), "FILE_CACHE_BYTES=1048576", "FILE_PORT="+strconv.Itoa(filePort), "FILE_STORAGE_CREDENTIALS=",
-		"UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t), "FILE_REPLICA_INTERVAL=10s", "FILE_INTERNAL_ADDRESS=127.0.0.1:"+strconv.Itoa(runtimeStartupPort(t)))
-	var serverLog strings.Builder
-	server.Stdout, server.Stderr = &serverLog, &serverLog
-	require.NoError(t, server.Start())
-	t.Cleanup(func() {
-		_ = server.Process.Signal(syscall.SIGTERM)
-		_ = server.Wait()
-		if t.Failed() {
-			t.Log(serverLog.String())
-		}
-	})
-	files := fmt.Sprintf("http://127.0.0.1:%d", filePort)
+		"FILE_CACHE_DIR="+t.TempDir(), "FILE_CACHE_BYTES=1048576", "FILE_STORAGE_CREDENTIALS=",
+		"UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t), "FILE_REPLICA_INTERVAL=10s")
+	filePublic, _ := testkit.StartFileServer(t, server)
+	files := "http://" + filePublic
 	client := &http.Client{Timeout: 5 * time.Second}
 	get := func(method, url string, session *http.Cookie) (int, http.Header, string) {
 		t.Helper()

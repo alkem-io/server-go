@@ -101,14 +101,13 @@ func TestCoreRemainsUnreadyUntilLateNATSRegisters(t *testing.T) {
 	}
 	port := runtimeStartupPort(t)
 	url := fmt.Sprintf("nats://127.0.0.1:%d", port)
-	public, internal := unusedCoreAddress(t), unusedCoreAddress(t)
-	logCore, logs := observer.New(zap.WarnLevel)
+	logCore, logs := observer.New(zap.InfoLevel)
 	logger := zap.New(logCore)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	const capability = "late-start"
 	go func() {
-		done <- serveCoreStartup(ctx, public, internal, logger, func(ctx context.Context, serve coreServe) error {
+		done <- serveCoreStartup(ctx, "127.0.0.1:0", "127.0.0.1:0", logger, func(ctx context.Context, serve coreServe) error {
 			broker, closeBroker, err := connectBroker(ctx, url, logger)
 			if err != nil {
 				return err
@@ -138,6 +137,7 @@ func TestCoreRemainsUnreadyUntilLateNATSRegisters(t *testing.T) {
 		}
 	}()
 
+	public, internal := boundCoreAddress(t, logs, "http server listening"), boundCoreAddress(t, logs, "internal h2c server listening")
 	client := &http.Client{Timeout: time.Second}
 	defer client.CloseIdleConnections()
 	status := func(path string) int {
