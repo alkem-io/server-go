@@ -68,7 +68,8 @@ func TestAccountReadsPlan(t *testing.T) {
 			if c.hostedBefore {
 				hosted = unread
 			}
-			reads.record(unread, map[uuid.UUID]*ViewerAccount{org: {ID: uuid.New(), AssignmentsAllowed: true}}, hosted, true, &SubtreeQuery{})
+			plans := slices.DeleteFunc(slices.Clone(unread), func(id uuid.UUID) bool { return !reads.requested[id].plans })
+			reads.record(unread, map[uuid.UUID]*ViewerAccount{org: {ID: uuid.New(), AssignmentsAllowed: true}}, hosted, plans, true, &SubtreeQuery{})
 		}
 		reads.fromPage(c.page, c.late)
 		fetch := reads.unread()
@@ -77,12 +78,13 @@ func TestAccountReadsPlan(t *testing.T) {
 			rows[id] = &ViewerAccount{ID: uuid.New(), AssignmentsAllowed: true}
 		}
 		before := maps.Clone(reads.accounts)
-		details := slices.ContainsFunc(fetch, func(id uuid.UUID) bool { return reads.requested[id].details && !reads.carried[id].details })
 		withHosted := slices.DeleteFunc(slices.Clone(fetch), func(id uuid.UUID) bool { return !reads.requested[id].hosted || reads.carried[id].hosted })
-		reads.record(fetch, rows, withHosted, details, nil)
+		withPlans := slices.DeleteFunc(slices.Clone(fetch), func(id uuid.UUID) bool { return !reads.requested[id].plans || reads.carried[id].plans })
+		details := len(withPlans) != 0 || slices.ContainsFunc(fetch, func(id uuid.UUID) bool { return reads.requested[id].details && !reads.carried[id].details })
+		reads.record(fetch, rows, withHosted, withPlans, details, nil)
 		planned, bare, placed := []uuid.UUID{}, []uuid.UUID{}, []uuid.UUID{}
 		for owner, account := range reads.accounts {
-			if reads.planned()[account.ID] != nil {
+			if account != nil && account.AssignmentsAllowed && reads.requested[owner].plans { // from its read or the late batch
 				planned = append(planned, owner)
 			}
 			if !reads.carried[owner].hosted {
@@ -129,23 +131,34 @@ func TestAccountReadsCompleteARowReadWithoutDetails(t *testing.T) {
 }
 
 // Owners sharing an account, its agents or an organization and its agent, each get the plan assignments their paths
-// select from the one batch.
+// select from the one account read. A row read before a path selects its plans is not read again: those plans are one
+// batch after the rounds.
 func TestAccountReadsPlanEveryOwnerOfASharedAccount(t *testing.T) {
-	first, second, account := uuid.New(), uuid.New(), uuid.New()
+	first, second, rows := uuid.New(), uuid.New(), &detailRows{space: uuid.New()}
 	reads := &accountReads{}
 	for _, id := range []uuid.UUID{first, second} {
 		reads.want(id, SpaceSelection{Account: true, AccountPlans: true, AccountDetails: true})
 	}
-	reads.record([]uuid.UUID{first, second}, map[uuid.UUID]*ViewerAccount{first: {ID: account, AssignmentsAllowed: true},
-		second: {ID: account, AssignmentsAllowed: true}}, nil, true, nil)
-	require.NoError(t, reads.place(t.Context(), planRows{}, BootDocument{}, SpaceSelection{}, nil))
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	require.Equal(t, []string{"plans", "plans"}, rows.calls, "one read carries both owners' plans")
+	require.NoError(t, reads.place(t.Context(), rows, BootDocument{}, SpaceSelection{}, nil))
+	require.Equal(t, []string{"plans", "plans"}, rows.calls, "and no plan batch follows")
 	require.NotNil(t, reads.accounts[first].Assignments)
 	require.NotNil(t, reads.accounts[second].Assignments)
+
+	late, rows := uuid.New(), &detailRows{space: uuid.New()}
+	reads = &accountReads{}
+	reads.want(late, SpaceSelection{Account: true, AccountDetails: true})
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	reads.want(late, SpaceSelection{Account: true, AccountPlans: true, AccountDetails: true})
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	require.NoError(t, reads.place(t.Context(), rows, BootDocument{}, SpaceSelection{}, nil))
+	require.Equal(t, []string{"details", "batch"}, rows.calls, "the row is kept and its late plans are one batch")
+	require.NotNil(t, reads.accounts[late].Assignments)
 }
 
-type planRows struct{ PlatformFieldReader }
-
-func (planRows) BatchSpacePlanAssignments(context.Context, []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error) {
+func (d *detailRows) BatchSpacePlanAssignments(context.Context, []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error) {
+	d.calls = append(d.calls, "batch")
 	return nil, nil
 }
 
@@ -155,14 +168,18 @@ type detailRows struct {
 	calls []string
 }
 
-func (d *detailRows) ReadActorAccounts(_ context.Context, actors, hosted []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error) {
+func (d *detailRows) ReadActorAccounts(_ context.Context, actors, hosted, plans []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error) {
 	rows := map[uuid.UUID]*ViewerAccount{}
 	for _, id := range actors {
-		rows[id] = &ViewerAccount{ID: id, CanAcceptTransfer: details}
-		if slices.Contains(hosted, id) {
+		rows[id] = &ViewerAccount{ID: id, CanAcceptTransfer: details, AssignmentsAllowed: details}
+		switch {
+		case slices.Contains(hosted, id):
 			rows[id].Hosted.Spaces = []uuid.UUID{d.space}
 			d.calls = append(d.calls, "hosted")
-		} else if details {
+		case slices.Contains(plans, id):
+			rows[id].Assignments = []SpacePlanAssignment{}
+			d.calls = append(d.calls, "plans")
+		case details:
 			d.calls = append(d.calls, "details")
 		}
 	}
@@ -171,7 +188,7 @@ func (d *detailRows) ReadActorAccounts(_ context.Context, actors, hosted []uuid.
 
 type noAccountRows struct{ PlatformFieldReader }
 
-func (noAccountRows) ReadActorAccounts(context.Context, []uuid.UUID, []uuid.UUID, bool) (map[uuid.UUID]*ViewerAccount, error) {
+func (noAccountRows) ReadActorAccounts(context.Context, []uuid.UUID, []uuid.UUID, []uuid.UUID, bool) (map[uuid.UUID]*ViewerAccount, error) {
 	return nil, nil
 }
 

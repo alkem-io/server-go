@@ -319,11 +319,11 @@ func DetailReadField(name string) string {
 }
 
 // PlatformFieldReader reads, per actor, its relation fields under their declared verdicts, with the targets they list.
-// PlatformFieldReader reads D0's per-root rows: the actors' relation rows (step 1), their accounts (step 2) and the
-// accounts' plan assignments (step 4).
+// PlatformFieldReader reads D0's per-root rows: the actors' relation rows (step 1), their accounts (step 2) with the plan
+// assignments a path selects (step 4), and in one batch the plans a path selects of an account read before it.
 type PlatformFieldReader interface {
 	ReadActorPlatformFields(ctx context.Context, actors []uuid.UUID, fields, targetFields []string) (map[uuid.UUID]map[string]*PlatformField, error)
-	ReadActorAccounts(ctx context.Context, actors, hosted []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error)
+	ReadActorAccounts(ctx context.Context, actors, hosted, plans []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error)
 	BatchSpacePlanAssignments(context.Context, []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error)
 }
 
@@ -445,10 +445,10 @@ func accountRows(ctx context.Context, rows PlatformFieldReader, roots, targets [
 type accountReads struct {
 	requested map[uuid.UUID]struct{ plans, host, details, hosted bool }
 	accounts  map[uuid.UUID]*ViewerAccount
-	carried   map[uuid.UUID]struct{ details, hosted bool } // what each owner's fetched row holds; a row none may read holds all
-	hosted    *SpaceSelection                              // what the paths select of hosted
-	idOnly    []uuid.UUID                                  // owners whose account's id alone is selected, demanded after the page where unanswered
-	late      SubtreeQuery                                 // the hosted rows and hosts the accounts read after the page name, faced by the next round's shared read
+	carried   map[uuid.UUID]struct{ details, hosted, plans bool } // what each owner's fetched row holds; a row none may read holds all
+	hosted    *SpaceSelection                                     // what the paths select of hosted
+	idOnly    []uuid.UUID                                         // owners whose account's id alone is selected, demanded after the page where unanswered
+	late      SubtreeQuery                                        // the hosted rows and hosts the accounts read after the page name, faced by the next round's shared read
 }
 
 func (r *accountReads) demand(owners []uuid.UUID, selection SpaceSelection) {
@@ -467,7 +467,7 @@ func (r *accountReads) want(id uuid.UUID, selection SpaceSelection) {
 	if r.requested == nil {
 		r.requested = make(map[uuid.UUID]struct{ plans, host, details, hosted bool })
 		r.accounts = make(map[uuid.UUID]*ViewerAccount)
-		r.carried = make(map[uuid.UUID]struct{ details, hosted bool })
+		r.carried = make(map[uuid.UUID]struct{ details, hosted, plans bool })
 	}
 	wanted := r.requested[id]
 	if account := r.accounts[id]; selection.AccountHost && !wanted.host && account != nil && account.HostID != nil { // read without its host
@@ -488,17 +488,20 @@ func (r *accountReads) read(ctx context.Context, rows PlatformFieldReader, query
 	if len(missing) == 0 {
 		return nil
 	}
-	var hosted []uuid.UUID // the owners a path selects hosted of and whose row lacks it: a co-read owner reads none
+	var hosted, plans []uuid.UUID // the owners a path selects hosted (plans) of and whose row lacks it: a co-read owner reads none
 	for _, id := range missing {
 		if r.requested[id].hosted && !r.carried[id].hosted {
 			hosted = append(hosted, id)
 		}
+		if r.requested[id].plans && !r.carried[id].plans {
+			plans = append(plans, id)
+		}
 	}
-	// A pre-page read can serve later paths of these same accounts.
-	details := query != nil || slices.ContainsFunc(missing, func(id uuid.UUID) bool { return r.requested[id].details && !r.carried[id].details })
-	accounts, err := rows.ReadActorAccounts(ctx, missing, hosted, details)
+	// A pre-page read can serve later paths of these same accounts. Plans come with the details they are one of.
+	details := query != nil || len(plans) != 0 || slices.ContainsFunc(missing, func(id uuid.UUID) bool { return r.requested[id].details && !r.carried[id].details })
+	accounts, err := rows.ReadActorAccounts(ctx, missing, hosted, plans, details)
 	if err == nil {
-		r.record(missing, accounts, hosted, details, query)
+		r.record(missing, accounts, hosted, plans, details, query)
 	}
 	return err
 }
@@ -518,7 +521,7 @@ func (r *accountReads) unread() []uuid.UUID {
 // record keeps each fetched owner's row (nil: none readable), completing a row read before with the hosted and the
 // details this read carries, and queues the ids a row brings first: its hosted, before the page on the page's query, after
 // it on late, and on its first read its host.
-func (r *accountReads) record(missing []uuid.UUID, accounts map[uuid.UUID]*ViewerAccount, hosted []uuid.UUID, details bool, query *SubtreeQuery) {
+func (r *accountReads) record(missing []uuid.UUID, accounts map[uuid.UUID]*ViewerAccount, hosted, plans []uuid.UUID, details bool, query *SubtreeQuery) {
 	ids := &r.late
 	if query != nil { // clipped: an append never writes into the caller's arrays
 		ids, query.IDs, query.Actors = query, slices.Clip(query.IDs), slices.Clip(query.Actors)
@@ -526,15 +529,18 @@ func (r *accountReads) record(missing []uuid.UUID, accounts map[uuid.UUID]*Viewe
 	for _, id := range missing {
 		account, before := accounts[id], r.accounts[id]
 		got, again := r.carried[id]
-		withHosted := slices.Contains(hosted, id)
+		withHosted, withPlans := slices.Contains(hosted, id), slices.Contains(plans, id)
 		switch {
 		case account == nil: // none readable, or a refused re-read keeping the row read first: nothing to complete
-			r.accounts[id], r.carried[id] = before, struct{ details, hosted bool }{true, true}
+			r.accounts[id], r.carried[id] = before, struct{ details, hosted, plans bool }{true, true, true}
 			continue
-		case again && details: // the row read before takes this read's whole row, keeping the hosted this read lacks
-			kept := before.Hosted
+		case again && details: // the row read before takes this read's whole row, keeping the hosted and plans this read lacks
+			kept, keptPlans := before.Hosted, before.Assignments
 			if *before = *account; !withHosted {
 				before.Hosted = kept
+			}
+			if !withPlans {
+				before.Assignments = keptPlans
 			}
 			account = before
 		case again: // read again for hosted alone (a refused hosted holds nil slices)
@@ -542,7 +548,7 @@ func (r *accountReads) record(missing []uuid.UUID, accounts map[uuid.UUID]*Viewe
 		default:
 			r.accounts[id] = account
 		}
-		r.carried[id] = struct{ details, hosted bool }{got.details || details, got.hosted || withHosted}
+		r.carried[id] = struct{ details, hosted, plans bool }{got.details || details, got.hosted || withHosted, got.plans || withPlans}
 		if withHosted {
 			ids.IDs = append(append(append(ids.IDs, account.Hosted.Spaces...), account.Hosted.Packs...), account.Hosted.Homepages...)
 			ids.Actors = append(ids.Actors, account.Hosted.Agents...)
@@ -556,7 +562,8 @@ func (r *accountReads) record(missing []uuid.UUID, accounts map[uuid.UUID]*Viewe
 // place finishes D0 step 2 after the page, for the page and then each round of late rows: each round's actor-field demands
 // join the collector once its faces are read, its unread owners are one more statement; the rounds
 // end when the accounts read name no unfaced row or past the depth hosted nests in the query, which bounds them, never the
-// data; every selected plan is one batch (step 4), each account goes on its face.
+// data; a selected plan rides its account's read (step 4), those a path selects of a row already read are one batch, and
+// each account goes on its face.
 func (r *accountReads) place(ctx context.Context, rows PlatformFieldReader, headers BootDocument, selection SpaceSelection, load lateFaces) error {
 	r.referenced(headers, r.idOnly, SpaceSelection{})
 	for late, round := (SubtreeQuery{}), 0; ; round++ {
@@ -571,7 +578,7 @@ func (r *accountReads) place(ctx context.Context, rows PlatformFieldReader, head
 			break
 		}
 	}
-	if planned := r.planned(); len(planned) > 0 {
+	if planned := r.planned(); len(planned) > 0 { // plans a path selects after their row was read, as one batch
 		assigned, err := rows.BatchSpacePlanAssignments(ctx, slices.Collect(maps.Keys(planned)))
 		if err != nil {
 			return err
@@ -667,12 +674,12 @@ func (r *accountReads) referenced(headers BootDocument, ids []uuid.UUID, s Space
 	}
 }
 
-// planned is the owners' rows, by account id, whose readable plan assignments any path selects, read before the page or
-// not: owners sharing an account (its agents, an organization and its agent) each hold their own row.
+// planned is the owners' rows, by account id, whose readable plan assignments a path selects that their row was read
+// without: owners sharing an account (its agents, an organization and its agent) each hold their own row.
 func (r *accountReads) planned() map[uuid.UUID][]*ViewerAccount {
 	planned := map[uuid.UUID][]*ViewerAccount{}
 	for id, wanted := range r.requested {
-		if account := r.accounts[id]; account != nil && wanted.plans && account.AssignmentsAllowed {
+		if account := r.accounts[id]; account != nil && wanted.plans && !r.carried[id].plans && account.AssignmentsAllowed {
 			planned[account.ID] = append(planned[account.ID], account)
 		}
 	}

@@ -13,7 +13,6 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-// ReadActorAccounts reads each actor's account as the request actor reads it; an unreadable one is absent.
 // actorAccount is one account row's face: its host, verdicts, entitlements (marshalled here, never in SQL) and hosted ids.
 func actorAccount(row sqlc.ReadActorAccountsRow) *app.ViewerAccount {
 	account := &app.ViewerAccount{ID: row.ID, HostID: &row.Host, CanAcceptTransfer: row.CanAcceptTransfer,
@@ -42,9 +41,26 @@ func actorAccount(row sqlc.ReadActorAccountsRow) *app.ViewerAccount {
 	return account
 }
 
-func (s *Store) ReadActorAccounts(ctx context.Context, actors, hosted []uuid.UUID, details bool) (map[uuid.UUID]*app.ViewerAccount, error) {
+// accountPlanAssignment is a plan assignment row of ReadActorAccounts with its plan; quantity -1 is a flag.
+func accountPlanAssignment(row sqlc.ReadActorAccountsRow) app.SpacePlanAssignment {
+	plan := planFromRow(sqlc.LicensePlan{ID: *row.Plan, Name: *row.PlanName, Scope: row.PlanScope.AuthzEntityType, Tier: row.PlanTier,
+		SortOrder: *row.PlanSortOrder, Enabled: *row.PlanEnabled, RequiresContact: *row.PlanRequiresContact,
+		AutoAssignTo: row.PlanAutoAssignTo, Pricing: row.PlanPricing})
+	for i, name := range row.PlanEntitlements {
+		entitlement := app.PlanEntitlement{Name: name}
+		if quantity := row.PlanQuantities[i]; quantity >= 0 {
+			entitlement.Quantity = &quantity
+		}
+		plan.Entitlements = append(plan.Entitlements, entitlement)
+	}
+	return app.SpacePlanAssignment{ID: *row.Assignment, Plan: plan, AssignedAt: *row.AssignedAt, ExpiresAt: row.ExpiresAt, ExternalRef: row.ExternalRef}
+}
+
+// ReadActorAccounts reads each actor's account as the request actor reads it; an unreadable one is absent. The owners in
+// plans also get their account's plan assignments where its planAssignments verdict allows them.
+func (s *Store) ReadActorAccounts(ctx context.Context, actors, hosted, plans []uuid.UUID, details bool) (map[uuid.UUID]*app.ViewerAccount, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (map[uuid.UUID]*app.ViewerAccount, error) {
-		rows, err := bound.q.ReadActorAccounts(ctx, sqlc.ReadActorAccountsParams{Actors: actors, Hosted: hosted, Details: details})
+		rows, err := bound.q.ReadActorAccounts(ctx, sqlc.ReadActorAccountsParams{Actors: actors, Hosted: hosted, Plans: plans, Details: details})
 		if err != nil {
 			return nil, mapErr(err)
 		}
@@ -53,7 +69,14 @@ func (s *Store) ReadActorAccounts(ctx context.Context, actors, hosted []uuid.UUI
 		for _, row := range rows {
 			if accounts[row.Actor] == nil {
 				account := actorAccount(row)
+				if account.AssignmentsAllowed && slices.Contains(plans, row.Actor) {
+					account.Assignments = []app.SpacePlanAssignment{}
+				}
 				accounts[row.Actor] = account
+			}
+			if row.Assignment != nil {
+				accounts[row.Actor].Assignments = append(accounts[row.Actor].Assignments, accountPlanAssignment(row))
+				continue
 			}
 			if row.CreationKind == "" {
 				continue

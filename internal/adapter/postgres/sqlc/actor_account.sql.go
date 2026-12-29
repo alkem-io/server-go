@@ -175,16 +175,18 @@ WITH accounts AS MATERIALIZED (
  WHERE e.id=ANY($1::uuid[])
 ), addressed_accounts AS MATERIALIZED (
  -- Multiple virtual contributors can share a host; read the account once.
- SELECT id,host,bool_or(actor=ANY($2::uuid[])) AS hosted FROM accounts GROUP BY id,host
+ SELECT id,host,bool_or(actor=ANY($2::uuid[])) AS hosted,
+  array_agg(actor) FILTER (WHERE actor=ANY($3::uuid[])) AS plans -- the owners whose plans are selected
+ FROM accounts GROUP BY id,host
 ), account_fields AS MATERIALIZED (
  SELECT r.field,r.privilege
  FROM (SELECT c.read_field_privileges FROM entity_type_config c WHERE c.entity_type='account' OFFSET 0) c
  CROSS JOIN LATERAL unnest(c.read_field_privileges) r(field,privilege)
  WHERE r.field='hosted' AND cardinality($2::uuid[])>0
-  OR r.field IN ('entitlements','planAssignments') AND $3::boolean
+  OR r.field IN ('entitlements','planAssignments') AND $4::boolean
 ), licensing_configs AS MATERIALIZED (
  SELECT c.options->'entitlement' AS map,c.creation_rules
- FROM entity_type_config c WHERE (c.options ? 'entitlement')=(SELECT true WHERE $3::boolean)
+ FROM entity_type_config c WHERE (c.options ? 'entitlement')=(SELECT true WHERE $4::boolean)
 
 ), granted AS MATERIALIZED (
  SELECT a.target,array_agg(a.privilege) AS privileges FROM authz_evaluate(ARRAY(
@@ -193,12 +195,13 @@ WITH accounts AS MATERIALIZED (
      SELECT unnest(c.creation_rules) AS rule FROM licensing_configs c
     ) r WHERE (r.rule).parent_type='account'
     UNION SELECT f.privilege FROM account_fields f WHERE f.field<>'hosted' OR x.hosted
-    UNION SELECT 'TRANSFER_RESOURCE_ACCEPT' WHERE $3::boolean) p),false) AS a(target,privilege,allowed,proofs)
+    UNION SELECT 'TRANSFER_RESOURCE_ACCEPT' WHERE $4::boolean) p),false) AS a(target,privilege,allowed,proofs)
  WHERE a.allowed GROUP BY a.target
 ), allowed AS MATERIALIZED (
- SELECT x.id,x.host,x.hosted AS hosted_asked,g.privileges FROM addressed_accounts x JOIN granted g ON g.target=x.id AND 'READ'=ANY(g.privileges)
+ SELECT x.id,x.host,x.hosted AS hosted_asked,x.plans AS plans_asked,g.privileges
+ FROM addressed_accounts x JOIN granted g ON g.target=x.id AND 'READ'=ANY(g.privileges)
 ), licensing_subjects AS MATERIALIZED (
- SELECT id,privileges FROM allowed WHERE $3::boolean
+ SELECT id,privileges FROM allowed WHERE $4::boolean
 ), licensing_grants AS MATERIALIZED (
   -- compute one set of creation and entitlement rows from the requested accounts and their evaluated grants.
     SELECT g.account::uuid AS account,g.entitlement::text AS entitlement,g.quantity::integer AS quantity,g.usage::integer AS usage
@@ -255,7 +258,7 @@ WITH accounts AS MATERIALIZED (
   x.hosted_asked AND x.privileges&&(SELECT array_agg(f.privilege) FROM account_fields f WHERE field='hosted') AS hosted) v
  LEFT JOIN entitlements e ON e.account=x.id
  LEFT JOIN LATERAL (SELECT true AS linked FROM plan_assignment p
-  WHERE $3::boolean AND p.target_entity_id=x.id AND p.external_ref IS NOT NULL LIMIT 1) p ON true
+  WHERE $4::boolean AND p.target_entity_id=x.id AND p.external_ref IS NOT NULL LIMIT 1) p ON true
  LEFT JOIN LATERAL (SELECT array_agg(s.id ORDER BY s.id) AS ids
   FROM (SELECT id FROM space WHERE account_id=x.id AND v.hosted OFFSET 0) s) s ON true
  LEFT JOIN LATERAL (SELECT array_agg(c.id ORDER BY c.id) FILTER (WHERE a.id IS NOT NULL) AS agents,
@@ -263,45 +266,87 @@ WITH accounts AS MATERIALIZED (
   array_agg(c.id ORDER BY c.id) FILTER (WHERE c.entity_type='innovation_hub') AS homepages
   FROM (SELECT id,entity_type FROM entity WHERE parent_id=x.id AND v.hosted OFFSET 0) c
   LEFT JOIN LATERAL (SELECT a.id FROM agent a WHERE a.id=c.id OFFSET 0) a ON true) c ON true
+), assignments AS MATERIALIZED (
+ -- the accounts whose plans are selected and whose planAssignments verdict holds (account_face's plan_assignments)
+ SELECT pa.id, pa.plan_id, pa.target_entity_id, pa.assigned_by, pa.assigned_at, pa.expires_at, pa.external_ref,x.plans_asked AS actors FROM allowed x
+ CROSS JOIN LATERAL (SELECT id, plan_id, target_entity_id, assigned_by, assigned_at, expires_at, external_ref FROM plan_assignment WHERE target_entity_id=x.id OFFSET 0) pa
+ WHERE x.plans_asked IS NOT NULL AND x.privileges&&(SELECT array_agg(f.privilege) FROM account_fields f WHERE f.field='planAssignments')
+), plans AS MATERIALIZED (
+ -- neither plan table is read without an assignment to answer
+ SELECT lp.id, lp.name, lp.scope, lp.tier, lp.sort_order, lp.enabled, lp.requires_contact, lp.auto_assign_to, lp.pricing FROM license_plan lp WHERE EXISTS(SELECT FROM assignments) AND lp.id=ANY(ARRAY(SELECT DISTINCT plan_id FROM assignments))
+), plan_entitlements AS MATERIALIZED (
+ -- quantity -1 transports a flag (NULL) through the integer array
+ SELECT plan_id,array_agg(entitlement ORDER BY entitlement) AS names,array_agg(COALESCE(quantity,-1) ORDER BY entitlement) AS quantities
+ FROM plan_entitlement WHERE EXISTS(SELECT FROM plans) AND plan_id=ANY(ARRAY(SELECT id FROM plans)) GROUP BY plan_id
+), details AS (
+ -- one row for each creation option, then one for each plan assignment, never their product
+ SELECT c.account,NULL::uuid[] AS actors,c.kind,c.name,c.permitted,c.available,c.remaining,NULL::uuid AS assignment,NULL::timestamptz AS assigned_at,
+  NULL::timestamptz AS expires_at,NULL::text AS external_ref,NULL::uuid AS plan,NULL::text AS plan_name,
+  NULL::public.authz_entity_type AS plan_scope,NULL::text AS plan_tier,NULL::integer AS plan_sort_order,NULL::boolean AS plan_enabled,
+  NULL::boolean AS plan_requires_contact,NULL::public.authz_entity_type[] AS plan_auto_assign_to,NULL::jsonb AS plan_pricing,
+  NULL::text[] AS plan_entitlements,NULL::integer[] AS plan_quantities
+ FROM licensing c WHERE c.kind IS NOT NULL
+ UNION ALL
+ SELECT pa.target_entity_id,pa.actors,NULL,NULL,NULL,NULL,NULL,pa.id,pa.assigned_at,pa.expires_at,pa.external_ref,lp.id,lp.name,lp.scope,
+  lp.tier,lp.sort_order,lp.enabled,lp.requires_contact,lp.auto_assign_to,lp.pricing,pe.names,pe.quantities
+ FROM assignments pa JOIN plans lp ON lp.id=pa.plan_id LEFT JOIN plan_entitlements pe ON pe.plan_id=lp.id
 )
 SELECT a.actor,x.id,x.host,x.can_accept_transfer,x.subscription_linked,
- COALESCE(creation.kind,'')::text AS creation_kind,COALESCE(creation.name,'')::text AS creation_name,
- COALESCE(creation.permitted,false)::boolean AS creation_permitted,
- COALESCE(creation.available,false)::boolean AS creation_available,
+ COALESCE(d.kind,'')::text AS creation_kind,COALESCE(d.name,'')::text AS creation_name,
+ COALESCE(d.permitted,false)::boolean AS creation_permitted,
+ COALESCE(d.available,false)::boolean AS creation_available,
  -- Remaining is nonnegative. -1 transports unlimited through the sqlc scalar.
- COALESCE(creation.remaining,-1)::integer AS creation_remaining,
+ COALESCE(d.remaining,-1)::integer AS creation_remaining,
  x.plan_assignments,x.entitlement_names,x.entitlement_limits,x.entitlement_usages,
- x.hosted_spaces,x.hosted_agents,x.hosted_packs,x.hosted_homepages
+ x.hosted_spaces,x.hosted_agents,x.hosted_packs,x.hosted_homepages,
+ d.assignment,d.assigned_at,d.expires_at,d.external_ref,d.plan,d.plan_name,d.plan_scope,d.plan_tier,d.plan_sort_order,
+ d.plan_enabled,d.plan_requires_contact,d.plan_auto_assign_to,d.plan_pricing,d.plan_entitlements,d.plan_quantities
 FROM account_face x JOIN accounts a USING(id)
-LEFT JOIN licensing creation ON creation.account=x.id AND creation.kind IS NOT NULL
-ORDER BY a.actor,creation.kind,creation.name
+LEFT JOIN details d ON d.account=x.id AND (d.assignment IS NULL OR a.actor=ANY(d.actors))
+ORDER BY a.actor,d.kind,d.name,d.assigned_at,d.assignment
 `
 
 type ReadActorAccountsParams struct {
 	Actors  []uuid.UUID
 	Hosted  []uuid.UUID
+	Plans   []uuid.UUID
 	Details bool
 }
 
 type ReadActorAccountsRow struct {
-	Actor              uuid.UUID
-	ID                 uuid.UUID
-	Host               uuid.UUID
-	CanAcceptTransfer  bool
-	SubscriptionLinked bool
-	CreationKind       string
-	CreationName       string
-	CreationPermitted  bool
-	CreationAvailable  bool
-	CreationRemaining  int32
-	PlanAssignments    bool
-	EntitlementNames   []string
-	EntitlementLimits  []int32
-	EntitlementUsages  []int32
-	HostedSpaces       []uuid.UUID
-	HostedAgents       []uuid.UUID
-	HostedPacks        []uuid.UUID
-	HostedHomepages    []uuid.UUID
+	Actor               uuid.UUID
+	ID                  uuid.UUID
+	Host                uuid.UUID
+	CanAcceptTransfer   bool
+	SubscriptionLinked  bool
+	CreationKind        string
+	CreationName        string
+	CreationPermitted   bool
+	CreationAvailable   bool
+	CreationRemaining   int32
+	PlanAssignments     bool
+	EntitlementNames    []string
+	EntitlementLimits   []int32
+	EntitlementUsages   []int32
+	HostedSpaces        []uuid.UUID
+	HostedAgents        []uuid.UUID
+	HostedPacks         []uuid.UUID
+	HostedHomepages     []uuid.UUID
+	Assignment          *uuid.UUID
+	AssignedAt          *time.Time
+	ExpiresAt           *time.Time
+	ExternalRef         *string
+	Plan                *uuid.UUID
+	PlanName            *string
+	PlanScope           NullAuthzEntityType
+	PlanTier            *string
+	PlanSortOrder       *int32
+	PlanEnabled         *bool
+	PlanRequiresContact *bool
+	PlanAutoAssignTo    []AuthzEntityType
+	PlanPricing         []byte
+	PlanEntitlements    []string
+	PlanQuantities      []int32
 }
 
 // Code generated by cmd/tools/gen-page-reads. DO NOT EDIT.
@@ -315,9 +360,15 @@ type ReadActorAccountsRow struct {
 // (surface.graphql:120), ids only, their rows read by the page statement. Row-shaped: the host is the
 // account's parent, canAcceptTransfer the caller's TRANSFER_RESOURCE_ACCEPT on it, subscription_linked whether any of its
 // assignments carries an external reference; entitlements and hosted are scalar arrays, NULL without their verdict.
-// An id or host-only projection does not request the account's plan, creation or transfer details.
+// An id or host-only projection does not request the account's plan, creation or transfer details. The owners named in
+// plans also get their account's plan assignments under the planAssignments verdict, one row each with its plan.
 func (q *Queries) ReadActorAccounts(ctx context.Context, arg ReadActorAccountsParams) ([]ReadActorAccountsRow, error) {
-	rows, err := q.db.Query(ctx, ReadActorAccounts, arg.Actors, arg.Hosted, arg.Details)
+	rows, err := q.db.Query(ctx, ReadActorAccounts,
+		arg.Actors,
+		arg.Hosted,
+		arg.Plans,
+		arg.Details,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -344,6 +395,21 @@ func (q *Queries) ReadActorAccounts(ctx context.Context, arg ReadActorAccountsPa
 			&i.HostedAgents,
 			&i.HostedPacks,
 			&i.HostedHomepages,
+			&i.Assignment,
+			&i.AssignedAt,
+			&i.ExpiresAt,
+			&i.ExternalRef,
+			&i.Plan,
+			&i.PlanName,
+			&i.PlanScope,
+			&i.PlanTier,
+			&i.PlanSortOrder,
+			&i.PlanEnabled,
+			&i.PlanRequiresContact,
+			&i.PlanAutoAssignTo,
+			&i.PlanPricing,
+			&i.PlanEntitlements,
+			&i.PlanQuantities,
 		); err != nil {
 			return nil, err
 		}
