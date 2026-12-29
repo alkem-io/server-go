@@ -27,4 +27,4 @@
 ), lead AS MATERIALIZED (
 {{if eq . "navigation"}} SELECT l.* FROM lead_candidates l
  WHERE l.resource_id=ANY(ARRAY(SELECT b.id FROM base b))
-{{else}}{{template "live_page_leads" "base"}}{{end}}
+{{else}}{{template "off_head.sql.tmpl" .}}{{template "live_page_leads" "base"}}{{template "off_tail.sql.tmpl" .}}{{end}}

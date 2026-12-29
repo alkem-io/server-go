@@ -148,11 +148,12 @@ func newSpaceWritesFixture(t *testing.T) *spaceWritesFixture {
 	f.writes = &app.SpaceWriteService{Tx: store}
 	boot := &app.BootService{Reader: reader, Repository: store}
 	svc := &app.Services{Subtree: reader, Boot: boot, ActivityRead: &app.ActivityRead{Repo: store, Reader: reader}, SpaceWrites: f.writes, References: &app.ReferenceService{Tx: store},
-		Post:        &app.PostService{Repository: store, Boot: boot, Tx: store, Schemas: registry.Schemas},
-		SpaceTags:   store,
-		SpaceEvents: &app.SpaceEvents{Repo: store, Reader: reader},
-		Membership:  &app.MembershipService{Repository: store, Repo: store, Reader: store, Boot: boot},
-		Viewer:      &app.ViewerService{Reader: store, Accounts: store, Subtree: reader},
+		Post:          &app.PostService{Repository: store, Boot: boot, Tx: store, Schemas: registry.Schemas},
+		SpaceTags:     store,
+		Notifications: &app.NotificationService{Repo: store.Notifications(), Reader: reader},
+		SpaceEvents:   &app.SpaceEvents{Repo: store, Reader: reader},
+		Membership:    &app.MembershipService{Repository: store, Repo: store, Reader: store, Boot: boot},
+		Viewer:        &app.ViewerService{Reader: store, Accounts: store, Subtree: reader},
 		Actor: &app.ActorService{Repo: store.Actors(), Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: zaptest.NewLogger(t)},
 			Attributes: store, Settings: &app.SettingsService{Tx: store}}}
 	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{Svc: svc}, Directives: resolver.Directives()}), true, false)

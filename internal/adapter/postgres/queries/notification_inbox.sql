@@ -5,13 +5,24 @@ WITH retained AS MATERIALIZED (
       AND n.created_at>=transaction_timestamp()-make_interval(days=>sqlc.arg(inbox_days)::int)
     ORDER BY n.created_at DESC,n.id DESC
     LIMIT sqlc.arg(inbox_cap)::int
+), purposes AS MATERIALIZED (
+    -- the retained rows' distinct purposes, each read once by its key into one row of arrays that every retained row
+    -- indexes by position: no row reads its purpose again and no plan rescans the retained rows once per purpose
+    SELECT array_agg(purpose.id) AS ids,array_agg(purpose.name) AS names,array_agg(purpose.options) AS options
+    FROM attribute_type purpose
+    WHERE (purpose.id,purpose.kind) IN (SELECT DISTINCT r.type_id,r.type_kind FROM retained r)
 ), sources AS MATERIALIZED (
     SELECT n.id,n.created_at,n.payload,n.state,n.read_at,purpose.name AS type,
            (purpose.options->>'category')::text AS category,
            needed.contact, contact_scope.scope_id AS contact_scope,
            purpose.options ? 'source_privilege' AS has_source_privilege,
            COALESCE((purpose.options->>'source_privilege')::authz_privilege,sqlc.arg(privilege)::authz_privilege) AS privilege
-    FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id AND purpose.kind=n.type_kind
+    FROM retained n
+    CROSS JOIN LATERAL (
+        SELECT ((SELECT p.names FROM purposes p)[x.at])::text AS name,((SELECT p.options FROM purposes p)[x.at])::jsonb AS options
+        FROM (SELECT array_position((SELECT p.ids FROM purposes p),n.type_id) AS at) x WHERE x.at IS NOT NULL
+        OFFSET 0
+    ) purpose
     CROSS JOIN LATERAL (
         SELECT purpose.options->'source_kinds' ? sqlc.arg(contact_source)::text
           AND n.payload#>>'{refs,messages,0}' IS NOT NULL AS contact
@@ -40,9 +51,14 @@ WITH retained AS MATERIALIZED (
     WHERE NOT EXISTS (
         SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)
           AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege))
-      AND (sqlc.narg(page_limit)::int IS NULL OR n.state<>'archived')
+      -- named states keep those; without them a page hides archived rows and an unpaged read keeps every state
+      AND CASE WHEN COALESCE(cardinality(sqlc.narg(states)::text[]),0)=0
+               THEN sqlc.narg(page_limit)::int IS NULL OR n.state<>'archived'
+               ELSE n.state=ANY(sqlc.narg(states)::text[]) END
       AND (COALESCE(cardinality(sqlc.narg(categories)::text[]),0)=0
            OR n.category=ANY(sqlc.narg(categories)::text[]))
+      -- the source's own space, as the payload names it
+      AND (sqlc.narg(space)::uuid IS NULL OR n.payload#>'{refs,spaces}' ? sqlc.narg(space)::text)
       AND (sqlc.narg(after_created)::timestamptz IS NULL
            OR (n.created_at,n.id)<(sqlc.narg(after_created)::timestamptz,sqlc.narg(after_id)::uuid))
     ORDER BY n.created_at DESC,n.id DESC

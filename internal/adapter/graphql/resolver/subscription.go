@@ -31,7 +31,7 @@ type subscriptionResolver struct{ *Resolver }
 
 func (r *subscriptionResolver) ActivityCreated(ctx context.Context, scope uuid.UUID, types []string) (<-chan *model.Activity, error) {
 	fields := graphql.GetFieldContext(ctx).Field.Selections
-	selection := activitySelection(ctx, fields)
+	selection := referenceSelection(ctx, fields, "Activity")
 	messageText := selectsField(graphql.GetOperationContext(ctx), fields, "messageText")
 	var last uuid.UUID
 	return live(ctx, r, scope, r.created(scope), func(ctx context.Context, payload json.RawMessage) (*model.Activity, bool, error) {
@@ -108,7 +108,7 @@ func (r *subscriptionResolver) NotificationsUnreadCount(ctx context.Context) (<-
 	}, func(ctx context.Context, _ json.RawMessage) (int, bool, error) {
 		counts, err := r.Svc.Notifications.UnreadNotifications(ctx)
 		total := 0
-		for _, count := range counts {
+		for _, count := range counts.ByCategory {
 			total += count.Count
 		}
 		return total, err == nil, err
