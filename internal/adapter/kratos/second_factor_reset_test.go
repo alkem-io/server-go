@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,9 +58,9 @@ func TestKratosSupportResetOnNativeProvider(t *testing.T) {
 	}
 	login(http.StatusOK)
 
-	// The mounted DELETE removes second-factor WebAuthn keys and preserves passwordless ones.
+	// The one PATCH removes the WebAuthn keys, every one a second factor, and leaves the passkey method alone.
 	tag, err := f.Owner.Exec(ctx, `UPDATE identity_credentials c
- SET config='{"credentials":[{"is_passwordless":true},{"is_passwordless":false}]}'::jsonb
+ SET config='{"credentials":[{"is_passwordless":false},{"is_passwordless":false}]}'::jsonb
  FROM identity_credential_types t
  WHERE c.identity_credential_type_id=t.id AND c.identity_id=$1 AND t.name='webauthn'`, member.ID)
 	require.NoError(t, err)
@@ -77,14 +78,18 @@ func TestKratosSupportResetOnNativeProvider(t *testing.T) {
 		return value
 	}
 	before := read()
-	for _, factor := range []identity.SecondFactorCredential{identity.SecondFactorTOTP, identity.SecondFactorWebAuthn, identity.SecondFactorRecovery} {
-		removed, err := provider.DeleteSecondFactor(ctx, member.ID, factor)
-		require.NoError(t, err)
-		require.True(t, removed, string(factor))
-		removed, err = provider.DeleteSecondFactor(ctx, member.ID, factor)
-		require.NoError(t, err)
-		require.Equal(t, factor == identity.SecondFactorWebAuthn, removed, string(factor))
-	}
+	var mark int64
+	require.NoError(t, f.Owner.QueryRow(ctx, `SELECT COALESCE(max(id),0) FROM kratos_outbox`).Scan(&mark))
+	removed, err := provider.RemoveSecondFactors(ctx, member.ID)
+	require.NoError(t, err)
+	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorTOTP, identity.SecondFactorWebAuthn, identity.SecondFactorRecovery}, removed)
+	var transactions int // the capture stamps each hint with its transaction's start
+	require.NoError(t, f.Owner.QueryRow(ctx, `SELECT count(DISTINCT changed_at) FROM kratos_outbox WHERE identity_id=$1 AND id>$2`,
+		member.ID, mark).Scan(&transactions))
+	require.Equal(t, 1, transactions, "the reset is one Kratos transaction, so the capture tells the person once")
+	removed, err = provider.RemoveSecondFactors(ctx, member.ID)
+	require.NoError(t, err)
+	require.Empty(t, removed, "the passkey and a key-less identifier entry are no second factor, so nothing is left to remove")
 	replaced, changedAt, err := provider.ReplaceResetPassword(ctx, member.ID)
 	require.NoError(t, err)
 	require.True(t, replaced)
@@ -108,18 +113,14 @@ func TestKratosSupportResetOnNativeProvider(t *testing.T) {
 		kinds = append(kinds, name)
 	}
 	require.NoError(t, rows.Err())
-	require.Equal(t, []string{"oidc", "passkey", "password", "webauthn"}, kinds)
-	var webauthn []byte
-	require.NoError(t, f.Owner.QueryRow(ctx, `SELECT c.config FROM identity_credentials c JOIN identity_credential_types t
- ON t.id=c.identity_credential_type_id WHERE c.identity_id=$1 AND t.name='webauthn'`, member.ID).Scan(&webauthn))
-	var saved struct {
-		Credentials []struct {
-			Passwordless bool `json:"is_passwordless"`
-		}
-	}
-	require.NoError(t, json.Unmarshal(webauthn, &saved))
-	require.Len(t, saved.Credentials, 1)
-	require.True(t, saved.Credentials[0].Passwordless)
+	require.Subset(t, kinds, []string{"oidc", "passkey", "password"})
+	require.NotContains(t, kinds, "totp")
+	require.NotContains(t, kinds, "lookup_secret")
+	var keys int
+	require.NoError(t, f.Owner.QueryRow(ctx, `SELECT COALESCE(sum(jsonb_array_length(COALESCE(c.config->'credentials','[]'::jsonb))),0)
+ FROM identity_credentials c JOIN identity_credential_types t ON t.id=c.identity_credential_type_id
+ WHERE c.identity_id=$1 AND t.name='webauthn'`, member.ID).Scan(&keys))
+	require.Zero(t, keys, "no WebAuthn key is left")
 	login(http.StatusBadRequest)
 	_, err = f.Owner.Exec(ctx, `DELETE FROM identity_credentials c USING identity_credential_types t
  WHERE c.identity_id=$1 AND c.identity_credential_type_id=t.id AND t.name='password'`, member.ID)
@@ -145,10 +146,51 @@ func TestKratosSupportResetUsesFiveSecondRequestDeadline(t *testing.T) {
 	ctx := t.Context()
 	client := kratos.NewClient(server.URL, server.URL)
 	begin := time.Now()
-	removed, err := client.DeleteSecondFactor(ctx, uuid.New(), identity.SecondFactorTOTP)
+	removed, err := client.RemoveSecondFactors(ctx, uuid.New())
 	require.ErrorContains(t, err, "context deadline exceeded")
-	require.False(t, removed)
+	require.Empty(t, removed)
 	require.InDelta(t, 5, time.Since(begin).Seconds(), 0.9)
+}
+
+// The reset's one PATCH removes TOTP, the recovery codes and the WebAuthn credential when it holds a key; a credential
+// without a key, the e-mail identifier entry, holds no factor and stays, and a passkey is its own method.
+func TestKratosSupportResetPatchesTheSecondFactors(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, credentials, patch string
+		removed                  []identity.SecondFactorCredential
+	}{
+		{"every factor", `"totp":{},"lookup_secret":{},"passkey":{},"webauthn":{"config":{"credentials":[{"is_passwordless":false},{"is_passwordless":false}]}}`,
+			`[{"op":"remove","path":"/credentials/totp"},{"op":"remove","path":"/credentials/webauthn"},{"op":"remove","path":"/credentials/lookup_secret"}]`,
+			[]identity.SecondFactorCredential{identity.SecondFactorTOTP, identity.SecondFactorWebAuthn, identity.SecondFactorRecovery}},
+		{"identifier entry only", `"webauthn":{"identifiers":["person@example.test"],"config":{"credentials":[]}}`, "", nil},
+		{"passkeys only", `"webauthn":{"config":{"credentials":[{"is_passwordless":true}]}},"passkey":{}`, "", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id := uuid.New()
+			var patched string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPatch {
+					raw, err := io.ReadAll(r.Body)
+					require.NoError(t, err)
+					patched = string(raw)
+					return
+				}
+				require.Equal(t, "webauthn", r.URL.Query().Get("include_credential"))
+				_, err := fmt.Fprintf(w, `{"id":%q,"credentials":{%s}}`, id, test.credentials)
+				require.NoError(t, err)
+			}))
+			t.Cleanup(server.Close)
+			removed, err := kratos.NewClient(server.URL, server.URL).RemoveSecondFactors(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, test.removed, removed)
+			if test.patch == "" {
+				require.Empty(t, patched, "nothing to remove writes nothing")
+				return
+			}
+			require.JSONEq(t, test.patch, patched)
+		})
+	}
 }
 
 func TestKratosSupportResetReportsProviderFailureAndConfirmedPasswordWrite(t *testing.T) {

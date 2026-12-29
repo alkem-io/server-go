@@ -27,7 +27,7 @@ func TestChangeEmailWritesTheAddressAndItsVerificationOnce(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				require.Equal(t, "/admin/identities/"+id.String(), r.URL.Path)
 				if r.Method == http.MethodGet {
-					require.Empty(t, r.URL.Query())
+					require.Equal(t, "include_credential=webauthn", r.URL.RawQuery)
 					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": id, "traits": map[string]string{"email": "old@example.test"}}))
 					return
 				}

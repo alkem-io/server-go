@@ -58,7 +58,9 @@ func testIssuedIdentityNotifications(t *testing.T) {
 	_, err = pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, admin)
 	require.NoError(t, err)
 	now := time.Now().UTC().Truncate(time.Second)
-	observed := identity.Identity{ID: uuid.New(), Email: uuid.NewString() + "@example.test", State: "active",
+	// A password sign-up becomes a user when its address is verified (#363): its registration and its verification are facts
+	// of the same provisioning.
+	observed := identity.Identity{ID: uuid.New(), Email: uuid.NewString() + "@example.test", State: "active", EmailVerified: true,
 		FirstName: "New", LastName: "Registrant", Terms: new(true), UpdatedAt: now, PasswordCredentialUpdatedAt: &now}
 	_, err = pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('outbox','id'), ('x'||substr(md5($1),1,12))::bit(48)::bigint * 1000 + 1, false)`, observed.ID.String())
 	require.NoError(t, err)
@@ -69,11 +71,11 @@ func testIssuedIdentityNotifications(t *testing.T) {
 	project := func() {
 		t.Helper()
 		require.NoError(t, store.WithIdentityCaptureWrite(ctx, observed.ID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
-			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return &observed, nil }, false)
+			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return &observed, nil }, &app.IdentityCaptureHint{})
 		}))
 	}
 	changed := now.Add(time.Second)
-	observed.EmailVerified, observed.UpdatedAt, observed.PasswordCredentialUpdatedAt = true, changed, &changed
+	observed.UpdatedAt, observed.PasswordCredentialUpdatedAt = changed, &changed
 	project()
 	observed.Email, observed.UpdatedAt = uuid.NewString()+"@example.test", changed.Add(time.Second)
 	project()
