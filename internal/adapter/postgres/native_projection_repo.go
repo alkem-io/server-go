@@ -21,6 +21,9 @@ func (s *Store) ProjectedNodes(ctx context.Context, query app.ProjectionQuery) (
 	if actor == uuid.Nil || actor != query.ActorID || anonymous && query.RootID == nil && query.IDs == nil {
 		return nil, domain.ErrForbidden
 	}
+	if query.RootID == nil && query.IDs == nil && query.ConversationRooms == nil {
+		return nil, domain.ErrInvalid // no scope: a projection never reads the whole platform (#330)
+	}
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.ProjectedNode, error) {
 		rows, err := bound.q.NativeProjectedNodes(ctx, sqlc.NativeProjectedNodesParams{
 			RootID: query.RootID, NodeIds: query.IDs, Anonymous: anonymous, ConversationRooms: query.ConversationRooms,

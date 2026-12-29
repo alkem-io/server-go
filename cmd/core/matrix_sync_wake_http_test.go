@@ -189,11 +189,18 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 	b.cancel()
 	<-b.done
 
+	a = startMatrixWakePoll(t, stack, "alice")
+	f.createPost(t, "Wake post", map[string]any{})
+	require.Never(t, func() bool { return a.snapshots.Load() != 1 }, 150*time.Millisecond, 10*time.Millisecond,
+		"a new room wakes no sync: none holds it before its client names it")
+
 	invite = inviteMatrixWakeHolder(t, f, org, "lead")
 	b = startMatrixWakePoll(t, stack, "bob")
 	acceptMatrixWakeInvite(t, f, bob, invite)
 	require.Eventually(t, func() bool { return b.snapshots.Load() == 2 }, time.Second, 10*time.Millisecond,
 		"an organization grant must wake a waiting principal for a current verdict")
+	require.Never(t, func() bool { return a.snapshots.Load() != 1 }, 150*time.Millisecond, 10*time.Millisecond,
+		"an organization grant wakes only the users who hold a credential on the organization")
 }
 
 // A typing change wakes only the syncs holding its room, on every Core, and a wake for typing alone reads no

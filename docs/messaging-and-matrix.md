@@ -40,7 +40,7 @@ Matrix clients see a tree of spaces and rooms. The server computes that tree fro
 - Entities between a room and its nearest space ancestor (a post, for example) are collapsed: the room's `m.space.parent` points at the nearest readable, joined space above it, and that space lists the room in `m.space.child`.
 - A content room also carries an `io.alkemio.room_context` state event naming its owning space.
 
-The projection query is `internal/adapter/postgres/queries/native_projection.sql`. Hierarchy, room state and search read this graph room by room under the reader's current `READ`; sync serves only the reader's conversations and the rooms the client names (see [Sync](#sync)).
+The projection query is `internal/adapter/postgres/queries/native_projection.sql`. Hierarchy, room state and search read this graph room by room under the reader's current `READ`; sync serves only the reader's conversations and the rooms the client names (see [Sync](#sync)). Every read names its scope: a root, explicit IDs, or the reader's conversations plus named rooms. A projection naming none is refused, so no read evaluates every room and space on the platform.
 
 ## Participants
 
@@ -233,12 +233,12 @@ Each sync read runs inside one read-only repeatable-read transaction, so room li
 
 Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request registers its actor and the rooms of that read, and waits until a hint for one of them arrives or the timeout passes. When the timeout passes with no hint, it answers from the read it already has, and the next request starts from that read's position. Hints come from two sources:
 
-- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger, by read marker writes, by grants (the holder's own syncs, whatever its actor type) and by membership and room-profile changes; such a hint reads the snapshot again;
+- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger, by read marker writes, by grants (a user's own syncs; for an organization or another non-user holder, the syncs of the users who hold a credential on it) and by membership and room-profile changes; a new room wakes no sync, since none holds it before its client names it; such a hint reads the snapshot again;
 - a Redis channel for typing changes, which names the room; such a hint wakes only the requests waiting on that room, and they read the current typists from Redis while the snapshot they already read stands.
 
 The wait is capped by `MATRIX_SYNC_MAX_WAIT`. A lost notification is harmless: the timeout ends the wait with an empty, well-formed response and the client polls again.
 
-Presence is not meant to wake syncs. An actor who comes online or goes offline wakes nobody. A sliding sync never ends its wait for presence: a change goes out with the next response, whether another event or the timeout brings it. A classic sync also answers when one of its reads finds presence changed. If a presence wake is ever added, it may reach only the waiting syncs of users who share a room with the changed actor and asked for presence, and at most once per interval for one connection. Two writes are older than this rule: `PUT /v3/presence/{userId}/status` and the show-online preference still notify every sync that shares a conversation with the actor.
+Presence is not meant to wake syncs. An actor who comes online or goes offline wakes nobody. A sliding sync never ends its wait for presence: a change goes out with the next response, whether another event or the timeout brings it. A classic sync also answers when one of its reads finds presence changed. `PUT /v3/presence/{userId}/status` and the show-online preference wake nobody either, the actor's own syncs included. If a presence wake is ever added, it may reach only the waiting syncs of users who share a room with the changed actor and asked for presence, and at most once per interval for one connection.
 
 What a sync response contains:
 

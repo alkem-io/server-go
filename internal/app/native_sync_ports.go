@@ -132,8 +132,8 @@ type ConversationSyncRead struct {
 	Preferences  bool
 	PresenceWait time.Duration
 	Room         *uuid.UUID
-	// ConversationRooms scopes the read to the reader's conversations plus these rooms. Matrix sync always sets it,
-	// and an empty slice reads the conversations alone. Nil reads the full readable projection.
+	// ConversationRooms scopes the read to the reader's conversations plus these rooms; an empty slice reads the
+	// conversations alone. A read without Room or ConversationRooms is refused: none projects the whole platform (#330).
 	ConversationRooms []uuid.UUID
 	Before            *int64
 	After             *int64 // Explicit forward history boundary for Room.

@@ -33,13 +33,13 @@ type ProjectedNode struct {
 
 type ProjectionQuery struct {
 	ActorID uuid.UUID
-	// Nil discovers readable nodes for authenticated actors. AnonymousActorID requires
-	// explicit nonnil IDs or a root; an empty slice selects none.
+	// Explicit IDs; an empty slice selects none. A query names IDs, a root or conversation rooms: nothing projects the
+	// whole platform (#330).
 	IDs []uuid.UUID
 	// RootID restricts candidates to its structural subtree before authorization.
 	RootID *uuid.UUID
 	// ConversationRooms scopes unrooted discovery to the viewer's conversations plus these room IDs.
-	// A nonnil empty slice discovers conversations alone. Nil leaves discovery unchanged.
+	// A nonnil empty slice discovers conversations alone.
 	ConversationRooms []uuid.UUID
 }
 

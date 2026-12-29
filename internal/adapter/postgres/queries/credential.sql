@@ -62,7 +62,12 @@ WITH granted AS (
  WHERE credential.expires_at<=now()
  RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
 ), notified AS MATERIALIZED (
- SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
+ -- A user's grant wakes that user's syncs; another holder's wakes the syncs of the users who hold a credential on it.
+ SELECT pg_notify('native_stream', g.actor_id::text) FROM granted g WHERE g.actor_type = 'user'
+ UNION ALL
+ SELECT pg_notify('native_stream', h.actor_id::text) FROM granted g
+ JOIN credential h ON h.resource_id = g.actor_id AND h.actor_type = 'user' AND (h.expires_at IS NULL OR h.expires_at > now())
+ WHERE g.actor_type <> 'user'
 )
 SELECT id, actor_id, role, resource_id, resource_type, issued_by, expires_at, created_at FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified);
@@ -135,7 +140,11 @@ WITH refreshed AS (
   expires_at=sqlc.narg(expires_at)::timestamptz
  WHERE id=sqlc.arg(id)::uuid RETURNING actor_id,actor_type
 )
-SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM refreshed;
+SELECT pg_notify('native_stream', r.actor_id::text) FROM refreshed r WHERE r.actor_type = 'user'
+UNION ALL
+SELECT pg_notify('native_stream', h.actor_id::text) FROM refreshed r
+JOIN credential h ON h.resource_id = r.actor_id AND h.actor_type = 'user' AND (h.expires_at IS NULL OR h.expires_at > now())
+WHERE r.actor_type <> 'user';
 
 -- name: DecideAccess :many
 -- The checked evaluator admits the binding even when no question uses a declared privilege.
