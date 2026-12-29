@@ -29,7 +29,7 @@ func TestActorFaceValuesMaskLeavesAndFailClosed(t *testing.T) {
 	purpose := app.NotificationPurpose{ID: uuid.New(), Name: "p", Channels: []string{"inapp", "email", "push"},
 		Locked: []string{"push"}, Defaults: map[string]bool{"inapp": true, "email": true, "push": false}}
 	store := &Store{registry: RegistryData{notificationPurposes: []app.NotificationPurpose{purpose}}}
-	store.foldPageFields(h, []metaValue{{carrier: "notification_preference", item: &purpose.ID, flags: []bool{true, false, true}}}, nil)
+	store.foldPageFields(h, []metaValue{{carrier: "notification_preference", item: &purpose.ID, flags: []bool{true, false, true}}}, app.BootDocument{h.ID: h})
 	require.Equal(t, map[string]any{"p": map[string]any{"inapp": true, "email": false}}, h.Details.NotificationPrefs)
 	h, err = subtreeHeader(row(`{"language":"nl","home_space":"x"}`, "home_space.id"), fields, nil)
 	require.NoError(t, err)

@@ -2386,6 +2386,9 @@ CREATE INDEX idx_activity_actor_refs ON activity USING gin ((payload #> '{refs,a
 CREATE INDEX idx_activity_scope ON activity(scope_id, row_id DESC);
 -- The scoped feed and its count read keys only; the page rows alone visit the table
 CREATE INDEX idx_activity_scope_time ON activity(scope_id, created_at DESC, row_id DESC) INCLUDE (type, actor_id, subject_id) WHERE visibility;
+-- A feed over several spaces reads its one-month windows and its page rows by month, its spaces' keys together (#448)
+CREATE INDEX idx_activity_month ON activity((date_trunc('month',created_at AT TIME ZONE 'UTC')), scope_id, created_at DESC, row_id DESC)
+  INCLUDE (type, actor_id, subject_id) WHERE visibility;
 CREATE INDEX idx_activity_actor ON activity(actor_id, row_id DESC);
 CREATE INDEX idx_activity_subject ON activity(subject_id, row_id DESC);
 CREATE INDEX idx_activity_root ON activity(root_id, row_id DESC);
