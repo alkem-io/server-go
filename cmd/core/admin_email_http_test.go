@@ -17,11 +17,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -439,6 +441,7 @@ func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *d
 		actor   uuid.UUID
 	}
 	captured := make(map[receiptKey]app.NotificationDelivery)
+	var capturing sync.Mutex // the drain sends each delivery on its own
 	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	worker.Policy = fixtureDeliveryPolicy
@@ -448,7 +451,9 @@ func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *d
 			return err
 		}
 		key := receiptKey{delivery.Purpose, *delivery.Recipient}
-		require.NotContains(t, captured, key)
+		capturing.Lock()
+		defer capturing.Unlock()
+		assert.NotContains(t, captured, key)
 		captured[key] = delivery
 		return nil
 	}
