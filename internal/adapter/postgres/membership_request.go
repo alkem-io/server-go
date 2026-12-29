@@ -304,8 +304,11 @@ func (t *membershipTx) SetRequestState(ctx context.Context, id uuid.UUID, from, 
 	if err != nil {
 		return mapErr(err)
 	}
-	if rows == 0 {
+	if len(rows) == 0 {
 		return fmt.Errorf("request %s moved from %q: %w", id, from, domain.ErrConflict)
+	}
+	for _, row := range rows {
+		t.recordInvitedSpace(row.Resource, row.AccountInvitation)
 	}
 	return nil
 }

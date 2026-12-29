@@ -104,9 +104,14 @@ func (f accessFixture) post(parent uuid.UUID, kind string) uuid.UUID {
 
 func (f accessFixture) document(draft bool) uuid.UUID {
 	f.Helper()
+	return f.documentIn(f.root, draft)
+}
+
+func (f accessFixture) documentIn(parent uuid.UUID, draft bool) uuid.UUID {
+	f.Helper()
 	return f.id(`INSERT INTO document(id,doc_type,role,draft_expires_at)
  VALUES(create_entity_with_profile('document',$1,NULL,'Access document',p_created_by=>$2,p_doc_type=>'excalidraw'),
- 'excalidraw','standalone',CASE WHEN $3::boolean THEN now()+interval '1 hour' END) RETURNING id`, f.root, f.owner.UserID, draft)
+ 'excalidraw','standalone',CASE WHEN $3::boolean THEN now()+interval '1 hour' END) RETURNING id`, parent, f.owner.UserID, draft)
 }
 
 func (f accessFixture) grant(actor, resource uuid.UUID, role string, offer *uuid.UUID, expiry *time.Time) uuid.UUID {
@@ -122,6 +127,24 @@ func (f accessFixture) offer(target uuid.UUID, role credential.Role, deadline *t
 		return tx.InsertOffer(ctx, app.Offer{ID: id, Target: target, Issuer: f.owner.UserID, Role: role,
 			ExpiresAt: deadline, CreatedAt: time.Now(), TokenHash: sha256.Sum256(id[:])})
 	}))
+	return id
+}
+
+func (f accessFixture) virtualContributor(account uuid.UUID) uuid.UUID {
+	f.Helper()
+	id := uuid.New()
+	_, err := f.pool.Exec(f.ctx(), `SELECT create_agent_graph($1,NULL,'Access contributor','expert','{}','space',$2,
+ p_created_by=>$3,p_id=>$4,p_knowledge_base_id=>$5,p_persona_id=>$6)`, account, f.root, f.owner.UserID, id, uuid.New(), uuid.New())
+	require.NoError(f.T, err)
+	return id
+}
+
+func (f accessFixture) invitation(space, addressee uuid.UUID) uuid.UUID {
+	f.Helper()
+	id := uuid.New()
+	_, err := f.pool.Exec(f.ctx(), `SELECT create_membership_request($1,$2,'membership_invitation',$3,NULL,
+ ARRAY['member']::authz_credential_role[],'m',NULL,NULL,$4,now(),NULL,false)`, id, space, addressee, f.owner.UserID)
+	require.NoError(f.T, err)
 	return id
 }
 
@@ -221,6 +244,71 @@ func TestParkedUsersLiveSessionIsEndedByTheActorScope(t *testing.T) {
 		return err
 	}))
 	require.Equal(t, domain.AccessNone, ask(), "the parked user's session is ended")
+}
+
+// The admins of an account hold READ on the space its organization or virtual contributor is invited to for as long as
+// the invitation is open, which matters where nothing else lets them in: a subspace of a restricted space. However the
+// invitation ends, the access change it records must be enough: their live session on the subspace is answered 'none' on
+// the recheck it asks for.
+func TestInvitedAccountAdminSessionEndsWithTheInvitation(t *testing.T) {
+	t.Parallel()
+	ends := map[string]func(f accessFixture, admin accessUser, contributor, invitation uuid.UUID) error{
+		"cancelling the invitation": func(f accessFixture, _ accessUser, _, invitation uuid.UUID) error {
+			_, err := (&app.MembershipService{Repo: f.store}).Respond(f.ctx(), invitation, "CANCEL")
+			return err
+		},
+		"declining the invitation": func(f accessFixture, admin accessUser, _, invitation uuid.UUID) error {
+			ctx := app.WithActor(f.Context(), app.ActorContext{Requester: admin.UserID, Effective: admin.UserID})
+			_, err := (&app.MembershipService{Repo: f.store}).Respond(ctx, invitation, "REJECT")
+			return err
+		},
+		"parking the contributor": func(f accessFixture, _ accessUser, contributor, _ uuid.UUID) error {
+			return f.store.WithCreation(f.ctx(), func(ctx context.Context, tx app.CreationTx) error {
+				return tx.ParkVirtualContributors(ctx, []uuid.UUID{contributor}, nil)
+			})
+		},
+	}
+	for name, end := range ends {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := accessFixture{T: t, pool: testkit.RegistryDatabase(t)}
+			source := pgscope.New(f.pool)
+			f.store = postgres.NewStore(source, config.DefaultCorePolicy())
+			registry, err := postgres.LoadRegistryDeclarations(f.ctx(), source, kind.GeneratedMirror())
+			require.NoError(t, err)
+			f.store.SetRegistry(registry)
+			f.owner = f.user("invitation-owner")
+			f.root = f.space(entity.PlatformID)
+			f.grant(f.owner.UserID, f.root, "admin", nil, nil)
+			require.NoError(t, f.store.WithTx(f.ctx(), func(ctx context.Context, tx app.Transaction) error {
+				return tx.SpaceWrites().SetAudience(ctx, f.root, "RESTRICTED")
+			}))
+			invited := f.space(f.root)
+			admin := f.user("invited-account-admin")
+			_, err = f.pool.Exec(f.ctx(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin') ON CONFLICT DO NOTHING`,
+				admin.UserID, admin.AccountID)
+			require.NoError(t, err)
+			session := domain.LiveAccessPair{Document: f.documentIn(invited, false), Actor: admin.UserID}
+			ask := func() domain.LiveAccessLevel {
+				verdicts, err := f.store.LiveAccess(f.ctx(), domain.LiveAccessRequest{
+					Scope: domain.AccessScope{Kind: accessSubtree, ID: invited}, Pairs: []domain.LiveAccessPair{session}})
+				require.NoError(f.T, err)
+				require.Len(f.T, verdicts, 1)
+				return verdicts[0].Level
+			}
+			require.Equal(t, domain.AccessNone, ask(), "the admin reads nothing of the subspace before the invitation")
+			contributor := f.virtualContributor(admin.AccountID)
+			invitation := f.invitation(invited, contributor)
+			require.NotEqual(t, domain.AccessNone, ask(), "the invited account's admin reads the subspace")
+			before := f.after()
+			require.NoError(t, end(f, admin, contributor, invitation))
+			var recorded bool
+			require.NoError(t, f.pool.QueryRow(f.ctx(), `SELECT EXISTS(SELECT FROM outbox WHERE kind='access.changed.v1' AND id>$1
+ AND aggregate_id=$2 AND payload->>'scope'='subtree')`, before, invited).Scan(&recorded))
+			require.True(t, recorded, "the change names the invited space")
+			require.Equal(t, domain.AccessNone, ask(), "the admin's session is ended")
+		})
+	}
 }
 
 func TestAccessChangeProducerCoverage(t *testing.T) {
@@ -386,6 +474,43 @@ func TestAccessChangeProducerCoverage(t *testing.T) {
 		organization := f.id(`SELECT (create_organization(NULL,'Access parked organization',p_created_by=>$1)->>'organization_id')::uuid`, f.owner.UserID)
 		f.write([]accessChange{platform}, park(f, organization))
 	})
+	// An invitation held by an organization or a virtual contributor lets that account's admins read the invited space while it
+	// is open, so each change of its state names that space; one held by a user gives no one else access and names nothing.
+	setInvitationState := func(f accessFixture, invitation uuid.UUID) func(*postgres.Store) error {
+		return func(s *postgres.Store) error {
+			return s.WithMembership(f.ctx(), func(ctx context.Context, tx app.MembershipTx) error {
+				return tx.SetRequestState(ctx, invitation, "invited", "cancelled", &f.owner.UserID, nil)
+			})
+		}
+	}
+	run("Invitation to a virtual contributor", "SetMembershipRequestState", func(f accessFixture) {
+		invitation := f.invitation(f.root, f.virtualContributor(f.owner.AccountID))
+		f.write([]accessChange{{accessSubtree, f.root}}, setInvitationState(f, invitation))
+	})
+	run("Invitation to an organization", "", func(f accessFixture) {
+		organization := f.id(`SELECT (create_organization(NULL,'Access invited organization',p_created_by=>$1)->>'organization_id')::uuid`, f.owner.UserID)
+		f.write([]accessChange{{accessSubtree, f.root}}, setInvitationState(f, f.invitation(f.root, organization)))
+	})
+	run("Invitation to a user", "", func(f accessFixture) {
+		before := f.after()
+		require.NoError(f.T, setInvitationState(f, f.invitation(f.root, f.member))(f.store))
+		f.facts(before)
+	})
+	run("Parking an invited virtual contributor", "FinishParkingRequests", func(f accessFixture) {
+		contributor := f.virtualContributor(f.owner.AccountID)
+		f.invitation(f.root, contributor)
+		f.write([]accessChange{{accessActor, contributor}, {accessSubtree, contributor}, {accessSubtree, f.root}}, func(s *postgres.Store) error {
+			return s.WithCreation(f.ctx(), func(ctx context.Context, tx app.CreationTx) error {
+				return tx.ParkVirtualContributors(ctx, []uuid.UUID{contributor}, nil)
+			})
+		})
+	})
+	run("Parking an invited user", "", func(f accessFixture) {
+		parked := f.user("access-parked-invitee")
+		f.invitation(f.root, parked.UserID)
+		f.write([]accessChange{{accessActor, parked.UserID}, {accessSubtree, parked.UserID},
+			{accessActor, parked.AccountID}, {accessSubtree, parked.AccountID}}, park(f, parked.UserID))
+	})
 	run("Conversation role removal", "RevokeConversationRole", func(f accessFixture) {
 		id := room(f)
 		f.write([]accessChange{actor}, func(s *postgres.Store) error {
@@ -458,8 +583,6 @@ var accessWriteExclusions = map[string]string{
 	"RemoveRetiredPostDetails":      "the writer tombstones the entities and records their scope before commit",
 	"DeleteParkedVCAgents":          "the actor already has a parked spine and an access change naming it",
 	"DeleteParkedActor":             "restoration has already changed the spine to its live actor type",
-	"FinishParkingRequests":         "request state follows parking, which records an access change",
-	"SetMembershipRequestState":     "request state only, with grants retired through RevokeCredentials",
 	"ClaimVerifiedEmailInvitations": "claiming an invitation adds access",
 	"GrantCredential":               "inserting a credential adds access",
 	"GrantConversationRole":         "inserting a room role adds access",

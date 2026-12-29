@@ -7,6 +7,7 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/google/uuid"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
@@ -74,7 +75,7 @@ func (r *mutationResolver) rereadDocument(ctx context.Context, id uuid.UUID) (*m
 		err = domain.ErrNotFound
 	}
 	if err == nil {
-		err = checkFace(operation, selections, n)
+		err = checkFace(operation, []ast.SelectionSet{selections}, n)
 	}
 	if err != nil {
 		return nil, err

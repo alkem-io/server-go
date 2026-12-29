@@ -58,3 +58,11 @@ func (s *BoundStore) recordCredentialLoss(actor uuid.UUID, holderType string) {
 		s.recordAccessChange(accessActor, actor)
 	}
 }
+
+// An invitation held by an organization or a virtual contributor lets that account's admins read the invited space while it
+// is open (the invitation_account path), so each change of its state names that space's subtree, whatever caused it.
+func (s *BoundStore) recordInvitedSpace(space uuid.UUID, accountInvitation bool) {
+	if accountInvitation {
+		s.recordAccessChange(accessSubtree, space)
+	}
+}

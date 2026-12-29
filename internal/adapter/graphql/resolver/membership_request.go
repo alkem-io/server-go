@@ -29,8 +29,8 @@ func (r *mutationResolver) Invite(ctx context.Context, resource uuid.UUID, input
 			ids = append(ids, *outcome.Request)
 		}
 	}
-	selections := childSelections(ctx, graphql.GetFieldContext(ctx).Field.Selections, "request")
-	requests, err := r.membershipRequests(ctx, ids, selections)
+	selections := selectedChildren(graphql.GetOperationContext(ctx), []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "request")
+	requests, err := r.membershipRequests(ctx, ids, selections...)
 	if err != nil {
 		return nil, err
 	}
@@ -56,17 +56,17 @@ func (r *mutationResolver) RespondToRequest(ctx context.Context, id uuid.UUID, e
 // membershipResult shares one batched header read across the committed mutation's selected fields.
 func (r *mutationResolver) membershipResult(ctx context.Context, resource, requestID uuid.UUID) (*model.MembershipResult, error) {
 	operation, fields := graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections
-	node := selectedChildren(operation, fields, "node")
-	request := selectedChildren(operation, fields, "request")
-	viewer := selectedChildren(operation, fields, "viewer")
+	node := selectedChildren(operation, []ast.SelectionSet{fields}, "node")
+	request := selectedChildren(operation, []ast.SelectionSet{fields}, "request")
+	viewer := selectedChildren(operation, []ast.SelectionSet{fields}, "viewer")
 	if len(node)+len(viewer)+len(request) == 0 {
 		return &model.MembershipResult{}, nil
 	}
-	selection, actor, settings, recent := viewerSelection(operation, viewer)
+	selection, actor, settings, recent := viewerSelection(operation, viewer...)
 	var view *app.RequestView
 	document, err := r.Svc.Viewer.ViewerWithPage(ctx, selection, recent, func(ctx context.Context, page *app.SubtreeQuery) error {
 		if len(request) > 0 && requestID != uuid.Nil {
-			views, err := r.Svc.Membership.RequestViews(ctx, []uuid.UUID{requestID}, selectsField(operation, request, "wouldJoin") || selectsField(operation, request, "availableEvents"))
+			views, err := r.Svc.Membership.RequestViews(ctx, []uuid.UUID{requestID}, selectsField(operation, "wouldJoin", request...) || selectsField(operation, "availableEvents", request...))
 			if err != nil {
 				return err
 			}
@@ -74,12 +74,12 @@ func (r *mutationResolver) membershipResult(ctx context.Context, resource, reque
 		}
 		if len(node) > 0 || view != nil {
 			page.IDs = append(page.IDs, resource)
-			page.Selection = app.MergeSelections(nodeSelection(operation, node), page.Selection)
+			page.Selection = app.MergeSelections(nodeSelection(operation, node...), page.Selection)
 		}
 		if view != nil {
-			page.Selection = app.MergeSelections(page.Selection, requestFaceSelection(ctx, request))
+			page.Selection = app.MergeSelections(page.Selection, requestFaceSelection(ctx, request...))
 			for name, id := range map[string]*uuid.UUID{"actor": view.Record.Actor, "createdBy": &view.Record.CreatedBy, "decidedBy": view.Record.DecidedBy} {
-				if id != nil && selectsField(operation, request, name) {
+				if id != nil && selectsField(operation, name, request...) {
 					page.Actors = append(page.Actors, *id)
 				}
 			}
@@ -96,14 +96,14 @@ func (r *mutationResolver) membershipResult(ctx context.Context, resource, reque
 	return result, err
 }
 
-func (r *mutationResolver) projectMembershipResult(ctx context.Context, operation *graphql.OperationContext, node, request ast.SelectionSet, resource uuid.UUID, view *app.RequestView, headers app.BootDocument) (*model.MembershipResult, error) {
+func (r *mutationResolver) projectMembershipResult(ctx context.Context, operation *graphql.OperationContext, node, request []ast.SelectionSet, resource uuid.UUID, view *app.RequestView, headers app.BootDocument) (*model.MembershipResult, error) {
 	result := &model.MembershipResult{}
 	header := headers[resource]
 	if !header.FaceVisible() {
 		return result, nil
 	}
 	if header.Type == "document" {
-		face := app.MergeSelections(nodeSelection(operation, node), requestFaceSelection(ctx, request))
+		face := app.MergeSelections(nodeSelection(operation, node...), requestFaceSelection(ctx, request...))
 		face.Fields = appendSelectionField(face.Fields, "docType")
 		if err := r.Svc.Subtree.LoadFaces(ctx, headers, face); err != nil {
 			return nil, err
@@ -116,21 +116,16 @@ func (r *mutationResolver) projectMembershipResult(ctx context.Context, operatio
 		}
 	}
 	if len(node) != 0 {
-		result.Node, err = boundedNode(operation, node, header, headers)
+		result.Node, err = boundedNode(operation, header, headers, node...)
 	}
 	return result, err
 }
 
-// childSelections joins the selections of the named child fields.
-func childSelections(ctx context.Context, selections ast.SelectionSet, names ...string) ast.SelectionSet {
-	return selectedChildren(graphql.GetOperationContext(ctx), selections, names...)
-}
-
-func selectedChildren(operation *graphql.OperationContext, selections ast.SelectionSet, names ...string) ast.SelectionSet {
-	children := ast.SelectionSet{}
-	for _, field := range graphql.CollectFields(operation, selections, nil) {
+func selectedChildren(operation *graphql.OperationContext, parts []ast.SelectionSet, names ...string) []ast.SelectionSet {
+	var children []ast.SelectionSet
+	for _, field := range collectParts(operation, parts, nil) {
 		if slices.Contains(names, field.Name) {
-			children = append(children, field.Selections...)
+			children = append(children, field.Selections)
 		}
 	}
 	return children
@@ -138,17 +133,17 @@ func selectedChildren(operation *graphql.OperationContext, selections ast.Select
 
 // membershipRequests projects every request the viewer may READ from one view batch and one face batch; others
 // are absent.
-func (r *Resolver) membershipRequests(ctx context.Context, ids []uuid.UUID, selections ast.SelectionSet) (map[uuid.UUID]*model.MembershipRequest, error) {
+func (r *Resolver) membershipRequests(ctx context.Context, ids []uuid.UUID, parts ...ast.SelectionSet) (map[uuid.UUID]*model.MembershipRequest, error) {
 	views, err := r.Svc.Membership.RequestViews(ctx, ids, true)
 	if err != nil {
 		return nil, err
 	}
-	return r.projectRequests(ctx, views, selections)
+	return r.projectRequests(ctx, views, parts...)
 }
 
-func (r *Resolver) projectRequests(ctx context.Context, views *app.RequestViews, selections ast.SelectionSet) (map[uuid.UUID]*model.MembershipRequest, error) {
+func (r *Resolver) projectRequests(ctx context.Context, views *app.RequestViews, parts ...ast.SelectionSet) (map[uuid.UUID]*model.MembershipRequest, error) {
 	actors, resources := views.Named()
-	faces, err := r.Svc.Boot.Faces(ctx, actors, resources, requestFaceSelection(ctx, selections))
+	faces, err := r.Svc.Boot.Faces(ctx, actors, resources, requestFaceSelection(ctx, parts...))
 	if err != nil {
 		return nil, err
 	}
@@ -156,10 +151,10 @@ func (r *Resolver) projectRequests(ctx context.Context, views *app.RequestViews,
 }
 
 // requestFaceSelection is the one page selection of a request's faces: its resource and space, and its actors.
-func requestFaceSelection(ctx context.Context, selections ast.SelectionSet) app.SpaceSelection {
+func requestFaceSelection(ctx context.Context, parts ...ast.SelectionSet) app.SpaceSelection {
 	operation := graphql.GetOperationContext(ctx)
-	actors := nodeSelection(operation, childSelections(ctx, selections, "actor", "createdBy", "decidedBy"))
-	merged := app.MergeSelections(nodeSelection(operation, childSelections(ctx, selections, "resource", "space")), actors)
+	actors := nodeSelection(operation, selectedChildren(operation, parts, "actor", "createdBy", "decidedBy")...)
+	merged := app.MergeSelections(nodeSelection(operation, selectedChildren(operation, parts, "resource", "space")...), actors)
 	merged.PlatformFields = actors.PlatformFields // the actors' relation fields ride the root's one relation statement
 	return merged
 }
@@ -231,8 +226,8 @@ func (r *queryResolver) Requests(ctx context.Context, resource, actor *uuid.UUID
 		value := strings.ToLower(string(*state))
 		in.State = &value
 	}
-	nodes := childSelections(ctx, childSelections(ctx, graphql.GetFieldContext(ctx).Field.Selections, "edges"), "node")
-	page, err := r.Svc.Membership.RequestsPage(ctx, in, firstOr(first), after, requestFaceSelection(ctx, nodes))
+	nodes := connectionNodes(ctx)
+	page, err := r.Svc.Membership.RequestsPage(ctx, in, firstOr(first), after, requestFaceSelection(ctx, nodes...))
 	if err != nil {
 		return nil, err
 	}
@@ -272,8 +267,8 @@ func (r *viewerResolver) PendingApplications(ctx context.Context, _ *model.Viewe
 
 // pendingRequests answers either list from the operation's one pending read, selected for both lists the viewer asks.
 func (r *Resolver) pendingRequests(ctx context.Context, list func(*app.PendingMemberships) []uuid.UUID) ([]model.MembershipRequest, error) {
-	both := childSelections(ctx, graphql.GetFieldContext(ctx).Parent.Field.Selections, "pendingInvitations", "pendingApplications")
-	pending, err := r.Svc.Membership.PendingMemberships(ctx, requestFaceSelection(ctx, both))
+	both := selectedChildren(graphql.GetOperationContext(ctx), []ast.SelectionSet{graphql.GetFieldContext(ctx).Parent.Field.Selections}, "pendingInvitations", "pendingApplications")
+	pending, err := r.Svc.Membership.PendingMemberships(ctx, requestFaceSelection(ctx, both...))
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +328,7 @@ func carriedRequests(document app.BootDocument) []uuid.UUID {
 
 func (r *membershipResolver) Request(ctx context.Context, obj *model.Membership) (*model.MembershipRequest, error) {
 	selections := graphql.GetFieldContext(ctx).Field.Selections
-	if fields, _ := requestSummarySelection(graphql.GetOperationContext(ctx), selections); obj.Header != nil && fields != nil {
+	if fields, _ := requestSummarySelection(graphql.GetOperationContext(ctx), []ast.SelectionSet{selections}); obj.Header != nil && fields != nil {
 		if page := obj.Header.Details.PageMembership; page != nil && page.RequestSelected {
 			if page.Request == nil {
 				return nil, nil
