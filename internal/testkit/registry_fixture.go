@@ -2,6 +2,9 @@ package testkit
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -123,7 +127,8 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 }
 
 // registryTemplate names the migrated database that every RegistryDatabase copies. The name carries the migration
-// fingerprint, so an edited migration gets a new template. A fixture that finds no template builds one; when fixtures
+// fingerprint, so an edited migration gets a new template, and marks the catalogue statistics, so a template sealed
+// without them is not reused. A fixture that finds no template builds one; when fixtures
 // build at once, the first rename publishes, and a failed rename is success once the name exists.
 func registryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *pgxpool.Config) string {
 	t.Helper()
@@ -131,7 +136,7 @@ func registryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *p
 	defer cancel()
 	fingerprint, err := migrations.Fingerprint()
 	require.NoError(t, err)
-	name := "registry_template_" + fingerprint[:16]
+	name := "registry_template_" + fingerprint[:16] + "_catalogue"
 	published := func() (exists bool) {
 		require.NoError(t, admin.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_database WHERE datname=$1)", name).Scan(&exists))
 		return exists
@@ -169,10 +174,33 @@ func buildRegistryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, c
 	require.NoError(t, err)
 	defer pool.Close()
 	require.NoError(t, migrations.Up(ctx, pool))
+	require.NoError(t, AnalyzeCatalogue(ctx, pool))
 	pool.Close()
 	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" ALLOW_CONNECTIONS false")
 	require.NoError(t, err)
 	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" RENAME TO "+pgx.Identifier{name}.Sanitize())
+	return err
+}
+
+// AnalyzeCatalogue gives the catalogue tables statistics (#62): the seed's migrate-only tables and the small registries
+// the migration or the platform bootstrap fills. The registry template carries them, and the plan guard gives them to
+// the integration database it plans generic statements on, so every database plans these tables the same, whatever
+// autovacuum analyzes during a run. Instance tables stay without statistics, as a fresh deployment's are.
+func AnalyzeCatalogue(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}) error {
+	_, file, _, _ := runtime.Caller(0)
+	inventory, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../../db/seed/inventory.tsv"))
+	if err != nil {
+		return err
+	}
+	catalogue := []string{"choice", "choice_set", "entity_marker", "license_plan", "plan_entitlement", "storage_target"}
+	for _, line := range strings.Split(string(inventory), "\n")[1:] {
+		if fields := strings.Split(line, "\t"); len(fields) > 3 && fields[1] == "table" && fields[3] == "migrate" {
+			catalogue = append(catalogue, fields[0])
+		}
+	}
+	_, err = db.Exec(ctx, "ANALYZE "+strings.Join(catalogue, ","))
 	return err
 }
 

@@ -1307,6 +1307,15 @@ func TestMain(m *testing.M) {
 		fmt.Println("sql-plan invalid integration database configuration")
 		os.Exit(1)
 	}
+	// The generic plans are built on the integration database, so it gets the catalogue statistics the template carries.
+	analyze, err := pgx.ConnectConfig(context.Background(), cfg.Copy())
+	if err == nil {
+		err = errors.Join(testkit.AnalyzeCatalogue(context.Background(), analyze), analyze.Close(context.Background()))
+	}
+	if err != nil {
+		fmt.Println("sql-plan cannot analyze the integration database's catalogue:", err)
+		os.Exit(1)
+	}
 	a := planAudit{
 		seen: map[string]observedPlan{}, offenders: map[string]float64{},
 		report: os.Getenv("SQL_PLAN_GUARD_REPORT") != "",
