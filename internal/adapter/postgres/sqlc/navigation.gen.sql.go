@@ -62,11 +62,13 @@ WITH RECURSIVE input AS MATERIALIZED (
  FROM listed l LEFT JOIN LATERAL (SELECT e.parent_id,e.entity_type,e.handle,e.created_at,e.created_by FROM entity e WHERE l.etype IS NULL AND e.id=l.id OFFSET 0) e ON true
 ), page_declaration AS MATERIALIZED (
  -- Read each present type by key. Face rules downstream reuse these same declarations.
- SELECT cfg.lifecycle_bindings, cfg.entity_type, cfg.is_actor, cfg.allowed_in_template, cfg.requires_profile, cfg.specialization_table, cfg.max_children, cfg.principal_capable, cfg.lifecycle_kind, cfg.options, cfg.api_key_live_cap, cfg.authz_audiences, cfg.authz_principal_roles, cfg.credential_wildcard, cfg.membership_entry_role, cfg.membership_invitee_role, cfg.revoke_dependents_roles, cfg.authz_kind_audiences, cfg.authz_kind_column, cfg.authz_status_column, cfg.authz_public_annotation, cfg.privilege_ceiling, cfg.direct_grant_existing_role, cfg.creation_rules, cfg.admin_list_privilege, cfg.file_staging_grace_seconds, cfg.read_projection, cfg.read_can_rules, cfg.read_field_privileges, cfg.read_meta_fields, cfg.platform_read_fields, cfg.read_reference_privileges, cfg.authz_served_kinds, cfg.authz_served_privileges, cfg.authz_served_condition, cfg.default_allowed_mime, cfg.listing_exclusions, cfg.service_profile_listing_exclusions FROM (SELECT DISTINCT p.entity_type FROM (
+ SELECT cfg.entity_type, cfg.is_actor, cfg.options, cfg.requires_profile, cfg.read_meta_fields, cfg.read_projection, cfg.read_can_rules, cfg.read_field_privileges, cfg.platform_read_fields, cfg.read_reference_privileges FROM (SELECT DISTINCT p.entity_type FROM (
   SELECT entity_type FROM page_carrier UNION ALL SELECT entity_type FROM up UNION ALL SELECT entity_type FROM lead_entities
  ) p) t
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c.requires_profile, c.specialization_table, c.max_children, c.principal_capable, c.lifecycle_kind, c.options, c.api_key_live_cap, c.authz_audiences, c.authz_principal_roles, c.credential_wildcard, c.membership_entry_role, c.membership_invitee_role, c.revoke_dependents_roles, c.authz_kind_audiences, c.authz_kind_column, c.authz_status_column, c.authz_public_annotation, c.privilege_ceiling, c.direct_grant_existing_role, c.creation_rules, c.admin_list_privilege, c.file_staging_grace_seconds, c.read_projection, c.read_can_rules, c.read_field_privileges, c.read_meta_fields, c.platform_read_fields, c.read_reference_privileges, c.authz_served_kinds, c.authz_served_privileges, c.authz_served_condition, c.default_allowed_mime, c.listing_exclusions, c.service_profile_listing_exclusions FROM (SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c.requires_profile, c.specialization_table, c.max_children, c.principal_capable, c.lifecycle_kind, c.options, c.api_key_live_cap, c.authz_audiences, c.authz_principal_roles, c.credential_wildcard, c.membership_entry_role, c.membership_invitee_role, c.revoke_dependents_roles, c.authz_kind_audiences, c.authz_kind_column, c.authz_status_column, c.authz_public_annotation, c.privilege_ceiling, c.direct_grant_existing_role, c.creation_rules, c.admin_list_privilege, c.file_staging_grace_seconds, c.read_projection, c.read_can_rules, c.read_field_privileges, c.read_meta_fields, c.platform_read_fields, c.read_reference_privileges, c.authz_served_kinds, c.authz_served_privileges, c.authz_served_condition, c.default_allowed_mime, c.listing_exclusions, c.service_profile_listing_exclusions FROM entity_type_config c WHERE c.entity_type>=t.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fields, c.read_projection, c.read_can_rules, c.read_field_privileges, c.platform_read_fields, c.read_reference_privileges FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=t.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=t.entity_type
 ) cfg
 ), base AS MATERIALIZED (
@@ -127,7 +129,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
        UNION ALL SELECT r.entity_type,r.ref='actor',false FROM refs r) k
  GROUP BY k.entity_type,k.actor
 ), face_declaration AS MATERIALIZED (
- SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c.requires_profile, c.specialization_table, c.max_children, c.principal_capable, c.lifecycle_kind, c.options, c.api_key_live_cap, c.authz_audiences, c.authz_principal_roles, c.credential_wildcard, c.membership_entry_role, c.membership_invitee_role, c.revoke_dependents_roles, c.authz_kind_audiences, c.authz_kind_column, c.authz_status_column, c.authz_public_annotation, c.privilege_ceiling, c.direct_grant_existing_role, c.creation_rules, c.admin_list_privilege, c.file_staging_grace_seconds, c.read_projection, c.read_can_rules, c.read_field_privileges, c.read_meta_fields, c.platform_read_fields, c.read_reference_privileges, c.authz_served_kinds, c.authz_served_privileges, c.authz_served_condition, c.default_allowed_mime, c.listing_exclusions, c.service_profile_listing_exclusions FROM page_declaration c
+ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fields, c.read_projection, c.read_can_rules, c.read_field_privileges, c.platform_read_fields, c.read_reference_privileges FROM page_declaration c
 ), selected_can_rules AS MATERIALIZED (
  -- Match only requested rules before expanding their operands.
  SELECT c.entity_type,c.rule,
@@ -457,6 +459,7 @@ type ReadSpaceNavigationRow struct {
 }
 
 // Code generated by cmd/tools/gen-page-reads. DO NOT EDIT.
+// read's declaration rows carry only the columns it reads (declaration_columns).
 func (q *Queries) ReadSpaceNavigation(ctx context.Context, arg ReadSpaceNavigationParams) ([]ReadSpaceNavigationRow, error) {
 	rows, err := q.db.Query(ctx, ReadSpaceNavigation,
 		arg.RoomSummary,

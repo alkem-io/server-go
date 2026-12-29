@@ -278,8 +278,11 @@ WITH RECURSIVE route AS MATERIALIZED (
 ), page_declaration AS MATERIALIZED (
  -- Read each present type by key. Face rules downstream reuse these same declarations.
  SELECT cfg.* FROM (SELECT DISTINCT p.entity_type FROM page_carrier p) t
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=t.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=t.entity_type
 ) cfg
 ), base AS MATERIALIZED (
@@ -374,8 +377,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  SELECT c.* FROM page_declaration c
  UNION ALL
  SELECT cfg.* FROM (SELECT DISTINCT r.entity_type FROM structural_targets r WHERE r.curated) k
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=k.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=k.entity_type
 ) cfg
  WHERE NOT EXISTS(SELECT FROM page_declaration d WHERE d.entity_type=k.entity_type)
@@ -403,8 +409,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
  UNION ALL
  SELECT c.* FROM (SELECT o.entity_type FROM reference_owners o
   UNION SELECT r.target_type FROM stored_references r) k
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=k.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=k.entity_type
 ) c
  WHERE NOT EXISTS(SELECT FROM structural_declaration p WHERE p.entity_type=k.entity_type)
@@ -486,10 +495,13 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
 ), actor_types AS MATERIALIZED (
  SELECT DISTINCT a.entity_type FROM actor_row a
 ), actor_declaration AS MATERIALIZED (
- SELECT c.* FROM actor_types k JOIN reference_declaration c USING(entity_type) WHERE c.is_actor
+ SELECT c.* FROM reference_declaration c WHERE c.is_actor AND c.entity_type=ANY(ARRAY(SELECT k.entity_type FROM actor_types k))
  UNION ALL
- SELECT c.* FROM actor_types k CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.entity_type
+ SELECT c.* FROM actor_types k CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=k.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=k.entity_type
 ) c
  WHERE c.is_actor AND NOT EXISTS(SELECT FROM reference_declaration r WHERE r.entity_type=k.entity_type)
@@ -592,8 +604,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
  SELECT cfg.* FROM (SELECT DISTINCT k.entity_type FROM face_types k
   WHERE NOT EXISTS(SELECT FROM reference_declaration c WHERE c.entity_type=k.entity_type)
    AND NOT EXISTS(SELECT FROM actor_declaration a WHERE a.entity_type=k.entity_type)) t
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=t.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=t.entity_type
 ) cfg
 ), selected_can_rules AS MATERIALIZED (
@@ -1582,8 +1597,11 @@ WITH RECURSIVE route AS MATERIALIZED (
 ), page_declaration AS MATERIALIZED (
  -- Read each present type by key. Face rules downstream reuse these same declarations.
  SELECT cfg.* FROM (SELECT DISTINCT p.entity_type FROM page_carrier p) t
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=t.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=t.entity_type
 ) cfg
 ), base AS MATERIALIZED (
@@ -1678,8 +1696,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  SELECT c.* FROM page_declaration c
  UNION ALL
  SELECT cfg.* FROM (SELECT DISTINCT r.entity_type FROM structural_targets r WHERE r.curated) k
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=k.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=k.entity_type
 ) cfg
  WHERE NOT EXISTS(SELECT FROM page_declaration d WHERE d.entity_type=k.entity_type)
@@ -1707,8 +1728,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
  UNION ALL
  SELECT c.* FROM (SELECT o.entity_type FROM reference_owners o
   UNION SELECT r.target_type FROM stored_references r) k
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=k.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=k.entity_type
 ) c
  WHERE NOT EXISTS(SELECT FROM structural_declaration p WHERE p.entity_type=k.entity_type)
@@ -1839,10 +1863,13 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
 ), actor_types AS MATERIALIZED (
  SELECT DISTINCT a.entity_type FROM actor_row a
 ), actor_declaration AS MATERIALIZED (
- SELECT c.* FROM actor_types k JOIN reference_declaration c USING(entity_type) WHERE c.is_actor
+ SELECT c.* FROM reference_declaration c WHERE c.is_actor AND c.entity_type=ANY(ARRAY(SELECT k.entity_type FROM actor_types k))
  UNION ALL
- SELECT c.* FROM actor_types k CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.entity_type
+ SELECT c.* FROM actor_types k CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=k.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=k.entity_type
 ) c
  WHERE c.is_actor AND NOT EXISTS(SELECT FROM reference_declaration r WHERE r.entity_type=k.entity_type)
@@ -1945,8 +1972,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
  SELECT cfg.* FROM (SELECT DISTINCT k.entity_type FROM face_types k
   WHERE NOT EXISTS(SELECT FROM reference_declaration c WHERE c.entity_type=k.entity_type)
    AND NOT EXISTS(SELECT FROM actor_declaration a WHERE a.entity_type=k.entity_type)) t
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=t.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=t.entity_type
 ) cfg
 ), selected_can_rules AS MATERIALIZED (

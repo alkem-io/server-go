@@ -24,7 +24,7 @@
     p.id=sqlc.narg(root)::uuid OR (p.entity_type='knowledge_base' AND p.link=sqlc.narg(root)::uuid))
   {{- else}}p.id=sqlc.narg(root)::uuid{{end}}
     AND 'privileges'=ANY(sqlc.arg(fields)::text[]) AND 'can.privileges'=ANY(sqlc.arg(can)::text[])
-), lead AS MATERIALIZED (
+{{if ne . "cards"}}), lead AS MATERIALIZED (
 {{if eq . "navigation"}} SELECT l.* FROM lead_candidates l
  WHERE l.resource_id=ANY(ARRAY(SELECT b.id FROM base b))
-{{else}}{{template "live_page_leads" "base"}}{{end}}
+{{else}}{{template "live_page_leads" "base"}}{{end}}{{end}}

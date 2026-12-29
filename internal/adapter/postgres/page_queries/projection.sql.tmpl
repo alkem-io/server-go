@@ -1,6 +1,8 @@
-{{template "page_entities.sql.tmpl" .}}), base_keys AS MATERIALIZED (
+{{/* The profiles: subtree, poll and keyed serve any selection; cards serves a keyed read inside the card envelope
+(cardFaces). An arm under {{if ne . "cards"}} fills only what that envelope cannot select, so a card read's statement
+leaves it out, and each column it fills is the value it gives a card read (#451). */}}{{template "page_entities.sql.tmpl" .}}), base_keys AS MATERIALIZED (
  SELECT jsonb_object_agg(b.id,true) AS present FROM base b
-), reference_roles AS MATERIALIZED (
+{{if ne . "cards"}}), reference_roles AS MATERIALIZED (
  -- Keep the requested role keys and policy together for all owners.
  SELECT array_agg(r.name) AS names,jsonb_object_agg(r.name,jsonb_build_object(
   'allowed',r.allowed_entity_types,'projection',r.options->'selected_reference',
@@ -72,7 +74,7 @@
   UNION SELECT c.target,true FROM curated_ref c) r
  CROSS JOIN LATERAL (SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
   FROM entity e WHERE e.id=r.id OFFSET 0) e
-), structural_declaration AS MATERIALIZED (
+{{end}}{{if ne . "cards"}}), structural_declaration AS MATERIALIZED (
  SELECT c.* FROM page_declaration c
  UNION ALL
  SELECT cfg.* FROM (SELECT DISTINCT r.entity_type FROM structural_targets r WHERE r.curated) k
@@ -91,44 +93,46 @@
  SELECT e.id,CASE WHEN cfg.is_actor THEN 'actor' ELSE 'ref' END,
   e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
  FROM structural_targets e LEFT JOIN structural_declaration cfg ON e.curated AND cfg.entity_type=e.entity_type
-), reference_owners AS MATERIALIZED (
+{{end}}), reference_owners AS MATERIALIZED (
  -- The page roots and its selected structural faces share the same stored-reference carriers.
- SELECT p.id,p.entity_type,p.created_by FROM base p
+ SELECT p.id,p.entity_type,p.created_by FROM base p{{if ne . "cards"}}
  UNION ALL
  SELECT r.id,r.entity_type,r.created_by FROM structural_refs r
- WHERE r.ref<>'actor'
+ WHERE r.ref<>'actor'{{end}}
 ), reference_declaration AS MATERIALIZED (
- SELECT c.* FROM structural_declaration c
+{{if ne . "cards"}} SELECT c.* FROM structural_declaration c
  UNION ALL
  SELECT c.* FROM (SELECT o.entity_type FROM reference_owners o
   UNION SELECT r.target_type FROM stored_references r) k
  CROSS JOIN LATERAL ({{template "type_declaration.sql.tmpl" "k.entity_type"}}) c
  WHERE NOT EXISTS(SELECT FROM structural_declaration p WHERE p.entity_type=k.entity_type)
-{{template "self_reference_bindings.sql.tmpl" "reference_declaration"}}), stored_posts AS MATERIALIZED (
+{{template "self_reference_bindings.sql.tmpl" "reference_declaration"}}{{else}} -- a card read selects no structural face or stored reference: its owners are its page rows
+ SELECT c.* FROM page_declaration c
+{{end}}), stored_posts AS MATERIALIZED (
  -- The same keyed post row supplies both the FK slot and selected page fields.
- SELECT po.id,po.content_kind::text AS content_kind,po.sort_order,po.stage_id,po.published_by,ch.value AS stage_name
- FROM (
+ SELECT po.id,po.content_kind::text AS content_kind,po.sort_order,po.stage_id,po.published_by,{{if ne . "cards"}}ch.value{{else}}NULL::text{{end}} AS stage_name
+ FROM ({{if ne . "cards"}}
   SELECT id,content_kind,sort_order,stage_id,published_by FROM collection_parent
-  UNION ALL
+  UNION ALL{{end}}
   SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM (
    -- the request's want and the post bindings are read once, and the collection parents are one hashed set
-   SELECT p.id FROM reference_owners p WHERE p.entity_type='post'
-    AND ((SELECT w.post FROM want w) OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'))
-   UNION SELECT c.id FROM collection_child c
+   SELECT {{if eq . "cards"}}DISTINCT {{end}}p.id FROM reference_owners p WHERE p.entity_type='post'
+    AND ((SELECT w.post FROM want w){{if ne . "cards"}} OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'){{end}}){{if ne . "cards"}}
+   UNION SELECT c.id FROM collection_child c{{end}}
   ) k CROSS JOIN LATERAL (
    SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM post po
    WHERE po.id=k.id OFFSET 0
-  ) po WHERE k.id NOT IN (SELECT p.id FROM collection_parent p)
- ) po LEFT JOIN LATERAL (SELECT c.value FROM choice c WHERE c.id=po.stage_id
-  AND (SELECT 'stage'=ANY(i.fields) FROM input i) OFFSET 0) ch ON true
-), post_publishers AS MATERIALIZED (
+  ) po{{if ne . "cards"}} WHERE k.id NOT IN (SELECT p.id FROM collection_parent p){{end}}
+ ) po{{if ne . "cards"}} LEFT JOIN LATERAL (SELECT c.value FROM choice c WHERE c.id=po.stage_id
+  AND (SELECT 'stage'=ANY(i.fields) FROM input i) OFFSET 0) ch ON true{{end}}
+{{if ne . "cards"}}), post_publishers AS MATERIALIZED (
  SELECT jsonb_object_agg(p.id,p.published_by) AS actors FROM stored_posts p
  WHERE EXISTS(SELECT FROM self_reference_bindings b WHERE b.table_name='post' AND b.column_name='published_by')
 ), target_field_rules AS MATERIALIZED (
  SELECT t.entity_type,unnest(t.read_field_privileges) AS rule FROM reference_declaration t
  WHERE t.entity_type IN (SELECT r.target_type FROM stored_references r)
-), reference_keys(owner,field,target,privilege,is_actor) AS (
- SELECT CASE r.projection->>'owner' WHEN 'target_parent' THEN r.target_parent WHEN 'source' THEN r.id END,
+{{end}}), reference_keys(owner,field,target,privilege,is_actor) AS (
+{{if ne . "cards"}} SELECT CASE r.projection->>'owner' WHEN 'target_parent' THEN r.target_parent WHEN 'source' THEN r.id END,
   r.projection->>'field',r.target,(gate.rule).privilege,cfg.is_actor
  FROM input i,stored_references r
  JOIN reference_declaration cfg ON cfg.entity_type=r.target_type
@@ -143,7 +147,7 @@
  LEFT JOIN LATERAL (SELECT e.created_by FROM entity e
   WHERE e.id=p.id AND p.created_by IS NULL AND (b.table_name,b.column_name)=('entity','created_by') OFFSET 0) e ON true
  UNION ALL
- -- one keyed comments target for Post.room and the declared can.comment operand on any owner type.
+{{end}} -- one keyed comments target for Post.room and the declared can.comment operand on any owner type.
  SELECT p.id,'room',r.id,CASE WHEN sqlc.arg(comment_rooms)::boolean THEN i.read_privilege END,false
  FROM input i,reference_owners p CROSS JOIN LATERAL (
   SELECT e.id FROM entity e CROSS JOIN LATERAL (
@@ -156,14 +160,14 @@
 {{if eq . "poll"}}{{template "poll_voters.sql.tmpl"}}), ordinary_actor_key AS MATERIALIZED ({{else}}), actor_row AS MATERIALIZED ({{end}}
  -- the actor faces: the page's leads and hosts, a listed actor and an explicit id (the viewer, the Matrix profiles)
  SELECT x.id{{if ne . "poll"}},e.entity_type,e.parent_id AS link,e.handle,e.created_at{{end}} FROM input i
- CROSS JOIN LATERAL (SELECT l.actor_id AS id FROM lead l UNION SELECT h.host FROM host_of h
-   UNION SELECT l.id FROM listed l WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false) UNION SELECT unnest(i.actors)
+ CROSS JOIN LATERAL (SELECT {{if ne . "cards"}}l.actor_id AS id FROM lead l UNION SELECT h.host FROM host_of h
+   UNION SELECT {{else}}DISTINCT {{end}}l.id FROM listed l WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false){{if ne . "cards"}} UNION SELECT unnest(i.actors)
    UNION SELECT r.target FROM selected_reference r WHERE r.is_actor
    -- a pack template's provider: the owner of the account hosting its pack (the library card's provider)
    UNION SELECT a.parent_id FROM base p
     CROSS JOIN LATERAL (SELECT pk.parent_id FROM entity pk WHERE pk.id=p.link AND pk.entity_type='innovation_pack' OFFSET 0) pk
     CROSS JOIN LATERAL (SELECT a.parent_id FROM entity a WHERE a.id=pk.parent_id AND a.entity_type='account' OFFSET 0) a
-    WHERE p.entity_type='template' AND 'provider'=ANY(i.fields)) x(id)
+    WHERE p.entity_type='template' AND 'provider'=ANY(i.fields){{end}}) x(id)
 {{- if ne . "poll"}}
   CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=x.id OFFSET 0) e
 {{- end}}
@@ -174,19 +178,24 @@
  SELECT x.id,e.entity_type,e.parent_id AS link,e.handle,e.created_at
  FROM (SELECT id FROM ordinary_actor_key UNION ALL SELECT id FROM poll_only_actor) x
  CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=x.id OFFSET 0) e
-{{end}}), actor_types AS MATERIALIZED (
+{{end}}{{if ne . "cards"}}), actor_types AS MATERIALIZED (
  SELECT DISTINCT a.entity_type FROM actor_row a
 ), actor_declaration AS MATERIALIZED (
- SELECT c.* FROM actor_types k JOIN reference_declaration c USING(entity_type) WHERE c.is_actor
+ SELECT c.* FROM reference_declaration c WHERE c.is_actor AND c.entity_type=ANY(ARRAY(SELECT k.entity_type FROM actor_types k))
  UNION ALL
  SELECT c.* FROM actor_types k CROSS JOIN LATERAL ({{template "type_declaration.sql.tmpl" "k.entity_type"}}) c
  WHERE c.is_actor AND NOT EXISTS(SELECT FROM reference_declaration r WHERE r.entity_type=k.entity_type)
-), actor_set AS MATERIALIZED (
- SELECT a.* FROM actor_row a JOIN actor_declaration c USING (entity_type)
-{{template "bound_field_head.sql.tmpl"}}actor_declaration{{template "bound_field_tail.sql.tmpl"}}{{template "home_binding_head.sql.tmpl"}}actor_declaration{{template "home_binding_tail.sql.tmpl"}}{{template "home_head.sql.tmpl"}}entity_attribute{{template "home_tail.sql.tmpl"}}), up(id,link,space,entity_type) AS (
+{{end}}), actor_set AS MATERIALIZED (
+ SELECT a.* FROM actor_row a {{if ne . "cards"}}JOIN actor_declaration c USING (entity_type){{else}}-- a card read's actor keys are of its page types (cardFaces)
+ WHERE a.entity_type=ANY(ARRAY(SELECT c.entity_type FROM reference_declaration c WHERE c.is_actor)){{end}}
+{{if ne . "cards"}}{{template "bound_field_head.sql.tmpl"}}actor_declaration{{template "bound_field_tail.sql.tmpl"}}{{template "home_binding_head.sql.tmpl"}}actor_declaration{{template "home_binding_tail.sql.tmpl"}}{{template "home_head.sql.tmpl"}}entity_attribute{{template "home_tail.sql.tmpl"}}{{else}}), bound_field AS (
+ -- a card actor field binds no attribute (TestKeyedCardFacesAnswerAsTheKeyedRead holds the registry to it)
+ SELECT NULL::public.authz_entity_type AS entity_type,NULL::public.authz_read_field AS field,
+  NULL::public.authz_privilege AS read_privilege WHERE false
+{{end}}), up(id,link,space,entity_type) AS (
  -- every distinct entity above the page's spaces, read once however many rows and parents share it
- SELECT e.id,e.parent_id,e.entity_type='space',e.entity_type FROM (SELECT b.link AS id FROM base b
-  UNION SELECT h.id FROM home h WHERE h.id IS NOT NULL) x CROSS JOIN LATERAL (SELECT e.* FROM entity e WHERE e.id=x.id OFFSET 0) e
+ SELECT e.id,e.parent_id,e.entity_type='space',e.entity_type FROM (SELECT {{if eq . "cards"}}DISTINCT {{end}}b.link AS id FROM base b{{if ne . "cards"}}
+  UNION SELECT h.id FROM home h WHERE h.id IS NOT NULL{{end}}) x CROSS JOIN LATERAL (SELECT e.* FROM entity e WHERE e.id=x.id OFFSET 0) e
  UNION
  SELECT e.id,e.parent_id,e.entity_type='space',e.entity_type FROM up u CROSS JOIN LATERAL (SELECT e.* FROM entity e WHERE e.id=u.link OFFSET 0) e
  WHERE u.link<>u.id
@@ -202,29 +211,29 @@
   -- A selected home or ancestor already listed uses its page rank and face: selected parents are every entity of the
   -- chain below the self-parented platform, whatever its type; a url composes over its spaces.
   SELECT c.id,'parent' FROM input i,chain c
-  WHERE (i.parents AND c.id<>i.platform OR c.space AND 'url'=ANY(i.fields) OR c.id IN (SELECT h.id FROM home h))
+  WHERE (i.parents AND c.id<>i.platform OR c.space AND 'url'=ANY(i.fields){{if ne . "cards"}} OR c.id IN (SELECT h.id FROM home h){{end}})
    AND NOT EXISTS(SELECT FROM shown x WHERE x.id=c.id)) r
- CROSS JOIN LATERAL (SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=r.id OFFSET 0) e
+ CROSS JOIN LATERAL (SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=r.id OFFSET 0) e{{if ne . "cards"}}
  UNION
- SELECT r.id,r.ref,r.entity_type,r.link,r.handle,r.created_at FROM structural_refs r
-{{template "face_rules.sql.tmpl"}}), demand AS (
+ SELECT r.id,r.ref,r.entity_type,r.link,r.handle,r.created_at FROM structural_refs r{{end}}
+{{template "face_rules.sql.tmpl" .}}), demand AS (
  SELECT o.target,o.privilege FROM operand o WHERE o.target IS NOT NULL AND o.privilege IS NOT NULL
   AND NOT (o.target=o.id AND o.privilege IN ('READ','READ_META'))
 {{template "demand_page_fields.sql.tmpl"}}
-{{if eq . "keyed"}}{{template "demand_refs.sql.tmpl" "keyed-post-faces"}}{{else if eq . "poll"}}{{template "demand_refs.sql.tmpl" "poll-post-faces"}}{{else}}{{template "demand_refs.sql.tmpl" "post-faces"}}{{end}}
- UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
-{{template "demand_page_privileges.sql.tmpl"}}{{template "demand_ref_fields.sql.tmpl"}}
+{{if eq . "keyed"}}{{template "demand_refs.sql.tmpl" "keyed-post-faces"}}{{else if eq . "cards"}}{{template "demand_refs.sql.tmpl" "card-faces"}}{{else if eq . "poll"}}{{template "demand_refs.sql.tmpl" "poll-post-faces"}}{{else}}{{template "demand_refs.sql.tmpl" "post-faces"}}{{end}}
+{{if ne . "cards"}} UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
+{{end}}{{template "demand_page_privileges.sql.tmpl"}}{{template "demand_ref_fields.sql.tmpl"}}
  UNION SELECT p.id,t.privilege FROM shown p JOIN meta_tier t ON t.entity_type=p.entity_type AND NOT t.actor
 {{template "demand_ref_meta.sql.tmpl"}}
-{{template "demand_bound.sql.tmpl"}}
+{{if ne . "cards"}}{{template "demand_bound.sql.tmpl"}}
 {{template "demand_home.sql.tmpl"}}
- UNION SELECT r.target,r.privilege FROM selected_reference r WHERE r.privilege IS NOT NULL AND r.target IS NOT NULL
-  AND (NOT r.is_actor OR EXISTS(SELECT FROM actor_set a WHERE a.id=r.target))
-{{template "verdicts.sql.tmpl"}}{{template "answer.sql.tmpl"}}{{template "page_faces.sql.tmpl" .}}), undeclared_by_type AS MATERIALIZED (
+{{end}} UNION SELECT r.target,r.privilege FROM selected_reference r WHERE r.privilege IS NOT NULL AND r.target IS NOT NULL{{if ne . "cards"}}
+  AND (NOT r.is_actor OR EXISTS(SELECT FROM actor_set a WHERE a.id=r.target)){{end}}
+{{template "verdicts.sql.tmpl"}}{{if ne . "cards"}}{{template "answer.sql.tmpl"}}{{end}}{{template "page_faces.sql.tmpl" .}}{{if ne . "cards"}}), undeclared_by_type AS MATERIALIZED (
  SELECT jsonb_object_agg(b.entity_type,b.fields) AS fields
  FROM (SELECT b.entity_type,array_agg(b.field::text)::text AS fields FROM bound_field b
   WHERE b.read_privilege IS NULL OR NOT b.allowed_type GROUP BY b.entity_type) b
-), want AS MATERIALIZED (
+{{end}}), want AS MATERIALIZED (
  -- which card extras the request selected, decided once: an unselected extra reads nothing
  SELECT ARRAY['activityScore']&&f AS activity,ARRAY['entitlements']&&f AS entitlements,
   ARRAY['kind','body','provider']&&f AS template,ARRAY['contentKind','stage','sortOrder']&&f AS post,
@@ -234,7 +243,7 @@
   ARRAY['settings']&&f AS facts,ARRAY['guidelines','applicationForm']&&f AS attributes
  FROM (SELECT COALESCE(i.fields::text[],'{}')||COALESCE(i.actor_fields::text[],'{}') AS f,i.host,
   COALESCE('saveAsTemplate'=ANY(i.can),false) AS save_template FROM input i) x
-), activity_of AS MATERIALIZED (
+{{if ne . "cards"}}), activity_of AS MATERIALIZED (
  -- a page space's activity score: its own visible events over the platform policy's window less its excluded
  -- types, counted once for the page's spaces by the scope index; the window is the one policy row's value carried into
  -- a fenced probe, so only the window's activity entries are read
@@ -300,11 +309,11 @@
    WHERE h.ref<>'actor' OR 'applicationForm'=ANY(sqlc.narg(actor_fields)::text[])))
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
  GROUP BY v.entity_id
-{{template "archived.sql.tmpl"}}), meta_selection AS (
+{{end}}{{template "archived.sql.tmpl"}}), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,sqlc.arg(banner_meta)::boolean AS banner,
-  sqlc.narg(meta_sections)::uuid[] AS sections,sqlc.narg(meta_choices)::uuid[] AS choices,sqlc.narg(meta_links)::uuid[] AS links FROM input i
+  sqlc.narg(meta_sections)::uuid[] AS sections,sqlc.narg(meta_choices)::uuid[] AS choices,sqlc.narg(meta_links)::uuid[] AS links FROM input i{{if ne . "cards"}}
  UNION ALL SELECT true,i.actor_fields,i.meta_link_tiers,sqlc.arg(actor_banner_meta)::boolean,
-  sqlc.narg(actor_meta_sections)::uuid[],sqlc.narg(actor_meta_choices)::uuid[],sqlc.narg(actor_meta_links)::uuid[] FROM input i
+  sqlc.narg(actor_meta_sections)::uuid[],sqlc.narg(actor_meta_choices)::uuid[],sqlc.narg(actor_meta_links)::uuid[] FROM input i{{end}}
 ), meta_target AS MATERIALIZED (
  -- Profile columns already travel on the face. Only separately stored carriers need targets.
  SELECT h.id,h.entity_type,q.asked,lt.allowed AS typed_links,q.banner,q.sections,q.choices,q.links
@@ -338,18 +347,18 @@
 {{end}}), profile_of AS MATERIALIZED (
  -- The alphabetic list carries its stored profile. Seek the remaining distinct face keys.
  SELECT k.id,p.* FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c) k
- CROSS JOIN LATERAL (SELECT p.* FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
+ CROSS JOIN LATERAL (SELECT p.* FROM profile p WHERE p.entity_id=k.id OFFSET 0) p{{if or (eq . "subtree") (eq . "poll")}}
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
- WHERE h.pr_c
-), banner_metadata AS MATERIALIZED (
+ WHERE h.pr_c{{end}}
+{{if ne . "cards"}}), banner_metadata AS MATERIALIZED (
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot. IS TRUE keeps
  -- the banner targets a hashed lookup: a bare IN can become a nested-loop semi-join that rescans the CTE for each profile.
  SELECT f.id,f.content_metadata FROM file f
  WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p
   WHERE (p.id IN (SELECT m.id FROM meta_target m WHERE m.banner)) IS TRUE AND p.banner_file_id IS NOT NULL
    AND (sqlc.arg(banner_meta)::boolean OR sqlc.arg(actor_banner_meta)::boolean)))
-), meta_link AS MATERIALIZED (
+{{end}}), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
   CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) THEN l.file_id END AS file_id
  FROM meta_target h JOIN link l ON l.owner_entity_id=h.id AND (h.typed_links OR l.role=ANY(h.links))
@@ -359,7 +368,7 @@
  CROSS JOIN LATERAL public.file_read_set(bound_actor(),x.ids) AS a(id,can_read)
  CROSS JOIN LATERAL (SELECT f.id,f.mime,f.size FROM file f WHERE f.id=a.id OFFSET 0) f
  WHERE cardinality(x.ids)>0 AND a.can_read
-{{template "preference_actors.sql.tmpl" .}}), meta_value AS (
+{{if ne . "cards"}}{{template "preference_actors.sql.tmpl" .}}{{end}}), meta_value AS (
  -- Extension values remain stored rows. Profile and image values travel on the face itself.
  SELECT h.id,'section'::text AS carrier,v.attribute_type_id::text AS key,NULL::uuid AS item,NULL::integer AS item_order,
   v.value,NULL::text AS text_value,NULL::text AS detail,NULL::text AS uri,
@@ -381,20 +390,20 @@
   ARRAY[COALESCE(b.actor_id=(SELECT actor FROM input),false)] FROM poll_ballot b
 {{end}} UNION ALL SELECT l.id,'link_role',l.role::text,l.link_id,l.sort_order,NULL,l.title,l.description,l.uri,f.id,f.mime,f.size,NULL
  FROM meta_link l LEFT JOIN meta_link_file f ON f.id=l.file_id
- UNION ALL SELECT c.id,'curated',c.role,c.target,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM curated_ref c
- UNION ALL SELECT c.owner,'collection_child','',c.id,p.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+{{if ne . "cards"}} UNION ALL SELECT c.id,'curated',c.role,c.target,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM curated_ref c
+{{end}}{{if ne . "cards"}} UNION ALL SELECT c.owner,'collection_child','',c.id,p.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
  FROM collection_child c CROSS JOIN input i
  JOIN stored_posts p ON p.id=c.id
  JOIN node o ON o.id=c.owner AND i.read_privilege=ANY(o.privileges)
  JOIN verdict v ON v.target=c.id AND v.privilege=i.read_privilege
- UNION ALL SELECT r.owner,'selected_reference',r.field,
-  CASE WHEN v.target IS NOT NULL AND (NOT r.is_actor OR a.id IS NOT NULL) THEN r.target END,
+{{end}} UNION ALL SELECT r.owner,'selected_reference',r.field,
+  CASE WHEN v.target IS NOT NULL{{if ne . "cards"}} AND (NOT r.is_actor OR a.id IS NOT NULL){{end}} THEN r.target END,
   NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM selected_reference r
- LEFT JOIN verdict v ON v.target=r.target AND v.privilege=r.privilege
- LEFT JOIN actor_set a ON a.id=r.target AND r.is_actor
+ LEFT JOIN verdict v ON v.target=r.target AND v.privilege=r.privilege{{if ne . "cards"}}
+ LEFT JOIN actor_set a ON a.id=r.target AND r.is_actor{{end}}
  WHERE r.field<>'room' OR r.privilege IS NOT NULL
-{{template "preference_rows.sql.tmpl"}}
-), extra AS MATERIALIZED (
+{{if ne . "cards"}}{{template "preference_rows.sql.tmpl"}}{{end}}
+{{if ne . "cards"}}), extra AS MATERIALIZED (
  -- the page rows' extras and hosts as one narrow row per row that has any, so the card joins them once
  SELECT h.id,ho.host,tp.kind,tp.body_id,tp.provider_id,po.content_kind,po.sort_order,po.stage_id,po.stage_name,ao.score,
   eo.entitlements,fo.allow_callouts,fo.allow_guests,fo.allow_platform_support_as_admin,fo.allow_subspaces,fo.inherit_membership,
@@ -424,7 +433,7 @@
  FROM choice c JOIN phase_set s ON s.id=c.choice_set_id
  WHERE c.choice_set_id=ANY(ARRAY(SELECT s.id FROM phase_set s))
  ORDER BY s.owner,c.sort_order,c.id
-), card AS (
+{{end}}), card AS (
  -- the values of every page space and every reference its reader may face; the others keep their identity only
  SELECT h.rank,h.id,h.link,h.held,h.ref,h.entity_type,h.handle,h.created_at,
   h.privileges,
@@ -434,69 +443,69 @@
    ELSE array_remove(array_remove(array_remove(array_remove(a.allowed_fields,'host'),'memberCount'),'membership'),'leads') END AS allowed_fields,
   h.can_known,h.can_true,
   -- a stored value exists only where its type declares the fact (entity_fact's key to fact_type)
-  (CASE WHEN 'promote'=ANY(a.allowed_fields) THEN COALESCE((promoted.value).boolean_value,pd.value) END)::boolean AS promote,
-  (CASE WHEN s.id IS NOT NULL THEN rs.status END)::text AS status,(CASE WHEN s.id IS NOT NULL THEN h.depth END)::integer AS depth,
-  (CASE WHEN s.id IS NOT NULL THEN COALESCE(CASE WHEN h.ref='page' THEN i.list_public END,
-   (parent_rights_policy.value).string_value='inherit') END)::boolean AS is_content_public,s.pinned,
+  {{if ne . "cards"}}(CASE WHEN 'promote'=ANY(a.allowed_fields) THEN COALESCE((promoted.value).boolean_value,pd.value) END)::boolean AS promote{{else}}NULL::boolean AS promote{{end}},
+  {{if ne . "cards"}}(CASE WHEN s.id IS NOT NULL THEN rs.status END)::text AS status{{else}}NULL::text AS status{{end}},(CASE WHEN s.id IS NOT NULL THEN h.depth END)::integer AS depth,
+  {{if ne . "cards"}}(CASE WHEN s.id IS NOT NULL THEN COALESCE(CASE WHEN h.ref='page' THEN i.list_public END,
+   (parent_rights_policy.value).string_value='inherit') END)::boolean AS is_content_public{{else}}NULL::boolean AS is_content_public{{end}},s.pinned,
   COALESCE(s.sort_order,CASE WHEN h.x_sort_order IS NOT NULL AND 'sortOrder'=ANY(a.allowed_fields) THEN h.x_sort_order END) AS sort_order,
-  CASE WHEN s.id IS NOT NULL AND h.ref='page' AND 'memberCount'=ANY(i.fields) THEN (SELECT count(*) FROM credential c WHERE c.resource_id=h.id
-   AND c.role::public.authz_relation='member' AND (c.expires_at IS NULL OR c.expires_at>now())) END::bigint AS member_count,
+  {{if ne . "cards"}}CASE WHEN s.id IS NOT NULL AND h.ref='page' AND 'memberCount'=ANY(i.fields) THEN (SELECT count(*) FROM credential c WHERE c.resource_id=h.id
+   AND c.role::public.authz_relation='member' AND (c.expires_at IS NULL OR c.expires_at>now())) END::bigint AS member_count{{else}}NULL::bigint AS member_count{{end}},
   -- an empty or unread list stays NULL off the page row: the row carries no value nobody reads (Go ranges over nil)
   CASE WHEN h.ref='page' OR h.ref='parent' AND i.parent_membership_status THEN COALESCE(h.own_roles,'{}') END AS own_roles,
   CASE WHEN h.ref='page' THEN COALESCE(h.lead_ids,'{}') END AS lead_ids,
-  h.x_host AS host_id,
+  {{if ne . "cards"}}h.x_host AS host_id{{else}}NULL::uuid AS host_id{{end}},
   -- a fixed-handle declaration (the forum's /forum) projects its segment for the handle-less entity
   CASE WHEN COALESCE(rr.fixed_handle,h.handle) IS NOT NULL THEN rr.prefix||ARRAY[COALESCE(rr.fixed_handle,h.handle)] END AS url_parts,
   (COALESCE(CASE WHEN COALESCE(rr.fixed_handle,h.handle) IS NOT NULL AND rr.prefix IS NOT NULL THEN up.root OR rr.global_handle END,false))::boolean AS url_root,
   -- Space.settings, the core.space_settings value, for every listed or referenced space; an actor's
   -- settings are its bound attribute value, a space actor's its core.space_settings value; each row's own tier masks it
-  CASE WHEN h.ref='actor' THEN COALESCE(actor_settings.value,CASE WHEN 'settings'=ANY(i.actor_fields) THEN ss.settings END)
-   WHEN 'settings'=ANY(i.fields) THEN ss.settings END AS settings,
+  {{if ne . "cards"}}CASE WHEN h.ref='actor' THEN COALESCE(actor_settings.value,CASE WHEN 'settings'=ANY(i.actor_fields) THEN ss.settings END)
+   WHEN 'settings'=ANY(i.fields) THEN ss.settings END AS settings{{else}}NULL::jsonb AS settings{{end}},
   -- the actor-only values below are guarded outside their reads, so a space card runs none of them
-  CASE WHEN requested_actor.id IS NOT NULL THEN
-   ((SELECT u.fields FROM undeclared_by_type u)->>h.entity_type::text)::text[] END AS undeclared_fields,
-  requested_actor.home_id::uuid AS home_id,
-  requested_actor.masked_leaves AS masked_leaves,
-  (CASE WHEN h.ref='actor' AND 'url'=ANY(a.allowed_fields) THEN a.handle_policy END)::text AS handle_policy,
+  {{if ne . "cards"}}CASE WHEN requested_actor.id IS NOT NULL THEN
+   ((SELECT u.fields FROM undeclared_by_type u)->>h.entity_type::text)::text[] END AS undeclared_fields{{else}}NULL::text[] AS undeclared_fields{{end}},
+  {{if ne . "cards"}}requested_actor.home_id::uuid AS home_id{{else}}NULL::uuid AS home_id{{end}},
+  {{if ne . "cards"}}requested_actor.masked_leaves AS masked_leaves{{else}}NULL::text[] AS masked_leaves{{end}},
+  {{if ne . "cards"}}(CASE WHEN h.ref='actor' AND 'url'=ANY(a.allowed_fields) THEN a.handle_policy END)::text AS handle_policy{{else}}NULL::text AS handle_policy{{end}},
   -- a user face's names, email and phone, each under its declared field privilege
-  (CASE WHEN 'firstName'=ANY(a.allowed_fields) THEN un.first_name END)::text AS first_name,
-  (CASE WHEN 'lastName'=ANY(a.allowed_fields) THEN un.last_name END)::text AS last_name,
-  (CASE WHEN 'email'=ANY(a.allowed_fields) THEN un.email END)::text AS email,
-  (CASE WHEN 'phone'=ANY(a.allowed_fields) THEN un.phone END)::text AS phone,
-  CASE WHEN w.save_template THEN h.id IN (
+  {{if ne . "cards"}}(CASE WHEN 'firstName'=ANY(a.allowed_fields) THEN un.first_name END)::text AS first_name{{else}}NULL::text AS first_name{{end}},
+  {{if ne . "cards"}}(CASE WHEN 'lastName'=ANY(a.allowed_fields) THEN un.last_name END)::text AS last_name{{else}}NULL::text AS last_name{{end}},
+  {{if ne . "cards"}}(CASE WHEN 'email'=ANY(a.allowed_fields) THEN un.email END)::text AS email{{else}}NULL::text AS email{{end}},
+  {{if ne . "cards"}}(CASE WHEN 'phone'=ANY(a.allowed_fields) THEN un.phone END)::text AS phone{{else}}NULL::text AS phone{{end}},
+  {{if ne . "cards"}}CASE WHEN w.save_template THEN h.id IN (
    SELECT t.id FROM template_row t WHERE t.live AND t.root=ANY(ARRAY(
     SELECT r.root FROM root_entitlement r WHERE 'space-flag-save-as-template'=ANY(r.entitlements)
    ))
-  ) END::boolean AS template_ready,
+  ) END::boolean AS template_ready{{else}}NULL::boolean AS template_ready{{end}},
   -- the page-read extras above, each only where the row's tier allows the field; an absent value or an unrequested
   -- extra is decided before the tier is looked at, so a card that requested none scans no field list
-  (CASE WHEN h.x_kind IS NOT NULL AND a.allowed_fields&&ARRAY['kind','body'] THEN h.x_kind END)::text AS template_kind,
-  (CASE WHEN h.x_body_id IS NOT NULL AND 'body'=ANY(a.allowed_fields) THEN h.x_body_id END)::uuid AS body_id,
-  (CASE WHEN h.x_provider_id IS NOT NULL AND 'provider'=ANY(a.allowed_fields) THEN h.x_provider_id END)::uuid AS provider_id,
+  {{if ne . "cards"}}(CASE WHEN h.x_kind IS NOT NULL AND a.allowed_fields&&ARRAY['kind','body'] THEN h.x_kind END)::text AS template_kind{{else}}NULL::text AS template_kind{{end}},
+  {{if ne . "cards"}}(CASE WHEN h.x_body_id IS NOT NULL AND 'body'=ANY(a.allowed_fields) THEN h.x_body_id END)::uuid AS body_id{{else}}NULL::uuid AS body_id{{end}},
+  {{if ne . "cards"}}(CASE WHEN h.x_provider_id IS NOT NULL AND 'provider'=ANY(a.allowed_fields) THEN h.x_provider_id END)::uuid AS provider_id{{else}}NULL::uuid AS provider_id{{end}},
   (CASE WHEN h.x_content_kind IS NOT NULL AND 'contentKind'=ANY(a.allowed_fields) THEN h.x_content_kind END)::text AS content_kind,
-  (CASE WHEN h.x_stage_id IS NOT NULL AND 'stage'=ANY(a.allowed_fields) THEN h.x_stage_id END)::uuid AS stage_id,
-  (CASE WHEN h.x_stage_name IS NOT NULL AND 'stage'=ANY(a.allowed_fields) THEN h.x_stage_name END)::text AS stage_name,
+  {{if ne . "cards"}}(CASE WHEN h.x_stage_id IS NOT NULL AND 'stage'=ANY(a.allowed_fields) THEN h.x_stage_id END)::uuid AS stage_id{{else}}NULL::uuid AS stage_id{{end}},
+  {{if ne . "cards"}}(CASE WHEN h.x_stage_name IS NOT NULL AND 'stage'=ANY(a.allowed_fields) THEN h.x_stage_name END)::text AS stage_name{{else}}NULL::text AS stage_name{{end}},
   -- a space's video call room (the managed room id, else the space's id, with the platform's call base, read once)
-  (CASE WHEN w.activity AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN COALESCE(h.x_score,0) END)::bigint AS activity_score,
-  (CASE WHEN h.x_entitlements IS NOT NULL AND s.id IS NOT NULL AND 'entitlements'=ANY(a.allowed_fields) THEN h.x_entitlements END)::text[] AS entitlements,
-  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN COALESCE(s.settings->>'video_call_room_id',s.id::text) END)::text AS video_call_room,
-  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN sqlc.arg(video_call_base_url)::text END)::text AS video_call_base,
+  {{if ne . "cards"}}(CASE WHEN w.activity AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN COALESCE(h.x_score,0) END)::bigint AS activity_score{{else}}NULL::bigint AS activity_score{{end}},
+  {{if ne . "cards"}}(CASE WHEN h.x_entitlements IS NOT NULL AND s.id IS NOT NULL AND 'entitlements'=ANY(a.allowed_fields) THEN h.x_entitlements END)::text[] AS entitlements{{else}}NULL::text[] AS entitlements{{end}},
+  {{if ne . "cards"}}(CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN COALESCE(s.settings->>'video_call_room_id',s.id::text) END)::text AS video_call_room{{else}}NULL::text AS video_call_room{{end}},
+  {{if ne . "cards"}}(CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN sqlc.arg(video_call_base_url)::text END)::text AS video_call_base{{else}}NULL::text AS video_call_base{{end}},
   -- the space's settings facts, typed; Space.guidelines/applicationForm; Space.audience (the
   -- parent rights policy fact, mapped by the adapter); each where the row's tier allows the field
-  (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_callouts END)::boolean AS allow_callouts,
-  (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_guests END)::boolean AS allow_guests,
-  (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_platform_support_as_admin END)::boolean AS allow_platform_support_as_admin,
-  (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_subspaces END)::boolean AS allow_subspaces,
-  (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_inherit_membership END)::boolean AS inherit_membership,
-  (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_membership_policy END)::text AS membership_policy,
-  (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_subspace_invites END)::boolean AS subspace_invites,
-  (CASE WHEN h.x_guidelines IS NOT NULL AND 'guidelines'=ANY(a.allowed_fields) THEN h.x_guidelines END)::jsonb AS guidelines,
-  (CASE WHEN h.x_application_form IS NOT NULL AND 'applicationForm'=ANY(a.allowed_fields) THEN h.x_application_form END)::jsonb AS application_form,
-  (CASE WHEN s.id IS NOT NULL AND 'audience'=ANY(a.allowed_fields) THEN (parent_rights_policy.value).string_value END)::text AS parent_rights_policy
+  {{if ne . "cards"}}(CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_callouts END)::boolean AS allow_callouts{{else}}NULL::boolean AS allow_callouts{{end}},
+  {{if ne . "cards"}}(CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_guests END)::boolean AS allow_guests{{else}}NULL::boolean AS allow_guests{{end}},
+  {{if ne . "cards"}}(CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_platform_support_as_admin END)::boolean AS allow_platform_support_as_admin{{else}}NULL::boolean AS allow_platform_support_as_admin{{end}},
+  {{if ne . "cards"}}(CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_subspaces END)::boolean AS allow_subspaces{{else}}NULL::boolean AS allow_subspaces{{end}},
+  {{if ne . "cards"}}(CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_inherit_membership END)::boolean AS inherit_membership{{else}}NULL::boolean AS inherit_membership{{end}},
+  {{if ne . "cards"}}(CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_membership_policy END)::text AS membership_policy{{else}}NULL::text AS membership_policy{{end}},
+  {{if ne . "cards"}}(CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_subspace_invites END)::boolean AS subspace_invites{{else}}NULL::boolean AS subspace_invites{{end}},
+  {{if ne . "cards"}}(CASE WHEN h.x_guidelines IS NOT NULL AND 'guidelines'=ANY(a.allowed_fields) THEN h.x_guidelines END)::jsonb AS guidelines{{else}}NULL::jsonb AS guidelines{{end}},
+  {{if ne . "cards"}}(CASE WHEN h.x_application_form IS NOT NULL AND 'applicationForm'=ANY(a.allowed_fields) THEN h.x_application_form END)::jsonb AS application_form{{else}}NULL::jsonb AS application_form{{end}},
+  {{if ne . "cards"}}(CASE WHEN s.id IS NOT NULL AND 'audience'=ANY(a.allowed_fields) THEN (parent_rights_policy.value).string_value END)::text AS parent_rights_policy{{else}}NULL::text AS parent_rights_policy{{end}}
  -- D5's join order first, and an actor's
  -- type config and home answer are read by actor rows only
  -- the extras ride on the narrow node row (a fenced subquery keeps the card's join list D5's)
- FROM (SELECT h.*,ex.host AS x_host,ex.kind AS x_kind,ex.body_id AS x_body_id,ex.provider_id AS x_provider_id,ex.content_kind AS x_content_kind,ex.sort_order AS x_sort_order,ex.stage_id AS x_stage_id,ex.stage_name AS x_stage_name,ex.score AS x_score,ex.entitlements AS x_entitlements,
+{{if ne . "cards"}} FROM (SELECT h.*,ex.host AS x_host,ex.kind AS x_kind,ex.body_id AS x_body_id,ex.provider_id AS x_provider_id,ex.content_kind AS x_content_kind,ex.sort_order AS x_sort_order,ex.stage_id AS x_stage_id,ex.stage_name AS x_stage_name,ex.score AS x_score,ex.entitlements AS x_entitlements,
   ex.allow_callouts AS x_allow_callouts,ex.allow_guests AS x_allow_guests,ex.allow_platform_support_as_admin AS x_allow_platform_support_as_admin,
   ex.allow_subspaces AS x_allow_subspaces,ex.inherit_membership AS x_inherit_membership,ex.membership_policy AS x_membership_policy,
   ex.subspace_invites AS x_subspace_invites,ex.guidelines AS x_guidelines,ex.application_form AS x_application_form
@@ -504,15 +513,19 @@
  CROSS JOIN input i CROSS JOIN want w
  LEFT JOIN (SELECT a.id,ans.home_id,ans.masked_leaves FROM actor_set a LEFT JOIN answer ans ON ans.owner=a.id
   WHERE (SELECT cardinality(i.actor_fields)>0 FROM input i) OFFSET 0) requested_actor ON requested_actor.id=h.id AND h.ref='actor'
- LEFT JOIN LATERAL (SELECT sr.id,sr.pinned,sr.sort_order,sr.settings FROM space sr
+{{else}} -- the one extra a card read selects is a post's content kind (its sort order, as sortOrder's guard reads it)
+ FROM (SELECT h.*,po.content_kind AS x_content_kind,po.sort_order AS x_sort_order
+  FROM faces h LEFT JOIN stored_posts po ON po.id=h.id OFFSET 0) h
+ CROSS JOIN input i
+{{end}} LEFT JOIN LATERAL (SELECT sr.id,sr.pinned,sr.sort_order,sr.settings FROM space sr
   WHERE sr.id=CASE WHEN h.entity_type='space' AND NOT h.sp_c THEN h.id END OFFSET 0) sr ON true
  CROSS JOIN LATERAL (SELECT (CASE WHEN h.sp_c THEN h.id ELSE sr.id END)::uuid AS id,(CASE WHEN h.sp_c THEN h.pinned ELSE sr.pinned END)::boolean AS pinned,
   (CASE WHEN h.sp_c THEN h.sort_order ELSE sr.sort_order END)::integer AS sort_order,
   (CASE WHEN h.sp_c THEN h.settings ELSE sr.settings END)::jsonb AS settings) s
- LEFT JOIN root_status rs ON rs.root=h.root
+{{if ne . "cards"}} LEFT JOIN root_status rs ON rs.root=h.root
  CROSS JOIN LATERAL (SELECT CASE WHEN h.ref='actor' THEN i.actor_fields ELSE i.fields END AS asked) q
- LEFT JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
- LEFT JOIN LATERAL (SELECT v.value FROM entity_attribute v
+{{end}} LEFT JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
+{{if ne . "cards"}} LEFT JOIN LATERAL (SELECT v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=a.settings_attribute AND h.ref='actor' OFFSET 0) actor_settings ON true
  -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored;
  -- the shown subspaces' first phases are mapped once for the statement (a phase without a sidebar maps to JSON null)
@@ -527,13 +540,13 @@
  LEFT JOIN promote_default pd ON pd.entity_type=h.entity_type
  LEFT JOIN LATERAL (SELECT f.value FROM entity_fact f WHERE f.entity_id=h.id AND f.fact_id='promote'
   AND 'promote'=ANY(a.allowed_fields) OFFSET 0) promoted ON true
- LEFT JOIN parent_type up ON up.id=h.parent
+{{end}} LEFT JOIN parent_type up ON up.id=h.parent
  LEFT JOIN route_rule rr ON rr.parent_type=up.entity_type AND rr.child_type=h.entity_type AND rr.depth=COALESCE(h.depth,0)
   AND entity_route_kind_matches(rr.child_kind,CASE WHEN rr.child_kind IS NOT NULL THEN public.authz_kind(h.id)::text END)
- -- a user face's names, email and phone in one keyed read, only when one of them is allowed
+{{if ne . "cards"}} -- a user face's names, email and phone in one keyed read, only when one of them is allowed
  LEFT JOIN LATERAL (SELECT u.first_name,u.last_name,u.email,u.phone FROM "user" u
   WHERE u.id=h.id AND h.ref='actor' AND a.allowed_fields&&'{firstName,lastName,email,phone}' OFFSET 0) un ON true
-), face_output AS (
+{{end}}), face_output AS (
  SELECT c.rank,c.id,c.link,c.held,c.ref,c.entity_type,c.handle,c.created_at,c.privileges,
   c.allowed_fields,c.can_known,c.can_true,
   c.status,c.depth,c.is_content_public,c.pinned,c.sort_order,c.member_count,c.own_roles,c.lead_ids,c.url_parts,c.url_root,c.settings,c.host_id,
@@ -566,7 +579,7 @@
   NULL::text,NULL::boolean
  FROM listed l CROSS JOIN LATERAL (SELECT e.entity_type FROM entity e WHERE e.id=l.id OFFSET 0) e
  WHERE NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
-), catalogue_face AS MATERIALIZED (
+{{if ne . "cards"}}), catalogue_face AS MATERIALIZED (
  -- the page's packs and hubs whose face admits a catalogue field, after the tier
  SELECT f.id,f.entity_type,f.link,f.allowed_fields FROM face_output f
  WHERE f.entity_type IN ('innovation_pack','innovation_hub') AND f.allowed_fields&&'{host,listed,searchVisibility,subdomain,templateCount}'
@@ -602,55 +615,56 @@
    FROM catalogue_template x) AS list) d,public.authz_evaluate(d.list,false) r(target,privilege,allowed,proofs)
    WHERE cardinality(d.list)>0 AND r.allowed)) IS TRUE)::integer,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
  FROM catalogue_template t WHERE cardinality((SELECT k.counted FROM catalogue_key k))>0 GROUP BY t.pack
-), output AS (
+{{end}}), output AS (
  -- A carrier owns its ID independently of the face next to it. Pair raw rows once for transport.
  SELECT f.*,m.id AS meta_owner,m.carrier AS meta_carrier,m.key AS meta_key,m.item AS meta_item,m.item_order AS meta_order,
   m.value AS meta_value,m.text_value AS meta_text,m.detail AS meta_detail,m.uri AS meta_uri,m.flags AS meta_flags,
   m.file_id AS meta_file_id,m.file_mime AS meta_file_mime,m.file_size AS meta_file_size,
   pr.display_name,pr.tagline,pr.description AS profile_description,pr.location AS profile_location,
   pr.avatar_file_id,pr.avatar_alt,pr.banner_file_id,pr.banner_alt,pr.banner_wide_file_id,pr.banner_wide_alt,pr.card_file_id,pr.card_alt,
-  a.id::uuid AS avatar_locator
+  {{if ne . "cards"}}a.id::uuid{{else}}NULL::uuid{{end}} AS avatar_locator
  FROM (SELECT f.*,row_number() OVER () AS slot FROM face_output f) f
- FULL JOIN (SELECT m.*,row_number() OVER () AS slot FROM (SELECT * FROM meta_value UNION ALL SELECT * FROM catalogue_value) m) m USING (slot)
+ FULL JOIN (SELECT m.*,row_number() OVER () AS slot FROM (SELECT * FROM meta_value{{if ne . "cards"}} UNION ALL SELECT * FROM catalogue_value{{end}}) m) m USING (slot)
  LEFT JOIN profile_of pr ON pr.id=f.id AND f.ref IS NOT NULL
- -- Probe the selected actor's own avatar key and resolve the protocol role once.
+{{if ne . "cards"}} -- Probe the selected actor's own avatar key and resolve the protocol role once.
  LEFT JOIN LATERAL (SELECT l.id FROM link l WHERE f.ref='actor' AND 'avatar'=ANY(f.allowed_fields)
   AND l.owner_entity_id=f.id AND l.file_id=pr.avatar_file_id
-  AND l.role=(SELECT public.link_protocol_role('mxc_avatar')) OFFSET 0) a ON true
+  AND l.role=(SELECT public.link_protocol_role('mxc_avatar')) OFFSET 0) a ON true{{end}}
 )
 SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,false)::boolean AS root_visible,s.ended,COALESCE(s.order_name,'preorder')::text AS order_name,
  l.rank,l.id,l.link,l.held,l.entity_type,l.ref,l.handle,l.created_at,
  l.display_name,l.tagline,l.profile_description,l.profile_location,
  l.avatar_file_id,l.avatar_alt,l.banner_file_id,l.banner_alt,l.banner_wide_file_id,l.banner_wide_alt,l.card_file_id,l.card_alt,
- bm.content_metadata::jsonb AS banner_metadata,
+{{if ne . "cards"}} bm.content_metadata::jsonb AS banner_metadata{{else}} NULL::jsonb AS banner_metadata{{end}},
  l.privileges::text[] AS privileges,l.allowed_fields::text[] AS allowed_fields,l.can_known::text[] AS can_known,l.can_true::text[] AS can_true,
  l.status,l.depth,l.is_content_public,l.pinned,l.sort_order,l.member_count,
  l.own_roles::text[] AS own_roles,l.lead_ids::uuid[] AS lead_ids,
- l.url_parts::text[] AS url_parts,l.url_root,COALESCE((SELECT r.depth FROM route r),0)::integer AS locator_depth,
- l.settings::jsonb AS settings,l.host_id,t.total,
+ l.url_parts::text[] AS url_parts,l.url_root,{{if ne . "cards"}}COALESCE((SELECT r.depth FROM route r),0)::integer AS locator_depth{{else}}0::integer AS locator_depth{{end}},
+ {{if ne . "cards"}}l.settings::jsonb AS settings,l.host_id,t.total{{else}}l.settings::jsonb AS settings,l.host_id,NULL::bigint AS total{{end}},
  l.undeclared_fields::text[] AS undeclared_fields,l.masked_leaves::text[] AS masked_leaves,
  l.handle_policy,l.template_ready,l.meta_flags,l.home_id,l.avatar_locator,
  l.first_name,l.last_name,l.email,l.phone,
  -- An unlimited limit sorts above any depth. A missing limit row yields false.
- COALESCE((false,l.depth)<(SELECT t.max_depth IS NULL,t.max_depth FROM entity_type_allowed_hierarchy t
+{{if ne . "cards"}} COALESCE((false,l.depth)<(SELECT t.max_depth IS NULL,t.max_depth FROM entity_type_allowed_hierarchy t
   WHERE t.parent_type='space' AND t.child_type='space'
-   AND (SELECT 'createSubspace'=ANY(i.can) FROM input i)),false)::boolean AS child_admitted,
+   AND (SELECT 'createSubspace'=ANY(i.can) FROM input i)),false)::boolean AS child_admitted{{else}} false AS child_admitted{{end}},
  l.template_kind,l.body_id,l.provider_id,l.content_kind,l.stage_id,l.stage_name,
  l.activity_score,l.entitlements::text[] AS entitlements,l.video_call_room,l.video_call_base,
  l.allow_callouts,l.allow_guests,l.allow_platform_support_as_admin,l.allow_subspaces,l.inherit_membership,l.membership_policy,
  l.subspace_invites,l.guidelines::jsonb AS guidelines,l.application_form::jsonb AS application_form,
- l.parent_rights_policy,pa.last AS last_participated_at,
+ l.parent_rights_policy,{{if ne . "cards"}}pa.last AS last_participated_at{{else}}NULL::timestamptz AS last_participated_at{{end}},
  l.meta_owner,COALESCE(l.meta_carrier,'')::text AS meta_carrier,l.meta_key,
  l.meta_item,l.meta_order,l.meta_value,l.meta_text,l.meta_detail,l.meta_uri,
- l.meta_file_id,l.meta_file_mime,l.meta_file_size,COALESCE(r.kind::text,'')::text AS room_kind,
- COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values,
+ l.meta_file_id,l.meta_file_mime,l.meta_file_size,{{if ne . "cards"}}COALESCE(r.kind::text,'')::text AS room_kind,
+ COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at{{else}}''::text AS room_kind,
+ 0::integer AS room_message_count,NULL::timestamptz AS room_last_message_at{{end}},l.promote,{{if ne . "cards"}}labels.tags,labels.profile_names,labels.profile_values{{else}}NULL::text[] AS tags,NULL::text[] AS profile_names,NULL::text[] AS profile_values{{end}},
  (ar.id IS NOT NULL)::boolean AS archived
-FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true LEFT JOIN archived_of ar ON ar.id=l.id
+FROM input i LEFT JOIN status s ON true{{if ne . "cards"}} LEFT JOIN total t ON true{{end}} LEFT JOIN output l ON true LEFT JOIN archived_of ar ON ar.id=l.id{{if ne . "cards"}}
  LEFT JOIN face_labels labels ON labels.entity_id=l.id
  LEFT JOIN participation pa ON pa.id=l.id AND l.ref='page'
  LEFT JOIN banner_metadata bm ON bm.id=l.banner_file_id
  LEFT JOIN LATERAL (SELECT r.kind,r.message_count,r.last_message_at FROM room r
   WHERE r.id=l.id AND l.entity_type='room' AND i.read_privilege=ANY(l.privileges)
-   AND sqlc.arg(room_summary)::boolean AND l.allowed_fields&&'{kind,messageCount,lastMessageAt}' OFFSET 0) r ON true
+   AND sqlc.arg(room_summary)::boolean AND l.allowed_fields&&'{kind,messageCount,lastMessageAt}' OFFSET 0) r ON true{{end}}
 
 ORDER BY l.rank NULLS LAST,l.id;

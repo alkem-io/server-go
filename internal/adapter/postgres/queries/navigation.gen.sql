@@ -52,8 +52,11 @@ WITH RECURSIVE input AS MATERIALIZED (
  SELECT cfg.* FROM (SELECT DISTINCT p.entity_type FROM (
   SELECT entity_type FROM page_carrier UNION ALL SELECT entity_type FROM up UNION ALL SELECT entity_type FROM lead_entities
  ) p) t
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=t.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=t.entity_type
 ) cfg
 ), base AS MATERIALIZED (

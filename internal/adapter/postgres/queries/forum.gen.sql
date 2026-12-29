@@ -36,8 +36,11 @@ WITH RECURSIVE input AS MATERIALIZED (
 ), page_declaration AS MATERIALIZED (
  -- Read each present type by key. Face rules downstream reuse these same declarations.
  SELECT cfg.* FROM (SELECT DISTINCT p.entity_type FROM page_carrier p) t
- CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
-SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.entity_type
+ CROSS JOIN LATERAL (-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type. A face
+-- read's declaration rows carry only the columns it reads (declaration_columns).
+SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+ FROM entity_type_config c WHERE c.entity_type>=t.entity_type
  ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type=t.entity_type
 ) cfg
 ), base AS MATERIALIZED (
@@ -131,7 +134,9 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   SELECT array_agg(k.entity_type) AS types
   FROM (SELECT a.entity_type FROM actor_seed a UNION SELECT r.entity_type FROM non_actor_refs r) k
   WHERE NOT EXISTS(SELECT FROM page_declaration p WHERE p.entity_type=k.entity_type) HAVING count(*)>0
- ) x CROSS JOIN LATERAL (SELECT c.* FROM entity_type_config c WHERE c.entity_type=ANY(x.types) OFFSET 0) cfg
+ ) x CROSS JOIN LATERAL (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.read_meta_fields,c.read_projection,c.read_can_rules,
+ c.read_field_privileges,c.platform_read_fields,c.read_reference_privileges
+  FROM entity_type_config c WHERE c.entity_type=ANY(x.types) OFFSET 0) cfg
 ), actor_set AS MATERIALIZED (
  SELECT a.* FROM actor_seed a JOIN face_declaration c ON c.entity_type=a.entity_type AND c.is_actor
 ), refs AS MATERIALIZED (

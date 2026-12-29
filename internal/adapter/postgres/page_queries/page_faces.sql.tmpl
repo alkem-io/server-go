@@ -1,12 +1,12 @@
-), shown_privileges AS MATERIALIZED (
+{{if ne . "cards"}}), shown_privileges AS MATERIALIZED (
  SELECT p.id,unnest(p.held) AS privilege FROM shown p
-), can AS MATERIALIZED (
+{{end}}), can AS MATERIALIZED (
  -- match all operands against one set of affirmative answers, including the page's listing privileges
  SELECT o.id,o.name,bool_or(v.id IS NOT NULL) FILTER (WHERE o.any_of) IS NOT FALSE
   AND bool_and(v.id IS NOT NULL) FILTER (WHERE NOT o.any_of) IS NOT FALSE AS ok
  FROM operand o LEFT JOIN (
-  SELECT v.target AS id,v.privilege FROM verdict v
-  UNION SELECT p.id,p.privilege FROM shown_privileges p
+  SELECT v.target AS id,v.privilege FROM verdict v{{if ne . "cards"}}
+  UNION SELECT p.id,p.privilege FROM shown_privileges p{{end}}
  ) v ON v.id=o.target AND v.privilege=o.privilege
  GROUP BY o.id,o.name HAVING bool_and(o.target IS NOT NULL OR o.resource IN ('comments','space'))
 ), node AS MATERIALIZED (
@@ -31,9 +31,9 @@
   array_agg(DISTINCT u.can ORDER BY u.can) FILTER (WHERE u.can_ok) AS can_true
  FROM (SELECT p.id,'page'::text AS ref,p.root,p.depth,p.o AS rank,p.out_link AS link,NULL::text AS held,NULL::public.authz_privilege AS privilege,
    NULL::text AS can,NULL::boolean AS can_ok,p.entity_type,p.link AS parent,p.handle,p.created_at,
-   p.sp_c,p.pinned,p.sort_order,p.settings,p.pr_c,p.stored_profile,NULL::text[] AS own_roles,NULL::uuid[] AS lead_ids FROM shown p
+   p.sp_c,p.pinned,p.sort_order,p.settings,p.pr_c,p.stored_profile,NULL::text[] AS own_roles,NULL::uuid[] AS lead_ids FROM shown p{{if ne . "cards"}}
   UNION ALL SELECT p.id,NULL,NULL,NULL,NULL,NULL,p.privilege::text,p.privilege,NULL,NULL,NULL,NULL,NULL,NULL,
-   NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM shown_privileges p
+   NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM shown_privileges p{{end}}
   -- a parent's root and depth (the spaces above it) from the carried chain
   UNION ALL SELECT r.id,r.ref,COALESCE(c.root,parent.root),COALESCE(c.spaces-1,parent.depth,-1),NULL,r.link,NULL,NULL,NULL,NULL,r.entity_type,r.link,r.handle,r.created_at,
    NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM refs r
@@ -42,14 +42,14 @@
   UNION ALL SELECT v.target,NULL,NULL,NULL,NULL,NULL,NULL,v.privilege,NULL,NULL,NULL,NULL,NULL,NULL,
    NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM verdict v
   UNION ALL SELECT c.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,c.name::text,c.ok,NULL,NULL,NULL,NULL,
-   NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM can c
+   NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM can c{{if ne . "cards"}}
   UNION ALL SELECT o.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,o.roles,NULL FROM own_role o
-  UNION ALL SELECT lo.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,lo.ids FROM lead_of lo) u
+  UNION ALL SELECT lo.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,lo.ids FROM lead_of lo{{end}}) u
  GROUP BY u.id HAVING bool_or(u.ref IS NOT NULL)
 ), faces AS MATERIALIZED (
  -- Reuse the disclosed set for every face carrier. Undisclosed references keep their identity only.
  SELECT n.* FROM node n WHERE n.ref='page' OR 'READ'=ANY(n.privileges) OR n.ref<>'child' AND 'READ_META'=ANY(n.privileges)
-{{template "tiers.sql.tmpl"}}), tag_label AS MATERIALIZED (
+{{template "tiers.sql.tmpl"}}{{if ne . "cards"}}), tag_label AS MATERIALIZED (
  -- Only disclosed faces with a selected label field supply owner keys for the label read. The tiers that allow one are
  -- mapped once for the statement, and each face looks its tier up.
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
@@ -87,4 +87,4 @@
  GROUP BY c.resource_id
 ), lead_of AS MATERIALIZED (
  SELECT l.resource_id AS id,array_agg(l.actor_id ORDER BY l.actor_id) AS ids FROM lead l GROUP BY l.resource_id
-{{template "routes.sql.tmpl"}}
+{{end}}{{template "routes.sql.tmpl"}}

@@ -65,7 +65,8 @@ WITH RECURSIVE input AS MATERIALIZED (
   SELECT array_agg(k.entity_type) AS types
   FROM (SELECT a.entity_type FROM actor_seed a UNION SELECT r.entity_type FROM non_actor_refs r) k
   WHERE NOT EXISTS(SELECT FROM page_declaration p WHERE p.entity_type=k.entity_type) HAVING count(*)>0
- ) x CROSS JOIN LATERAL (SELECT c.* FROM entity_type_config c WHERE c.entity_type=ANY(x.types) OFFSET 0) cfg
+ ) x CROSS JOIN LATERAL (SELECT {{template "declaration_columns.sql.tmpl"}}
+  FROM entity_type_config c WHERE c.entity_type=ANY(x.types) OFFSET 0) cfg
 ), actor_set AS MATERIALIZED (
  SELECT a.* FROM actor_seed a JOIN face_declaration c ON c.entity_type=a.entity_type AND c.is_actor
 ), refs AS MATERIALIZED (
