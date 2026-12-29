@@ -351,6 +351,70 @@ func TestMatrixSyncReadsOnlyTheChangedRooms(t *testing.T) {
 	}{stack.ids.User(writer), struct{ Presence string }{"online"}}, "%s", present.recorder.Body)
 }
 
+// A long-polling classic sync that names a content room the reader can READ only through its space (a post's comment
+// room, on which the reader holds no credential) is woken by a message in that room and delivers it. This holds on the
+// poll that continues from the initial sync and on one that continues from a partial (delta) response; in both the
+// woken read reads the named room and keeps the reader's conversation as delivered.
+func TestMatrixSyncNamedContentRoomWakesAndDelivers(t *testing.T) {
+	f := newProducerFixture(t)
+	ctx := t.Context()
+	reader, rSubject := convOtherActor(t, f.pool, "content-reader", "Content Reader")
+	writer, wSubject := convOtherActor(t, f.pool, "content-writer", "Content Writer")
+	convRoom(t, f.pool, writer, reader, false) // a conversation the delta read keeps
+	post := f.createPost(t, "Content wake post", map[string]any{})
+	var comments uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT r.id FROM room r JOIN entity e ON e.id=r.id WHERE e.parent_id=$1`, post).Scan(&comments))
+	cfg := f.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = matrixWakeTracer{}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"reader":   {Subject: rSubject, RequesterID: reader, EffectiveID: reader, DeviceID: "CONTENT-READER"},
+		"uploader": {Subject: wSubject, RequesterID: writer, EffectiveID: writer, DeviceID: "CONTENT-WRITER"},
+	})
+	require.Eventually(t, func() bool {
+		var n int
+		err := f.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+ WHERE datname=current_database() AND query='LISTEN "native_stream"'`).Scan(&n)
+		return err == nil && n == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	path := "/_matrix/client/v3/sync?set_presence=offline&io.alkemio.rooms=" + url.QueryEscape(stack.ids.Room(comments))
+	outside := stack.call(t, stack.core, http.MethodGet, path, "reader", "", nil, http.StatusOK)
+	require.NotContains(t, string(outside), stack.ids.Room(comments), "outside the space the named room is not served")
+	for _, actor := range []uuid.UUID{reader, writer} {
+		_, err := f.pool.Exec(ctx, "INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')", actor, f.space)
+		require.NoError(t, err)
+	}
+	var held bool
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM credential WHERE actor_id=$1 AND resource_id=$2)`,
+		reader, comments).Scan(&held))
+	require.False(t, held, "the reader holds no credential on the room: its READ comes from the space")
+	summaries := func(p *matrixWakePoll) []int {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return slices.Clone(p.summaries)
+	}
+
+	first := startMatrixWakePoll(t, stack, "reader", comments)
+	start := time.Now()
+	event := stack.send(t, comments, "content-wake-1", []byte(`{"msgtype":"m.text","body":"content wake"}`), http.StatusOK)
+	first.expectRoom(t, stack.ids.Room(comments), start)
+	require.Contains(t, first.recorder.Body.String(), event)
+	require.Equal(t, []int{1, 1}, summaries(first), "the first and the woken read read the named room alone")
+
+	var position struct {
+		Next string `json:"next_batch"`
+	}
+	require.NoError(t, json.Unmarshal(first.recorder.Body.Bytes(), &position))
+	continued := longMatrixWakePoll(t, stack, "reader", http.MethodGet, path+"&timeout=30000&since="+url.QueryEscape(position.Next), "")
+	start = time.Now()
+	event = stack.send(t, comments, "content-wake-2", []byte(`{"msgtype":"m.text","body":"content wake again"}`), http.StatusOK)
+	continued.expectRoom(t, stack.ids.Room(comments), start)
+	require.Contains(t, continued.recorder.Body.String(), event)
+	require.Equal(t, []int{1, 1}, summaries(continued), "after a partial response the named room is read and the conversation kept")
+}
+
 // A typing change wakes only the syncs holding its room, on every Core, and a wake for typing alone reads no
 // snapshot: the waiter answers, classic and sliding, from the typists in the typing store. A typist renewing its
 // typing runs no statement beyond its request's admission, reads no typing policy and publishes nothing, and a typist's
