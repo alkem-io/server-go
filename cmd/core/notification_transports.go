@@ -213,14 +213,10 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 }
 
 // pushMessage is the delivery's message with what it carries at the send: a pusher's gateway its owner's counts, an
-// APNs registration or a messenger app the badge (its unread_count). A ring that has stopped ringing is sent to no one,
-// as a device online now would still show it.
+// APNs registration or a messenger app the badge (its unread_count).
 func (s notificationTransports) pushMessage(ctx context.Context, row app.NotificationDelivery, targets []app.NotificationPushTarget) (app.PushMessage, error) {
 	var message app.PushMessage
 	_ = json.Unmarshal(row.Payload, &message)
-	if message.Expires != nil && time.Now().UnixMilli() >= *message.Expires {
-		return message, app.ErrNotificationRingEnded
-	}
 	message.Purpose = row.Purpose
 	if row.Purpose == kind.ChatMatrixEventPurpose {
 		counts, err := s.store.MatrixPushCounts(ctx, *row.Recipient)
@@ -298,6 +294,8 @@ func (s notificationTransports) sendTarget(ctx context.Context, target app.Notif
 	switch {
 	case !target.Live:
 		return app.ErrNotificationEndpointGone // a registration of a logged-out device is retired unsent
+	case message.Expires != nil && time.Now().UnixMilli() >= *message.Expires:
+		return app.ErrNotificationRingEnded // a ring that has stopped: a device online now would still show it
 	case target.Class == "pusher":
 		payload, _ := json.Marshal(message)
 		return s.sendTo(ctx, target.Adapter, target.Endpoint, key, target.Keys, payload)

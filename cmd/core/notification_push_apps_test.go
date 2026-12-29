@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,7 +50,9 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 
 	var mu sync.Mutex
 	var sent []recordedPush
+	var stall atomic.Int64 // how long the next request takes, in ms
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		time.Sleep(time.Duration(stall.Swap(0)) * time.Millisecond)
 		raw, _ := io.ReadAll(request.Body)
 		var body map[string]any
 		assert.NoError(t, json.Unmarshal(raw, &body))
@@ -220,6 +223,11 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT state,outcome FROM notification_delivery WHERE recipient_id=$1 AND purpose=$2
 		ORDER BY outbox_id DESC LIMIT 1`, recipient, kind.ChatCallPurpose).Scan(&state, &outcome))
 	assert.Equal(t, []string{"suppressed", "ring_ended"}, []string{state, outcome})
+	// Each provider call checks the ring again: one that outlasts the ring leaves the next registration without it.
+	stall.Store(3000)
+	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
+		"caller": caller, "caller_name": "Ann", "expires": time.Now().Add(2 * time.Second).UnixMilli()})
+	assert.Len(t, take(), 1, "the registration after a provider call that outlasts the ring gets no ring")
 }
 
 func keys(pushes map[string]recordedPush) []string {
