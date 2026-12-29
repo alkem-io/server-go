@@ -216,6 +216,20 @@ func TestMatrixMediaValidatesStagedFilesAndAssociatesConcurrentSends(t *testing.
 		require.Zero(t, messages)
 	})
 
+	// Browsers record voice as WebM, which the upload sniffer always stores as video/webm.
+	t.Run("webm voice is audio", func(t *testing.T) {
+		locator, _ := stage("video/webm", "webm", 14)
+		_, err := writer.Send(uploaderCtx, message(locator, "image", "webm as image"))
+		require.ErrorIs(t, err, domain.ErrInvalid)
+		voice := message(locator, "audio", "webm voice")
+		voice.RoomID = otherRoom // the checks below count what is sent to room
+		_, err = writer.Send(uploaderCtx, voice)
+		require.NoError(t, err)
+		mp4, _ := stage("video/mp4", "mp4", 14)
+		_, err = writer.Send(uploaderCtx, message(mp4, "audio", "mp4 as audio"))
+		require.ErrorIs(t, err, domain.ErrInvalid, "only WebM is ambiguous")
+	})
+
 	t.Run("comment room takes images only", func(t *testing.T) {
 		// The legacy image list (room.attachment.send.ts:18–23,47) applies to the shared comments kind.
 		var comments uuid.UUID

@@ -44,7 +44,9 @@ func (s *BoundStore) attachMatrixMedia(ctx context.Context, room uuid.UUID, att 
 	if err != nil {
 		return app.MessageFileView{}, mapErr(err)
 	}
-	if att.MediaType != "file" && !strings.HasPrefix(row.Mime, att.MediaType+"/") ||
+	// WebM holds audio or video, and the upload sniffer stores both as video/webm: a browser's voice recording is one.
+	webmAudio := att.MediaType == "audio" && row.Mime == "video/webm"
+	if att.MediaType != "file" && !webmAudio && !strings.HasPrefix(row.Mime, att.MediaType+"/") ||
 		kind.RoomAttachmentMIME[row.RoomKind] != nil && !slices.Contains(kind.RoomAttachmentMIME[row.RoomKind], row.Mime) {
 		return app.MessageFileView{}, domain.ErrInvalid
 	}
