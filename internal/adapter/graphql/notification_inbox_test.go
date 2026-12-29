@@ -36,6 +36,8 @@ func TestNotificationInboxOverHTTP(t *testing.T) {
 			payload = fmt.Sprintf(`{"refs":{"spaces":[%q]}}`, private.String())
 		case 2:
 			purpose, state = "forum_discussion", "archived"
+		case 4: // a room the reader cannot read hides the row as a space does
+			payload = fmt.Sprintf(`{"refs":{"spaces":[],"rooms":[%q]}}`, private.String())
 		}
 		_, err := f.pool.Exec(ctx, `INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,state,created_at)
 SELECT $1,$2,$3,id,$4,$5,$6 FROM attribute_type WHERE namespace='core' AND name=$7`,
@@ -85,8 +87,8 @@ SELECT $1,$2,500,id,$3 FROM attribute_type WHERE namespace='core' AND name='ment
 	require.Equal(t, ids[3], page.Edges[0].Node.ID)
 	var badge struct{ Unread model.UnreadCounts }
 	f.request(t, owner, `{viewer{unread{notifications byCategory{category count}}}}`, nil).read(t, "viewer", &badge)
-	require.Equal(t, 98, badge.Unread.Notifications)
-	require.Equal(t, []model.CategoryCount{{Category: model.NotificationCategoryMessages, Count: 98}}, badge.Unread.ByCategory)
+	require.Equal(t, 97, badge.Unread.Notifications)
+	require.Equal(t, []model.CategoryCount{{Category: model.NotificationCategoryMessages, Count: 97}}, badge.Unread.ByCategory)
 
 	var marked struct {
 		Unread struct{ Notifications int }
