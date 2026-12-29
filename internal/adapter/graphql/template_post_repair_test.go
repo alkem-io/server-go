@@ -3,65 +3,37 @@ package graphql_test
 import (
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
-
-	"github.com/alkem-io/server-go/internal/app"
-	"github.com/alkem-io/server-go/migrations"
 )
 
-func applyTemplatePostRepair(t *testing.T, f *createSpaceFixture) {
-	t.Helper()
-	names, err := fs.Glob(migrations.FS, "*_repair_template_post_data.up.sql")
-	require.NoError(t, err)
-	require.Len(t, names, 1)
-	body, err := migrations.FS.ReadFile(names[0])
-	require.NoError(t, err)
-	_, err = f.pool.Exec(t.Context(), string(body))
-	require.NoError(t, err)
-}
-
-func TestCreateSubspaceFromRepairedTaskBoardTemplate(t *testing.T) {
+func TestCreateSubspaceFromTaskBoardTemplate(t *testing.T) {
 	f := newCaptureFixture(t)
 	captured := f.capture(t, f.admin, map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space})
 	require.Empty(t, captured.Codes, captured.Messages)
 	ctx := t.Context()
 	var board, column, card uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,stage_id,content_kind,response_kind,sort_order)
- SELECT create_entity_with_profile('post',cs.owner_entity_id,NULL,'Example board',p_created_by=>$2),c.id,'task_board','text',-2
+	require.NoError(t, f.pool.QueryRow(ctx, `WITH board AS (
+ INSERT INTO post(id,stage_id,content_kind,allowed_response_types,sort_order)
+ SELECT create_entity_with_profile('post',cs.owner_entity_id,NULL,'Example board',p_created_by=>$2),c.id,'task_board',ARRAY['task'],-2
  FROM entity body JOIN choice_set cs ON cs.owner_entity_id=body.id JOIN choice c ON c.choice_set_id=cs.id
- WHERE body.parent_id=$1 AND body.entity_type='space' ORDER BY c.sort_order LIMIT 1 RETURNING id`, captured.ID, f.admin).Scan(&board))
+ WHERE body.parent_id=$1 AND body.entity_type='space' ORDER BY c.sort_order LIMIT 1 RETURNING id
+) INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ SELECT id,'post','board_framing',ROW('string',NULL,NULL,'text')::authz_scalar FROM board RETURNING entity_id`, captured.ID, f.admin).Scan(&board))
 	require.NoError(t, f.pool.QueryRow(ctx, `WITH columns AS (
  INSERT INTO choice_set(owner_entity_id,attribute_type_id,name)
  SELECT $1,id,'default' FROM attribute_type WHERE namespace='core' AND name='stage' RETURNING id)
  INSERT INTO choice(choice_set_id,value,created_by) SELECT id,'To do',$2 FROM columns RETURNING id`, board, f.admin).Scan(&column))
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,stage_id,content_kind)
- VALUES(create_entity_with_profile('post',$1,NULL,'Example card',p_created_by=>$2),$3,'text') RETURNING id`, board, f.admin, column).Scan(&card))
-	core, observed := observer.New(zap.ErrorLevel)
-	handler := f.handler
-	f.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(app.WithRequestLogger(r.Context(), zap.New(core))))
-	})
+ VALUES(create_entity_with_profile('post',$1,NULL,'Example card',p_created_by=>$2),$3,'task') RETURNING id`, board, f.admin, column).Scan(&card))
 	input := map[string]any{"parent": f.space.String(), "template": captured.ID.String(), "blueprint": blueprint("A new subspace", nil)}
-	refusal := f.refused(t, f.admin, input, "VALIDATION")
-	require.Equal(t, "invalid", refusal.Errors[0].Message)
-	entries := observed.FilterMessage("graphql request failed").All()
-	require.Len(t, entries, 1)
-	require.Equal(t, "copying space body post: response kind does not match the fixed kind for the post framing", entries[0].ContextMap()["error"])
-
-	applyTemplatePostRepair(t, f.createSpaceFixture)
 	result := f.create(t, f.admin, input)
 	require.Empty(t, result.Errors)
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM post p JOIN entity e ON e.id=p.id
- WHERE e.parent_id=$1 AND p.content_kind='task_board' AND p.response_kind='task'`, result.Data.CreateSpace.Node.ID))
-	// The migration repaired the template's own card. A copy carries the board and starts with no cards.
+ WHERE e.parent_id=$1 AND p.content_kind='task_board' AND p.allowed_response_types=ARRAY['task']`, result.Data.CreateSpace.Node.ID))
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM post WHERE id=$1 AND stage_id=$2 AND content_kind='task'`, card, column))
 	require.Zero(t, f.count(t, `SELECT count(*) FROM post p JOIN entity e ON e.id=p.id JOIN entity b ON b.id=e.parent_id WHERE b.parent_id=$1`,
 		result.Data.CreateSpace.Node.ID))

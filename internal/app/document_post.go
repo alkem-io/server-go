@@ -2,9 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -35,27 +35,29 @@ type StandaloneDraft struct {
 }
 
 type PostDocumentPolicy struct {
-	Space                     *uuid.UUID
-	ContentKind, ResponseKind string
-	ResponseDocumentTypes     []string `json:"allowed_document_types"`
-	SlotOccupied              bool
-}
-
-func (p PostDocumentPolicy) AdmitsResponseDefault(docType string) bool {
-	return p.ResponseKind == "document" && slices.Contains(p.ResponseDocumentTypes, docType)
+	Space                *uuid.UUID
+	ContentKind          string
+	ResponseTypes        []string
+	ResponsePolicy       json.RawMessage
+	ResponseParentTypes  []string
+	ResponseParentPolicy json.RawMessage
+	SlotOccupied         bool
 }
 
 func (p PostDocumentPolicy) admit(role PostDocumentRole, docType string, requireVacancy bool) error {
 	switch {
 	case role == PostDocumentContent && p.ContentKind != "document":
 		return invalidPostDocument()
-	case role == PostDocumentResponseDefault && !p.AdmitsResponseDefault(docType):
-		return invalidPostDocument()
 	case p.SlotOccupied && requireVacancy:
 		return domain.ErrConflict
-	default:
-		return nil
 	}
+	if role == PostDocumentResponseDefault {
+		return AdmitPostResponseDocument(p.ResponseTypes, p.ResponsePolicy, docType)
+	}
+	if role == PostDocumentContent && p.ResponseParentPolicy != nil {
+		return AdmitPostResponseDocument(p.ResponseParentTypes, p.ResponseParentPolicy, docType)
+	}
+	return nil
 }
 
 func invalidPostDocument() error {

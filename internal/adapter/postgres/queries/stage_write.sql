@@ -82,8 +82,10 @@ ORDER BY a.depth LIMIT 1;
 
 -- name: PollWriteSet :one
 SELECT cs.id,cs.settings FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id
-JOIN post p ON p.id=cs.owner_entity_id AND p.content_kind='poll'
-WHERE cs.owner_entity_id=sqlc.arg(post)::uuid AND a.namespace='core' AND a.name='poll_option' AND cs.name='default';
+JOIN post p ON p.id=cs.owner_entity_id
+LEFT JOIN entity_fact framing ON framing.entity_id=p.id AND framing.fact_id='board_framing'
+WHERE cs.owner_entity_id=sqlc.arg(post)::uuid AND a.namespace='core' AND a.name='poll_option' AND cs.name='default'
+ AND (p.content_kind='poll' OR (framing.value).string_value='poll');
 
 -- name: ReactionChoices :many
 SELECT c.id,c.value FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id

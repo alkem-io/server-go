@@ -163,7 +163,7 @@ an entity's kind is named in `entity_type_config.authz_kind_column`, and it live
 | Type | Column | Kinds |
 |---|---|---|
 | `virtual_contributor`, `service_actor` | `agent.kind` | `vc`, `assistant`, `service`, `bot` |
-| `post` | `post.content_kind`, `post.response_kind` | rows of `post_kind` (below) |
+| `post` | `post.content_kind` | rows of `post_kind` (below) |
 | `document` | `document.doc_type` | `excalidraw`, `richtext`, `office_text`, `office_sheet`, `office_slides`, `office_drawing`, `pdf` |
 | `room` | `room.kind` | `comments`, `updates`, `direct`, `group` |
 | `template` | `template.kind` | rows of `template_kind`: `space`, `post`, `document`, `guidelines`, `response_default`, `classification` |
@@ -176,7 +176,16 @@ Post kinds are rows of the table `post_kind` (`db/seed/types/post_kind.tsv`). Ea
 may be the content of a post (`text`, `document`, `cta`, `gallery`, `poll`, `event`, `form`, `task_board`,
 `contributors`, `spaces`), the kind of its responses (`text`, `document`, `link`, `task`, `form_response`),
 which table holds its content, and whether it can be a template, has a room, or is edited live. A post's
-responses are child posts: `post` may parent `post` one level deep.
+responses are child posts. A `post` may parent a `post` one level deep.
+
+`post.allowed_response_types` stores the ordered ordinary contribution choices. The choices use the
+wire values `post`, `whiteboard`, `link`, `memo`, `collabora_document` and `task`. Document
+subtype restrictions remain in the response policy. The board keeps `content_kind = 'task_board'`
+and stores its introduction in the `board_framing` fact. The CONTENT document and RESPONSE_DEFAULT
+document occupy separate slots. Private form submissions are child posts of kind `form_response`
+and use the form's response policy. They sit outside the ordinary admission list and the board's columns.
+The ordered-list upgrade preserves board admission, card kinds, and placement from the schema it upgrades.
+Boards and cards already converted to tasks by the earlier board repair retain those kinds.
 
 ## Specialization tables
 

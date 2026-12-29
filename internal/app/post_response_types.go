@@ -1,0 +1,339 @@
+package app
+
+import (
+	"cmp"
+	"encoding/json"
+	"slices"
+
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
+)
+
+var (
+	errPostNoResponses        = &ValidationError{Message: "AKP01: parent post accepts no ordinary responses", Cause: domain.ErrInvalid}
+	errPostResponseKind       = &ValidationError{Message: "AKP02: response kind does not match the parent policy", Cause: domain.ErrInvalid}
+	errPostDocumentType       = &ValidationError{Message: "AKP03: document type does not match the response policy", Cause: domain.ErrInvalid}
+	errPostImmutableResponses = &ValidationError{Message: "AKP04: live response types are immutable", Cause: domain.ErrInvalid}
+)
+
+// PostResponseFamily projects an ordinary contribution type onto the legacy post kind.
+func PostResponseFamily(responseType string) string {
+	switch responseType {
+	case "post":
+		return "text"
+	case "link", "task":
+		return responseType
+	case "whiteboard", "memo", "collabora_document":
+		return "document"
+	default:
+		return ""
+	}
+}
+
+// PostResponseKind preserves the legacy responseKind wire field where one family is representable.
+func PostResponseKind(postKind string, allowed []string) string {
+	if postKind == "form" {
+		return "form_response"
+	}
+	if len(allowed) == 0 {
+		return ""
+	}
+	family := PostResponseFamily(allowed[0])
+	for _, t := range allowed[1:] {
+		if PostResponseFamily(t) != family {
+			return ""
+		}
+	}
+	return family
+}
+
+var officeResponseTypes = []string{"office_text", "office_sheet", "office_slides", "office_drawing", "pdf"}
+
+// postDocumentResponseType translates a document subtype to its ordinary response token.
+func postDocumentResponseType(docType string) string {
+	switch docType {
+	case "excalidraw":
+		return "whiteboard"
+	case "richtext":
+		return "memo"
+	default:
+		if slices.Contains(officeResponseTypes, docType) {
+			return "collabora_document"
+		}
+		return ""
+	}
+}
+
+func decodeResponseTypeSelection(value any) ([]string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, errPostResponseKind
+	}
+	if string(raw) == "null" {
+		return nil, nil
+	}
+	var selected []string
+	if json.Unmarshal(raw, &selected) != nil || selected == nil {
+		return nil, errPostResponseKind
+	}
+	return selected, nil
+}
+
+func normalizePostResponseDefinition(schemas *kind.Schemas, postKind, framing string, allowed []string, legacy *string, raw json.RawMessage, requireAudience, openCopiedForm bool) ([]string, json.RawMessage, *string, error) {
+	allowed, err := normalizePostResponseTypes(postKind, allowed, legacy, PostOrdinarySettings(framing, raw))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	raw, err = normalizeResponsePolicy(schemas, framing, raw)
+	if err != nil {
+		return nil, nil, nil, invalidCarrier("response policy", err)
+	}
+	raw, err = narrowPostDocumentPolicy(framing, allowed, raw)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	audience, policy, err := splitResponseAudience(framing, raw, requireAudience, openCopiedForm)
+	return allowed, policy, audience, err
+}
+
+func normalizePostResponseTypes(postKind string, allowed []string, legacy *string, policy json.RawMessage) ([]string, error) {
+	documents, err := responseDocumentTypes(policy)
+	if err != nil {
+		return nil, err
+	}
+	var documentChoices []string
+	for _, doc := range documents {
+		documentChoices = append(documentChoices, postDocumentResponseType(doc))
+	}
+	allowed, err = compatibleResponseTypes(postKind, allowed, legacy, documentChoices)
+	if err != nil {
+		return nil, err
+	}
+	if postKind == "task_board" && !slices.ContainsFunc([]string{"post", "task"}, func(t string) bool { return slices.Equal(allowed, []string{t}) }) {
+		return nil, errPostResponseKind
+	}
+	for _, t := range allowed {
+		family := PostResponseFamily(t)
+		if family == "" || family == "task" && postKind != "task_board" {
+			return nil, errPostResponseKind
+		}
+	}
+	if slices.ContainsFunc(documentChoices, func(t string) bool { return !slices.Contains(allowed, t) }) {
+		return nil, errPostDocumentType
+	}
+	return allowed, nil
+}
+
+func responseDocumentTypes(policy json.RawMessage) ([]string, error) {
+	var fields map[string]json.RawMessage
+	if len(policy) != 0 && json.Unmarshal(policy, &fields) != nil {
+		return nil, errPostDocumentType
+	}
+	raw, present := fields["allowed_document_types"]
+	if !present {
+		return nil, nil
+	}
+	var types []string
+	if json.Unmarshal(raw, &types) != nil || len(types) == 0 {
+		return nil, errPostDocumentType
+	}
+	for i, doc := range types {
+		if postDocumentResponseType(doc) == "" || slices.Contains(types[:i], doc) {
+			return nil, errPostDocumentType
+		}
+	}
+	return types, nil
+}
+
+func compatibleResponseTypes(postKind string, allowed []string, legacy *string, documents []string) ([]string, error) {
+	if allowed == nil {
+		switch {
+		case legacy == nil && postKind == "task_board":
+			allowed = []string{"task"}
+		case legacy == nil || *legacy == "form_response":
+			allowed = []string{}
+		case *legacy == "text":
+			allowed = []string{"post"}
+		case *legacy == "task" || *legacy == "link":
+			allowed = []string{*legacy}
+		case *legacy == "document":
+			if len(documents) == 0 {
+				return nil, errPostDocumentType
+			}
+			allowed = documents
+		default:
+			return nil, errPostResponseKind
+		}
+	}
+	if legacy != nil && *legacy != PostResponseKind(postKind, allowed) {
+		return nil, errPostResponseKind
+	}
+	return allowed, nil
+}
+
+func (p *PostCreationParent) responsePolicy(submission bool) json.RawMessage {
+	if submission {
+		return p.ResponsePolicy
+	}
+	return PostOrdinarySettings(cmp.Or(p.BoardFraming, p.Kind), p.ResponsePolicy)
+}
+
+// PostOrdinarySettings selects the separate ordinary carrier on a form.
+func PostOrdinarySettings(framing string, raw json.RawMessage) json.RawMessage {
+	if framing != "form" {
+		return raw
+	}
+	var fields struct{ Ordinary json.RawMessage }
+	if len(raw) != 0 && json.Unmarshal(raw, &fields) != nil {
+		return raw
+	}
+	if len(fields.Ordinary) == 0 {
+		return json.RawMessage("{}")
+	}
+	return fields.Ordinary
+}
+
+func normalizeResponsePolicy(schemas *kind.Schemas, framing string, raw json.RawMessage) (json.RawMessage, error) {
+	var policies map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &policies); err != nil {
+		return nil, err
+	}
+	if framing == "form" && policies["allowed_document_types"] != nil {
+		return nil, errPostDocumentType
+	}
+	ordinary, present := policies["ordinary"]
+	if !present {
+		return schemas.Normalize("entity_type", "post.response_policy", raw)
+	}
+	if framing != "form" {
+		return nil, domain.ErrInvalid
+	}
+	delete(policies, "ordinary")
+	base, err := json.Marshal(policies)
+	if err != nil {
+		return nil, err
+	}
+	base, err = schemas.Normalize("entity_type", "post.response_policy", base)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(base, &policies); err != nil {
+		return nil, err
+	}
+	ordinary, err = schemas.Normalize("entity_type", "post.response_policy", ordinary)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(ordinary, &fields); err != nil {
+		return nil, err
+	}
+	if fields["read"] != nil {
+		return nil, domain.ErrInvalid
+	}
+	policies["ordinary"] = ordinary
+	return json.Marshal(policies)
+}
+
+func AdmitPostResponseDocument(allowed []string, policy json.RawMessage, docType string) error {
+	responseType := postDocumentResponseType(docType)
+	if responseType == "" || !slices.Contains(allowed, responseType) {
+		return errPostDocumentType
+	}
+	if responseType == "collabora_document" {
+		restriction, err := responseDocumentTypes(policy)
+		if err != nil || len(restriction) > 0 && !slices.Contains(restriction, docType) {
+			return errPostDocumentType
+		}
+	}
+	return nil
+}
+
+func narrowPostDocumentPolicy(framing string, allowed []string, raw json.RawMessage) (json.RawMessage, error) {
+	ordinary := PostOrdinarySettings(framing, raw)
+	documents, err := responseDocumentTypes(ordinary)
+	if err != nil || len(documents) == 0 {
+		return raw, err
+	}
+	office := slices.DeleteFunc(documents, func(doc string) bool { return !slices.Contains(officeResponseTypes, doc) })
+	// Omit the canonical full group. A restriction or a different full order changes the legacy projection.
+	if slices.Equal(office, officeResponseTypes) || !slices.Contains(allowed, "collabora_document") {
+		office = nil
+	}
+	policy, err := mergePostSetting(raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := setPostDocumentTypes(policy, framing, ordinary, office); err != nil {
+		return nil, err
+	}
+	return json.Marshal(policy)
+}
+
+func setPostDocumentTypes(policy map[string]any, framing string, ordinary json.RawMessage, types []string) error {
+	fields := policy
+	if framing == "form" {
+		var err error
+		fields, err = mergePostSetting(ordinary, nil)
+		if err != nil {
+			return err
+		}
+		policy["ordinary"] = fields
+	}
+	if len(types) == 0 {
+		delete(fields, "allowed_document_types")
+	} else {
+		fields["allowed_document_types"] = types
+	}
+	return nil
+}
+
+// postLegacyDocumentTypes projects the old subtype list from the ordinary list and its Office restriction.
+func postLegacyDocumentTypes(allowed, office []string) []string {
+	if len(office) == 0 {
+		office = officeResponseTypes
+	}
+	var docs []string
+	for i, token := range allowed {
+		switch token {
+		case "whiteboard":
+			if !slices.Contains(docs, "excalidraw") {
+				docs = append(docs, "excalidraw")
+			}
+		case "memo":
+			if !slices.Contains(docs, "richtext") {
+				docs = append(docs, "richtext")
+			}
+		case "collabora_document":
+			n := len(office)
+			if n > 1 && slices.Contains(allowed[i+1:], token) {
+				n = 1
+			}
+			docs = append(docs, office[:n]...)
+			office = office[n:]
+		}
+	}
+	return docs
+}
+
+// ProjectPostResponsePolicy gives old readers and portable templates the same response policy.
+func ProjectPostResponsePolicy(raw json.RawMessage, framing string, allowed []string, read string) (map[string]any, error) {
+	policy, err := mergePostSetting(raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	ordinary := PostOrdinarySettings(framing, raw)
+	office, err := responseDocumentTypes(ordinary)
+	if err != nil {
+		return nil, err
+	}
+	if docs := postLegacyDocumentTypes(allowed, office); len(docs) > 0 {
+		if err := setPostDocumentTypes(policy, framing, ordinary, docs); err != nil {
+			return nil, err
+		}
+	}
+	if read != "" {
+		policy["read"] = read
+	}
+	return policy, nil
+}

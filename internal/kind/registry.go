@@ -186,21 +186,6 @@ func PostTemplateFraming(name string, poll, gallery, cta bool) (TemplateFraming,
 	return framing, (!poll || framing.Poll) && (!gallery || framing.Gallery) && (!cta || framing.CTA)
 }
 
-func TemplateResponseAllowed(framing string, response *string) bool {
-	if fixed := PostFixedResponse(framing); fixed != "" {
-		return response != nil && *response == fixed
-	}
-	if response == nil {
-		return true
-	}
-	switch *response {
-	case "text", "link", "document":
-		return true
-	default:
-		return false
-	}
-}
-
 // PollMinOptions is the minimum for a newly authored or edited poll.
 const PollMinOptions = 2
 

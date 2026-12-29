@@ -197,37 +197,36 @@ func postMovePlacement(ctx context.Context, tx Transaction, state *PostWriteStat
 	if !slices.Contains(state.Privileges, "READ") {
 		return nil, nil, nil, domain.ErrNotFound
 	}
+	if state.Kind == "form_response" {
+		return nil, nil, nil, domain.ErrInvalid
+	}
 	stages := tx.Stages()
 	var set uuid.UUID
 	var destinationRoot, current *uuid.UUID
 	var from *PostStage
 	if destination == state.Parent {
-		if state.Authoring {
-			return nil, nil, nil, domain.ErrInvalid
-		}
 		var err error
 		set, err = authorizeStageMove(ctx, stages, state)
 		if err != nil || stage == nil {
 			return state.Stage, nil, nil, err
 		}
 	} else {
-		var err error
-		destinationRoot, err = admitReparent(ctx, tx, state, destination)
+		target, err := tx.PostCreation().PlacementTarget(ctx, destination, postCreationGate(state.Kind, state.BoardFraming))
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		parentType := state.ParentType
-		if destinationRoot != nil {
-			parentType = "space"
+		destinationRoot, err = admitReparent(ctx, tx, state, destination, target)
+		if err != nil {
+			return nil, nil, nil, err
 		}
-		if stage == nil && !postNeedsStage(parentType, state.Kind) {
+		if stage == nil && !postNeedsStage(target.Type, target.Kind, state.Kind) {
 			return nil, destinationRoot, nil, nil
 		}
-		target, err := stages.Placement(ctx, destination)
+		placement, err := stages.Placement(ctx, destination)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		set, current = target.Set, target.Current
+		set, current = placement.Set, placement.Current
 		if from, err = mutationStage(ctx, stages, state.Stage, nil); err != nil {
 			return nil, nil, nil, err
 		}
@@ -251,6 +250,9 @@ func postMovePlacement(ctx context.Context, tx Transaction, state *PostWriteStat
 }
 
 func authorizeStageMove(ctx context.Context, r StageWriteRepository, state *PostWriteState) (uuid.UUID, error) {
+	if state.Authoring {
+		return uuid.Nil, domain.ErrInvalid
+	}
 	placement, err := r.Placement(ctx, state.Parent)
 	if err != nil {
 		return uuid.Nil, err
@@ -262,12 +264,8 @@ func authorizeStageMove(ctx context.Context, r StageWriteRepository, state *Post
 }
 
 // A local reparent stays inside one space. A transfer between spaces takes the transfer path instead.
-func admitReparent(ctx context.Context, tx Transaction, state *PostWriteState, destination uuid.UUID) (*uuid.UUID, error) {
+func admitReparent(ctx context.Context, tx Transaction, state *PostWriteState, destination uuid.UUID, target *PostCreationParent) (*uuid.UUID, error) {
 	creation := tx.PostCreation()
-	target, err := creation.PlacementTarget(ctx, destination, AuthorizationEntityKind(state.Kind))
-	if err != nil {
-		return nil, err
-	}
 	from, errFrom := moveContainer(ctx, tx, state.Space, state.Parent)
 	to, errTo := moveContainer(ctx, tx, target.Space, destination)
 	if err := errors.Join(errFrom, errTo); err != nil {
@@ -282,7 +280,7 @@ func admitReparent(ctx context.Context, tx Transaction, state *PostWriteState, d
 	if err := admitLocalReparent(ctx, creation, state, destination, target.Operation); err != nil {
 		return nil, err
 	}
-	if target.Type != state.ParentType || target.Type == "knowledge_base" && kind.PostContentProjection(state.Kind) == kind.ContentForm {
+	if target.Type != state.ParentType || target.Type == "knowledge_base" && cmp.Or(state.BoardFraming, state.Kind) == "form" {
 		return nil, domain.ErrInvalid
 	}
 	if target.Type != "post" {
@@ -290,6 +288,11 @@ func admitReparent(ctx context.Context, tx Transaction, state *PostWriteState, d
 	}
 	if err := admitResponse(ctx, creation, destination, target, state.Kind, "", state.Author, true); err != nil {
 		return nil, err
+	}
+	if state.Kind == "document" {
+		if err := AdmitPostResponseDocument(target.AllowedResponseTypes, target.responsePolicy(false), state.ResponseDocumentType); err != nil {
+			return nil, err
+		}
 	}
 	tree, err := tx.Posts().RetirementTree(ctx, state.ID)
 	if err != nil {

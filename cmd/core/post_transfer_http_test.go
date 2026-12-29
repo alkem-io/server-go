@@ -444,6 +444,43 @@ func TestCoreCrossSpaceTransferKeepsTheSameNamedPhaseOverHTTP(t *testing.T) {
 	dest := *f
 	dest.space = destination
 	first := postControlsStage(t, &dest)
+	t.Run("prospective whiteboard uses the declared Yjs entitlement", func(t *testing.T) {
+		id, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("text", "Future whiteboard", map[string]any{
+			"allowed_response_types": []string{"whiteboard"},
+		}, nil))
+		require.Empty(t, codes)
+		var hasDocument, hasSubtypePolicy bool
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT
+ EXISTS(SELECT FROM entity e JOIN document d USING(id) WHERE e.parent_id=p.id),
+ p.response_policy ? 'allowed_document_types'
+ FROM post p WHERE p.id=$1`, id).Scan(&hasDocument, &hasSubtypePolicy))
+		require.False(t, hasDocument)
+		require.False(t, hasSubtypePolicy)
+
+		// The production registry currently sets this entitlement only for WOPI.
+		var original json.RawMessage
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT options FROM entity_type_config WHERE entity_type='document'`).Scan(&original))
+		restore := func() {
+			_, err := f.pool.Exec(ctx, `UPDATE entity_type_config SET options=$1 WHERE entity_type='document'`, original)
+			require.NoError(t, err)
+		}
+		t.Cleanup(restore)
+		_, err := f.pool.Exec(ctx, `UPDATE entity_type_config SET options=jsonb_set(options,
+ '{introduction_entitlement_by_engine,yjs}',to_jsonb('space-flag-office-documents'::text))
+ WHERE entity_type='document'`)
+		require.NoError(t, err)
+		var result map[string]any
+		args := map[string]any{"id": id, "space": destination}
+		require.Equal(t, []string{"OFFICE_DOCUMENTS_NOT_ALLOWED"}, f.call(t, f.admin, transferPost, args, &result))
+		parent, _ := postParentAndRoom(t, f, id)
+		require.Equal(t, f.space, parent)
+
+		restore()
+		require.Empty(t, f.call(t, f.admin, transferPost, args, &result))
+		parent, _ = postParentAndRoom(t, f, id)
+		require.Equal(t, destination, parent)
+	})
+
 	phase := func(space uuid.UUID, name string) (id uuid.UUID) {
 		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice(choice_set_id,value,sort_order,created_by)
 SELECT cs.id,$2,5,$3 FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id

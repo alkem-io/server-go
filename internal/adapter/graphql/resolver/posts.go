@@ -63,7 +63,7 @@ func (r *Resolver) Post() generated.PostResolver { return &postResolver{r} }
 
 type postResolver struct{ *Resolver }
 
-func (r *postResolver) Responses(ctx context.Context, obj *model.Post, _ *int, _ *string, _ *uuid.UUID, _ *uuid.UUID, _ *bool, _ *model.PostOrder) (*model.PostConnection, error) {
+func (r *postResolver) Responses(ctx context.Context, obj *model.Post, _ *int, _ *string, _ *uuid.UUID, _ *uuid.UUID, _ *bool, _ *model.PostOrder, _ *model.PostResponseChannel) (*model.PostConnection, error) {
 	field := graphql.GetFieldContext(ctx).Field
 	selectionKey, err := postSelectionKey(field.Alias, field.ArgumentMap(graphql.GetOperationContext(ctx).Variables))
 	if err != nil {
@@ -82,6 +82,21 @@ func (r *postResolver) Responses(ctx context.Context, obj *model.Post, _ *int, _
 		return nil, domain.ErrUnavailable
 	}
 	return postConnection(page, false)
+}
+
+func (r *postResolver) ResponseCount(_ context.Context, post *model.Post, channel *model.PostResponseChannel) (int, error) {
+	header := post.Document[post.ID]
+	if !header.Has("READ") {
+		return 0, domain.ErrForbidden
+	}
+	var kind app.PostResponseChannel
+	if channel != nil {
+		kind = app.PostResponseChannel(*channel)
+	}
+	if header.Post != nil {
+		return header.Post.ResponseCounts.Count(kind, post.ContentKind), nil
+	}
+	return header.Details.ResponseCounts.Count(kind, post.ContentKind), nil
 }
 
 func postConnection(page *app.PostPage, orderOnly bool) (*model.PostConnection, error) {
@@ -112,7 +127,7 @@ func postConnection(page *app.PostPage, orderOnly bool) (*model.PostConnection, 
 }
 
 func bootPost(header *app.NodeHeader, headers app.BootDocument) (*model.Post, error) {
-	if header == nil || !header.Has("READ") {
+	if !header.Has("READ") {
 		return nil, nil
 	}
 	address := bootURL(header, headers)
@@ -126,7 +141,7 @@ func bootPost(header *app.NodeHeader, headers app.BootDocument) (*model.Post, er
 	var space *model.Space
 	if post.Space != uuid.Nil { // a post outside every Space (a forum discussion) has no Space to require
 		container := headers[post.Space]
-		if container == nil || !container.Has("READ") {
+		if !container.Has("READ") {
 			return nil, domain.ErrNotFound
 		}
 		space = bootSpace(container, headers)
@@ -134,10 +149,16 @@ func bootPost(header *app.NodeHeader, headers app.BootDocument) (*model.Post, er
 	has := func(field string) bool { return slices.Contains(post.Privileges, app.PostCanPrivilege(field)) }
 	result := &model.Post{ID: post.ID, EntityType: "post", Handle: *header.Handle, URL: address, About: bootAbout(header), Tags: orEmpty(header.Tags), Links: bootLinks(post.Links), SortOrder: post.SortOrder, Status: model.PostStatus(strings.ToUpper(post.Status)), AvailableEvents: orEmpty(post.Events), PublishedAt: post.PublishedAt, CreatedAt: post.CreatedAt, UpdatedAt: post.UpdatedAt, ContentKind: post.ContentKind, ResponseKind: post.ResponseKind, ResponsePolicy: post.ResponsePolicy, ResponseDefaults: post.ResponseDefaults, ResponseCount: post.ResponseCount, CommentsEnabled: post.CommentsEnabled, Space: space, Document: headers,
 		Can: &model.PostCan{Privileges: post.Privileges, Read: has("read"), Update: has("update"), Delete: has("delete"), Respond: has("respond"), React: has("react"), Vote: has("vote"), Move: has("move"), MoveTask: has("moveTask"), Publish: has("publish"), Share: has("share"), ManageColumns: has("manageColumns")}}
-	if post.ContentKind == "form" {
-		result.ResponsePolicy = header.Details.ResponsePolicy
-		result.Can.ReadAllResponses = header.Details.ReadFieldVerdicts["can.readAllResponses"]
+	result.Can.ReadAllResponses = header.Details.ReadFieldVerdicts["can.readAllResponses"]
+	if post.ContentKind == "form" || header.Details.FramingKind == "form" {
+		if header.Details.ResponsePolicy != nil || post.ContentKind == "form" {
+			result.ResponsePolicy = header.Details.ResponsePolicy
+		}
 		result.Can.ModerateResponses = header.Details.ReadFieldVerdicts["can.moderateResponses"]
+	}
+	result.AllowedResponseTypes = []string{}
+	if header.CanReadField("allowedResponseTypes") {
+		result.AllowedResponseTypes = orEmpty(post.AllowedResponseTypes)
 	}
 	result.Reactions = projectPostReactions(post.Reactions, headers)
 	if post.Stage != nil {
@@ -282,6 +303,13 @@ func postSelectionArguments(args map[string]any) (app.PostSelection, error) {
 		}
 		selection.Filter.Order = string(parsed)
 	}
+	if value := args["channel"]; value != nil {
+		var parsed model.PostResponseChannel
+		if err := parsed.UnmarshalGQL(value); err != nil {
+			return selection, fmt.Errorf("responses channel: %w: %w", domain.ErrInvalid, err)
+		}
+		selection.Filter.Channel = app.PostResponseChannel(parsed)
+	}
 	if value := args["mine"]; value != nil {
 		parsed, err := graphql.UnmarshalBoolean(value)
 		if err != nil {
@@ -348,6 +376,7 @@ func bootPostCard(header *app.NodeHeader, headers app.BootDocument, address *str
 		result.Stage = &model.Stage{ID: stage.ID, Name: stage.Name}
 	}
 	result.ResponseKind, result.ResponsePolicy, result.ResponseDefaults = header.Details.ResponseKind, header.Details.ResponsePolicy, header.Details.ResponseDefaults
+	result.AllowedResponseTypes = orEmpty(header.Details.AllowedResponseTypes)
 	result.Links = bootLinks(header.Details.Links)
 	if header.Details.CommentsEnabled != nil {
 		result.CommentsEnabled = *header.Details.CommentsEnabled
@@ -816,15 +845,19 @@ func collectPostReadFields(op *graphql.OperationContext, collected []graphql.Col
 			if projected := postContentReadFields[kind][field.Name]; projected != "" {
 				fields[postContext] = appendSelectionField(fields[postContext], projected)
 			}
-			if field.Name == "content" {
-				contributors.collect(op, field.Selections)
-				spaces = append(spaces, contentArmSelection(op, "SpacesContent", "spaces", field.Selections)...)
+			switch field.Name {
+			case "framingKind", "framing":
+				fields[postContext] = appendSelectionField(fields[postContext], field.Name)
 			}
 			fields[kind] = append(fields[kind], field.Name)
 			childContext := postContext
-			if field.Name == "parentPost" {
+			switch field.Name {
+			case "content", "framing":
+				contributors.collect(op, field.Selections)
+				spaces = append(spaces, contentArmSelection(op, "SpacesContent", "spaces", field.Selections)...)
+			case "parentPost":
 				childContext = parentContext
-			} else if kind == "TaskBoardContent" && field.Name == "tasks" {
+			case "tasks":
 				childContext = taskContext
 			}
 			collect(graphql.CollectFields(op, field.Selections, nil), childContext)
@@ -920,9 +953,17 @@ func (r *postResolver) Content(ctx context.Context, post *model.Post) (model.Pos
 	if !kind.PostOwnsColumns(post.ContentKind) {
 		return post.Content, nil
 	}
+	header := post.Document[post.ID]
 	board := &model.TaskBoardContent{}
 	for _, field := range graphql.CollectFieldsCtx(ctx, []string{"TaskBoardContent"}) {
 		switch field.Name {
+		case "framingKind":
+			if !header.CanReadField("framingKind") || header.Details.FramingKind == "" {
+				return nil, domain.ErrUnavailable
+			}
+			board.FramingKind = header.Details.FramingKind
+		case "framing":
+			board.Framing = post.Content // The post face already applied the field's verdict.
 		case "columns":
 			columns, err := r.Columns(ctx, post)
 			if err != nil {

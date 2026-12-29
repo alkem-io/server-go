@@ -5,7 +5,10 @@
  -- that can rescan the set for each walked post).
  SELECT b.id FROM base b
  JOIN reference_declaration d ON d.entity_type=b.entity_type
- WHERE (b.id IN (SELECT p.id FROM stored_posts p WHERE p.content_kind='poll')) IS TRUE AND 'READ'=ANY(b.held)
+ WHERE (b.id IN (SELECT p.id FROM stored_posts p WHERE p.content_kind='poll'
+  OR (p.content_kind='task_board' AND (SELECT 'framing'=ANY(i.fields) FROM input i)
+   AND EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=p.id AND f.fact_id='board_framing' AND (f.value).string_value='poll')))) IS TRUE
+  AND 'READ'=ANY(b.held)
   AND NOT EXISTS(SELECT FROM unnest(d.read_field_privileges) f
    WHERE f.field='content' AND NOT f.privilege=ANY(b.held))
 ), poll_set AS MATERIALIZED (

@@ -1,8 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 
 	"github.com/alkem-io/server-go/internal/domain"
 )
@@ -44,9 +47,11 @@ func overlayPostTemplate(body, input json.RawMessage) (json.RawMessage, error) {
 	if err := validatePostTemplateOverrides(source, supplied); err != nil {
 		return nil, err
 	}
-	parsed.source["profile"], err = overlayTemplateRootProfile(parsed.source["profile"], parsed.supplied["profile"])
-	if err != nil {
-		return nil, err
+	if profile := parsed.supplied["profile"]; profile != nil {
+		parsed.source["profile"], err = overlayTemplateRootProfile(parsed.source["profile"], profile)
+		if err != nil {
+			return nil, err
+		}
 	}
 	output := make(map[string]any, len(source))
 	for key, value := range source {
@@ -90,4 +95,65 @@ func templatePostInput(ctx context.Context, tx Transaction, input *CreatePostInp
 		return nil, err
 	}
 	return &source, nil
+}
+
+func overlayPostDefinition(source, supplied json.RawMessage) (json.RawMessage, error) {
+	var definition creationPostData
+	var patch map[string]json.RawMessage
+	data, err := DecodeJSONObject(source, &definition)
+	if errors.Join(err, json.Unmarshal(supplied, &patch)) != nil {
+		return nil, domain.ErrInvalid
+	}
+	selected, err := decodeResponseTypeSelection(patch["allowed_response_types"])
+	if err != nil {
+		return nil, err
+	}
+	if selected != nil {
+		framing := cmp.Or(definition.BoardFraming, definition.Kind)
+		original, err := normalizePostResponseTypes(definition.Kind, definition.AllowedResponseTypes, definition.ResponseKind,
+			PostOrdinarySettings(framing, definition.ResponsePolicy))
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(selected, func(t string) bool { return !slices.Contains(original, t) }) {
+			return nil, errPostResponseKind
+		}
+		data["allowed_response_types"], data["response_kind"] = patch["allowed_response_types"], patch["response_kind"]
+		delete(patch, "allowed_response_types")
+		delete(patch, "response_kind")
+		data["response_policy"], err = narrowPostDocumentPolicy(framing, selected, definition.ResponsePolicy)
+		if err != nil {
+			return nil, err
+		}
+		if policy := patch["response_policy"]; len(policy) != 0 {
+			if _, err := normalizePostResponseTypes(definition.Kind, selected, nil, PostOrdinarySettings(framing, policy)); err != nil {
+				return nil, err
+			}
+			patch["response_policy"], err = narrowPostDocumentPolicy(framing, selected, policy)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if raw := patch["settings"]; definition.Kind == "task_board" && raw != nil && string(raw) != "null" {
+		var settings map[string]any
+		if json.Unmarshal(raw, &settings) != nil {
+			return nil, domain.ErrInvalid
+		}
+		merged, err := mergePostSetting(definition.Settings, settings)
+		if err != nil {
+			return nil, err
+		}
+		data["settings"], err = json.Marshal(merged)
+		if err != nil {
+			return nil, err
+		}
+		delete(patch, "settings")
+	}
+	for key, value := range patch {
+		if err := validateTemplateOverlayField("blueprint.nodes/data/"+key, data[key], value); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(data)
 }

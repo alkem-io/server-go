@@ -1,7 +1,7 @@
 package app
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,20 +18,23 @@ import (
 )
 
 type PostWriteState struct {
-	ID             uuid.UUID
-	Author         uuid.UUID
-	ParentType     string
-	Space, Stage   *uuid.UUID
-	Parent         uuid.UUID
-	RootSpace      *uuid.UUID
-	Kind           string
-	Status         string
-	Authoring      bool
-	Settings       map[string]any
-	ResponseKind   string
-	ResponsePolicy json.RawMessage
-	Privileges     []string
-	OccurredAt     time.Time
+	ID                   uuid.UUID
+	Author               uuid.UUID
+	ParentType           string
+	Space, Stage         *uuid.UUID
+	Parent               uuid.UUID
+	RootSpace            *uuid.UUID
+	Kind                 string
+	Status               string
+	Authoring            bool
+	Settings             map[string]any
+	BoardFraming         string
+	AllowedResponseTypes []string
+	ResponseDocumentType string
+	ResponseDefaults     json.RawMessage
+	ResponsePolicy       json.RawMessage
+	Privileges           []string
+	OccurredAt           time.Time
 }
 
 type PostTransition struct {
@@ -85,19 +88,21 @@ func (s *PostService) SetPublisher(ctx context.Context, id uuid.UUID, publisher 
 }
 
 type UpdatePostInput struct {
-	Profile            *ProfilePatch
-	Tags               []string
-	Settings           map[string]any
-	Content            map[string]any
-	ResponsePolicy     map[string]any
-	ResponseDefaults   map[string]any
-	StoredDefaults     json.RawMessage
-	CommentsEnabled    *bool
-	Facets             []AttributeInput
-	ContentKind        string
-	ReplaceResponse    bool
-	ResponseKind       string
-	ChangeResponseKind bool
+	Profile              *ProfilePatch
+	Tags                 []string
+	Settings             map[string]any
+	Content              map[string]any
+	ResponsePolicy       map[string]any
+	ResponseDefaults     map[string]any
+	StoredDefaults       json.RawMessage
+	StoredResponsePolicy json.RawMessage
+	CommentsEnabled      *bool
+	Facets               []AttributeInput
+	ContentKind          string
+	BoardFraming         string
+	AllowedResponseTypes []string
+	replaceResponse      bool
+	legacyResponseKind   *string
 
 	responseDocumentPolicy *PostDocumentPolicy
 }
@@ -105,6 +110,18 @@ type UpdatePostInput struct {
 //nolint:gocyclo // one linear write transaction checks permission, validates the edit, and applies the post and template carriers atomically.
 func (s *PostService) Update(ctx context.Context, id uuid.UUID, input UpdatePostInput) error {
 	body, bodyErr := takeTemplatePostEdit(input.Content)
+	framing, framingPresent := input.Content["board_framing"]
+	delete(input.Content, "board_framing")
+	if framingPresent {
+		if body == nil {
+			body = &templatePostEdit{}
+		}
+		if value, ok := framing.(string); ok && validBoardFraming(value) {
+			body.BoardFraming = value
+		} else {
+			bodyErr = domain.ErrInvalid
+		}
+	}
 	slots, documentErr := takePostDocumentEdits(&input)
 	if bodyErr == nil && documentErr == nil && slices.ContainsFunc(slots, func(slot postDocumentEdit) bool {
 		return slot.input != nil && slot.input.Source != nil
@@ -132,7 +149,7 @@ func (s *PostService) Update(ctx context.Context, id uuid.UUID, input UpdatePost
 			}
 		}
 		for _, slot := range slots {
-			if slot.input == nil && slot.role == PostDocumentContent && kind.PostContentProjection(state.Kind) == kind.ContentDocument {
+			if slot.input == nil && slot.role == PostDocumentContent && kind.PostContentProjection(cmp.Or(state.BoardFraming, state.Kind)) == kind.ContentDocument {
 				return invalidCarrier("document post requires a content document", domain.ErrInvalid)
 			}
 		}
@@ -252,7 +269,7 @@ func (s *PostService) normalizeEdit(ctx context.Context, tx Transaction, state *
 		merged := make(map[string]any, len(state.Settings)+len(input.Settings))
 		maps.Copy(merged, state.Settings)
 		maps.Copy(merged, input.Settings)
-		normalized, err := normalizePostJSON(s.Schemas, "post_kind", state.Kind, merged)
+		normalized, err := normalizePostJSON(s.Schemas, "post_kind", cmp.Or(state.BoardFraming, state.Kind), merged)
 		if err != nil {
 			return err
 		}
@@ -267,11 +284,19 @@ func (s *PostService) normalizeEdit(ctx context.Context, tx Transaction, state *
 		}
 	}
 	if input.ResponseDefaults != nil {
+		framing := cmp.Or(state.BoardFraming, state.Kind)
+		if framing == "form" && state.ResponseDefaults != nil {
+			merged, err := mergePostSetting(state.ResponseDefaults, input.ResponseDefaults)
+			if err != nil {
+				return err
+			}
+			input.ResponseDefaults = merged
+		}
 		raw, err := json.Marshal(input.ResponseDefaults)
 		if err != nil {
 			return domain.ErrInvalid
 		}
-		input.StoredDefaults, err = kind.NormalizePostResponseDefaults(s.Schemas, state.Kind, raw)
+		input.StoredDefaults, err = kind.NormalizePostResponseDefaults(s.Schemas, framing, raw)
 		if err != nil {
 			return invalidResponseDefaults(err)
 		}
@@ -379,48 +404,96 @@ func (s *PostService) SetEvent(ctx context.Context, id uuid.UUID, in EventWrite)
 }
 
 func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationRepository, state *PostWriteState, input *UpdatePostInput) error {
-	policy := input.ResponsePolicy
-	if !input.ReplaceResponse {
-		policy = nil
-		if err := json.Unmarshal(state.ResponsePolicy, &policy); err != nil {
-			return err
-		}
-		if allowed, supplied := input.ResponsePolicy["allowed_document_types"]; supplied && !samePolicyTypes(allowed, policy["allowed_document_types"]) {
-			return domain.ErrInvalid
-		}
-		maps.Copy(policy, input.ResponsePolicy)
-	}
-	raw, err := normalizePostJSON(s.Schemas, "entity_type", "post.response_policy", policy)
+	framing := cmp.Or(state.BoardFraming, state.Kind)
+	selected, err := decodeResponseTypeSelection(input.ResponsePolicy["allowed_response_types"])
 	if err != nil {
 		return err
 	}
-	audience, stored, err := splitResponseAudience(state.Kind, raw, false)
+	delete(input.ResponsePolicy, "allowed_response_types")
+	allowed := state.AllowedResponseTypes
+	if selected != nil || input.replaceResponse {
+		allowed = selected
+	}
+	if !state.Authoring && !slices.Equal(allowed, state.AllowedResponseTypes) {
+		return errPostImmutableResponses
+	}
+	current := state.ResponsePolicy
+	if input.replaceResponse {
+		current = nil
+	}
+	policy, err := mergePostSetting(current, input.ResponsePolicy)
 	if err != nil {
 		return err
 	}
-	if input.ReplaceResponse && kind.PostContentProjection(state.Kind) == kind.ContentForm && audience == nil {
-		return invalidCarrier("form reader audience", domain.ErrInvalid)
-	}
-	input.ResponsePolicy = nil
-	if err := json.Unmarshal(stored, &input.ResponsePolicy); err != nil {
+	raw, err := json.Marshal(policy)
+	if err != nil {
 		return err
 	}
-	if input.ReplaceResponse && kind.PostContentProjection(state.ResponseKind) == kind.ContentDocument {
-		input.responseDocumentPolicy = &PostDocumentPolicy{ResponseKind: input.ResponseKind}
-		if err := json.Unmarshal(stored, input.responseDocumentPolicy); err != nil {
+	// A list-only edit can drop the stored Office restriction along with Office admission.
+	if selected != nil && !input.replaceResponse && !slices.Contains(selected, "collabora_document") {
+		patch, err := json.Marshal(input.ResponsePolicy)
+		if err != nil {
 			return err
 		}
+		explicit, err := responseDocumentTypes(PostOrdinarySettings(framing, patch))
+		if err != nil {
+			return err
+		}
+		if len(explicit) == 0 {
+			raw, err = narrowPostDocumentPolicy(framing, selected, raw)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	if audience == nil {
-		return nil
+	allowed, stored, audience, err := normalizePostResponseDefinition(s.Schemas, state.Kind, framing, allowed, input.legacyResponseKind, raw, input.replaceResponse, false)
+	if err != nil {
+		return err
 	}
-	return r.ReaderAudience(ctx, state.ID, *audience)
+	previous, err := responseDocumentTypes(PostOrdinarySettings(framing, state.ResponsePolicy))
+	if err != nil {
+		return err
+	}
+	currentOrdinary := PostOrdinarySettings(framing, stored)
+	restriction, _ := responseDocumentTypes(currentOrdinary)
+	subsetChanged := !slices.Equal(previous, restriction)
+	if !state.Authoring && subsetChanged {
+		return errPostImmutableResponses
+	}
+	input.StoredResponsePolicy = stored
+	if !slices.Equal(allowed, state.AllowedResponseTypes) {
+		input.AllowedResponseTypes = allowed
+	}
+	if input.AllowedResponseTypes != nil || subsetChanged {
+		input.responseDocumentPolicy = &PostDocumentPolicy{ResponseTypes: allowed, ResponsePolicy: currentOrdinary}
+	}
+	if audience != nil {
+		return r.ReaderAudience(ctx, state.ID, *audience)
+	}
+	return nil
 }
 
-func samePolicyTypes(before, after any) bool {
-	left, leftErr := json.Marshal(before)
-	right, rightErr := json.Marshal(after)
-	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
+func mergePostSetting(stored json.RawMessage, patch map[string]any) (map[string]any, error) {
+	var settings map[string]any
+	if len(stored) != 0 {
+		if err := json.Unmarshal(stored, &settings); err != nil {
+			return nil, err
+		}
+	}
+	if settings == nil {
+		settings = make(map[string]any, len(patch))
+	}
+	if ordinary, ok := patch["ordinary"].(map[string]any); ok {
+		merged, _ := settings["ordinary"].(map[string]any)
+		if merged == nil {
+			merged = make(map[string]any, len(ordinary))
+		}
+		maps.Copy(merged, ordinary)
+		patch = maps.Clone(patch)
+		patch["ordinary"] = merged
+	}
+	maps.Copy(settings, patch)
+	return settings, nil
 }
 
 func (s *PostService) editContent(ctx context.Context, tx Transaction, state *PostWriteState, input map[string]any) ([]uuid.UUID, error) {
@@ -441,10 +514,10 @@ func (s *PostService) editContent(ctx context.Context, tx Transaction, state *Po
 	if err != nil {
 		return nil, domain.ErrInvalid
 	}
-	if err := s.EditSchemas.Validate("post_edit", state.Kind, raw); err != nil {
+	if err := s.EditSchemas.Validate("post_edit", cmp.Or(state.BoardFraming, state.Kind), raw); err != nil {
 		return nil, invalidCarrier("content", err)
 	}
-	decl, err := tx.PostCreation().Kind(ctx, AuthorizationEntityKind(state.Kind))
+	decl, err := tx.PostCreation().Kind(ctx, AuthorizationEntityKind(cmp.Or(state.BoardFraming, state.Kind)))
 	if err != nil {
 		return nil, err
 	}
@@ -457,8 +530,8 @@ func (s *PostService) editContent(ctx context.Context, tx Transaction, state *Po
 	if err := json.Unmarshal(decl.Options, &options); err != nil {
 		return nil, err
 	}
-	edited, err := kind.Post(state.Kind).Validate(ctx, kind.ValidateInput{Operation: kind.OperationUpdate,
-		Current: &kind.Node{ID: state.ID, ParentID: state.Parent, Kind: state.Kind}, Edit: &kind.PostEdit{Content: raw}})
+	edited, err := kind.Post(cmp.Or(state.BoardFraming, state.Kind)).Validate(ctx, kind.ValidateInput{Operation: kind.OperationUpdate,
+		Current: &kind.Node{ID: state.ID, ParentID: state.Parent, Kind: cmp.Or(state.BoardFraming, state.Kind)}, Edit: &kind.PostEdit{Content: raw}})
 	if err != nil {
 		return nil, err
 	}

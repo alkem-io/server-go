@@ -19,12 +19,12 @@ type templateResponseEdit struct {
 }
 
 type templatePostEdit struct {
-	Kind      string
-	Responses *templateResponseEdit
-	Poll      *postBlueprintChoiceSet
-	CTA       *LinkInput
-	Gallery   []templateGalleryFile
-	Links     []LinkInput
+	Kind, BoardFraming string
+	Responses          *templateResponseEdit
+	Poll               *postBlueprintChoiceSet
+	CTA                *LinkInput
+	Gallery            []templateGalleryFile
+	Links              []LinkInput
 }
 
 type templateGalleryFile struct {
@@ -55,28 +55,39 @@ func takeTemplatePostEdit(content map[string]any) (*templatePostEdit, error) {
 
 func prepareTemplatePostEdit(ctx context.Context, tx Transaction, state *PostWriteState, input *UpdatePostInput, body *templatePostEdit, slots []postDocumentEdit) ([]uuid.UUID, error) {
 	if !state.Authoring {
+		if body.BoardFraming != "" {
+			return nil, errPostImmutableResponses
+		}
 		return nil, domain.ErrInvalid
 	}
 	target := cmp.Or(body.Kind, state.Kind)
-	framing, matches := kind.PostTemplateFraming(target, body.Poll != nil, body.Gallery != nil, body.CTA != nil)
-	if !matches {
+	if kind.PostOwnsColumns(target) != kind.PostOwnsColumns(state.Kind) || body.BoardFraming != "" && target != "task_board" {
 		return nil, domain.ErrInvalid
 	}
-	changes := PostCarrierChanges{Framing: target != state.Kind, Poll: body.Poll != nil, Gallery: body.Gallery != nil, Links: body.Links != nil, CTA: body.CTA != nil}
-	if changes.Framing {
-		if err := validateTemplateFraming(ctx, tx, state, body, slots, framing); err != nil {
-			return nil, err
-		}
-		if kind.PostContentProjection(state.Kind) == kind.ContentForm {
-			if err := tx.PostCreation().ReaderAudience(ctx, state.ID, ""); err != nil {
-				return nil, err
-			}
-		}
-		input.ContentKind, state.Kind, state.Settings = target, target, nil
+	previousFraming := cmp.Or(state.BoardFraming, state.Kind)
+	targetFraming := cmp.Or(body.BoardFraming, state.BoardFraming, target)
+	framing, matches := kind.PostTemplateFraming(targetFraming, body.Poll != nil, body.Gallery != nil, body.CTA != nil)
+	if !matches {
+		return nil, domain.ErrInvalid
 	}
 	if body.Responses != nil {
 		if err := body.Responses.apply(state, input); err != nil {
 			return nil, err
+		}
+	}
+	changes := PostCarrierChanges{Framing: targetFraming != previousFraming, Poll: body.Poll != nil, Gallery: body.Gallery != nil, Links: body.Links != nil, CTA: body.CTA != nil}
+	if changes.Framing {
+		if err := validateTemplateFraming(ctx, tx.PostCreation(), state, input, body, slots, previousFraming, targetFraming, framing); err != nil {
+			return nil, err
+		}
+		if kind.PostOwnsColumns(target) {
+			input.BoardFraming, state.BoardFraming = targetFraming, targetFraming
+		} else {
+			input.ContentKind, state.Kind = target, target
+		}
+		state.Settings = nil
+		if input.Settings == nil {
+			input.Settings = map[string]any{}
 		}
 	}
 	if changes == (PostCarrierChanges{}) {
@@ -85,41 +96,76 @@ func prepareTemplatePostEdit(ctx context.Context, tx Transaction, state *PostWri
 	return clearPostCarriers(ctx, tx, state.ID, changes)
 }
 
-func validateTemplateFraming(ctx context.Context, tx Transaction, state *PostWriteState, body *templatePostEdit, slots []postDocumentEdit, framing kind.TemplateFraming) error {
-	declared, err := tx.PostCreation().Kind(ctx, AuthorizationEntityKind(body.Kind))
+func validateTemplateFraming(ctx context.Context, posts PostCreationRepository, state *PostWriteState, input *UpdatePostInput, body *templatePostEdit, slots []postDocumentEdit, previous, target string, framing kind.TemplateFraming) error {
+	declared, err := posts.Kind(ctx, AuthorizationEntityKind(target))
 	if err != nil {
 		return err
 	}
 	if declared.Role == "response" || !framing.Replaceable {
 		return domain.ErrInvalid
 	}
-	if (framing.Poll && body.Poll == nil) || (framing.CTA && body.CTA == nil) ||
-		(framing.Document && !slices.ContainsFunc(slots, func(slot postDocumentEdit) bool {
+	provided := [...]struct{ required, present bool }{
+		{framing.Poll, body.Poll != nil},
+		{framing.CTA, body.CTA != nil},
+		{framing.Document, slices.ContainsFunc(slots, func(slot postDocumentEdit) bool {
 			return slot.role == PostDocumentContent && slot.input != nil
-		})) {
-		return domain.ErrInvalid
+		})},
 	}
-	if kind.PostFixedResponse(state.Kind) != kind.PostFixedResponse(body.Kind) && body.Responses == nil {
-		return domain.ErrInvalid
+	for _, carrier := range provided {
+		if carrier.required && !carrier.present {
+			return domain.ErrInvalid
+		}
+	}
+	switch {
+	case previous == "form":
+		if err := posts.ReaderAudience(ctx, state.ID, ""); err != nil {
+			return err
+		}
+		state.ResponsePolicy = PostOrdinarySettings(previous, state.ResponsePolicy)
+		state.ResponseDefaults = PostOrdinarySettings(previous, state.ResponseDefaults)
+		if input.ResponsePolicy == nil {
+			input.ResponsePolicy = map[string]any{}
+		}
+		if input.ResponseDefaults == nil {
+			return json.Unmarshal(state.ResponseDefaults, &input.ResponseDefaults)
+		}
+	case target == "form":
+		if input.ResponseDefaults == nil || input.ResponsePolicy == nil {
+			return domain.ErrInvalid
+		}
+		state.ResponsePolicy = wrapPostOrdinarySettings(state.ResponsePolicy)
+		state.ResponseDefaults = wrapPostOrdinarySettings(state.ResponseDefaults)
 	}
 	return nil
+}
+
+func wrapPostOrdinarySettings(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	wrapped, _ := json.Marshal(map[string]json.RawMessage{"ordinary": raw})
+	return wrapped
 }
 
 func (edit templateResponseEdit) apply(state *PostWriteState, input *UpdatePostInput) error {
 	if input.ResponsePolicy != nil || edit.Policy == nil {
 		return domain.ErrInvalid
 	}
-	if !kind.TemplateResponseAllowed(state.Kind, edit.Kind) {
-		return domain.ErrInvalid
+	if allowed := state.AllowedResponseTypes; edit.Policy["allowed_response_types"] == nil && len(allowed) != 0 {
+		family := PostResponseKind(state.Kind, allowed)
+		framing := cmp.Or(state.BoardFraming, state.Kind)
+		office, err := responseDocumentTypes(PostOrdinarySettings(framing, state.ResponsePolicy))
+		types := postLegacyDocumentTypes(allowed, office)
+		for i, doc := range types {
+			types[i] = postDocumentResponseType(doc)
+		}
+		legacy, decodeErr := compatibleResponseTypes(state.Kind, nil, &family, types)
+		if err != nil || decodeErr != nil || !slices.Equal(legacy, allowed) {
+			return errPostImmutableResponses
+		}
 	}
-	if edit.Kind != nil {
-		input.ResponseKind = *edit.Kind
-	}
-	input.ChangeResponseKind = input.ResponseKind != state.ResponseKind
-	input.ResponsePolicy, input.ReplaceResponse = edit.Policy, true
-	if input.ResponseDefaults == nil && (input.ContentKind != "" || kind.PostContentProjection(state.Kind) != kind.ContentForm) {
-		input.ResponseDefaults = map[string]any{}
-	}
+	input.legacyResponseKind = edit.Kind
+	input.ResponsePolicy, input.replaceResponse = edit.Policy, true
 	return nil
 }
 

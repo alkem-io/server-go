@@ -62,17 +62,17 @@ func TestActivityNamesAContributionDocumentByItsPostsOverHTTP(t *testing.T) {
 		require.NoError(t, err)
 		return id
 	}
-	contribution := func(collection, response, docType string) (responseID, document uuid.UUID) {
-		board := post(f.space, "board-"+docType, collection, "content_kind,response_kind,response_policy",
-			`'text','document','{"allowed_document_types":["`+docType+`"]}'`)
+	contribution := func(collection, response, docType, contributionType string) (responseID, document uuid.UUID) {
+		board := post(f.space, "board-"+docType, collection, "content_kind,allowed_response_types,response_policy",
+			`'text',ARRAY['`+contributionType+`'],'{"allowed_document_types":["`+docType+`"]}'`)
 		responseID = post(board, "response-"+docType, response, "content_kind,response_policy", `'document','{}'`)
 		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role)
 		 SELECT create_entity_with_profile('document',$1,NULL,'Own document name',p_created_by=>$2,p_doc_type=>$3),$3,'content' RETURNING id`,
 			responseID, f.admin, docType).Scan(&document))
 		return responseID, document
 	}
-	sketchPost, sketch := contribution("Ideas board", "Team sketch", "excalidraw")
-	_, notes := contribution("Notes", "Meeting notes", "richtext")
+	sketchPost, sketch := contribution("Ideas board", "Team sketch", "excalidraw", "whiteboard")
+	_, notes := contribution("Notes", "Meeting notes", "richtext", "memo")
 	framingPost := post(f.space, "framing-board", "Framing board", "content_kind", "'document'")
 	var framing uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role)

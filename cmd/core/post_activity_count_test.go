@@ -45,8 +45,8 @@ func countRead(t *testing.T, f *documentFixture, reader, post uuid.UUID, fields 
 func countPost(t *testing.T, f *documentFixture, parent, author uuid.UUID, content string, response *string) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
-	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,response_kind,response_defaults,published_at,published_by)
-	 SELECT create_entity_with_profile('post',$1,NULL,'Counted post',NULL,NULL,$2),$3::text::authz_entity_kind,$4::text::authz_entity_kind,
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,allowed_response_types,response_defaults,published_at,published_by)
+	 SELECT create_entity_with_profile('post',$1,NULL,'Counted post',NULL,NULL,$2),$3::text::authz_entity_kind,CASE $4::text WHEN 'text' THEN ARRAY['post'] ELSE '{}'::text[] END,
 	  CASE WHEN $3='form' THEN '{"questions":[{"question":"Why?"}]}'::jsonb END,now(),$2 RETURNING id`,
 		parent, author, content, response).Scan(&id))
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)

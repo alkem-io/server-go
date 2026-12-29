@@ -710,12 +710,19 @@ func (f accessFixture) policyWrites(run func(string, string, func(accessFixture)
 			return tx.Posts().Update(ctx, id, app.UpdatePostInput{CommentsEnabled: &no})
 		})
 	})
-	run("Template post kind", "SetTemplatePostKinds", func(f accessFixture) {
+	run("Template post kind and board framing", "SetTemplatePostKinds SetPostBoardFraming", func(f accessFixture) {
 		template := f.id(`INSERT INTO template(id,kind)
  VALUES(create_entity_with_profile('template',platform_id(),NULL,'Access template',p_created_by=>$1),'post') RETURNING id`, f.owner.UserID)
 		post := f.post(template, "text")
 		f.tx(accessChange{accessSubtree, post}, func(ctx context.Context, tx app.Transaction) error {
 			return tx.Posts().Update(ctx, post, app.UpdatePostInput{ContentKind: "gallery"})
+		})
+		board := f.post(template, "task_board")
+		_, err := f.pool.Exec(f.ctx(), `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ VALUES ($1,'post','board_framing',ROW('string',NULL,NULL,'text')::authz_scalar)`, board)
+		require.NoError(f.T, err)
+		f.tx(accessChange{accessSubtree, board}, func(ctx context.Context, tx app.Transaction) error {
+			return tx.Posts().Update(ctx, board, app.UpdatePostInput{BoardFraming: "form"})
 		})
 	})
 	run("Response readers", "PostResponseReaderFact ClearPostResponseReaderFact", func(f accessFixture) {

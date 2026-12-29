@@ -25,10 +25,10 @@ func (s *Store) ReadPosts(ctx context.Context, _ uuid.UUID, requests []app.PostR
 	fields := requests[0].Fields
 	batch := make([]any, len(requests))
 	params := sqlc.ReadPostsParams{
-		Requests: batch, IncludeTasks: fields.Tasks, IncludeTaskDetails: fields.TasksNeedHeaders(),
+		Requests: batch, Channels: make([]string, len(requests)), IncludeTasks: fields.Tasks, IncludeTaskDetails: fields.TasksNeedHeaders(),
 		IncludeColumns: fields.Columns, IncludeContent: fields.Content,
 		IncludeEvents: fields.Selects("availableEvents"), IncludeLinks: fields.Selects("links"),
-		IncludeResponseCount:    fields.Selects("responseCount"),
+		IncludeResponseCount:    fields.Selects("responseCount") || fields.Tasks && fields.SelectsTask("responseCount"),
 		IncludePrivileges:       slices.Contains(fields.PostCan, "privileges"),
 		IncludeTaskPrivilegeSet: slices.Contains(fields.TaskCan, "privileges"),
 		CanPrivileges:           postCanOperands(fields.PostCan),
@@ -43,6 +43,7 @@ func (s *Store) ReadPosts(ctx context.Context, _ uuid.UUID, requests []app.PostR
 		if len(r.ResponseKinds) != 0 {
 			responseKinds = r.ResponseKinds
 		}
+		params.Channels[i] = string(r.ResponseChannel)
 		batch[i] = pgtype.CompositeFields{
 			r.Key, r.ID, r.Parent, r.Stage, kinds, responseKinds,
 			append([]string{}, r.Tags...), append([]uuid.UUID{}, r.Labels...), r.Mine, r.Order,
@@ -82,7 +83,7 @@ func selectPostFeed(ctx context.Context, q *sqlc.Queries, params sqlc.ReadPostsP
 		return q.ReadPosts(ctx, params)
 	}
 	rows, err := q.ReadManualPostFeed(ctx, sqlc.ReadManualPostFeedParams{
-		Requests: params.Requests, IncludeResponseCount: params.IncludeResponseCount, CanPrivileges: params.CanPrivileges,
+		Requests: params.Requests, Channels: params.Channels, IncludeResponseCount: params.IncludeResponseCount, CanPrivileges: params.CanPrivileges,
 		IncludeTagCounts: fields.TagCounts,
 		IncludeDetails:   !fields.OrderOnly,
 	})
@@ -164,21 +165,29 @@ func postFromReadRow(row sqlc.ReadPostsRow, stageDefaults json.RawMessage) (*app
 		ContentKind: string(row.ContentKind.AuthzEntityKind), SortOrder: int(*row.SortOrder),
 		Status: row.Status, PublishedAt: row.PublishedAt, CreatedAt: *row.CreatedAt,
 		UpdatedAt: row.UpdatedAt, Activity: row.Activity, CommentsEnabled: row.CommentsEnabled,
-		Privileges: row.Privileges, ResponseCount: int(row.ResponseCount)}
-	if row.ResponseKind.Valid {
-		value := string(row.ResponseKind.AuthzEntityKind)
-		post.ResponseKind = &value
+		Privileges: row.Privileges, AllowedResponseTypes: row.AllowedResponseTypes,
+		ResponseCounts: app.PostResponseCounts{Ordinary: int(row.OrdinaryCount), Submissions: int(row.SubmissionCount)}}
+	post.ResponseCount = post.ResponseCounts.Count("", post.ContentKind)
+	if family := app.PostResponseKind(post.ContentKind, post.AllowedResponseTypes); family != "" {
+		post.ResponseKind = &family
 	}
 	post.ContentDocument = row.DocumentID
 	if row.BoardSetID != uuid.Nil {
 		post.BoardColumns = &app.TaskColumnSet{Set: app.StageWriteSet{ID: row.BoardSetID, Owner: post.ID,
 			OwnerType: "post", Settings: row.BoardSettings, OwnerDefaults: stageDefaults}}
 	}
+	if len(row.ResponsePolicy) != 0 {
+		var err error
+		post.ResponsePolicy, err = app.ProjectPostResponsePolicy(row.ResponsePolicy, post.ContentKind, post.AllowedResponseTypes, "")
+		if err != nil {
+			return nil, fmt.Errorf("decode post response policy: %w", err)
+		}
+	}
 	for _, setting := range []struct {
 		raw    []byte
 		target *map[string]any
 	}{
-		{row.ResponsePolicy, &post.ResponsePolicy}, {row.ResponseDefaults, &post.ResponseDefaults}, {row.Settings, &post.Settings},
+		{row.ResponseDefaults, &post.ResponseDefaults}, {row.Settings, &post.Settings},
 	} {
 		if len(setting.raw) > 0 {
 			if err := json.Unmarshal(setting.raw, setting.target); err != nil {

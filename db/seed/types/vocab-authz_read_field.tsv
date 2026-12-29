@@ -777,3 +777,6 @@ core.link_role.reference
 core.link_role.website		
 core.classification		
 lastActivityAt		
+allowedResponseTypes	034 T002	Ordered ordinary admission
+framingKind	034 T002	Authored board framing kind
+framing	034 T002	Typed board framing payload

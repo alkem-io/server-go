@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,10 +43,13 @@ type creationChoiceSet struct {
 }
 
 type creationPostData struct {
-	Kind             string          `json:"content_kind"`
-	Settings         json.RawMessage `json:"settings"`
-	ResponseDefaults json.RawMessage `json:"response_defaults"`
-	ResponsePolicy   json.RawMessage `json:"response_policy"`
+	Kind                 string          `json:"content_kind"`
+	BoardFraming         string          `json:"board_framing"`
+	AllowedResponseTypes []string        `json:"allowed_response_types"`
+	ResponseKind         *string         `json:"response_kind"`
+	Settings             json.RawMessage `json:"settings"`
+	ResponseDefaults     json.RawMessage `json:"response_defaults"`
+	ResponsePolicy       json.RawMessage `json:"response_policy"`
 }
 
 // ValidateBlueprintCarriers checks stored carrier shapes for every node, independently of the root type.
@@ -92,26 +96,29 @@ func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage, copied
 	if len(data.Settings) == 0 {
 		data.Settings = json.RawMessage("{}")
 	}
-	if err := schemas.Validate("post_kind", data.Kind, data.Settings); err != nil {
+	if err := schemas.Validate("post_kind", cmp.Or(data.BoardFraming, data.Kind), data.Settings); err != nil {
 		return invalidCarrier("post settings", err)
 	}
 	if len(data.ResponseDefaults) > 0 && string(data.ResponseDefaults) != "null" {
 		defaults := data.ResponseDefaults
 		var form map[string]json.RawMessage
-		if copied && data.Kind == "form" && json.Unmarshal(defaults, &form) == nil {
+		if copied && cmp.Or(data.BoardFraming, data.Kind) == "form" && json.Unmarshal(defaults, &form) == nil {
 			// A copy keeps the stored form title and description as written; their length caps apply when they are written.
 			delete(form, "title")
 			delete(form, "description")
 			defaults, _ = json.Marshal(form)
 		}
-		if err := kind.ValidatePostResponseDefaults(schemas, data.Kind, defaults); err != nil {
+		if err := kind.ValidatePostResponseDefaults(schemas, cmp.Or(data.BoardFraming, data.Kind), defaults); err != nil {
 			return invalidResponseDefaults(err)
 		}
 	}
 	if len(data.ResponsePolicy) == 0 {
 		data.ResponsePolicy = json.RawMessage("{}")
 	}
-	if err := schemas.Validate("entity_type", "post.response_policy", data.ResponsePolicy); err != nil {
+	if _, err := normalizePostResponseTypes(data.Kind, data.AllowedResponseTypes, data.ResponseKind, PostOrdinarySettings(cmp.Or(data.BoardFraming, data.Kind), data.ResponsePolicy)); err != nil {
+		return err
+	}
+	if _, err := normalizeResponsePolicy(schemas, cmp.Or(data.BoardFraming, data.Kind), data.ResponsePolicy); err != nil {
 		return invalidCarrier("response policy", err)
 	}
 	return nil
@@ -155,4 +162,44 @@ func invalidResponseDefaults(err error) error {
 		}
 	}
 	return invalidCarrier("response defaults", err)
+}
+
+func postBlueprintFraming(data creationPostData, nodes []map[string]json.RawMessage, root int) (string, error) {
+	if data.Kind != "task_board" {
+		return "", domain.ErrInvalid
+	}
+	var documents int
+	for i, node := range nodes {
+		var nodeType string
+		if i == root || json.Unmarshal(node["type"], &nodeType) != nil || nodeType != "document" {
+			continue
+		}
+		role, err := postBlueprintDocumentRole(node, node["adopt"] != nil)
+		if err != nil {
+			return "", err
+		}
+		if strings.EqualFold(string(role), string(PostDocumentContent)) {
+			documents++
+		}
+	}
+	framing := data.BoardFraming
+	if framing == "" {
+		framing = "text"
+		if documents == 1 {
+			framing = "document"
+		}
+	}
+	if !validBoardFraming(framing) || documents > 1 || documents == 1 && framing != "document" {
+		return "", domain.ErrInvalid
+	}
+	return framing, nil
+}
+
+func validBoardFraming(framing string) bool {
+	switch framing {
+	case "text", "cta", "document", "gallery", "poll", "contributors", "spaces", "form":
+		return true
+	default:
+		return false
+	}
 }

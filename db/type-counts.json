@@ -251,6 +251,7 @@
     "PostEdge",
     "PostKindInfo",
     "PostOrder",
+    "PostResponseChannel",
     "PostStatus",
     "PreviewCoordinates",
     "PreviewMode",

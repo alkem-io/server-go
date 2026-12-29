@@ -26,9 +26,9 @@ func TestSpaceTagsCountsTheReadableStageAndContributionsOverHTTP(t *testing.T) {
 	post := func(parent, creator uuid.UUID, phase *uuid.UUID, state string, tags ...string) uuid.UUID {
 		t.Helper()
 		var id uuid.UUID
-		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,stage_id,response_kind)
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,stage_id,allowed_response_types)
  VALUES(create_entity_with_profile('post',$1,NULL,'Tag fixture',NULL,NULL,$2),'text',$3,
- CASE WHEN $3::uuid IS NULL THEN NULL ELSE 'text'::authz_entity_kind END) RETURNING id`,
+ CASE WHEN $3::uuid IS NULL THEN '{}'::text[] ELSE ARRAY['post'] END) RETURNING id`,
 			parent, creator, phase).Scan(&id))
 		_, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2::text)::authz_scalar
  WHERE entity_id=$1 AND fact_id='draft_filter'`, id, state)

@@ -206,8 +206,8 @@ func (f *captureFixture) subspace(t *testing.T, parent uuid.UUID, name string) (
 
 func (f *captureFixture) documentPost(t *testing.T, space uuid.UUID) (post uuid.UUID) {
 	t.Helper()
-	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,stage_id,content_kind,response_kind,sort_order,settings,response_policy)
- SELECT create_entity_with_profile('post',$1,NULL,'Document post',NULL,NULL,$2),c.id,'document','document',-1,'{}','{"allowed_document_types":["office_text"]}'
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,stage_id,content_kind,allowed_response_types,sort_order,settings,response_policy)
+ SELECT create_entity_with_profile('post',$1,NULL,'Document post',NULL,NULL,$2),c.id,'document',ARRAY['collabora_document'],-1,'{}','{"allowed_document_types":["office_text"]}'
  FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.name='stage'
  WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order LIMIT 1 RETURNING id`, space, f.admin).Scan(&post))
 	return post

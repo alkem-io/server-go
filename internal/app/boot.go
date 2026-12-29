@@ -178,6 +178,10 @@ type NodeDetails struct {
 
 	Storage           *UploadAuthorization `json:"-"`
 	ViewerCredentials *ViewerCredentials   `json:"-"`
+
+	FramingKind          string             `json:"-"`
+	AllowedResponseTypes []string           `json:"allowedResponseTypes,omitempty"`
+	ResponseCounts       PostResponseCounts `json:"-"`
 }
 
 type StagePolicy struct {

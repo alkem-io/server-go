@@ -221,7 +221,7 @@ func spaceSelectionOf(operation *graphql.OperationContext, collect func(satisfie
 	}
 	selection.SummaryFields = summarySelection(collect([]string{"Room", "Node"}))
 	postFields := collectPostReadFields(operation, collect(nil))
-	for _, field := range postFields.ContributorFields() {
+	for _, field := range postFields.NestedFaceFields() {
 		selection.Fields = appendSelectionField(selection.Fields, field)
 	}
 	selection.PostFields.DocumentCan = postFields.DocumentCan
@@ -342,11 +342,15 @@ func (c *spaceSelectionCollector) collectFields(fields *[]string, facets *app.Fa
 			c.collectRelatedSpaces(fields, facets, field)
 		case "membership":
 			c.collectMembership(field)
-		case "content": // a post's content: its document is read by its own verdict; the other arms are the post's own values
-			c.collect(fields, facets, []string{"Document", "Node"}, contentArmSelection(operation, "DocumentContent", "document", field.Selections)...)
+		case "content": // Documents and referenced nodes retain their own read verdicts.
 			c.collect(fields, facets, []string{"Post", "Node"}, contentArmSelection(operation, "TaskBoardContent", "tasks", field.Selections)...)
-			c.collectContributorFaces(c.actorReferences(fields, facets, field)...)
-			c.collect(fields, facets, []string{"Space", "Node"}, contentArmSelection(operation, "SpacesContent", "spaces", field.Selections)...)
+			parts := append([]ast.SelectionSet{field.Selections}, contentArmSelection(operation, "TaskBoardContent", "framing", field.Selections)...)
+			c.collect(fields, facets, []string{"Document", "Node"}, contentArmSelection(operation, "DocumentContent", "document", parts...)...)
+			for _, part := range parts {
+				field.Selections = part
+				c.collectContributorFaces(c.actorReferences(fields, facets, field)...)
+			}
+			c.collect(fields, facets, []string{"Space", "Node"}, contentArmSelection(operation, "SpacesContent", "spaces", parts...)...)
 		case "documents": // only Template declares this node field
 			c.documents = append(c.documents, field.Selections)
 		case "body", "scope", "parentPost", "space", "stages", "currentStage", "stage", "defaultTemplate":

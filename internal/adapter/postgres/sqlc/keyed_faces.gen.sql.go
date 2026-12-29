@@ -137,7 +137,8 @@ SELECT resource_id, actor_id FROM ( -- the page spaces' live lead credentials, r
  FROM collection_parent o CROSS JOIN LATERAL (
   SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
   FROM entity e WHERE e.entity_type=o.entity_type AND e.parent_id=o.id OFFSET 0
- ) e) off WHERE false
+ ) e
+ CROSS JOIN LATERAL (SELECT FROM post p WHERE p.id=e.id AND p.content_kind<>'form_response' OFFSET 0) p) off WHERE false
 ), curated_ref AS MATERIALIZED (SELECT id, target, role, sort_order FROM (
  -- a page space's curated references: its entity_reference rows of every role a caller may write,
  -- read once when curated is selected; each target is answered by its own verdict (refs)
@@ -1582,6 +1583,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
   FROM entity e WHERE e.entity_type=o.entity_type AND e.parent_id=o.id OFFSET 0
  ) e
+ CROSS JOIN LATERAL (SELECT FROM post p WHERE p.id=e.id AND p.content_kind<>'form_response' OFFSET 0) p
 ), curated_ref AS MATERIALIZED (
  -- a page space's curated references: its entity_reference rows of every role a caller may write,
  -- read once when curated is selected; each target is answered by its own verdict (refs)

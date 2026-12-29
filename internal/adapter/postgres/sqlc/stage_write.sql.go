@@ -171,8 +171,10 @@ func (q *Queries) PatchWriteStage(ctx context.Context, arg PatchWriteStageParams
 
 const PollWriteSet = `-- name: PollWriteSet :one
 SELECT cs.id,cs.settings FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id
-JOIN post p ON p.id=cs.owner_entity_id AND p.content_kind='poll'
+JOIN post p ON p.id=cs.owner_entity_id
+LEFT JOIN entity_fact framing ON framing.entity_id=p.id AND framing.fact_id='board_framing'
 WHERE cs.owner_entity_id=$1::uuid AND a.namespace='core' AND a.name='poll_option' AND cs.name='default'
+ AND (p.content_kind='poll' OR (framing.value).string_value='poll')
 `
 
 type PollWriteSetRow struct {

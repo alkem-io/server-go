@@ -304,8 +304,8 @@ func TestUserReadRestrictedHTTPUsesCapturedRowsAndPrivateLeaves(t *testing.T) {
 	require.NoError(t, tx.QueryRow(ctx, `SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'`, actors[0]).Scan(&owned))
 	require.NoError(t, tx.QueryRow(ctx, `SELECT create_space_graph(platform_id(),NULL,'Private top','{"allow_subspaces":true,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"closed","allow_platform_support_as_admin":false,"visibility":"active"}',$1,$2)`, owned, actors[0]).Scan(&privateTop))
 	require.NoError(t, tx.QueryRow(ctx, `SELECT create_space_graph($1,NULL,'Child of a private top','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false}',NULL,$2)`, privateTop, actors[0]).Scan(&hiddenChild))
-	require.NoError(t, tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind) VALUES(
- create_entity_with_profile('post',$1,NULL,'Hidden post',NULL,NULL,$2,NULL,NULL),'text','text') RETURNING id`, hiddenChild, actors[0]).Scan(&hiddenPost))
+	require.NoError(t, tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types) VALUES(
+ create_entity_with_profile('post',$1,NULL,'Hidden post',NULL,NULL,$2,NULL,NULL),'text',ARRAY['post']) RETURNING id`, hiddenChild, actors[0]).Scan(&hiddenPost))
 	_, err = tx.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'published')::authz_scalar WHERE entity_id=$1 AND fact_id='draft_filter'`, hiddenPost)
 	require.NoError(t, err)
 	require.NoError(t, tx.QueryRow(ctx, `SELECT (create_organization(NULL,'Mixed fragment organization',p_created_by=>$1)->>'organization_id')::uuid`, actors[0]).Scan(&organization))

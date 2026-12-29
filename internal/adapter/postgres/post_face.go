@@ -70,7 +70,8 @@ func (s *Store) PostFaces(ctx context.Context, rows []app.PostFaceRow, fields []
 func (s *BoundStore) readPostFaces(ctx context.Context, rows []app.PostFaceRow, raw []byte, fields []string, readUsers *bool) ([]sqlc.ReadPostFaceRow, error) {
 	if slices.ContainsFunc(rows, func(row app.PostFaceRow) bool {
 		return slices.Contains(row.Allowed, "content") &&
-			(row.ContentKind == "" || row.ContentKind == "contributors" || row.ContentKind == "spaces")
+			(row.ContentKind == "" || row.ContentKind == "contributors" || row.ContentKind == "spaces" ||
+				row.ContentKind == "task_board" && slices.Contains(row.Allowed, "framing"))
 	}) {
 		return s.q.ReadPostFace(ctx, sqlc.ReadPostFaceParams{Selection: raw, Fields: fields, ReadUsers: readUsers})
 	}
@@ -115,7 +116,7 @@ func assembleFaces(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, items map[
 			faces.Post.Links = foldPostLinks(knownLinks, items["link"])
 		}
 	}
-	if row.ContentKind != "" && slices.Contains(allowed, "content") {
+	if row.BodyKind != "" && slices.Contains(allowed, "content") {
 		var err error
 		faces.Content, err = assemblePostContent(row, source, items)
 		if err != nil {
@@ -175,23 +176,24 @@ func assemblePostFace(row *sqlc.ReadPostFaceRow, allowed []string, items map[str
 		PublishedAt:     faceField(allowed, "publishedAt", row.PublishedAt),
 		UpdatedAt:       faceField(allowed, "updatedAt", &row.UpdatedAt),
 	}
+	if slices.Contains(allowed, "framingKind") || slices.Contains(allowed, "framing") {
+		post.FramingKind = row.FramingKind
+	}
 	if raw := faceField(allowed, "responsePolicy", json.RawMessage(row.ResponsePolicy)); raw != nil {
-		post.ResponsePolicy = raw
-		if read := kind.Post(row.ContentKind).Export(kind.ExportInput{ResponseReaders: row.ResponseReaders}).ResponseRead; read != "" {
-			policy := make(map[string]any)
-			if err := json.Unmarshal(raw, &policy); err != nil {
-				return nil, err
-			}
-			policy["read"] = read
-			post.ResponsePolicy = policy
+		framing := cmp.Or(row.FramingKind, row.ContentKind)
+		read := kind.Post(framing).Export(kind.ExportInput{ResponseReaders: row.ResponseReaders}).ResponseRead
+		policy, err := app.ProjectPostResponsePolicy(raw, framing, row.AllowedResponseTypes, read)
+		if err != nil {
+			return nil, err
 		}
+		post.ResponsePolicy = policy
 	}
 	if raw := faceField(allowed, "responseDefaults", json.RawMessage(row.ResponseDefaults)); raw != nil {
 		post.ResponseDefaults = raw
 	}
-	if row.ResponseKind.Valid {
-		value := string(row.ResponseKind.AuthzEntityKind)
-		post.ResponseKind = faceField(allowed, "responseKind", &value)
+	post.AllowedResponseTypes = faceField(allowed, "allowedResponseTypes", row.AllowedResponseTypes)
+	if family := app.PostResponseKind(row.ContentKind, row.AllowedResponseTypes); family != "" {
+		post.ResponseKind = faceField(allowed, "responseKind", &family)
 	}
 	if row.PostStatus != "" {
 		post.PostStatus = faceField(allowed, "status", &row.PostStatus)
@@ -200,8 +202,9 @@ func assemblePostFace(row *sqlc.ReadPostFaceRow, allowed []string, items map[str
 		post.AvailableEvents = faceItemValues(items["transition"])
 	}
 	if slices.Contains(allowed, "responseCount") {
-		readable, _ := faceResponseCounts(items["response"], "")
-		post.ResponseCount = &readable
+		post.ResponseCounts = app.PostResponseCounts{Ordinary: int(row.OrdinaryCount), Submissions: int(row.SubmissionCount)}
+		count := post.ResponseCounts.Count("", row.ContentKind)
+		post.ResponseCount = &count
 	}
 	return post, nil
 }
@@ -335,7 +338,7 @@ func readDocumentFaces(ctx context.Context, bound *BoundStore, selection []byte,
 
 func assemblePostContent(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, items map[string][]*sqlc.ReadPostFaceRow) (any, error) {
 	meta := source.Meta
-	switch kind.PostContentProjection(row.ContentKind) {
+	switch kind.PostContentProjection(row.BodyKind) {
 	case kind.ContentLink:
 		links, _ := meta.Facet("core", "link_role."+row.ContentLinkRole).(*[]app.ActorLink)
 		if links != nil && len(*links) > 0 {
@@ -353,7 +356,7 @@ func assemblePostContent(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, item
 	case kind.ContentSpaces:
 		return faceSpaces(row.PostSettings, row.SelectedIds, items["space"]), nil
 	case kind.ContentForm:
-		return faceForm(row.ResponseDefaults, items["response"], kind.PostFixedResponse(row.ContentKind))
+		return faceForm(row.ResponseDefaults, int(row.SubmissionCount), int(row.MySubmissionCount))
 	case kind.ContentFormAnswers:
 		var response app.PostFormResponseContent
 		if meta != nil {
@@ -426,30 +429,15 @@ func assemblePostReactions(rows []*sqlc.ReadPostFaceRow) app.PostReactions {
 	return summary
 }
 
-func faceForm(defaults json.RawMessage, responses []*sqlc.ReadPostFaceRow, responseKind string) (app.PostFormContent, error) {
+func faceForm(defaults json.RawMessage, submissions, own int) (app.PostFormContent, error) {
 	form := app.PostFormContent{Questions: json.RawMessage("[]")}
 	if len(defaults) > 0 {
 		if err := json.Unmarshal(defaults, &form); err != nil {
 			return app.PostFormContent{}, err
 		}
 	}
-	form.ResponseCount, form.MyCount = faceResponseCounts(responses, responseKind)
+	form.ResponseCount, form.MyCount = submissions, own
 	return form, nil
-}
-
-func faceResponseCounts(responses []*sqlc.ReadPostFaceRow, kind string) (readable, own int) {
-	for _, item := range responses {
-		if kind != "" && faceValue(item.ItemValue) != kind {
-			continue
-		}
-		if item.ItemReadable {
-			readable++
-		}
-		if item.ItemMine {
-			own++
-		}
-	}
-	return readable, own
 }
 
 func pollOptionSet(meta *app.Meta) *app.MetaChoiceSetRef {

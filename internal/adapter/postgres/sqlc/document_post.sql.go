@@ -15,9 +15,10 @@ const AdoptPostDraft = `-- name: AdoptPostDraft :one
 WITH adopted AS (
  UPDATE document d SET role=$1::text,draft_expires_at=NULL,updated_at=now()
  FROM entity e, entity target JOIN post p ON p.id=target.id
+ LEFT JOIN entity_fact framing ON framing.entity_id=p.id AND framing.fact_id='board_framing'
  WHERE d.id=$2::uuid AND e.id=d.id AND e.parent_id=$3::uuid
   AND target.id=$4::uuid AND entity_space(target.id)=e.parent_id
-  AND p.content_kind=$5::authz_entity_kind
+  AND COALESCE((framing.value).string_value,p.content_kind::text)=$5::authz_entity_kind::text
   AND target.authoring_scope_id IS NOT DISTINCT FROM e.authoring_scope_id
   AND d.role='standalone' AND d.draft_expires_at>statement_timestamp()
   AND NOT EXISTS(SELECT FROM entity child CROSS JOIN LATERAL (

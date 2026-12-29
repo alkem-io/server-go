@@ -16,11 +16,16 @@ SELECT e.entity_type, public.document_engine(sqlc.arg(doc_type)::public.authz_en
  (cfg.options#>>ARRAY['introduction_entitlement_by_engine',public.document_engine(sqlc.arg(doc_type)::public.authz_entity_kind)] IS NULL
   OR EXISTS(SELECT 1 FROM space_entitlements(entity_space(e.id)) entitlement
     WHERE entitlement.entitlement=cfg.options#>>ARRAY['introduction_entitlement_by_engine',public.document_engine(sqlc.arg(doc_type)::public.authz_entity_kind)]))::boolean AS entitled,
- containing.id AS post_space,p.content_kind AS post_content_kind,p.response_kind AS post_response_kind,
- (p.response_policy->'allowed_document_types')::jsonb AS post_response_document_types,
+ containing.id AS post_space,COALESCE((frame.value).string_value,p.content_kind::text,'')::text AS post_content_kind,
+ p.allowed_response_types AS post_response_types,p.response_policy AS post_response_policy,
+ host.id AS response_parent,host.allowed_response_types AS response_parent_types,host.response_policy AS response_parent_policy,
+ COALESCE((host_frame.value).string_value,host.content_kind::text,'')::text AS response_parent_kind,
  EXISTS(SELECT FROM entity child JOIN document slot ON slot.id=child.id
   WHERE child.entity_type='document' AND child.parent_id=p.id AND slot.role=sqlc.arg(role)::public.authz_creation_context::text)::boolean AS post_slot_occupied
 FROM entity e LEFT JOIN post p ON p.id=e.id LEFT JOIN entity containing ON p.id IS NOT NULL AND containing.id=entity_space(e.id)
+LEFT JOIN entity_fact frame ON frame.entity_id=p.id AND frame.fact_id='board_framing'
+LEFT JOIN post host ON p.content_kind='document' AND host.id=e.parent_id
+LEFT JOIN entity_fact host_frame ON host_frame.entity_id=host.id AND host_frame.fact_id='board_framing'
 CROSS JOIN entity_type_config cfg CROSS JOIN required
 WHERE e.id=sqlc.arg(parent)::uuid AND cfg.entity_type='document'
 OFFSET (SELECT count(*) * 0 FROM decisions);
@@ -51,9 +56,11 @@ WHERE d.id=sqlc.arg(id)::uuid;
 -- of an unreadable slot is read.
 WITH slots AS MATERIALIZED (
  SELECT d.id,d.doc_type,d.role,f.id AS file_id,f.content_hash,f.size,f.mime,f.name,
-  COALESCE(p.response_kind::text,'') AS response_kind,COALESCE(p.response_policy,'{}') AS response_policy
+  p.allowed_response_types AS response_types,p.response_policy,
+  COALESCE((frame.value).string_value,p.content_kind::text,'')::text AS framing
  FROM entity e JOIN document d USING(id) JOIN file f ON f.id=d.content_file_id
  LEFT JOIN post p ON p.id=e.parent_id AND d.role='response_default'
+ LEFT JOIN entity_fact frame ON frame.entity_id=p.id AND frame.fact_id='board_framing'
  WHERE e.parent_id=ANY(sqlc.arg(sources)::uuid[]) AND public.document_engine(d.doc_type)='yjs'
   AND (CASE WHEN sqlc.narg(document_kind)::public.authz_entity_kind IS NULL THEN d.role IN ('content','response_default')
             ELSE d.doc_type=sqlc.narg(document_kind)::public.authz_entity_kind END)
@@ -61,7 +68,7 @@ WITH slots AS MATERIALIZED (
  SELECT a.target FROM public.authz_evaluate(ARRAY(SELECT ROW(s.id,'READ'::public.authz_privilege)::public.authz_demand FROM slots s),false)
   AS a(target,privilege,allowed,proofs) WHERE a.allowed
 )
-SELECT s.id,s.doc_type::text AS doc_type,s.role,s.response_kind::text AS response_kind,s.response_policy::jsonb AS response_policy,s.file_id,s.content_hash,s.size,s.mime,s.name,
+SELECT s.id,s.doc_type::text AS doc_type,s.role,s.response_types,s.framing,s.response_policy,s.file_id,s.content_hash,s.size,s.mime,s.name,
  COALESCE(entity_bucket(sqlc.arg(destination)::uuid),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS bucket,
  EXISTS(SELECT FROM answers a WHERE a.target=s.id)::boolean AS readable
 FROM slots s ORDER BY s.id;
@@ -85,9 +92,11 @@ SELECT template_body_hash(sqlc.arg(descriptor)::jsonb);
 WITH slots AS MATERIALIZED (
  SELECT e.parent_id AS post,d.id,d.doc_type,d.role,public.document_engine(d.doc_type)='yjs' AS yjs,d.preview_file_id,d.content_version,
   f.id AS file_id,f.content_hash,f.size,f.mime,f.name,p.display_name AS title,
-  COALESCE(parent.response_kind::text,'') AS response_kind,COALESCE(parent.response_policy,'{}') AS response_policy
+  parent.allowed_response_types AS response_types,parent.response_policy,
+  COALESCE((frame.value).string_value,parent.content_kind::text,'')::text AS framing
  FROM entity e JOIN document d USING(id) LEFT JOIN file f ON f.id=d.content_file_id LEFT JOIN profile p ON p.entity_id=d.id
  LEFT JOIN post parent ON parent.id=e.parent_id AND d.role='response_default'
+ LEFT JOIN entity_fact frame ON frame.entity_id=parent.id AND frame.fact_id='board_framing'
  WHERE (e.parent_id=ANY(sqlc.arg(posts)::uuid[]) AND d.role IN ('content','response_default'))
     OR (e.id=ANY(sqlc.arg(posts)::uuid[]) AND d.role='standalone')
 ), bound AS MATERIALIZED (
@@ -99,7 +108,7 @@ WITH slots AS MATERIALIZED (
 ), files AS MATERIALIZED (
  SELECT v.id FROM public.file_read_set(bound_actor(),ARRAY(SELECT b.asset FROM bound b WHERE b.asset IS NOT NULL)) AS v(id,can_read) WHERE v.can_read
 )
-SELECT s.post,s.id,s.doc_type::text AS doc_type,s.role,s.response_kind::text AS response_kind,s.response_policy::jsonb AS response_policy,s.yjs,s.content_version,s.file_id,s.content_hash,s.size,s.mime,s.name,s.title,
+SELECT s.post,s.id,s.doc_type::text AS doc_type,s.role,s.response_types,s.framing,s.response_policy,s.yjs,s.content_version,s.file_id,s.content_hash,s.size,s.mime,s.name,s.title,
  (s.id=ANY(ARRAY(SELECT target FROM documents)))::boolean AS readable,
  s.asset,s.asset_hash,s.asset_size,COALESCE(s.asset=ANY(ARRAY(SELECT id FROM files)),false)::boolean AS asset_readable
 FROM bound s ORDER BY s.id,s.asset;

@@ -464,8 +464,8 @@ func (f *nodeAboutFixture) addSpace(t *testing.T, ctx context.Context, tx pgx.Tx
 // post creates a post under parent by the fixture's actor; a draft is read by its author only.
 func (f *nodeAboutFixture) addPost(t *testing.T, ctx context.Context, tx pgx.Tx, parent uuid.UUID, id *uuid.UUID, status string) (created uuid.UUID) {
 	t.Helper()
-	require.NoError(t, tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind) VALUES(
- create_entity_with_profile('post',$1,NULL,'Actual stored post',NULL,NULL,$2,NULL,$3),'text','text') RETURNING id`,
+	require.NoError(t, tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types) VALUES(
+ create_entity_with_profile('post',$1,NULL,'Actual stored post',NULL,NULL,$2,NULL,$3),'text',ARRAY['post']) RETURNING id`,
 		parent, f.actor.Requester, id).Scan(&created))
 	_, err := tx.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2)::authz_scalar WHERE entity_id=$1 AND fact_id='draft_filter'`,
 		created, status)
@@ -1145,8 +1145,8 @@ func TestSubtreeRestrictedRuntimeTypeFilterBeforeFaults(t *testing.T) {
 	for _, parent := range []uuid.UUID{f.root, children[0]} {
 		// The post status is its draft_filter fact, published by default.
 		var id uuid.UUID
-		require.NoError(t, tx.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,response_kind)
- VALUES(create_entity_with_profile('post',$1,NULL,'Actual stored post',NULL,NULL,$2),'text','text') RETURNING id`, parent, f.actor.Requester).Scan(&id))
+		require.NoError(t, tx.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,allowed_response_types)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Actual stored post',NULL,NULL,$2),'text',ARRAY['post']) RETURNING id`, parent, f.actor.Requester).Scan(&id))
 		posts[parent] = id
 	}
 	postChild := posts[children[0]]

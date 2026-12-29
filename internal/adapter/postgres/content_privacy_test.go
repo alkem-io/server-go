@@ -75,8 +75,8 @@ func privacyRaceFixture(t *testing.T) (*actorFactsFixture, context.Context, []uu
     (SELECT id FROM entity WHERE parent_id=$2 AND entity_type='account'),$2)`, "race-"+uuid.NewString(), f.actors[0]).Scan(&space))
 	for _, id := range []*uuid.UUID{&form, &other} {
 		// Response readers are a fact on the form; its response is always private.
-		actorFactsNoError(t, setup.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
-    VALUES(create_entity_with_profile('post',$1,NULL,'Form',NULL,NULL,$2),'form','form_response') RETURNING id`, space, f.actors[0]).Scan(id))
+		actorFactsNoError(t, setup.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types)
+    VALUES(create_entity_with_profile('post',$1,NULL,'Form',NULL,NULL,$2),'form','{}'::text[]) RETURNING id`, space, f.actors[0]).Scan(id))
 	}
 	actorFactsNoError(t, setup.QueryRow(ctx, `INSERT INTO post(id,content_kind)
     VALUES(create_entity_with_profile('post',$1,NULL,'Response',NULL,NULL,$2),'form_response') RETURNING id`, form, f.actors[1]).Scan(&response))

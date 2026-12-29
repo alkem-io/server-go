@@ -341,6 +341,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
   FROM entity e WHERE e.entity_type=o.entity_type AND e.parent_id=o.id OFFSET 0
  ) e
+ CROSS JOIN LATERAL (SELECT FROM post p WHERE p.id=e.id AND p.content_kind<>'form_response' OFFSET 0) p
 ), curated_ref AS MATERIALIZED (
  -- a page space's curated references: its entity_reference rows of every role a caller may write,
  -- read once when curated is selected; each target is answered by its own verdict (refs)
@@ -1645,6 +1646,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
   FROM entity e WHERE e.entity_type=o.entity_type AND e.parent_id=o.id OFFSET 0
  ) e
+ CROSS JOIN LATERAL (SELECT FROM post p WHERE p.id=e.id AND p.content_kind<>'form_response' OFFSET 0) p
 ), curated_ref AS MATERIALIZED (
  -- a page space's curated references: its entity_reference rows of every role a caller may write,
  -- read once when curated is selected; each target is answered by its own verdict (refs)
@@ -1781,7 +1783,10 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
  -- that can rescan the set for each walked post).
  SELECT b.id FROM base b
  JOIN reference_declaration d ON d.entity_type=b.entity_type
- WHERE (b.id IN (SELECT p.id FROM stored_posts p WHERE p.content_kind='poll')) IS TRUE AND 'READ'=ANY(b.held)
+ WHERE (b.id IN (SELECT p.id FROM stored_posts p WHERE p.content_kind='poll'
+  OR (p.content_kind='task_board' AND (SELECT 'framing'=ANY(i.fields) FROM input i)
+   AND EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=p.id AND f.fact_id='board_framing' AND (f.value).string_value='poll')))) IS TRUE
+  AND 'READ'=ANY(b.held)
   AND NOT EXISTS(SELECT FROM unnest(d.read_field_privileges) f
    WHERE f.field='content' AND NOT f.privilege=ANY(b.held))
 ), poll_set AS MATERIALIZED (

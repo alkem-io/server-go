@@ -181,21 +181,22 @@ type ChoiceInput struct {
 }
 
 type SpaceBodyPost struct {
-	Source              uuid.UUID
-	Tags                []string
-	Handle, Kind, Stage string
-	Profile             CreationProfile
-	SortOrder           int32
-	Settings            json.RawMessage
-	ResponseKind        *string
-	ResponsePolicy      json.RawMessage
-	ResponseLimit       *int64
-	CommentsEnabled     *bool
-	ResponseDefaults    json.RawMessage
-	Schedule            EventWrite
-	DueAt               *time.Time
-	Draft               bool
-	OccurredAt          time.Time
+	Source               uuid.UUID
+	Tags                 []string
+	Handle, Kind, Stage  string
+	Profile              CreationProfile
+	SortOrder            int32
+	Settings             json.RawMessage
+	AllowedResponseTypes []string
+	BoardFraming         string
+	ResponsePolicy       json.RawMessage
+	ResponseLimit        *int64
+	CommentsEnabled      *bool
+	ResponseDefaults     json.RawMessage
+	Schedule             EventWrite
+	DueAt                *time.Time
+	Draft                bool
+	OccurredAt           time.Time
 }
 
 type Creation struct {

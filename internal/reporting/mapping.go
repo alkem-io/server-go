@@ -22,6 +22,7 @@ type fact struct {
 	OptionAdded      bool                `json:"option_added"`
 	Authoring        *bool
 	Kind, Operation  string
+	FramingKind      string `json:"framing_kind"`
 	Origin           string
 	Roles            []string
 	Attribution      struct{ Member, Effective uuid.UUID }
@@ -161,18 +162,22 @@ func mapFact(msg app.OutboxMessage, f fact, r rows, env string, now time.Time) (
 		single("CALENDAR_EVENT_CREATED", f.SubjectID, node.Name, f.space, outbox)
 	case "post.published.v1": // keyed on the callout: a re-publication is refused as already written
 		single("CALLOUT_CREATED", f.PostID, node.Handle, f.space, f.PostID.String())
-		family := map[string][2]string{"poll": {"CALLOUT_POLL_CREATED", node.PollQuestion}, "task_board": {"TASK_BOARD_CREATED", node.Handle},
-			"form": {"CALLOUT_FORM_CREATED", cmp.Or(node.FormTitle, node.Handle)}}[f.Kind]
-		single(family[0], f.PostID, family[1], f.space, f.PostID.String())
+		framing := f.Kind
+		if f.Kind == "task_board" {
+			single("TASK_BOARD_CREATED", f.PostID, node.Handle, f.space, f.PostID.String())
+			framing = f.FramingKind
+		}
+		specialist := map[string][2]string{"poll": {"CALLOUT_POLL_CREATED", node.PollQuestion},
+			"form": {"CALLOUT_FORM_CREATED", cmp.Or(node.FormTitle, node.Handle)}}[framing]
+		single(specialist[0], f.PostID, specialist[1], f.space, f.PostID.String())
 	case "post.response.created.v1":
 		typ, id, name, ok := response(f, r)
 		single(typ, id, name, f.space, outbox)
 		return out, ok
 	case "post.poll_voted.v1", "post.poll_edited.v1":
-		if inSpace && l0 != uuid.Nil && node.PostKind == "poll" {
-			typ := map[string]string{"post.poll_voted.v1": "POLL_VOTE_CONTRIBUTION", "post.poll_edited.v1": "POLL_RESPONSE_ADDED_CONTRIBUTION"}[msg.Kind]
-			single(typ, f.PostID, node.PollQuestion, l0, outbox)
-		}
+		poll := map[string]bool{"poll": true, "task_board": node.PollQuestion != ""}[node.PostKind]
+		typ := map[string]string{"post.poll_voted.v1": "POLL_VOTE_CONTRIBUTION", "post.poll_edited.v1": "POLL_RESPONSE_ADDED_CONTRIBUTION"}[msg.Kind]
+		single(map[bool]string{true: typ}[inSpace && l0 != uuid.Nil && poll], f.PostID, node.PollQuestion, l0, outbox)
 	case "chat.message.changed.v1":
 		typ, id, name := comment(r.chain)
 		single(typ, id, name, l0, outbox)

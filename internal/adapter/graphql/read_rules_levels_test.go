@@ -86,8 +86,8 @@ func newReadRulesFixture(t *testing.T) *readRulesFixture {
 	_, err = tx.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'archived')::authz_scalar WHERE entity_id=$1 AND fact_id='visibility'`, archivedTop)
 	require.NoError(t, err)
 	post := func(parent uuid.UUID, status string, creator uuid.UUID) (id uuid.UUID) {
-		require.NoError(t, tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
- VALUES(create_entity_with_profile('post',$1,NULL,'Rules post',NULL,NULL,$2),'text','text') RETURNING id`, parent, creator).Scan(&id))
+		require.NoError(t, tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Rules post',NULL,NULL,$2),'text',ARRAY['post']) RETURNING id`, parent, creator).Scan(&id))
 		// The post status is its draft_filter fact.
 		_, err := tx.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2)::authz_scalar
  WHERE entity_id=$1 AND fact_id='draft_filter'`, id, status)
@@ -883,7 +883,7 @@ func TestReadRulesResolveTodaysReadShapesOverHTTPAsRuntime(t *testing.T) {
 	tx, err := f.runtime.Begin(t.Context())
 	require.NoError(t, err)
 	postHandle := "rules-post-" + uuid.NewString()[:8]
-	_, err = tx.Exec(t.Context(), `INSERT INTO post(id,content_kind,response_kind) VALUES(create_entity_with_profile('post',$1,$2,'Handled post',NULL,NULL,$3),'text','text')`,
+	_, err = tx.Exec(t.Context(), `INSERT INTO post(id,content_kind,allowed_response_types) VALUES(create_entity_with_profile('post',$1,$2,'Handled post',NULL,NULL,$3),'text',ARRAY['post'])`,
 		root, postHandle, f.actors["admin"].Requester)
 	require.NoError(t, err)
 	// A declared homepage namespace is an independent hub on the admin's account.
@@ -1184,7 +1184,7 @@ func newSpaceDialogFixture(t *testing.T) *spaceDialogFixture {
 	// a pinned tie: sort_order then id, never the name (client sortBySortOrder.ts:10-24)
 	tieFirst := child(imported, "Zed", true, 3)
 	tieSecond := child(imported, "Aaron", true, 3)
-	_, err = tx.Exec(ctx, `INSERT INTO post(id,content_kind,response_kind) VALUES(create_entity_with_profile('post',$1,NULL,'Dialog post',NULL,NULL,$2),'text','text')`, imported, member)
+	_, err = tx.Exec(ctx, `INSERT INTO post(id,content_kind,allowed_response_types) VALUES(create_entity_with_profile('post',$1,NULL,'Dialog post',NULL,NULL,$2),'text',ARRAY['post'])`, imported, member)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'lead'),($1,$3,'lead')`, lead, imported, pinnedSecond)
 	require.NoError(t, err)
@@ -1864,29 +1864,17 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 	}
 }
 
-// The can flags use the Form and its nearest space, even before any responses exist.
+// The can flags use the Form, or a task board framed as a form, and its nearest space, even before any responses exist.
+// A board with any other framing takes none of the form rules, whatever reader fact it carries.
 func TestEmptyFormCanFlagsOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newReadRulesFixture(t)
 	ctx := t.Context()
 	publicChild, optedInChild := f.targets["L1 space"], f.targets["opted-in L1 private space"]
+	archivedChild := f.targets["L2 private under public L1 under archived top"]
 	var platformSpace *uuid.UUID
 	require.NoError(t, f.owner.QueryRow(ctx, "SELECT entity_space(platform_id())").Scan(&platformSpace))
 	require.Nil(t, platformSpace)
-	form := func(parent uuid.UUID, audience string) (id uuid.UUID) {
-		require.NoError(t, f.owner.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
-		 VALUES(create_entity_with_profile('post',$1,NULL,'Empty form',p_created_by=>$2),'form','form_response') RETURNING id`,
-			parent, f.actors["admin"].Effective).Scan(&id))
-		_, err := f.owner.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES
-		 ($1,'post','draft_filter',ROW('string',NULL,NULL,'published')::authz_scalar),
-		 ($1,'post','response_readers',ROW('string',NULL,NULL,$2)::authz_scalar)
-		 ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, id, audience)
-		require.NoError(t, err)
-		return id
-	}
-	adminOnly, members := form(publicChild, "admin"), form(publicChild, "member")
-	support := form(optedInChild, "admin")
-
 	const document = `query($id: UUID!, $root: UUID!) {
 	 node(id: $id) { ... on Post { id can { readAllResponses moderateResponses } } }
 	 subtree(root: $root, maxDepth: 1, types: ["post"]) { edges { node { id ... on Post { can { readAllResponses moderateResponses } } } } }
@@ -1923,28 +1911,77 @@ func TestEmptyFormCanFlagsOverHTTP(t *testing.T) {
 		require.NotEqual(t, -1, index, "the Form is present in the subtree")
 		require.Equal(t, *point, result.Data.Subtree.Edges[index].Node)
 	}
-	for _, tc := range []struct {
-		name, actor string
-		post, space uuid.UUID
-		want        bool
-	}{
-		{"admin can read an empty admin-only Form", "admin", adminOnly, publicChild, true},
-		{"member cannot read an admin-only Form", "member", adminOnly, publicChild, false},
-		{"member can read an empty member Form", "member", members, publicChild, true},
-		{"non-member cannot read a member Form", "non-member", members, publicChild, false},
-		{"visitor cannot read a member Form", "visitor", members, publicChild, false},
-		{"support needs opt-in", "support", adminOnly, publicChild, false},
-		{"opted-in support can read an empty Form", "support", support, optedInChild, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) { read(t, f.actors[tc.actor], tc.post, tc.space, tc.want) })
+	// Platform content access keeps a board under an archived root readable; an admin role there opens no answers. Under
+	// an archived root that opted in to support, the member and support cannot read the board, so the evaluator answers.
+	member, support := f.actors["member"], f.actors["support"]
+	var archivedTop uuid.UUID
+	require.NoError(t, f.owner.QueryRow(ctx, `UPDATE entity_fact SET value=ROW('boolean',true,NULL,NULL)::authz_scalar
+	 WHERE fact_id='allow_platform_support_as_admin' AND entity_id=(SELECT a.id FROM entity_ancestors($1) a
+	 WHERE a.entity_type='space' ORDER BY a.depth DESC LIMIT 1) RETURNING entity_id`, archivedChild).Scan(&archivedTop))
+	_, err := f.owner.Exec(ctx, "INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin'),($3,$4,'member')",
+		f.actors["platform"].Effective, archivedChild, member.Effective, archivedTop)
+	require.NoError(t, err)
+	type adminOnlyForm struct {
+		id     uuid.UUID
+		framed bool
+	}
+	boards := []struct {
+		name, kind, framing string
+		framed              bool
+	}{{"form", "form", "", true}, {"form-framed board", "task_board", "form", true}, {"text-framed board takes no form rules", "task_board", "text", false}}
+	adminOnlyForms := make([]adminOnlyForm, 0, len(boards))
+	for _, board := range boards {
+		form := func(parent uuid.UUID, audience string) (id uuid.UUID) {
+			require.NoError(t, f.owner.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types)
+			 VALUES(create_entity_with_profile('post',$1,NULL,'Empty form',p_created_by=>$2),$3,'{}'::text[]) RETURNING id`,
+				parent, f.actors["admin"].Effective, board.kind).Scan(&id))
+			// An empty audience keeps each answer to its author: no response_readers fact. A board's framing is its fact.
+			_, err := f.owner.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+			 SELECT $1,'post',fact::authz_fact_name,ROW('string',NULL,NULL,value)::authz_scalar
+			 FROM (VALUES ('draft_filter','published'),('response_readers',$2),('board_framing',$3)) facts(fact,value) WHERE value<>''
+			 ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, id, audience, board.framing)
+			require.NoError(t, err)
+			return id
+		}
+		adminOnly, members := form(publicChild, "admin"), form(publicChild, "member")
+		optedInForm, supportOwn := form(optedInChild, "admin"), form(optedInChild, "")
+		archived, own := form(archivedChild, "admin"), form(publicChild, "")
+		adminOnlyForms = append(adminOnlyForms, adminOnlyForm{adminOnly, board.framed})
+		require.False(t, f.answered(t, member, form(archivedTop, "member"), "READ_RESPONSES"), "%s: archived, members", board.name)
+		require.False(t, f.answered(t, support, archived, "READ_RESPONSES"), "%s: archived, opted-in support", board.name)
+		// An answer's author withdraws it only where the form rules apply.
+		var reply uuid.UUID
+		require.NoError(t, f.owner.QueryRow(ctx, `INSERT INTO post(id,content_kind)
+		 VALUES(create_entity_with_profile('post',$1,NULL,'Answer',p_created_by=>$2),'form_response') RETURNING id`,
+			members, member.Effective).Scan(&reply))
+		require.Equal(t, board.framed, f.answered(t, member, reply, "DELETE"), "%s: withdraw own answer", board.name)
+		for _, tc := range []struct {
+			name, actor string
+			post, space uuid.UUID
+			want        bool
+		}{
+			{"admin can read an empty admin-only Form", "admin", adminOnly, publicChild, true},
+			{"admin cannot read answers kept to their authors", "admin", own, publicChild, false},
+			{"member cannot read an admin-only Form", "member", adminOnly, publicChild, false},
+			{"member can read an empty member Form", "member", members, publicChild, true},
+			{"non-member cannot read a member Form", "non-member", members, publicChild, false},
+			{"visitor cannot read a member Form", "visitor", members, publicChild, false},
+			{"support needs opt-in", "support", adminOnly, publicChild, false},
+			{"opted-in support can read an empty Form", "support", optedInForm, optedInChild, true},
+			{"opted-in support cannot read answers kept to their authors", "support", supportOwn, optedInChild, false},
+			{"an archived root closes the Form to its admin", "platform", archived, archivedChild, false},
+		} {
+			t.Run(board.name+"/"+tc.name, func(t *testing.T) { read(t, f.actors[tc.actor], tc.post, tc.space, tc.want && board.framed) })
+		}
 	}
 
-	member := f.actors["member"]
-	_, err := f.owner.Exec(ctx, "INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin')", member.Effective, publicChild)
+	_, err = f.owner.Exec(ctx, "INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin')", member.Effective, publicChild)
 	require.NoError(t, err)
 	require.False(t, f.answered(t, member, f.targets["L0 space"], "CREATE"))
 	require.True(t, f.answered(t, member, publicChild, "CREATE"))
-	read(t, member, adminOnly, publicChild, true)
+	for _, adminOnly := range adminOnlyForms {
+		read(t, member, adminOnly.id, publicChild, adminOnly.framed)
+	}
 }
 
 // Space.subspaces lists the direct child spaces in legacy's order (subspace.ordering.ts:19-36): pinned first, then

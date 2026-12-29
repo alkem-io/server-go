@@ -1,10 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -87,7 +89,7 @@ func postCopySnapshots(ctx context.Context, tx Transaction, input CreatePostInpu
 	if err != nil {
 		return nil, err
 	}
-	if _, err := input.admit(ctx, tx.PostCreation(), data.Kind, acknowledged, false); err != nil {
+	if _, err := input.admit(ctx, tx.PostCreation(), data, acknowledged, false); err != nil {
 		return nil, err
 	}
 	files := make([]uuid.UUID, 0, len(snapshots))
@@ -165,8 +167,11 @@ func responseDefaultContent(ctx context.Context, tx Transaction, input CreatePos
 	if err != nil {
 		return none, "", err
 	}
-	parent, err := input.admit(ctx, tx.PostCreation(), data.Kind, acknowledged, false)
+	parent, err := input.admit(ctx, tx.PostCreation(), data, acknowledged, false)
 	if err != nil || parent.Type != "post" {
+		return none, "", err
+	}
+	if err := AdmitPostResponseDocument(parent.AllowedResponseTypes, parent.responsePolicy(false), docType); err != nil {
 		return none, "", err
 	}
 	creation := tx.DocumentCreation()
@@ -178,10 +183,10 @@ func responseDefaultContent(ctx context.Context, tx Transaction, input CreatePos
 	if err != nil {
 		return none, "", err
 	}
-	for _, slot := range slots {
-		if slot.DocType != docType || !slot.Staged {
-			continue
-		}
+	if i := slices.IndexFunc(slots, func(slot PostDocumentSlot) bool {
+		return slot.DocType == docType && slot.Staged
+	}); i >= 0 {
+		slot := slots[i]
 		source, err := readableDocumentSource(ctx, creation, slot.ID)
 		if err == nil {
 			err = documentCreationContent{file: source.Content, checkRead: true}.admitSourceRead(ctx, tx.Documents())
@@ -192,7 +197,7 @@ func responseDefaultContent(ctx context.Context, tx Transaction, input CreatePos
 	if docType != "richtext" || len(parent.ResponseDefaults) == 0 {
 		return none, "", nil
 	}
-	if err := json.Unmarshal(parent.ResponseDefaults, &defaults); err != nil || defaults.Description == "" {
+	if err := json.Unmarshal(PostOrdinarySettings(cmp.Or(parent.BoardFraming, parent.Kind), parent.ResponseDefaults), &defaults); err != nil || defaults.Description == "" {
 		return none, "", err
 	}
 	return PostCopySnapshot{Bucket: state.Bucket, DocType: docType,

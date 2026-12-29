@@ -333,8 +333,11 @@ func (t *graphCreationTx) LastSpacePostOrder(ctx context.Context, space uuid.UUI
 }
 
 func (t *graphCreationTx) BodyPost(ctx context.Context, in app.NewEntity, stage *uuid.UUID, post app.SpaceBodyPost) error {
+	if post.AllowedResponseTypes == nil {
+		post.AllowedResponseTypes = []string{}
+	}
 	detail := map[string]any{
-		"stage_id": stage, "content_kind": post.Kind, "response_kind": post.ResponseKind, "sort_order": post.SortOrder,
+		"stage_id": stage, "content_kind": post.Kind, "allowed_response_types": post.AllowedResponseTypes, "sort_order": post.SortOrder,
 		"settings": post.Settings, "response_policy": post.ResponsePolicy, "response_defaults": post.ResponseDefaults,
 		"due_at": post.DueAt,
 	}
@@ -357,12 +360,17 @@ func (t *graphCreationTx) BodyPost(ctx context.Context, in app.NewEntity, stage 
 		return err
 	}
 	rows, err := t.q.InsertGraphBodyPost(ctx, sqlc.InsertGraphBodyPostParams{ID: in.ID, Parent: in.Parent, Author: in.Author, Handle: in.Handle,
-		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Detail: raw, ResponseLimit: post.ResponseLimit})
+		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Detail: raw, ResponseLimit: post.ResponseLimit, Submission: post.Kind == "form_response"})
 	if err != nil {
 		return mapErr(err)
 	}
 	if rows == 0 {
 		return domain.ErrForbidden
+	}
+	if post.BoardFraming != "" {
+		if err := t.q.SetPostBoardFraming(ctx, sqlc.SetPostBoardFramingParams{Post: in.ID, Framing: post.BoardFraming}); err != nil {
+			return mapErr(err)
+		}
 	}
 	if post.Draft {
 		if _, err := t.q.ApplyPostStatus(ctx, sqlc.ApplyPostStatusParams{ID: in.ID, Actor: in.Author, Status: "draft"}); err != nil {
