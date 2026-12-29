@@ -3,8 +3,11 @@ SELECT r.actor_id::uuid AS actor_id,r.external_id::uuid AS external_id,
  r.binding_state::text AS binding_state,r.entity_type::public.authz_entity_type AS entity_type,
  COALESCE(r.parked_mode,'')::text AS parked_mode, COALESCE(r.email,'')::text AS email,
  COALESCE(r.email_verified,false)::boolean AS email_verified, COALESCE(r.terms,false)::boolean AS terms,
- r.password_cursor::timestamp AS password_cursor
-FROM public.authz_identity_rows(sqlc.arg(external_id)::uuid) r;
+ r.password_cursor::timestamp AS password_cursor, (b.credential_types IS NOT NULL)::boolean AS projected,
+ b.credential_types::text[] AS credential_types, b.oidc_providers::text[] AS oidc_providers,
+ b.capture_cursor AS capture_cursor
+FROM public.authz_identity_rows(sqlc.arg(external_id)::uuid) r
+LEFT JOIN public.identity_binding b ON b.provider='kratos' AND b.external_id=(sqlc.arg(external_id)::uuid)::text;
 
 -- name: IdentityCaptureApply :execrows
 UPDATE public."user" u
@@ -17,22 +20,19 @@ WHERE u.id=b.actor_id AND b.provider='kratos' AND b.external_id=(sqlc.arg(extern
  AND b.state IN ('bound','unconfirmed')
  AND (u.password_credential_updated_at IS NULL OR u.password_credential_updated_at<=sqlc.narg(password_cursor)::timestamp);
 
--- name: IdentityCaptureApplyMethods :one
-WITH binding AS MATERIALIZED (
- SELECT b.provider,b.external_id
- FROM public.identity_binding b
- JOIN public.entity e ON e.id=b.actor_id AND e.entity_type='user' AND e.authoring_scope_id IS NULL
- WHERE b.provider='kratos' AND b.external_id=(sqlc.arg(external_id)::uuid)::text
-  AND b.actor_id=sqlc.arg(actor_id)::uuid AND b.state=sqlc.arg(expected_state)::text
-  AND b.state IN ('bound','unconfirmed')
-), changed AS (
- UPDATE public.identity_binding b SET credential_types=sqlc.arg(credential_types)::text[],
-  oidc_providers=sqlc.arg(oidc_providers)::text[]
- FROM binding WHERE b.provider=binding.provider AND b.external_id=binding.external_id
-  AND (b.credential_types,b.oidc_providers) IS DISTINCT FROM
-    (sqlc.arg(credential_types)::text[],sqlc.arg(oidc_providers)::text[])
-)
-SELECT EXISTS(SELECT FROM binding)::boolean AS matched;
+-- name: IdentityCaptureApplyMethods :execrows
+-- A projection writes the methods and the capture cursor only over those it read before it asked the provider: one that
+-- another projection overtook matches no row and is retried, so neither a stale set nor a second-factor change is
+-- written or told twice.
+UPDATE public.identity_binding b SET credential_types=sqlc.arg(credential_types)::text[],
+ oidc_providers=sqlc.arg(oidc_providers)::text[],
+ capture_cursor=sqlc.narg(capture_cursor)::bigint
+FROM public.entity e
+WHERE e.id=b.actor_id AND e.entity_type='user' AND e.authoring_scope_id IS NULL
+ AND b.provider='kratos' AND b.external_id=(sqlc.arg(external_id)::uuid)::text
+ AND b.actor_id=sqlc.arg(actor_id)::uuid AND b.state=sqlc.arg(expected_state)::text AND b.state IN ('bound','unconfirmed')
+ AND (b.credential_types,b.oidc_providers,b.capture_cursor) IS NOT DISTINCT FROM
+  (sqlc.narg(read_credential_types)::text[],sqlc.narg(read_oidc_providers)::text[],sqlc.narg(read_capture_cursor)::bigint);
 
 -- name: IdentityCaptureFact :execrows
 INSERT INTO public.outbox(kind,aggregate_id,payload)

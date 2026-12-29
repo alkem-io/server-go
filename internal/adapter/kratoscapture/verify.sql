@@ -14,7 +14,10 @@ WITH tables AS (
 ), sources AS (
  SELECT s->>'table' AS table_name,s->>'identity_column' AS column_name,s->>'trigger' AS trigger_name,'uuid'::regtype AS type_id
  FROM jsonb_array_elements($2::jsonb->'sources') s
- UNION ALL SELECT 'identity_credentials','updated_at',NULL,'timestamp without time zone'::regtype
+ UNION ALL SELECT t,c,NULL,y::regtype FROM (VALUES ('identity_credentials','updated_at','timestamp without time zone'),
+ ('identity_credentials','created_at','timestamp without time zone'),('identity_credentials','config','jsonb'),
+ ('identity_credentials','identity_credential_type_id','uuid'),('identity_credential_types','id','uuid'),
+ ('identity_credential_types','name','character varying')) read(t,c,y)
 ), expected_constraints AS (
  SELECT definition->>'table' AS table_name, CASE WHEN (c->>'primary_key')::boolean THEN
  format('PRIMARY KEY (%I)',c->>'name') ELSE
@@ -43,7 +46,7 @@ WITH tables AS (
  AND l.lanname='plpgsql' AND p.prosrc=$1 AND NOT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, public'])
  UNION ALL
  SELECT 'capture triggers', NOT EXISTS (
- SELECT FROM sources s WHERE s.column_name<>'updated_at' AND NOT EXISTS (
+ SELECT FROM sources s WHERE s.trigger_name IS NOT NULL AND NOT EXISTS (
  SELECT FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
  JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace pn ON pn.oid=p.pronamespace
  WHERE n.nspname='public' AND c.relname=s.table_name AND t.tgname=s.trigger_name AND t.tgtype=29

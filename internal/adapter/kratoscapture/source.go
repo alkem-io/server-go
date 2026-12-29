@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/identity"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type Source struct {
@@ -57,18 +59,18 @@ func (s *Source) Close(ctx context.Context) error {
 func (s *Source) Check(ctx context.Context) (time.Time, error) {
 	var mismatch string
 	if err := s.pool.QueryRow(ctx, verifySQL, functionBody, identity.KratosCaptureShapeJSON()).Scan(&mismatch); err != nil {
-		return time.Time{}, fmt.Errorf("inspect capture presence: %w", err)
+		return time.Time{}, logging.Diagnostic("inspect capture presence").Wrap(err)
 	}
 	if mismatch != "" {
-		return time.Time{}, fmt.Errorf("capture is missing or mismatched: %s", mismatch)
+		return time.Time{}, logging.Diagnostic("capture is missing or mismatched").Wrap(errors.New(mismatch))
 	}
 	var installed time.Time
 	var version string
 	if err := s.pool.QueryRow(ctx, `SELECT value::timestamptz,(SELECT value FROM `+s.state+` WHERE key='shape') FROM `+s.state+` WHERE key='installed_at' AND isfinite(value::timestamptz)`).Scan(&installed, &version); err != nil {
-		return time.Time{}, fmt.Errorf("inspect capture presence: %w", err)
+		return time.Time{}, logging.Diagnostic("inspect capture state").Wrap(err)
 	}
 	if version != s.shape.Version {
-		return time.Time{}, fmt.Errorf("capture shape version is mismatched")
+		return time.Time{}, logging.Diagnostic("capture shape version is mismatched")
 	}
 	return installed, nil
 }
@@ -92,7 +94,65 @@ func (s *Source) Next(ctx context.Context) (*app.IdentityCaptureHint, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read capture hint: %w", err)
 	}
+	hint.SecondFactors, err = s.secondFactorTransitions(ctx, hint.IdentityID, hint.BatchIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read capture second factors: %w", err)
+	}
 	return &hint, nil
+}
+
+// secondFactorTransitions groups the batch's second-factor credential notices by the Kratos transaction that wrote them:
+// Kratos replaces a changed credential row (a delete and an insert), so a transaction's rows hold its before and after.
+func (s *Source) secondFactorTransitions(ctx context.Context, id uuid.UUID, batch []int64) ([]app.SecondFactorTransition, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id,tx::text,changed_at,credential_type,old_created_at,new_created_at,old_keys,new_keys
+		FROM `+s.outbox+` WHERE identity_id=$1 AND id=ANY($2) AND credential_type=ANY($3) ORDER BY id`, id, batch,
+		[]string{string(identity.SecondFactorTOTP), string(identity.SecondFactorWebAuthn), string(identity.SecondFactorRecovery)})
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	stamps := func(kind identity.SecondFactorCredential, created *time.Time, keys []identity.WebAuthnKey) []string {
+		var at []time.Time
+		switch {
+		case kind == identity.SecondFactorWebAuthn:
+			at = identity.WebAuthnSecondFactors(keys)
+		case created != nil:
+			at = []time.Time{*created}
+		}
+		out := make([]string, 0, len(at))
+		for _, t := range at {
+			out = append(out, string(kind)+":"+t.UTC().Format(time.RFC3339Nano)) // a replaced factor reads as changed
+		}
+		return out
+	}
+	var transitions []app.SecondFactorTransition
+	index := map[string]int{}
+	for rows.Next() {
+		var row struct {
+			id                     int64
+			tx, kind               string
+			changedAt              time.Time
+			oldCreated, newCreated *time.Time
+			oldKeys, newKeys       []identity.WebAuthnKey
+		}
+		if err := rows.Scan(&row.id, &row.tx, &row.changedAt, &row.kind, &row.oldCreated, &row.newCreated, &row.oldKeys, &row.newKeys); err != nil {
+			return nil, err
+		}
+		i, seen := index[row.tx]
+		if !seen {
+			i, index[row.tx] = len(transitions), len(transitions)
+			transitions = append(transitions, app.SecondFactorTransition{Before: []string{}, After: []string{}})
+		}
+		t, kind := &transitions[i], identity.SecondFactorCredential(row.kind)
+		t.Before = append(t.Before, stamps(kind, row.oldCreated, row.oldKeys)...)
+		t.After = append(t.After, stamps(kind, row.newCreated, row.newKeys)...)
+		t.At, t.Last = row.changedAt, row.id
+	}
+	for i := range transitions {
+		slices.Sort(transitions[i].Before)
+		slices.Sort(transitions[i].After)
+	}
+	return transitions, rows.Err()
 }
 
 func (s *Source) Ack(ctx context.Context, identityID uuid.UUID, ids []int64) (int64, error) {

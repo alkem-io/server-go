@@ -16,12 +16,46 @@ import (
 	"github.com/alkem-io/server-go/internal/identity"
 )
 
-func (c *Client) DeleteSecondFactor(ctx context.Context, id uuid.UUID, factor identity.SecondFactorCredential) (bool, error) {
-	_, err := c.resetAdmin(ctx, http.MethodDelete, "/"+id.String()+"/credentials/"+string(factor), nil)
+// RemoveSecondFactors removes TOTP, the recovery codes and the WebAuthn keys in one admin PATCH, so Kratos stores the
+// reset as one change and the capture tells the person once (the user, 2026-12-29). Every WebAuthn key is a second
+// factor: Kratos runs WebAuthn with passwordless: false (deploy/dev/kratos/kratos.yml and the deployed values, as legacy's
+// 29f3090c8 .build/ory/kratos/kratos.yml:71-75), passkeys are their own method, which the PATCH leaves alone, and the
+// anonymized production copy holds no passwordless WebAuthn key. A WebAuthn credential without a key, the schema's
+// e-mail identifier entry, holds no factor and stays.
+func (c *Client) RemoveSecondFactors(ctx context.Context, id uuid.UUID) ([]identity.SecondFactorCredential, error) {
+	raw, err := c.resetAdmin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
 	if errors.Is(err, domain.ErrNotFound) {
-		return false, nil
+		return nil, nil
 	}
-	return err == nil, err
+	var current kratosIdentity
+	if err == nil {
+		err = json.Unmarshal(raw, &current)
+	}
+	if err != nil || current.ID != id {
+		return nil, errors.Join(err, domain.ErrUnavailable)
+	}
+	var removed []identity.SecondFactorCredential
+	var patch []map[string]string
+	remove := func(factor identity.SecondFactorCredential, path string) {
+		removed, patch = append(removed, factor), append(patch, map[string]string{"op": "remove", "path": path})
+	}
+	if current.Credentials.TOTP != nil {
+		remove(identity.SecondFactorTOTP, "/credentials/totp")
+	}
+	if keys := current.Credentials.WebAuthn; keys != nil && len(keys.secondFactors()) > 0 {
+		remove(identity.SecondFactorWebAuthn, "/credentials/webauthn")
+	}
+	if current.Credentials.Recovery != nil {
+		remove(identity.SecondFactorRecovery, "/credentials/lookup_secret")
+	}
+	if len(patch) == 0 {
+		return nil, nil
+	}
+	body, _ := json.Marshal(patch)
+	if _, err := c.resetAdmin(ctx, http.MethodPatch, "/"+id.String(), body); err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 func (c *Client) RevokeResetSessions(ctx context.Context, id uuid.UUID) (int, error) {

@@ -61,7 +61,7 @@ A new user's registration writes an audit entry of category `identity_provisioni
 
 ### Handles
 
-A handle is 1 to 64 characters of lower-case letters, digits and single hyphens. Types with `options.handle = "minted"` get a handle from `mint_handle`, which derives it from the display name and adds a numeric suffix until it is free. The function `handle_allowed` rejects names in the `reserved_handle` table (seeded from `db/seed/platform/reserved_handle.tsv`).
+A handle is 1 to 64 characters of lower-case letters, digits and single hyphens. Types with `options.handle = "minted"` get a handle from `mint_handle`, which derives it from the display name and adds a numeric suffix until it is free, reading the candidates in growing windows. When a concurrent creation commits the minted handle first, `create_entity_with_profile` mints again, so two people with the same name signing up at once both get a handle. The function `handle_allowed` rejects names in the `reserved_handle` table (seeded from `db/seed/platform/reserved_handle.tsv`).
 
 Handles are unique per entity type and parent. Virtual contributor handles are unique across the whole platform.
 

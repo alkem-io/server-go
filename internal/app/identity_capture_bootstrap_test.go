@@ -90,9 +90,9 @@ func (t *bootstrapTx) RetireIdentityBinding(context.Context) error {
 func (t *bootstrapTx) ApplyCapturedLifecycle(context.Context, IdentityCaptureHint, string, uuid.UUID) error {
 	return errors.New("unexpected lifecycle transition during bootstrap")
 }
-func (t *bootstrapTx) ProjectIdentity(ctx context.Context, read func(context.Context) (*identity.Identity, error), initial bool) error {
+func (t *bootstrapTx) ProjectIdentity(ctx context.Context, read func(context.Context) (*identity.Identity, error), hint *IdentityCaptureHint) error {
 	t.projects++
-	return (IdentityProjector{}).ProjectLocked(ctx, t, read, initial)
+	return (IdentityProjector{}).ProjectLocked(ctx, t, read, hint == nil)
 }
 func (t *bootstrapTx) IdentityProjection(context.Context) (IdentityProjection, error) {
 	return t.projection, nil
@@ -219,7 +219,7 @@ func TestIdentityCaptureBootstrapDoesNotTransitionParkedActors(t *testing.T) {
 func TestIdentityCaptureBootstrapUnionAndGenerationRepair(t *testing.T) {
 	service, repo, provider, source := newBootstrap(t)
 	unknown := uuid.New()
-	observed := identity.Identity{ID: unknown, State: "active", Email: "unknown@example.test", FirstName: "Verified", LastName: "Person"}
+	observed := identity.Identity{ID: unknown, State: "active", Email: "unknown@example.test", FirstName: "Verified", LastName: "Person", EmailVerified: true}
 	registration := &provisionFixture{t: t, author: uuid.New(), observed: []identity.Identity{observed}}
 	service.Registration = IdentityProvisioner{Repository: registration, Provider: registration, Timeout: time.Second, CoreServiceActor: registration.author}
 	provider.pages = map[string]identity.Page{"": {IDs: []uuid.UUID{unknown}, Next: "two"}, "two": {IDs: []uuid.UUID{unknown}}}
@@ -227,7 +227,7 @@ func TestIdentityCaptureBootstrapUnionAndGenerationRepair(t *testing.T) {
 	require.ErrorIs(t, service.Bootstrap(t.Context()), domain.ErrConflict)
 	require.Equal(t, 1, provider.reads, "known binding absent from listing is read once")
 	require.Equal(t, []string{observed.Email}, registration.planned, "the same unbound key on multiple pages provisions once")
-	require.Equal(t, []string{"user", "assistant defaults", "binding", "initial projection", "created", "registration fact"}, registration.commits)
+	require.Equal(t, []string{"user", "assistant defaults", "binding", "created", "registration fact", "verified projection"}, registration.commits)
 	require.True(t, repo.tx.projection.Email == provider.observed[0].Email)
 	require.Nil(t, repo.written)
 }
