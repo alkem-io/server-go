@@ -26,7 +26,7 @@ func (s WebPush) Send(ctx context.Context, endpoint, _ string, storedKeys, paylo
 	subscription := &webpush.Subscription{Endpoint: endpoint, Keys: webpush.Keys{Auth: keys.Auth, P256dh: keys.P256DH}}
 	const ttl = 4 * 7 * 24 * 60 * 60
 	options := &webpush.Options{
-		Subscriber: s.Subscriber, VAPIDPublicKey: s.PublicKey, VAPIDPrivateKey: s.PrivateKey, TTL: ttl, HTTPClient: s.Client,
+		Subscriber: s.Subscriber, VAPIDPublicKey: s.PublicKey, VAPIDPrivateKey: s.PrivateKey, TTL: ttl, HTTPClient: noRedirects(s.Client),
 	}
 	response, err := webpush.SendNotificationWithContext(ctx, payload, subscription, options)
 	if err != nil {
