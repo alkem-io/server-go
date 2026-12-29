@@ -893,6 +893,15 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		got = <-received
 		require.Equal(t, keyworded, got.EventID)
 		require.Equal(t, "high", got.Prio, "the first edit's keyword highlights its push")
+		// A redacted edit supplies nothing, though the redaction lands before the intake reads the edit.
+		redacted := replace("pusher-edit-redacted", "another foo")
+		stack.redact(t, otherGroup, redacted, "pusher-redact-edit")
+		intake(otherGroup)
+		var redactedPushes int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND '$'||(d.payload->>'event')=$4`,
+			otherGroup, kind.ChatMatrixEventPurpose, recipient, redacted).Scan(&redactedPushes))
+		require.Zero(t, redactedPushes, "a redacted edit pushes nothing")
 		put("override/.m.rule.suppress_edits/enabled", `{"enabled":true}`)
 		stack.call(t, stack.core, http.MethodDelete, rules+"content/foo", "recipient", "", nil, http.StatusOK)
 		// Element X's per-room "All messages" under a silent account default notifies again (seed 2026-12-29, #450).

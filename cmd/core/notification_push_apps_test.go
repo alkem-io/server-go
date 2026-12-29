@@ -51,8 +51,12 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	var mu sync.Mutex
 	var sent []recordedPush
 	var stall atomic.Int64 // how long the next request takes, in ms
+	var abort atomic.Bool  // the next request ends without a response, its outcome unknown
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 		time.Sleep(time.Duration(stall.Swap(0)) * time.Millisecond)
+		if abort.Swap(false) {
+			panic(http.ErrAbortHandler)
+		}
 		raw, _ := io.ReadAll(request.Body)
 		var body map[string]any
 		assert.NoError(t, json.Unmarshal(raw, &body))
@@ -228,6 +232,15 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
 		"caller": caller, "caller_name": "Ann", "expires": time.Now().Add(2 * time.Second).UnixMilli()})
 	assert.Len(t, take(), 1, "the registration after a provider call that outlasts the ring gets no ring")
+	// When that first call's outcome is unknown, the ring may have arrived: the delivery stays sent_unknown, not ended.
+	stall.Store(3000)
+	abort.Store(true)
+	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
+		"caller": caller, "caller_name": "Ann", "expires": time.Now().Add(2 * time.Second).UnixMilli()})
+	require.Empty(t, take())
+	require.NoError(t, pool.QueryRow(ctx, `SELECT state,outcome FROM notification_delivery WHERE recipient_id=$1 AND purpose=$2
+		ORDER BY outbox_id DESC LIMIT 1`, recipient, kind.ChatCallPurpose).Scan(&state, &outcome))
+	assert.Equal(t, []string{"sent_unknown", "outcome_unknown"}, []string{state, outcome})
 }
 
 func keys(pushes map[string]recordedPush) []string {

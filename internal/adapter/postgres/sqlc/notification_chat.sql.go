@@ -38,6 +38,8 @@ LEFT JOIN LATERAL (
 ) edit ON true
 WHERE m.id=$3::uuid AND r.id=$4::uuid
   AND NOT message_redacted(m.id) AND public.actor_active(author.id)
+  -- A pushed edit that is gone or redacted is no source: its push is dropped as a removed message's is.
+  AND ($1::uuid IS NULL OR (pushed_edit.id IS NOT NULL AND NOT message_redacted(pushed_edit.id)))
 `
 
 type NotificationChatSourceParams struct {

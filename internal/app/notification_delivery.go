@@ -98,10 +98,10 @@ func deliveryResult(attempts, limit int16, err error) (string, *string) {
 		return "suppressed", new("endpoint_gone")
 	case errors.Is(err, ErrNotificationEmailBlocked):
 		return "suppressed", new("email_blacklisted")
+	case errors.Is(err, ErrNotificationSendUnknown): // before ring_ended: another registration may have got the ring
+		return "sent_unknown", new("outcome_unknown")
 	case errors.Is(err, ErrNotificationRingEnded):
 		return "suppressed", new("ring_ended")
-	case errors.Is(err, ErrNotificationSendUnknown):
-		return "sent_unknown", new("outcome_unknown")
 	case attempts >= limit:
 		return "dead_letter", new("exhausted")
 	default:

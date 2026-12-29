@@ -24,7 +24,9 @@ LEFT JOIN LATERAL (
     ORDER BY e.origin_server_ts DESC LIMIT 1
 ) edit ON true
 WHERE m.id=sqlc.arg(message_id)::uuid AND r.id=sqlc.arg(room_id)::uuid
-  AND NOT message_redacted(m.id) AND public.actor_active(author.id);
+  AND NOT message_redacted(m.id) AND public.actor_active(author.id)
+  -- A pushed edit that is gone or redacted is no source: its push is dropped as a removed message's is.
+  AND (sqlc.narg(edit_id)::uuid IS NULL OR (pushed_edit.id IS NOT NULL AND NOT message_redacted(pushed_edit.id)));
 
 -- name: RemoveChatNotificationRows :many
 WITH target AS MATERIALIZED (
