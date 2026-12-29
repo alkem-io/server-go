@@ -59,7 +59,9 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys, content json
 	var reply struct {
 		Rejected []string `json:"rejected"`
 	}
-	_ = json.NewDecoder(io.LimitReader(response.Body, matrixGatewayReplyBytes)).Decode(&reply)
+	if err := json.NewDecoder(io.LimitReader(response.Body, matrixGatewayReplyBytes)).Decode(&reply); err != nil {
+		return fmt.Errorf("matrix push gateway reply: %w: %w", app.ErrNotificationSendUnknown, err) // accepted, outcome unread
+	}
 	if slices.Contains(reply.Rejected, pusher.PushKey) {
 		return app.ErrNotificationEndpointGone
 	}

@@ -64,6 +64,9 @@ func testMountedMatrixCall(t *testing.T, pool *pgxpool.Pool, handler http.Handle
 	notifyPath := path + "/send/org.matrix.msc4075.rtc.notification/call-1"
 	notice := field(request(http.MethodPut, notifyPath, notify, member, http.StatusOK), "event_id")
 	require.Equal(t, notice, field(request(http.MethodPut, notifyPath, notify, member, http.StatusOK), "event_id"))
+	// A call signal's mentions name local users only, as a message's do: another server's user is not this one's.
+	request(http.MethodPut, path+"/send/org.matrix.msc4075.rtc.notification/call-foreign",
+		fmt.Sprintf(`{"notification_type":"ring","m.mentions":{"user_ids":["@%s:foreign.example"]}}`, actor), member, http.StatusBadRequest)
 	update(id, "restart", peer, http.StatusNotFound)
 	update(id, "restart", member, http.StatusOK)
 

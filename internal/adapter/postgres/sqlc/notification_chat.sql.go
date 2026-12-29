@@ -14,7 +14,9 @@ import (
 const NotificationChatSource = `-- name: NotificationChatSource :one
 SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::text AS parent_type,
        author.id AS author_id, author.entity_type::text AS author_type,
-       COALESCE(edit.body,m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
+       -- A pushed edit's own text; a message's latest.
+       COALESCE(CASE WHEN $1::uuid IS NOT NULL THEN pushed_edit.payload->>'body' END,edit.body,m.payload->>'body','')::text AS body,
+       reply.sender_id AS reply_author,
        COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice,
        COALESCE(room_profile.display_name,'')::text AS room_name,
        -- The pushed event's intentional mentions as stored: an edit's own, a message's, a call signal's m.mentions.

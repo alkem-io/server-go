@@ -211,6 +211,15 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, 30, ttl.Seconds(), 2, "the FCM ring lives as long as the ring")
 	assert.NotContains(t, fcmRing, "notification")
+	// A ring that has stopped ringing is not sent at all: a zero FCM ttl or a past APNs expiration still reaches a device
+	// online now.
+	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
+		"caller": caller, "caller_name": "Ann", "expires": time.Now().Add(-time.Second).UnixMilli()})
+	require.Empty(t, take(), "an ended ring reaches no registration")
+	var state, outcome string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT state,outcome FROM notification_delivery WHERE recipient_id=$1 AND purpose=$2
+		ORDER BY outbox_id DESC LIMIT 1`, recipient, kind.ChatCallPurpose).Scan(&state, &outcome))
+	assert.Equal(t, []string{"suppressed", "ring_ended"}, []string{state, outcome})
 }
 
 func keys(pushes map[string]recordedPush) []string {

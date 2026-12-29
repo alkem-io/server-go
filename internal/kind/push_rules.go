@@ -157,8 +157,9 @@ func NewPushRules(settings PushSettings, reader uuid.UUID, displayName string) P
 			rules.cores = append(rules.cores, prefilter(rule.Pattern))
 		}
 	}
-	if compiled, err := globRegexp(displayName); displayName != "" && err == nil {
-		rules.named, rules.cores = compiled, append(rules.cores, prefilter(displayName))
+	if displayName != "" { // a name is text, not a pattern: its * and ? are themselves (the prefilter's wildcards only widen)
+		rules.named = regexp.MustCompile(wordPattern(regexp.QuoteMeta(displayName)))
+		rules.cores = append(rules.cores, prefilter(displayName))
 	}
 	rules.cores = append(rules.cores, AtRoomCore)
 	return rules
@@ -193,11 +194,16 @@ func MentionsRoom(roomMention bool, body string) bool {
 	return roomMention || atRoom.MatchString(body)
 }
 
-// globRegexp is a Matrix glob matched as event_match matches content.body (and contains_display_name and content rules
-// do): case-insensitively, on a substring that starts and ends at a word boundary (the body's start or end, or a
+// globRegexp is a Matrix glob matched as event_match matches content.body (and content rules do; contains_display_name
+// matches the literal name the same way): case-insensitively, on a substring that starts and ends at a word boundary (the body's start or end, or a
 // character other than a letter, digit or underscore), `*` and `?` standing for any characters on one line.
 func globRegexp(glob string) (*regexp.Regexp, error) {
-	return regexp.Compile(`(?i)(?:^|[^\pL\pN_])(?:` + globCore(glob) + `)(?:[^\pL\pN_]|$)`)
+	return regexp.Compile(wordPattern(globCore(glob)))
+}
+
+// wordPattern is a pattern core matched between word boundaries, case-insensitively.
+func wordPattern(core string) string {
+	return `(?i)(?:^|[^\pL\pN_])(?:` + core + `)(?:[^\pL\pN_]|$)`
 }
 
 // prefilter is the glob's text as a PostgreSQL pattern that matches at least what globRegexp matches, whatever the
@@ -296,10 +302,10 @@ func (r PushRules) evaluateKind(kind string, e PushEvent) (PushOutcome, bool) {
 		}
 		return PushOutcome{}, false
 	case "room":
-		if e.AllMessages {
+		if e.AllMessages && !e.Ring { // a ring rings only whom its own rules reach (FR-009), whatever the room's rule
 			return pushOutcome(roomNotify), true
 		}
-		return PushOutcome{}, e.MentionsOnly
+		return PushOutcome{}, e.MentionsOnly || e.AllMessages
 	}
 	for i, rule := range serverPushRules[kind] {
 		if kind == "override" && i == 1 && e.Muted { // the room's mute follows the master rule

@@ -875,6 +875,26 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		_, prio = pushedAs("pusher-keyword", `{"msgtype":"m.text","body":"a foo"}`)
 		require.Equal(t, "high", prio, "the keyword highlights the push")
 		require.Equal(t, app.ConversationUnread{Notifications: counted.Notifications + 2, Highlights: counted.Highlights + 1}, groupUnread(), "and the count")
+		// An edit is judged by its own text, though a later edit lands before the intake reads it.
+		put("override/.m.rule.suppress_edits/enabled", `{"enabled":false}`)
+		edited := stack.send(t, otherGroup, "pusher-edited", plain, http.StatusOK)
+		replace := func(txn, body string) string {
+			t.Helper()
+			return stack.send(t, otherGroup, txn, fmt.Appendf(nil, `{"msgtype":"m.text","body":"* %[1]s","m.new_content":{"msgtype":"m.text",
+				"body":%[1]q},"m.relates_to":{"rel_type":"m.replace","event_id":%[2]q}}`, body, edited), http.StatusOK)
+		}
+		keyworded := replace("pusher-edit-foo", "a foo")
+		replace("pusher-edit-plain", "nothing here")
+		intake(otherGroup)
+		row = app.NotificationDelivery{Recipient: &recipient, Purpose: kind.ChatMatrixEventPurpose, Channel: "push"}
+		require.NoError(t, pool.QueryRow(ctx, `SELECT d.outbox_id,d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND '$'||(d.payload->>'event')=$4`,
+			otherGroup, kind.ChatMatrixEventPurpose, recipient, keyworded).Scan(&row.OutboxID, &row.Payload))
+		require.NoError(t, transports.send(ctx, row))
+		got = <-received
+		require.Equal(t, keyworded, got.EventID)
+		require.Equal(t, "high", got.Prio, "the first edit's keyword highlights its push")
+		put("override/.m.rule.suppress_edits/enabled", `{"enabled":true}`)
 		stack.call(t, stack.core, http.MethodDelete, rules+"content/foo", "recipient", "", nil, http.StatusOK)
 		// Element X's per-room "All messages" under a silent account default notifies again (seed 2026-12-29, #450).
 		put("underride/.m.rule.message/enabled", `{"enabled":false}`)

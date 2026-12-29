@@ -195,6 +195,8 @@ func deliveryResult(attempts, limit int16, err error) (string, *string) {
 		return "suppressed", new("endpoint_gone")
 	case errors.Is(err, ErrNotificationEmailBlocked):
 		return "suppressed", new("email_blacklisted")
+	case errors.Is(err, ErrNotificationRingEnded):
+		return "suppressed", new("ring_ended")
 	case errors.Is(err, ErrNotificationSendUnknown):
 		return "sent_unknown", new("outcome_unknown")
 	case attempts >= limit:
@@ -210,6 +212,9 @@ var ErrNotificationSendUnknown = errors.New("notification provider outcome unkno
 
 var ErrNotificationEndpointGone = errors.New("notification endpoint gone")
 var ErrNotificationEmailBlocked = errors.New("notification email blacklisted")
+
+// ErrNotificationRingEnded is a ring's push left unsent because the ring has stopped ringing.
+var ErrNotificationRingEnded = errors.New("notification ring ended")
 
 const IOSPushBadgeWindowDays int32 = 30
 

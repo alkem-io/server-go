@@ -274,7 +274,7 @@ The delivery worker (`NotificationDeliveryWorker` in `internal/app/notification_
 | `sending` | Waiting for an attempt, in an attempt, or waiting to retry after `provider_failed` |
 | `sent` | The provider accepted it |
 | `sent_unknown` | The attempt ended without a known result; it is retried |
-| `suppressed` | Deliberately not sent: `source_or_actor_erased`, `sender_erased`, `endpoint_gone` or `email_blacklisted` |
+| `suppressed` | Deliberately not sent: `source_or_actor_erased`, `sender_erased`, `endpoint_gone`, `email_blacklisted` or `ring_ended` (a ring's push after the ring stopped) |
 | `dead_letter` | Given up: `exhausted` (attempt limit) or `expired` (too old) |
 
 The platform configuration sets the attempt limit (5) and the maximum delivery age (24 hours). An attempt with no recorded result after 10 minutes is reclaimed as `sent_unknown`. Reaching `sent`, `suppressed` or `dead_letter` clears the stored destination and rendered payload. A sweep deletes final rows by their own age, in bounded batches: dead letters after `retention.dead_letter_days`, sent push rows after the 30-day iOS badge window, and other sent or suppressed rows once they are older than the longest event lifetime, when no event can still be delivered. The transport receives a stable provider key derived from the row key, so a provider that supports idempotency keys can collapse a repeated send.

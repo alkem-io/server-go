@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -212,10 +213,14 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 }
 
 // pushMessage is the delivery's message with what it carries at the send: a pusher's gateway its owner's counts, an
-// APNs registration or a messenger app the badge (its unread_count).
+// APNs registration or a messenger app the badge (its unread_count). A ring that has stopped ringing is sent to no one,
+// as a device online now would still show it.
 func (s notificationTransports) pushMessage(ctx context.Context, row app.NotificationDelivery, targets []app.NotificationPushTarget) (app.PushMessage, error) {
 	var message app.PushMessage
 	_ = json.Unmarshal(row.Payload, &message)
+	if message.Expires != nil && time.Now().UnixMilli() >= *message.Expires {
+		return message, app.ErrNotificationRingEnded
+	}
 	message.Purpose = row.Purpose
 	if row.Purpose == kind.ChatMatrixEventPurpose {
 		counts, err := s.store.MatrixPushCounts(ctx, *row.Recipient)

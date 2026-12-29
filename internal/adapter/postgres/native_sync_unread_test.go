@@ -324,6 +324,8 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	insert(1, "text", `{"body":"plain",`+refs+`}`)
 	insert(2, "text", fmt.Sprintf(`{"body":"mention",%s,"mentions":{"actors":[%q]}}`, refs, viewer))
 	insert(3, "call_notify", `{"type":"org.matrix.msc4075.rtc.notification","content":{"notification_type":"ring","m.mentions":{"room":true}},`+refs+`}`)
+	// A ring naming no one rings no one, under any room rule ("All messages" too).
+	insert(4, "call_notify", `{"type":"org.matrix.msc4075.rtc.notification","content":{"notification_type":"ring"},`+refs+`}`)
 	ids, request := matrixRulesClient(t, pool, store, viewer)
 	roomID := ids.Room(room)
 	both := func(want app.ConversationUnread, what string) {
@@ -476,9 +478,10 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
 	admin, viewer, member := creationTestActors(t, pool)
 	ids, request := matrixRulesClient(t, pool, store, viewer)
+	// A display name is text: the "?" ending this one is a question mark, not any character.
 	var name string
-	require.NoError(t, pool.QueryRow(ctx, `SELECT display_name FROM profile WHERE entity_id=$1`, viewer).Scan(&name))
-	require.NotEmpty(t, name)
+	require.NoError(t, pool.QueryRow(ctx, `UPDATE profile SET display_name=display_name||'?' WHERE entity_id=$1 RETURNING display_name`, viewer).Scan(&name))
+	require.Greater(t, len(name), 1)
 	conversations := app.ConversationService{Rooms: store}
 	const refs = `"refs":{"actors":[],"subjects":[]}`
 	// room is a group the admin created with the viewer and the member, holding the events, oldest first: kind, sender
@@ -511,6 +514,7 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 	rooms := map[string]uuid.UUID{
 		"display name":             room([3]string{"text", "member", text("hello "+name+"!", "")}),
 		"display name, m.mentions": room([3]string{"text", "member", text("hello "+name+"!", `,"mentions":{}`)}),
+		"display name as a glob":   room([3]string{"text", "member", text("hello "+strings.TrimSuffix(name, "?")+"s", "")}),
 		"user name":                room([3]string{"text", "member", text("see "+viewer.String(), "")}),
 		"@room, admin":             room([3]string{"text", "admin", text("@room look", "")}),
 		"@room, member":            room([3]string{"text", "member", text("@room look", "")}),
@@ -555,7 +559,7 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 	}
 	notify, highlight := app.ConversationUnread{Notifications: 1}, app.ConversationUnread{Notifications: 1, Highlights: 1}
 	want := map[string]app.ConversationUnread{
-		"display name": highlight, "display name, m.mentions": notify, "user name": highlight,
+		"display name": highlight, "display name, m.mentions": notify, "display name as a glob": notify, "user name": highlight,
 		"@room, admin": highlight, "@room, member": notify, "room mention, admin": highlight, "room mention, member": notify,
 		"notice": {}, "edit mentioning": {Notifications: 2, Highlights: 1}, "edit": notify, "reaction": notify, "member event": {},
 		"room ring, admin": notify, "room ring, member": {}, "ring naming the viewer": notify,
