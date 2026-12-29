@@ -2932,8 +2932,10 @@ WITH RECURSIVE route AS MATERIALIZED (
  SELECT u.id, u.link, u.entity_type, u.handle, u.created_at, u.space, u.step,count(*) FILTER (WHERE u.space) OVER (ORDER BY u.step DESC)::integer AS spaces
  FROM up u
 ), face_declaration AS MATERIALIZED (
+ -- Seek each chain type once: an equality scan can otherwise re-read the tiny registry for every type. The types come
+ -- from entity rows, whose entity_type references entity_type_config, so each seek lands on the type itself.
  SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c.requires_profile, c.specialization_table, c.max_children, c.principal_capable, c.lifecycle_kind, c.options, c.api_key_live_cap, c.authz_audiences, c.authz_principal_roles, c.credential_wildcard, c.membership_entry_role, c.membership_invitee_role, c.revoke_dependents_roles, c.authz_kind_audiences, c.authz_kind_column, c.authz_status_column, c.authz_public_annotation, c.privilege_ceiling, c.direct_grant_existing_role, c.creation_rules, c.admin_list_privilege, c.file_staging_grace_seconds, c.read_projection, c.read_can_rules, c.read_field_privileges, c.read_meta_fields, c.platform_read_fields, c.read_reference_privileges, c.authz_served_kinds, c.authz_served_privileges, c.authz_served_condition, c.default_allowed_mime, c.listing_exclusions, c.service_profile_listing_exclusions FROM (SELECT DISTINCT u.entity_type FROM up u WHERE u.id<>u.link) k
- CROSS JOIN LATERAL (SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c.requires_profile, c.specialization_table, c.max_children, c.principal_capable, c.lifecycle_kind, c.options, c.api_key_live_cap, c.authz_audiences, c.authz_principal_roles, c.credential_wildcard, c.membership_entry_role, c.membership_invitee_role, c.revoke_dependents_roles, c.authz_kind_audiences, c.authz_kind_column, c.authz_status_column, c.authz_public_annotation, c.privilege_ceiling, c.direct_grant_existing_role, c.creation_rules, c.admin_list_privilege, c.file_staging_grace_seconds, c.read_projection, c.read_can_rules, c.read_field_privileges, c.read_meta_fields, c.platform_read_fields, c.read_reference_privileges, c.authz_served_kinds, c.authz_served_privileges, c.authz_served_condition, c.default_allowed_mime, c.listing_exclusions, c.service_profile_listing_exclusions FROM entity_type_config c WHERE c.entity_type=k.entity_type OFFSET 0) c
+ CROSS JOIN LATERAL (SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c.requires_profile, c.specialization_table, c.max_children, c.principal_capable, c.lifecycle_kind, c.options, c.api_key_live_cap, c.authz_audiences, c.authz_principal_roles, c.credential_wildcard, c.membership_entry_role, c.membership_invitee_role, c.revoke_dependents_roles, c.authz_kind_audiences, c.authz_kind_column, c.authz_status_column, c.authz_public_annotation, c.privilege_ceiling, c.direct_grant_existing_role, c.creation_rules, c.admin_list_privilege, c.file_staging_grace_seconds, c.read_projection, c.read_can_rules, c.read_field_privileges, c.read_meta_fields, c.platform_read_fields, c.read_reference_privileges, c.authz_served_kinds, c.authz_served_privileges, c.authz_served_condition, c.default_allowed_mime, c.listing_exclusions, c.service_profile_listing_exclusions FROM entity_type_config c WHERE c.entity_type>=k.entity_type ORDER BY c.entity_type LIMIT 1) c
 ), seeds AS MATERIALIZED (
  SELECT u.id,u.link,u.entity_type,u.handle,u.created_at,
   CASE WHEN u.id<>r.id THEN 'parent' WHEN c.read_meta_fields IS NOT NULL THEN 'page'
@@ -3067,6 +3069,19 @@ WITH RECURSIVE route AS MATERIALIZED (
  JOIN entity_route_declarations r ON r.child_type=k.child_type
   AND CASE WHEN r.via_type IS NULL THEN k.parent_type=ANY(r.parent_types) AND k.depth>=COALESCE(r.min_level,k.depth)
    AND k.depth<=COALESCE(r.max_level,k.depth) ELSE r.via_type=k.parent_type END
+), phase_set AS MATERIALIZED (
+ -- the default phase set of each page subspace: the spaces' sets are read once by the spaces' keys (the fence keeps the
+ -- scan on those keys alone), then the stage set named default is kept
+ SELECT s.id,s.owner FROM (SELECT s.id,s.owner_entity_id AS owner,s.attribute_type_id,s.name FROM choice_set s
+  WHERE s.owner_entity_id=ANY(ARRAY(SELECT n.id FROM node n WHERE n.entity_type='space' AND n.parent<>public.platform_id()
+   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))) OFFSET 0) s
+ WHERE s.name='default' AND s.attribute_type_id=(SELECT st.id FROM attribute_type st WHERE st.namespace='core' AND st.name='stage')
+), first_phase AS MATERIALIZED (
+ -- each set's first phase, the sets' phases read once by the sets' keys
+ SELECT DISTINCT ON (s.owner) s.owner AS id,c.settings->'sidebar' AS sidebar
+ FROM choice c JOIN phase_set s ON s.id=c.choice_set_id
+ WHERE c.choice_set_id=ANY(ARRAY(SELECT s.id FROM phase_set s))
+ ORDER BY s.owner,c.sort_order,c.id
 ), root_status AS MATERIALIZED (
  SELECT r.root,(f.value).string_value AS status
  FROM (SELECT DISTINCT n.root FROM node n WHERE n.entity_type='space') r
@@ -3128,13 +3143,9 @@ LEFT JOIN fact_of f ON f.id=n.id AND 'settings'=ANY(t.allowed_fields)
 LEFT JOIN LATERAL (SELECT CASE WHEN 'settings'=ANY(t.allowed_fields) THEN s.settings END AS settings,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN s.sort_order END AS sort_order
  FROM space s WHERE s.id=n.id AND n.entity_type='space' AND t.allowed_fields&&'{settings,sortOrder}' OFFSET 0) s ON true
-LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
- WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
-  JOIN attribute_type sa ON sa.id=cs.attribute_type_id AND sa.namespace='core' AND sa.name='stage'
-  WHERE cs.owner_entity_id=n.id AND cs.name='default' AND s.settings IS NOT NULL AND n.parent<>public.platform_id()
-   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))
- ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
-CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
+CROSS JOIN LATERAL (SELECT CASE WHEN s.settings IS NOT NULL
+ THEN (SELECT jsonb_object_agg(f.id,f.sidebar) FROM first_phase f)->n.id::text END AS sidebar) fp
+CROSS JOIN LATERAL (SELECT CASE WHEN fp.sidebar IS NULL THEN s.settings
  WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',fp.sidebar)
  ELSE s.settings-'subspace_sidebar' END AS settings) ss
 LEFT JOIN LATERAL (SELECT CASE WHEN 'contentKind'=ANY(t.allowed_fields) THEN po.content_kind END AS content_kind,
@@ -3197,7 +3208,8 @@ type ReadRouteResolutionRow struct {
 }
 
 // A route selects the face of a terminal node and its ancestors.
-// a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does
+// a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does; the first phases
+// are mapped once for the statement (a phase without a sidebar maps to JSON null)
 func (q *Queries) ReadRouteResolution(ctx context.Context, arg ReadRouteResolutionParams) ([]ReadRouteResolutionRow, error) {
 	rows, err := q.db.Query(ctx, ReadRouteResolution,
 		arg.Handles,

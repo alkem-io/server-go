@@ -255,18 +255,17 @@ const ClaimBlobReplicas = `-- name: ClaimBlobReplicas :many
 WITH due AS NOT MATERIALIZED (
  SELECT r.content_hash,r.target,r.updated_at FROM blob_replica r
  JOIN blob b ON b.content_hash=r.content_hash
- JOIN storage_target t ON t.name=r.target
- WHERE t.enabled AND b.committed
+ WHERE r.target=ANY($2::text[]) AND b.committed
   AND r.state IN ('pending','failed') AND r.attempts<8
   AND (r.attempts=0 OR r.updated_at<=now()-make_interval(mins=>power(2,r.attempts)::integer))
-  AND EXISTS(SELECT FROM blob_replica s JOIN storage_target st ON st.name=s.target
-   WHERE s.content_hash=r.content_hash AND s.state='present' AND st.enabled)
+  AND EXISTS(SELECT FROM blob_replica s
+   WHERE s.content_hash=r.content_hash AND s.state='present' AND s.target=ANY($2::text[]))
 ), regular AS (
- SELECT d.content_hash, d.target, d.updated_at FROM due d WHERE NOT(d.target=ANY(COALESCE($2::text[],'{}')))
-  AND NOT(d.target=ANY(COALESCE($3::text[],'{}')))
+ SELECT d.content_hash, d.target, d.updated_at FROM due d WHERE NOT(d.target=ANY(COALESCE($3::text[],'{}')))
+  AND NOT(d.target=ANY(COALESCE($4::text[],'{}')))
  ORDER BY d.updated_at,d.content_hash,d.target LIMIT $1
 ), half_open AS (
- SELECT p.content_hash, p.target, p.updated_at FROM unnest($3::text[]) AS candidate(target)
+ SELECT p.content_hash, p.target, p.updated_at FROM unnest($4::text[]) AS candidate(target)
  CROSS JOIN LATERAL (SELECT d.content_hash, d.target, d.updated_at FROM due d WHERE d.target=candidate.target
   ORDER BY d.updated_at,d.content_hash LIMIT 1) p
 )
@@ -277,6 +276,7 @@ ORDER BY candidates.updated_at,candidates.content_hash,candidates.target LIMIT $
 
 type ClaimBlobReplicasParams struct {
 	BatchSize int32
+	Enabled   []string
 	Cooling   []string
 	Probes    []string
 }
@@ -287,8 +287,14 @@ type ClaimBlobReplicasRow struct {
 }
 
 // Exclude cooling targets before applying the batch limit. Targets ready to half-open contribute at most one probe.
+// The enabled targets come from the caller, read through FileStorageTargets, the one complete read of storage_target.
 func (q *Queries) ClaimBlobReplicas(ctx context.Context, arg ClaimBlobReplicasParams) ([]ClaimBlobReplicasRow, error) {
-	rows, err := q.db.Query(ctx, ClaimBlobReplicas, arg.BatchSize, arg.Cooling, arg.Probes)
+	rows, err := q.db.Query(ctx, ClaimBlobReplicas,
+		arg.BatchSize,
+		arg.Enabled,
+		arg.Cooling,
+		arg.Probes,
+	)
 	if err != nil {
 		return nil, err
 	}

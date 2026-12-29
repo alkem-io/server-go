@@ -57,7 +57,7 @@ WITH RECURSIVE input AS MATERIALIZED (
  FROM refs r LEFT JOIN held h ON h.target=r.id LEFT JOIN chain c ON c.id=r.id AND r.ref='parent'
 ), faces AS MATERIALIZED (
  SELECT n.* FROM node n WHERE n.privileges&&'{READ,READ_META}'::public.authz_privilege[]
-{{template "tiers.sql.tmpl"}}{{template "routes.sql.tmpl"}}), shown AS (
+{{template "tiers.sql.tmpl"}}{{template "routes.sql.tmpl"}}{{template "first_phase.sql.tmpl" "n.ref='actor'"}}), shown AS (
  SELECT NULL::uuid AS root,NULL::text AS vis WHERE false
 {{template "root_status.sql.tmpl"}}{{template "preference_actors.sql.tmpl"}}), meta_value AS (
  SELECT NULL::uuid AS id,NULL::text AS carrier,NULL::text AS key,NULL::uuid AS item,NULL::integer AS item_order,
@@ -93,14 +93,11 @@ WITH RECURSIVE input AS MATERIALIZED (
  LEFT JOIN root_status st ON st.root=h.root
  LEFT JOIN LATERAL (SELECT s.settings FROM space s WHERE h.ref='actor' AND h.entity_type='space'
   AND s.id=h.id AND h.actor_settings IS NULL AND 'settings'=ANY(h.allowed_fields) OFFSET 0) sv ON true
- -- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does
- LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
-  WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
-   JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE cs.owner_entity_id=h.id AND cs.name='default' AND sv.settings IS NOT NULL AND h.parent<>public.platform_id()
-    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
-  ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
- CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN sv.settings
+ -- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does; the first phases
+ -- are mapped once for the statement (a phase without a sidebar maps to JSON null)
+ CROSS JOIN LATERAL (SELECT CASE WHEN sv.settings IS NOT NULL
+  THEN (SELECT jsonb_object_agg(f.id,f.sidebar) FROM first_phase f)->h.id::text END AS sidebar) fp
+ CROSS JOIN LATERAL (SELECT CASE WHEN fp.sidebar IS NULL THEN sv.settings
   WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(sv.settings,'{subspace_sidebar}',fp.sidebar)
   ELSE sv.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT CASE WHEN 'firstName'=ANY(h.allowed_fields) THEN u.first_name END::text AS first_name,

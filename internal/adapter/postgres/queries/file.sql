@@ -3,15 +3,15 @@ SELECT * FROM storage_target WHERE enabled ORDER BY CASE WHEN NOT sqlc.arg(name_
 
 -- name: ClaimBlobReplicas :many
 -- Exclude cooling targets before applying the batch limit. Targets ready to half-open contribute at most one probe.
+-- The enabled targets come from the caller, read through FileStorageTargets, the one complete read of storage_target.
 WITH due AS NOT MATERIALIZED (
  SELECT r.content_hash,r.target,r.updated_at FROM blob_replica r
  JOIN blob b ON b.content_hash=r.content_hash
- JOIN storage_target t ON t.name=r.target
- WHERE t.enabled AND b.committed
+ WHERE r.target=ANY(sqlc.arg(enabled)::text[]) AND b.committed
   AND r.state IN ('pending','failed') AND r.attempts<8
   AND (r.attempts=0 OR r.updated_at<=now()-make_interval(mins=>power(2,r.attempts)::integer))
-  AND EXISTS(SELECT FROM blob_replica s JOIN storage_target st ON st.name=s.target
-   WHERE s.content_hash=r.content_hash AND s.state='present' AND st.enabled)
+  AND EXISTS(SELECT FROM blob_replica s
+   WHERE s.content_hash=r.content_hash AND s.state='present' AND s.target=ANY(sqlc.arg(enabled)::text[]))
 ), regular AS (
  SELECT d.* FROM due d WHERE NOT(d.target=ANY(COALESCE(sqlc.arg(cooling)::text[],'{}')))
   AND NOT(d.target=ANY(COALESCE(sqlc.arg(probes)::text[],'{}')))

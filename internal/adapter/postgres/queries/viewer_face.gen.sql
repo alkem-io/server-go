@@ -209,6 +209,19 @@ WITH RECURSIVE input AS MATERIALIZED (
  JOIN entity_route_declarations r ON r.child_type=k.child_type
   AND CASE WHEN r.via_type IS NULL THEN k.parent_type=ANY(r.parent_types) AND k.depth>=COALESCE(r.min_level,k.depth)
    AND k.depth<=COALESCE(r.max_level,k.depth) ELSE r.via_type=k.parent_type END
+), phase_set AS MATERIALIZED (
+ -- the default phase set of each page subspace: the spaces' sets are read once by the spaces' keys (the fence keeps the
+ -- scan on those keys alone), then the stage set named default is kept
+ SELECT s.id,s.owner FROM (SELECT s.id,s.owner_entity_id AS owner,s.attribute_type_id,s.name FROM choice_set s
+  WHERE s.owner_entity_id=ANY(ARRAY(SELECT n.id FROM node n WHERE n.entity_type='space' AND n.parent<>public.platform_id() AND n.ref='actor'
+   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))) OFFSET 0) s
+ WHERE s.name='default' AND s.attribute_type_id=(SELECT st.id FROM attribute_type st WHERE st.namespace='core' AND st.name='stage')
+), first_phase AS MATERIALIZED (
+ -- each set's first phase, the sets' phases read once by the sets' keys
+ SELECT DISTINCT ON (s.owner) s.owner AS id,c.settings->'sidebar' AS sidebar
+ FROM choice c JOIN phase_set s ON s.id=c.choice_set_id
+ WHERE c.choice_set_id=ANY(ARRAY(SELECT s.id FROM phase_set s))
+ ORDER BY s.owner,c.sort_order,c.id
 ), shown AS (
  SELECT NULL::uuid AS root,NULL::text AS vis WHERE false
 ), root_status AS MATERIALIZED (
@@ -260,14 +273,11 @@ WITH RECURSIVE input AS MATERIALIZED (
  LEFT JOIN root_status st ON st.root=h.root
  LEFT JOIN LATERAL (SELECT s.settings FROM space s WHERE h.ref='actor' AND h.entity_type='space'
   AND s.id=h.id AND h.actor_settings IS NULL AND 'settings'=ANY(h.allowed_fields) OFFSET 0) sv ON true
- -- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does
- LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
-  WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
-   JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE cs.owner_entity_id=h.id AND cs.name='default' AND sv.settings IS NOT NULL AND h.parent<>public.platform_id()
-    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
-  ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
- CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN sv.settings
+ -- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does; the first phases
+ -- are mapped once for the statement (a phase without a sidebar maps to JSON null)
+ CROSS JOIN LATERAL (SELECT CASE WHEN sv.settings IS NOT NULL
+  THEN (SELECT jsonb_object_agg(f.id,f.sidebar) FROM first_phase f)->h.id::text END AS sidebar) fp
+ CROSS JOIN LATERAL (SELECT CASE WHEN fp.sidebar IS NULL THEN sv.settings
   WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(sv.settings,'{subspace_sidebar}',fp.sidebar)
   ELSE sv.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT CASE WHEN 'firstName'=ANY(h.allowed_fields) THEN u.first_name END::text AS first_name,
