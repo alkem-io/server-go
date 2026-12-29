@@ -759,26 +759,30 @@ SELECT source.id,'burst_'||i,$1,'actor','email' FROM source CROSS JOIN generate_
 	require.Equal(t, int32(101), sends.Load())
 }
 
-// One recipient's slow provider or push gateway delays no other delivery (seed 2026-12-29, #450): each claimed delivery
-// is sent on its own, and while a send hangs the drain still claims the deliveries that arrive meanwhile.
+// One recipient's slow provider or push gateway delays no other delivery (seed 2026-12-29, #450): each claimed push is
+// sent on its own, and while a push hangs the drain still claims the deliveries that arrive meanwhile. E-mail goes one
+// at a time (seed 2026-12-29: our own relay is no stalling third party).
 func TestNotificationDrainSendsEachDeliveryOnItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
-	insert := func(purposes ...string) {
+	insert := func(channel string, purposes ...string) {
 		t.Helper()
 		_, err := pool.Exec(ctx, `WITH source AS (
  INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id
 )
 INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel)
-SELECT source.id,purpose,$1,'actor','email' FROM source CROSS JOIN unnest($2::text[]) purpose`, recipient, purposes)
+SELECT source.id,purpose,$1,'actor',$3 FROM source CROSS JOIN unnest($2::text[]) purpose`, recipient, purposes, channel)
 		require.NoError(t, err)
 	}
-	insert("a_stalled", "b_other") // the stalled delivery is claimed first
-	release, sent := make(chan struct{}), make(chan string, 4)
+	insert("push", "a_stalled", "b_other") // the stalled delivery is claimed first
+	release, releaseMail, sent := make(chan struct{}), make(chan struct{}), make(chan string, 4)
 	worker := app.NotificationDeliveryWorker{Store: store, Policy: fixtureDeliveryPolicy, Poll: 10 * time.Millisecond,
 		Send: func(_ context.Context, delivery app.NotificationDelivery) error {
-			if delivery.Purpose == "a_stalled" {
+			switch delivery.Purpose {
+			case "a_stalled":
 				<-release
+			case "d_mail_held":
+				<-releaseMail
 			}
 			sent <- delivery.Purpose
 			return nil
@@ -801,13 +805,25 @@ SELECT source.id,purpose,$1,'actor','email' FROM source CROSS JOIN unnest($2::te
 		return pool.QueryRow(ctx, `SELECT state FROM notification_delivery WHERE purpose='b_other'`).Scan(&state) == nil && state == "sent"
 	}, 30*time.Second, 10*time.Millisecond)
 	time.Sleep(100 * time.Millisecond) // the drain has read the queue again and waits on the hanging send
-	insert("c_later")
+	insert("push", "c_later")
 	require.Equal(t, "c_later", receive(), "a delivery arriving while the send hangs goes too")
 	close(release)
 	require.Equal(t, "a_stalled", receive())
 	require.NoError(t, <-drained)
 	assertNotificationDeliveryState(t, ctx, pool, "a_stalled", "sent", "", 1)
 	assertNotificationDeliveryState(t, ctx, pool, "c_later", "sent", "", 1)
+
+	insert("email", "d_mail_held", "e_mail_next")
+	go func() { drained <- worker.Drain(ctx) }()
+	select {
+	case purpose := <-sent:
+		t.Fatalf("%s went while an e-mail send hung", purpose)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(releaseMail)
+	require.Equal(t, "d_mail_held", receive())
+	require.Equal(t, "e_mail_next", receive(), "the next e-mail goes once the first is done")
+	require.NoError(t, <-drained)
 }
 
 func assertNotificationDeliveryState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, purpose, state, outcome string, attempts int16) {

@@ -53,9 +53,11 @@ type NotificationDeliveryWorker struct {
 	Poll time.Duration
 }
 
-// Drain delivers every due notification. Each claimed delivery is sent and finished on its own, so a slow provider or
-// push gateway delays no other delivery (seed 2026-12-29, #450): while sends run, the queue is read again as each send
-// settles and every Poll. It returns once nothing is due and no send runs, with every failure.
+// Drain delivers every due notification. Each claimed push is sent and finished on its own, so a slow provider or a
+// person's push gateway delays no other delivery (seed 2026-12-29, #450): while pushes run, the queue is read again as
+// each settles and every Poll. E-mail and in-app go one at a time, as our own relay is no stalling third party and a
+// burst must not open a connection per message (seed 2026-12-29). It returns once nothing is due and no send runs, with
+// every failure.
 func (w NotificationDeliveryWorker) Drain(ctx context.Context) error {
 	flight := inFlight{settled: make(chan struct{}, 1)}
 	err := w.drain(ctx, &flight)
@@ -101,18 +103,22 @@ func (w NotificationDeliveryWorker) DeliverNext(ctx context.Context) (bool, erro
 	return true, w.deliver(ctx, delivery)
 }
 
-// sendNext claims the next due delivery and sends it on its own; false when none is due.
+// sendNext claims the next due delivery and sends it, a push on its own; false when none is due.
 func (w NotificationDeliveryWorker) sendNext(ctx context.Context, flight *inFlight) (bool, error) {
 	delivery, claimed, err := w.claim(ctx)
 	if !claimed || delivery.State == "suppressed" {
 		return claimed, err
 	}
 	flight.start()
+	if delivery.Channel != "push" {
+		w.sendAlone(ctx, flight, delivery)
+		return true, nil
+	}
 	go w.sendAlone(ctx, flight, delivery)
 	return true, nil
 }
 
-// sendAlone delivers a claimed delivery for a drain that does not wait on it before claiming the next.
+// sendAlone delivers a claimed delivery and settles it in the drain's in-flight set.
 func (w NotificationDeliveryWorker) sendAlone(ctx context.Context, flight *inFlight, delivery NotificationDelivery) {
 	defer flight.sends.Done()
 	flight.done(w.deliver(ctx, delivery))

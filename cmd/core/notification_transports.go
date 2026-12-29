@@ -181,10 +181,9 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	var feedback []app.NotificationPushFeedback
 	delivered := false
 	key := row.ProviderKey()
-	platforms := s.handsets(targets)
 	for _, target := range targets {
 		configured, takes := s.takes(target, row.Purpose)
-		if target.Live && (!takes || platforms.superseded(target, message)) { // a logged-out device's registration is retired whatever the purpose
+		if !takes && target.Live { // a logged-out device's registration is retired whatever the purpose
 			continue
 		}
 		err := s.sendTarget(ctx, target, configured, key, message, row.Payload)
@@ -252,40 +251,6 @@ func (s notificationTransports) takes(target app.NotificationPushTarget, purpose
 		return configured, configured.voip || configured.fcm
 	}
 	return configured, !configured.voip
-}
-
-// handsets is which of the two mobile apps a person has live registrations of on each push platform (APNs, FCM): the
-// messenger (a configured app that is not VoIP) and the Alkemio app (no app).
-type handsets map[string]struct{ messenger, alkemio bool }
-
-func (s notificationTransports) handsets(targets []app.NotificationPushTarget) handsets {
-	platforms := handsets{}
-	for _, target := range targets {
-		if !target.Live {
-			continue
-		}
-		apps := platforms[target.Adapter]
-		if target.App == nil {
-			apps.alkemio = true
-		} else if configured, known := s.apps[*target.App]; known && !configured.voip {
-			apps.messenger = true
-		}
-		platforms[target.Adapter] = apps
-	}
-	return platforms
-}
-
-// superseded is whether the person's other app on the registration's platform takes the push instead, so one app shows
-// it (the user, through messaging-app, 2026-12-29): a push about a room (a message, a mention, a ring) goes to the
-// messenger alone where it is registered, any other push to the Alkemio app alone. Each falls back to the other app once
-// that one's registration ends (signed out, uninstalled). The server cannot tell two apps share a handset, so the
-// platform stands in for it; Web Push and Matrix pushers have no counterpart and are never superseded.
-func (h handsets) superseded(target app.NotificationPushTarget, message app.PushMessage) bool {
-	apps := h[target.Adapter]
-	if target.App == nil {
-		return message.Room != nil && apps.messenger
-	}
-	return message.Room == nil && apps.alkemio
 }
 
 // sendTarget sends one registration its form of the message: a Matrix pusher the event push with counts, a configured app the

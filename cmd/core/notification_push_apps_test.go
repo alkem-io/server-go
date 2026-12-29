@@ -98,6 +98,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	}
 	alertApp, voipApp, fcmApp, removedApp, phone := "messenger.ios", "messenger.ios.voip", "messenger.android", "removed.app", "PHONE"
 	register("apns", "default-token", nil, nil)
+	register("apns", "alert-token", &alertApp, nil)
 	register("apns", "voip-token", &voipApp, nil)
 	register("fcm", "fcm-token", &fcmApp, nil)
 	register("apns", "removed-app-token", &removedApp, nil)
@@ -146,17 +147,20 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 		require.True(t, claimed)
 	}
 
-	direct := map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(),
-		"tag": "messaging-digest-direct", "room": room}
-	deliver("user_conversation_message_direct", direct)
+	deliver("user_conversation_message_direct", map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(),
+		"tag": "messaging-digest-direct", "room": room})
 	chat := take()
-	require.ElementsMatch(t, []string{"default-token", "fcm-token"}, keys(chat),
-		"no chat push reaches PushKit, and without the messenger's alert app on APNs the Alkemio app takes it")
+	require.ElementsMatch(t, []string{"default-token", "alert-token", "fcm-token"}, keys(chat), "no chat push reaches PushKit")
 	legacy := chat["default-token"]
 	assert.Equal(t, "net.alkemio.app", legacy.topic)
 	assert.Equal(t, map[string]any{"aps": map[string]any{"alert": map[string]any{"title": "Ann", "body": "sent you a message"},
 		"badge": legacy.body["aps"].(map[string]any)["badge"]}, "url": "/?chat=" + room.String()}, legacy.body, "the existing app's push is unchanged")
-	badge := legacy.body["aps"].(map[string]any)["badge"]
+	// The messenger's pushes are event_id_only (messaging-app contract): a generic alert, ids and the unread count, no
+	// name, text or link; its extension fetches the rest through the Matrix API.
+	messenger, badge := chat["alert-token"].body, legacy.body["aps"].(map[string]any)["badge"]
+	assert.Equal(t, map[string]any{"aps": map[string]any{"alert": map[string]any{"title": "Alkemio", "body": "New message"}, "badge": badge,
+		"sound": "default", "mutable-content": float64(1), "thread-id": "!" + room.String() + ":alkemio.test"},
+		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "purpose": "user_conversation_message_direct", "unread_count": badge}, messenger)
 	assert.Equal(t, map[string]any{"token": "fcm-token", "android": map[string]any{"priority": "high"}, "data": map[string]any{
 		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "purpose": "user_conversation_message_direct",
 		"unread_count": fmt.Sprint(badge), "tag": "messaging-digest-direct"}}, chat["fcm-token"].body["message"], "FCM gets a data-only message")
@@ -181,23 +185,6 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE endpoint='rebound-token'`)
 	require.NoError(t, err)
 	assertNotificationDeliveryState(t, ctx, pool, "user_conversation_message_direct", "sent", "", 1)
-
-	// One app per platform shows each push (the user, through messaging-app, 2026-12-29): with the messenger's alert app
-	// on APNs too, a chat push goes to it alone and any other push to the Alkemio app alone; on FCM, where the messenger
-	// is the only app, it takes both.
-	register("apns", "alert-token", &alertApp, nil)
-	deliver("user_conversation_message_direct", direct)
-	chat = take()
-	require.ElementsMatch(t, []string{"alert-token", "fcm-token"}, keys(chat), "the messenger alone takes a chat push on APNs")
-	// The messenger's pushes are event_id_only (messaging-app contract): a generic alert, ids and the unread count, no
-	// name, text or link; its extension fetches the rest through the Matrix API.
-	messenger := chat["alert-token"].body
-	badge = messenger["aps"].(map[string]any)["badge"]
-	assert.Equal(t, map[string]any{"aps": map[string]any{"alert": map[string]any{"title": "Alkemio", "body": "New message"}, "badge": badge,
-		"sound": "default", "mutable-content": float64(1), "thread-id": "!" + room.String() + ":alkemio.test"},
-		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "purpose": "user_conversation_message_direct", "unread_count": badge}, messenger)
-	deliver("space_community_update", map[string]any{"title": "A space", "body": "posted an update", "url": "/space"})
-	require.ElementsMatch(t, []string{"default-token", "fcm-token"}, keys(take()), "the Alkemio app alone takes any other push on APNs")
 
 	expires := time.Now().Add(30 * time.Second).UnixMilli()
 	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
