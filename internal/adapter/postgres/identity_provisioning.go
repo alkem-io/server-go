@@ -56,7 +56,11 @@ func (t *identityProvisionTx) ProjectRegistration(ctx context.Context, actor uui
 	}
 	capture := &identityCaptureTx{store: t.BoundStore, projection: projection, live: true,
 		binding: app.IdentityCaptureBinding{ActorID: actor, IdentityID: observed.ID, State: "bound", EntityType: "user"}}
-	return capture.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, initial)
+	var hint *app.IdentityCaptureHint // an initial projection is the walk's; a sign-up created by its verification is not
+	if !initial {
+		hint = &app.IdentityCaptureHint{IdentityID: observed.ID}
+	}
+	return capture.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, hint)
 }
 
 func (t *identityProvisionTx) AppendAudit(ctx context.Context, author uuid.UUID, entry *audit.Write) error {

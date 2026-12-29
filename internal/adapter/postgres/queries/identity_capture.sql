@@ -4,7 +4,8 @@ SELECT r.actor_id::uuid AS actor_id,r.external_id::uuid AS external_id,
  COALESCE(r.parked_mode,'')::text AS parked_mode, COALESCE(r.email,'')::text AS email,
  COALESCE(r.email_verified,false)::boolean AS email_verified, COALESCE(r.terms,false)::boolean AS terms,
  r.password_cursor::timestamp AS password_cursor, (b.credential_types IS NOT NULL)::boolean AS projected,
- b.credential_types::text[] AS credential_types, b.oidc_providers::text[] AS oidc_providers, b.second_factors::text[] AS second_factors
+ b.credential_types::text[] AS credential_types, b.oidc_providers::text[] AS oidc_providers, b.second_factors::text[] AS second_factors,
+ b.capture_cursor AS capture_cursor
 FROM public.authz_identity_rows(sqlc.arg(external_id)::uuid) r
 LEFT JOIN public.identity_binding b ON b.provider='kratos' AND b.external_id=(sqlc.arg(external_id)::uuid)::text;
 
@@ -20,16 +21,19 @@ WHERE u.id=b.actor_id AND b.provider='kratos' AND b.external_id=(sqlc.arg(extern
  AND (u.password_credential_updated_at IS NULL OR u.password_credential_updated_at<=sqlc.narg(password_cursor)::timestamp);
 
 -- name: IdentityCaptureApplyMethods :execrows
--- A projection writes the methods only over those it read before it asked the provider: one that another projection
--- overtook matches no row and is retried, so neither a stale set nor a second-factor change is written twice.
+-- A projection writes the methods and the capture cursor only over those it read before it asked the provider: one that
+-- another projection overtook matches no row and is retried, so neither a stale set nor a second-factor change is
+-- written or told twice.
 UPDATE public.identity_binding b SET credential_types=sqlc.arg(credential_types)::text[],
- oidc_providers=sqlc.arg(oidc_providers)::text[], second_factors=sqlc.arg(second_factors)::text[]
+ oidc_providers=sqlc.arg(oidc_providers)::text[], second_factors=sqlc.arg(second_factors)::text[],
+ capture_cursor=sqlc.narg(capture_cursor)::bigint
 FROM public.entity e
 WHERE e.id=b.actor_id AND e.entity_type='user' AND e.authoring_scope_id IS NULL
  AND b.provider='kratos' AND b.external_id=(sqlc.arg(external_id)::uuid)::text
  AND b.actor_id=sqlc.arg(actor_id)::uuid AND b.state=sqlc.arg(expected_state)::text AND b.state IN ('bound','unconfirmed')
- AND (b.credential_types,b.oidc_providers,b.second_factors) IS NOT DISTINCT FROM
-  (sqlc.narg(read_credential_types)::text[],sqlc.narg(read_oidc_providers)::text[],sqlc.narg(read_second_factors)::text[]);
+ AND (b.credential_types,b.oidc_providers,b.second_factors,b.capture_cursor) IS NOT DISTINCT FROM
+  (sqlc.narg(read_credential_types)::text[],sqlc.narg(read_oidc_providers)::text[],sqlc.narg(read_second_factors)::text[],
+   sqlc.narg(read_capture_cursor)::bigint);
 
 -- name: IdentityCaptureFact :execrows
 INSERT INTO public.outbox(kind,aggregate_id,payload)

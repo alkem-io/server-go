@@ -185,6 +185,7 @@ func rawAllowed(pkg, name, raw string) bool {
 		"internal/adapter/kratoscapture/source.go:Source.Close",
 		"internal/adapter/kratoscapture/source.go:Source.Check",
 		"internal/adapter/kratoscapture/source.go:Source.Next",
+		"internal/adapter/kratoscapture/source.go:Source.secondFactorTransitions",
 		"internal/adapter/kratoscapture/source.go:Source.Ack",
 		"internal/adapter/kratoscapture/source.go:Source.Wait",
 	}, name) {

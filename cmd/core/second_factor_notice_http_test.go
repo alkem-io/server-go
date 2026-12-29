@@ -27,6 +27,8 @@ import (
 // The person hears of a second-factor change from the capture, whatever path stored it in Kratos: enabling and disabling
 // TOTP and generating or regenerating recovery codes notify once each; using a recovery code, or a settings submission
 // that keeps the factors, notifies nobody (the user, 2026-12-29: the notice moves from the settings hook to the capture).
+// A factor added and removed again before Core catches up tells both, as legacy's settings hook did (the user,
+// 2026-12-29: each notice comes from the capture notice's own change).
 func TestSecondFactorNoticeFromTheCapture(t *testing.T) {
 	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)
@@ -66,9 +68,13 @@ func TestSecondFactorNoticeFromTheCapture(t *testing.T) {
 	t.Cleanup(func() { runtime.close(ctx, 5*time.Second, zap.NewNop()) })
 	require.NoError(t, runtime.initialize(ctx, f.store, kratos.NewClient(provider.AdminURL, provider.PublicURL), core, 5*time.Second,
 		zaptest.NewLogger(t, zaptest.Level(zap.WarnLevel))))
-	workerContext, stopWorker := context.WithCancel(ctx)
-	worker := make(chan error, 1)
-	go func() { worker <- runtime.service.Run(workerContext, runtime.config.PollInterval); close(worker) }()
+	startWorker := func() (context.CancelFunc, chan error) {
+		workerContext, stop := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- runtime.service.Run(workerContext, runtime.config.PollInterval); close(done) }()
+		return stop, done
+	}
+	stopWorker, worker := startWorker()
 	t.Cleanup(func() { // before the source closes
 		stopWorker()
 		for range worker {
@@ -90,7 +96,7 @@ func TestSecondFactorNoticeFromTheCapture(t *testing.T) {
 		}, 15*time.Second, 25*time.Millisecond, why)
 		require.Len(t, notices(), want, why)
 	}
-	settle(0, "the first capture of the factors notifies nobody")
+	settle(0, "creating the identity sets up no second factor, so nobody is told")
 
 	var loginFlow struct{ ID uuid.UUID }
 	request(http.MethodGet, provider.PublicURL+"/self-service/login/api", "", "", http.StatusOK, &loginFlow)
@@ -171,6 +177,31 @@ func TestSecondFactorNoticeFromTheCapture(t *testing.T) {
  WHERE subject_id=$1 AND initiator_id=$2 AND effective_actor_id=$2 AND initiator_role='system'
  AND category='authentication' AND action='second_factor_changed' AND outcome='completed' ORDER BY created_at)`, f.member, core).Scan(&methods))
 	require.Equal(t, []string{"totp", "lookup_secret", "lookup_secret", "totp"}, methods, "each notice carries its method audit (L252)")
+
+	// Core is not reading the capture while the person enables TOTP and disables it again, and while a key is added through
+	// the admin API and removed again: each of the four changes is told when Core catches up.
+	stopWorker()
+	require.ErrorIs(t, <-worker, context.Canceled)
+	settings("totp_secret_key", `{"method":"totp","totp_code":%q}`)
+	settings("", `{"method":"totp","totp_unlink":true}`)
+	keys := func(value string) string {
+		return `[{"op":"add","path":"/credentials/webauthn/config/credentials","value":` + value + `}]`
+	}
+	request(http.MethodPatch, provider.AdminURL+"/admin/identities/"+member.ID.String(), keys(`[{"id":"a2V5","public_key":"cHVibGlj",
+ "attestation_type":"none","authenticator":{"aaguid":"AAAAAAAAAAAAAAAAAAAAAA==","sign_count":0,"clone_warning":false},
+ "display_name":"fixture key","added_at":"2026-12-29T10:00:00Z","is_passwordless":false}]`), "", http.StatusOK, nil)
+	request(http.MethodPatch, provider.AdminURL+"/admin/identities/"+member.ID.String(), keys(`[]`), "", http.StatusOK, nil)
+	var pending int
+	require.NoError(t, provider.Owner.QueryRow(ctx, `SELECT count(*) FROM kratos_outbox WHERE identity_id=$1 AND credential_type IS NOT NULL`, member.ID).Scan(&pending))
+	require.Positive(t, pending, "the changes wait in the capture")
+	stopWorker, worker = startWorker()
+	settle(8, "a factor added and removed again tells both, for TOTP and for a WebAuthn key")
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT payload->>'method' FROM audit_entry
+ WHERE subject_id=$1 AND initiator_id=$2 AND initiator_role='system' AND action='second_factor_changed' ORDER BY created_at,id)`, f.member, core).Scan(&methods))
+	require.Equal(t, []string{"totp", "lookup_secret", "lookup_secret", "totp", "totp", "totp", "webauthn", "webauthn"}, methods)
+	var stored []string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT second_factors FROM identity_binding WHERE actor_id=$1`, f.member).Scan(&stored))
+	require.Len(t, stored, 1, "the binding keeps the factors Kratos holds now: the recovery codes")
 
 	stopWorker()
 	require.ErrorIs(t, <-worker, context.Canceled)

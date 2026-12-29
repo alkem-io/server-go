@@ -44,6 +44,30 @@ const (
 	SecondFactorRecovery SecondFactorCredential = "lookup_secret"
 )
 
+// Stamp is a second factor of this type as the capture compares it, "<type>:<time it was set up>", so a replaced factor
+// reads as changed.
+func (c SecondFactorCredential) Stamp(at time.Time) string {
+	return string(c) + ":" + at.UTC().Format(time.RFC3339Nano)
+}
+
+// WebAuthnKey is one key's metadata in a Kratos WebAuthn credential's configuration; Core reads no key material.
+type WebAuthnKey struct {
+	Passwordless bool      `json:"is_passwordless"`
+	AddedAt      time.Time `json:"added_at"`
+}
+
+// WebAuthnSecondFactors lists when each key that is not passwordless was added: Kratos also keeps a key-less WebAuthn
+// entry for the identity schema's e-mail identifier (deploy/dev/kratos/identity.schema.json), which is no second factor.
+func WebAuthnSecondFactors(keys []WebAuthnKey) []time.Time {
+	var added []time.Time
+	for _, key := range keys {
+		if !key.Passwordless {
+			added = append(added, key.AddedAt)
+		}
+	}
+	return added
+}
+
 // Session is a live browser session at the identity provider: who, and how they actually authenticated.
 type Session struct {
 	IdentityID      uuid.UUID

@@ -292,26 +292,15 @@ type kratosCredential struct {
 // webauthnKeys is the WebAuthn key metadata include_credential=webauthn returns; Core reads no key material.
 type webauthnKeys struct {
 	Config struct {
-		Credentials []struct {
-			Passwordless bool      `json:"is_passwordless"`
-			AddedAt      time.Time `json:"added_at"`
-		} `json:"credentials"`
+		Credentials []identity.WebAuthnKey `json:"credentials"`
 	} `json:"config"`
 }
 
-// secondFactors lists when each enrolled key that is not passwordless was added: Kratos also keeps a key-less WebAuthn
-// entry for the identity schema's e-mail identifier (deploy/dev/kratos/identity.schema.json), which is no second factor.
 func (w *webauthnKeys) secondFactors() []time.Time {
 	if w == nil {
 		return nil
 	}
-	var added []time.Time
-	for _, key := range w.Config.Credentials {
-		if !key.Passwordless {
-			added = append(added, key.AddedAt)
-		}
-	}
-	return added
+	return identity.WebAuthnSecondFactors(w.Config.Credentials)
 }
 
 func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
@@ -337,7 +326,7 @@ func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
 		if !slices.Contains(idn.CredentialTypes, string(kind)) {
 			idn.CredentialTypes = append(idn.CredentialTypes, string(kind))
 		}
-		idn.SecondFactors = append(idn.SecondFactors, string(kind)+":"+at.UTC().Format(time.RFC3339Nano))
+		idn.SecondFactors = append(idn.SecondFactors, kind.Stamp(at))
 	}
 	if k.Credentials.TOTP != nil {
 		factor(identity.SecondFactorTOTP, k.Credentials.TOTP.CreatedAt)

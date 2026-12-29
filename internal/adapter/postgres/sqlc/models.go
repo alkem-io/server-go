@@ -3324,6 +3324,7 @@ type IdentityBinding struct {
 	OidcProviders             []string
 	Machine                   AuthzLifecycleMachine
 	SecondFactors             []string
+	CaptureCursor             *int64
 }
 
 type Implication struct {

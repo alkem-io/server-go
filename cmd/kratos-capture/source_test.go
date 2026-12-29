@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/kratoscapture"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/identity"
 )
 
 func TestCaptureSource(t *testing.T) {
@@ -134,6 +137,73 @@ func TestCaptureSource(t *testing.T) {
 		require.Equal(t, delayed, next.ID)
 		require.Equal(t, "identity_verifiable_addresses", next.Source)
 		_, err = source.Ack(ctx, subject, next.BatchIDs)
+		require.NoError(t, err)
+	})
+
+	t.Run("a credential notice says what changed, one second-factor change per Kratos transaction", func(t *testing.T) {
+		subject := uuid.New()
+		_, err := db.Exec(ctx, `INSERT INTO identities(id,schema_id,traits,created_at,updated_at) VALUES($1,'default','{}',now(),now())`, subject)
+		require.NoError(t, err)
+		enabled := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+		added, passkey, generated, rotated := enabled.Add(5*time.Minute), enabled.Add(6*time.Minute), enabled.Add(10*time.Minute), enabled.Add(20*time.Minute)
+		insert := `INSERT INTO identity_credentials(id,identity_id,identity_credential_type_id,config,created_at,updated_at)
+ SELECT uuidv7(),$1,id,$3::jsonb,$4::timestamp,now() FROM identity_credential_types WHERE name=$2`
+		drop := `DELETE FROM identity_credentials c USING identity_credential_types t
+ WHERE c.identity_credential_type_id=t.id AND c.identity_id=$1 AND t.name=$2`
+		keys := func(entries ...string) string {
+			return `{"credentials":[` + strings.Join(entries, ",") + `],"user_handle":"aGFuZGxl"}`
+		}
+		key := fmt.Sprintf(`{"id":"a2V5","public_key":"cHVibGlj","is_passwordless":false,"added_at":%q}`, added.Format(time.RFC3339))
+		pass := fmt.Sprintf(`{"id":"cGFzcw","public_key":"cHVibGlj","is_passwordless":true,"added_at":%q}`, passkey.Format(time.RFC3339))
+		inTx := func(statements ...[]any) {
+			t.Helper()
+			require.NoError(t, pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+				for _, s := range statements {
+					if _, err := tx.Exec(ctx, s[0].(string), s[1:]...); err != nil {
+						return err
+					}
+				}
+				return nil
+			}))
+		}
+		// Enabling TOTP and adding a key (beside a passkey, which is no second factor) in one transaction, as an import does.
+		inTx([]any{insert, subject, "totp", `{"totp_url":"otpauth://totp/never-captured"}`, enabled},
+			[]any{insert, subject, "webauthn", keys(key, pass), enabled},
+			[]any{insert, subject, "password", `{"hashed_password":"never-captured"}`, enabled})
+		// Kratos replaces a changed credential: removing the key deletes the row and inserts its successor.
+		inTx([]any{drop, subject, "webauthn"}, []any{insert, subject, "webauthn", keys(pass), enabled})
+		inTx([]any{insert, subject, "lookup_secret", `{"recovery_codes":[{"code":"never-captured"}]}`, generated})
+		// Using a recovery code keeps its credential's creation time; regenerating writes a new one.
+		inTx([]any{drop, subject, "lookup_secret"}, []any{insert, subject, "lookup_secret", `{"recovery_codes":[{"code":"never-captured","used_at":"2026-12-29T09:00:00Z"}]}`, generated})
+		inTx([]any{`UPDATE identity_credentials c SET created_at=$2::timestamp FROM identity_credential_types t
+ WHERE c.identity_credential_type_id=t.id AND c.identity_id=$1 AND t.name='lookup_secret'`, subject, rotated})
+
+		batch, err := source.Next(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, batch)
+		require.Equal(t, subject, batch.IdentityID)
+		totp, webauthn, codes := identity.SecondFactorTOTP.Stamp, identity.SecondFactorWebAuthn.Stamp, identity.SecondFactorRecovery.Stamp
+		got := make([][2][]string, 0, len(batch.SecondFactors))
+		for i, change := range batch.SecondFactors {
+			got = append(got, [2][]string{change.Before, change.After})
+			require.False(t, change.At.IsZero())
+			require.Contains(t, batch.BatchIDs, change.Last)
+			if i > 0 {
+				require.Greater(t, change.Last, batch.SecondFactors[i-1].Last)
+			}
+		}
+		require.Equal(t, [][2][]string{
+			{{}, {totp(enabled), webauthn(added)}},
+			{{webauthn(added)}, {}},
+			{{}, {codes(generated)}},
+			{{codes(generated)}, {codes(generated)}},
+			{{codes(generated)}, {codes(rotated)}},
+		}, got)
+		var copied int
+		require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM kratos_outbox WHERE identity_id=$1 AND (old_keys::text LIKE '%never-captured%'
+ OR new_keys::text LIKE '%never-captured%' OR (credential_type<>'webauthn' AND (old_keys IS NOT NULL OR new_keys IS NOT NULL)))`, subject).Scan(&copied))
+		require.Zero(t, copied, "only a WebAuthn credential's key metadata is copied, never another configuration")
+		_, err = source.Ack(ctx, subject, batch.BatchIDs)
 		require.NoError(t, err)
 	})
 

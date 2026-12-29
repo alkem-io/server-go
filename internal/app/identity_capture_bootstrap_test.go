@@ -90,9 +90,9 @@ func (t *bootstrapTx) RetireIdentityBinding(context.Context) error {
 func (t *bootstrapTx) ApplyCapturedLifecycle(context.Context, IdentityCaptureHint, string, uuid.UUID) error {
 	return errors.New("unexpected lifecycle transition during bootstrap")
 }
-func (t *bootstrapTx) ProjectIdentity(ctx context.Context, read func(context.Context) (*identity.Identity, error), initial bool) error {
+func (t *bootstrapTx) ProjectIdentity(ctx context.Context, read func(context.Context) (*identity.Identity, error), hint *IdentityCaptureHint) error {
 	t.projects++
-	return (IdentityProjector{}).ProjectLocked(ctx, t, read, initial)
+	return (IdentityProjector{}).ProjectLocked(ctx, t, read, hint == nil)
 }
 func (t *bootstrapTx) IdentityProjection(context.Context) (IdentityProjection, error) {
 	return t.projection, nil

@@ -29,7 +29,8 @@ type IdentityCaptureTx interface {
 	ReconcileIdentityBinding(context.Context, bool, uuid.UUID) error
 	RetireIdentityBinding(context.Context) error
 	ApplyCapturedLifecycle(context.Context, IdentityCaptureHint, string, uuid.UUID) error
-	ProjectIdentity(context.Context, func(context.Context) (*identity.Identity, error), bool) error
+	// ProjectIdentity projects the observed identity; hint is the capture batch it answers, nil for the bootstrap walk.
+	ProjectIdentity(context.Context, func(context.Context) (*identity.Identity, error), *IdentityCaptureHint) error
 }
 
 type IdentityCaptureRepository interface {

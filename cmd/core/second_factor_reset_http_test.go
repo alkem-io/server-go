@@ -202,6 +202,9 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
  SELECT uuidv7(), i.id, t.id, '{}'::jsonb, now(), now(), i.nid
  FROM identities i CROSS JOIN identity_credential_types t WHERE i.id=$1 AND t.name='totp'`, member.ID)
 	require.NoError(t, err)
+	// The factor predates the capture: a notice of its setup would be told as a change of its own.
+	_, err = provider.Owner.Exec(ctx, `DELETE FROM kratos_outbox WHERE identity_id=$1`, member.ID)
+	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
  VALUES($1,'kratos',$2,'bound',now())`, f.member, member.ID.String())
 	require.NoError(t, err)

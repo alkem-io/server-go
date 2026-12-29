@@ -71,7 +71,7 @@ func testIssuedIdentityNotifications(t *testing.T) {
 	project := func() {
 		t.Helper()
 		require.NoError(t, store.WithIdentityCaptureWrite(ctx, observed.ID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
-			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return &observed, nil }, false)
+			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return &observed, nil }, &app.IdentityCaptureHint{})
 		}))
 	}
 	changed := now.Add(time.Second)

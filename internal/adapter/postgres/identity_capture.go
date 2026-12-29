@@ -215,21 +215,20 @@ func (t *transaction) parkFromProvider(ctx context.Context, id uuid.UUID, state 
 	return false, err
 }
 
-func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(context.Context) (*identity.Identity, error), initial bool) error {
+func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(context.Context) (*identity.Identity, error), hint *app.IdentityCaptureHint) error {
 	if !t.live || t.binding.State == "deleted" {
 		return domain.ErrInvalid
 	}
 	// Only a binding's first projection is initial: a later walk, such as migration 0055's, records the facts of any
 	// change still pending, where an initial projection would take it as the baseline and drop its fact.
-	initial = initial && !t.read.Projected
+	initial := hint == nil && !t.read.Projected
 	var methods, providers, factors []string
-	var at time.Time
 	err := (app.IdentityProjector{}).ProjectLocked(ctx, t, func(ctx context.Context) (*identity.Identity, error) {
 		observed, err := read(ctx)
 		if err != nil || observed == nil {
 			return observed, err
 		}
-		factors, at = append([]string{}, observed.SecondFactors...), observed.UpdatedAt
+		factors = append([]string{}, observed.SecondFactors...)
 		slices.Sort(factors)
 		methods, err = normalizedIdentityMethods(observed.CredentialTypes, "password", "oidc", "passkey",
 			string(identity.SecondFactorTOTP), string(identity.SecondFactorWebAuthn), string(identity.SecondFactorRecovery))
@@ -245,10 +244,15 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	if err != nil {
 		return err
 	}
+	cursor, entries, events, err := t.secondFactorNotices(hint)
+	if err != nil {
+		return err
+	}
 	applied, err := t.store.q.IdentityCaptureApplyMethods(ctx, sqlc.IdentityCaptureApplyMethodsParams{
 		ExternalID: t.binding.IdentityID, ActorID: t.binding.ActorID, ExpectedState: t.binding.State,
-		CredentialTypes: methods, OidcProviders: providers, SecondFactors: factors,
+		CredentialTypes: methods, OidcProviders: providers, SecondFactors: factors, CaptureCursor: cursor,
 		ReadCredentialTypes: t.read.CredentialTypes, ReadOidcProviders: t.read.OidcProviders, ReadSecondFactors: t.read.SecondFactors,
+		ReadCaptureCursor: t.read.CaptureCursor,
 	})
 	if err != nil {
 		return mapErr(err)
@@ -256,12 +260,32 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	if applied == 0 {
 		return domain.ErrConflict
 	}
-	// The person hears of a second-factor change from this transaction, whatever path changed it in Kratos.
-	entries, events, err := app.SecondFactorChange(t.binding.ActorID, t.read.SecondFactors, factors, at, initial)
-	if err != nil {
-		return err
-	}
 	return t.recordObservation(ctx, entries, events)
+}
+
+// secondFactorNotices is what the person is told of the batch's second-factor changes, each from the capture notices of
+// the Kratos transaction that made it, whatever path that was, and the capture cursor after them. Each notice is told
+// once: the cursor is the last one told, and Kratos writes an identity's credentials after locking its row, so their
+// notices are numbered in the order they commit. The walk starts the cursor again, as notice ids are ordered only within
+// one capture installation.
+func (t *identityCaptureTx) secondFactorNotices(hint *app.IdentityCaptureHint) (*int64, []*audit.Write, []kind.OutboxEvent, error) {
+	if hint == nil {
+		return nil, nil, nil, nil
+	}
+	cursor := t.read.CaptureCursor
+	var entries []*audit.Write
+	var events []kind.OutboxEvent
+	for _, change := range hint.SecondFactors {
+		if cursor != nil && change.Last <= *cursor {
+			continue
+		}
+		told, facts, err := app.SecondFactorChange(t.binding.ActorID, change.Before, change.After, change.At)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		entries, events, cursor = append(entries, told...), append(events, facts...), &change.Last
+	}
+	return cursor, entries, events, nil
 }
 
 // recordObservation writes what the platform observed at the provider, as the core service actor, with its facts.
