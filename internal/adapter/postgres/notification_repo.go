@@ -356,7 +356,7 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo, EditID: fact.Edit,
 			})
 			chatSource = kind.ChatNotificationSource{Kind: row.RoomKind, Parent: row.ParentID, ParentType: row.ParentType,
-				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice, RoomName: row.RoomName}
+				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice, RoomName: row.RoomName, Joined: row.Joined}
 			chatSource.Mentioned, chatSource.RoomMention, chatSource.HasMentions = storedMentions(row.Mentions)
 			chatErr, chatLoaded = mapErr(err), true
 		}
@@ -851,7 +851,7 @@ func (s *BoundStore) unreadConversations(ctx context.Context, reader uuid.UUID, 
 	counted := make(map[uuid.UUID]unreadRoom, len(rooms))
 	for _, room := range rooms {
 		if level := levels[[2]uuid.UUID{reader, room.ID}]; !level.muted {
-			counted[room.ID] = unreadRoom{direct: room.Direct, conversation: true, mentionsOnly: level.mentionsOnly, allMessages: level.allMessages}
+			counted[room.ID] = unreadRoom{oneToOne: room.Joined == 2, conversation: true, mentionsOnly: level.mentionsOnly, allMessages: level.allMessages}
 		}
 	}
 	params.Recipient = reader

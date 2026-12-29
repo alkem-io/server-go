@@ -25,6 +25,7 @@ func TestNotificationDigestRoomsReadsRecipientKeys(t *testing.T) {
 		relation, alias, keys string
 	}{
 		{"credential", "c", `actor_id = \$\d+`},
+		{"credential", "c_1", `resource_id = ANY`}, // each readable room's joined members
 		{"room", "candidate", `id = ANY`},
 		{"profile", "p", `entity_id = ANY`},
 		{"notification_preference", "preference", `user_id = \$\d+.*purpose_id = purpose.id`},

@@ -107,7 +107,10 @@ func (s PushSettings) actions(kind string, rule PushRule) []any {
 
 // PushEvent is what Core's evaluation reads of an event, for one reader: the facts the default rules' conditions test.
 type PushEvent struct {
-	Direct, Notice, Ring, CallInvite, Edit, Member, Reaction bool
+	Notice, Ring, CallInvite, Edit, Member, Reaction bool
+	// The room has two joined members (room_member_count == 2), as Synapse counts them: a direct room, or a group down to
+	// two.
+	OneToOne bool
 	// Its intentional mentions (m.mentions): whether it carries them, names the reader, mentions the room.
 	HasMentions, MentionsMe, RoomMention bool
 	// The sender's power level reaches the room's notifications.room level (sender_notification_permission).
@@ -265,7 +268,7 @@ var pushRuleMatches = map[string]func(PushEvent) bool{
 	".m.rule.reaction":                             func(e PushEvent) bool { return e.Reaction },
 	".m.rule.suppress_edits":                       func(e PushEvent) bool { return e.Edit },
 	".m.rule.call":                                 func(e PushEvent) bool { return e.CallInvite },
-	".m.rule.room_one_to_one":                      func(e PushEvent) bool { return e.Direct && message(e) },
+	".m.rule.room_one_to_one":                      func(e PushEvent) bool { return e.OneToOne && message(e) },
 	".m.rule.message":                              message,
 	// Event types this server never carries: no invite membership, poll, encrypted event, tombstone or server ACL exists.
 	".m.rule.invite_for_me":                          never,

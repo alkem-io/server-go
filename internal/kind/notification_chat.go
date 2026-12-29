@@ -55,6 +55,7 @@ type ChatNotificationSource struct {
 	// call signal's mentions name (a message's are its fact's).
 	HasMentions, RoomMention bool
 	Mentioned                []uuid.UUID
+	Joined                   int64 // the room's joined members
 }
 
 type NotificationUnreadRoom struct {
@@ -142,7 +143,7 @@ func chatParticipants(roomKind string) chatRecipients {
 		audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
 			when(room.Kind == roomKind && room.AuthorType != "virtual_contributor" && room.AuthorType != "agent")
 		audience.MuteRoom, audience.Mentioned = fact.Room, append([]uuid.UUID{}, fact.Mentioned...)
-		audience.Push = &PushEvent{Direct: room.Kind == "direct", Body: room.Body}
+		audience.Push = &PushEvent{OneToOne: room.Joined == 2, Body: room.Body}
 		if room.Kind == roomKind && roomKind == "group" && len(fact.Mentioned) > 0 {
 			audience.SupersededBy = ChatMentionPurpose
 		}
@@ -167,7 +168,7 @@ func completePush(ctx context.Context, reads NotificationReads, fact ChatNotific
 func callRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
 	audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).when(room.Kind == "direct" || room.Kind == "group")
 	audience.MuteRoom, audience.Mentioned = fact.Room, room.Mentioned
-	audience.Push = &PushEvent{Direct: room.Kind == "direct", Ring: true}
+	audience.Push = &PushEvent{Ring: true}
 	return audience
 }
 
@@ -185,7 +186,7 @@ var matrixEvent = resolveNotificationFact(func(ctx context.Context, event Outbox
 	}
 	audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).when(room.Kind == "direct" || room.Kind == "group")
 	audience.MuteRoom, audience.Mentioned, audience.PushersOnly = fact.Room, append([]uuid.UUID{}, fact.Mentioned...), true
-	audience.Push = &PushEvent{Direct: room.Kind == "direct", Ring: ring, Notice: room.Notice, Edit: fact.Edit != nil}
+	audience.Push = &PushEvent{OneToOne: room.Joined == 2, Ring: ring, Notice: room.Notice, Edit: fact.Edit != nil}
 	if ring {
 		audience.Mentioned = room.Mentioned
 	} else {

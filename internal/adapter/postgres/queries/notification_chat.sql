@@ -8,7 +8,11 @@ SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::te
        COALESCE(room_profile.display_name,'')::text AS room_name,
        -- The pushed event's intentional mentions as stored: an edit's own, a message's, a call signal's m.mentions.
        (CASE WHEN sqlc.narg(edit_id)::uuid IS NOT NULL THEN pushed_edit.payload->'mentions'
-             ELSE COALESCE(m.payload->'mentions',m.payload#>'{content,m.mentions}') END)::jsonb AS mentions
+             ELSE COALESCE(m.payload->'mentions',m.payload#>'{content,m.mentions}') END)::jsonb AS mentions,
+       -- The room's joined members, which room_member_count matches (Synapse's count, the sync summary's).
+       (SELECT count(DISTINCT c.actor_id) FROM credential c
+        WHERE c.resource_id=r.id AND c.role::public.authz_relation=ANY(ARRAY['member','admin']::public.authz_relation[])
+          AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()) AND public.actor_active(c.actor_id))::bigint AS joined
 FROM message m JOIN room r ON r.id=m.scope_id
 LEFT JOIN profile room_profile ON room_profile.entity_id=r.id
 JOIN entity room_entity ON room_entity.id=r.id
@@ -71,7 +75,7 @@ WITH settings AS MATERIALIZED (
             ))
       ))
 ), readable AS MATERIALIZED (
-    SELECT r.id, r.kind='direct' AS direct, CASE WHEN r.kind='direct' AND r.pair_key IS NOT NULL THEN
+    SELECT r.id, CASE WHEN r.kind='direct' AND r.pair_key IS NOT NULL THEN
         CASE WHEN split_part(r.pair_key,':',1)=sqlc.arg(recipient)::uuid::text THEN split_part(r.pair_key,':',2)::uuid
              ELSE split_part(r.pair_key,':',1)::uuid END END AS peer_id
     FROM (SELECT array_agg(ROW(id,sqlc.arg(privilege)::authz_privilege)::authz_demand) AS demands FROM rooms HAVING count(*)>0) d
@@ -81,11 +85,19 @@ WITH settings AS MATERIALIZED (
 ), faces AS MATERIALIZED (
     SELECT p.entity_id,p.display_name FROM profile p
     WHERE p.entity_id=ANY(ARRAY(SELECT id FROM readable UNION SELECT peer_id FROM readable WHERE peer_id IS NOT NULL))
+), members AS MATERIALIZED (
+    -- Each room's joined members, which room_member_count matches (Synapse's count, the sync summary's).
+    SELECT c.resource_id,count(DISTINCT c.actor_id) AS joined FROM credential c
+    WHERE c.resource_id=ANY(ARRAY(SELECT id FROM readable))
+      AND c.role::public.authz_relation=ANY(ARRAY['member','admin']::public.authz_relation[])
+      AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()) AND public.actor_active(c.actor_id)
+    GROUP BY c.resource_id
 )
-SELECT r.id,r.direct,COALESCE(peer.display_name,profile.display_name,'')::text AS name,settings.options,
+SELECT r.id,COALESCE(members.joined,0)::bigint AS joined,COALESCE(peer.display_name,profile.display_name,'')::text AS name,settings.options,
        settings.email,settings.push,COALESCE(settings.first_name,'')::text AS first_name,
        COALESCE(settings.viewer_name,'')::text AS viewer_name
 FROM readable r CROSS JOIN settings
 LEFT JOIN faces profile ON profile.entity_id=r.id
 LEFT JOIN faces peer ON peer.entity_id=r.peer_id
+LEFT JOIN members ON members.resource_id=r.id
 ORDER BY r.id;

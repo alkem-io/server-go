@@ -367,7 +367,7 @@ func readConversationUnread(ctx context.Context, bound *BoundStore, page *app.Co
 		// A muted room counts nothing, as a Matrix server counts a room under a dont_notify override rule.
 		if !rooms[i].State.IsSpace && !rooms[i].Tags[app.MatrixMutedTag] {
 			index[rooms[i].ID], name = i, rooms[i].ViewerName // the reader's display name, the same in every room
-			counted[rooms[i].ID] = unreadRoom{direct: rooms[i].DirectPeer != uuid.Nil, conversation: rooms[i].IsConversation,
+			counted[rooms[i].ID] = unreadRoom{oneToOne: rooms[i].Others == 1, conversation: rooms[i].IsConversation,
 				mentionsOnly: rooms[i].Tags[app.MatrixMentionsOnlyTag], allMessages: rooms[i].Tags[app.MatrixAllMessagesTag]}
 		}
 	}
@@ -396,8 +396,9 @@ func readConversationUnread(ctx context.Context, bound *BoundStore, page *app.Co
 // when they ring.
 var matrixCallTypes = []string{"m.call.invite", "org.matrix.msc4075.call.notify", "org.matrix.msc4075.rtc.notification"}
 
-// unreadRoom is a room a count reads, as the push rules see it, with the reader's mentions-only level of it.
-type unreadRoom struct{ direct, conversation, mentionsOnly, allMessages bool }
+// unreadRoom is a room a count reads, as the push rules see it (oneToOne: two joined members, the reader and one other),
+// with the reader's notification level of it.
+type unreadRoom struct{ oneToOne, conversation, mentionsOnly, allMessages bool }
 
 // unreadCount is a room or thread lane's unread events counted under the reader's push rules, and the rings and call
 // invites among its notifications.
@@ -437,7 +438,7 @@ func (s *BoundStore) countUnread(ctx context.Context, rules kind.PushRules, room
 			continue
 		}
 		room := rooms[row.RoomID]
-		event.Direct, event.MentionsOnly, event.AllMessages = room.direct, room.mentionsOnly, room.allMessages
+		event.OneToOne, event.MentionsOnly, event.AllMessages = room.oneToOne, room.mentionsOnly, room.allMessages
 		event.SenderNotifies = notifies[[2]uuid.UUID{row.RoomID, row.Notifier}]
 		notifications, highlights := rules.Count(event, row.Events)
 		key := [2]uuid.UUID{row.RoomID, row.ThreadRoot}

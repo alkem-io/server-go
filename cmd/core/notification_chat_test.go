@@ -395,6 +395,10 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 	recipient, recipientSubject := convOtherActor(t, pool, "mute-recipient", "Mute recipient")
 	direct, group := convRoom(t, pool, sender, recipient, true), convRoom(t, pool, sender, recipient, false)
 	otherGroup := convRoom(t, pool, sender, recipient, false)
+	// A group of three, as a group of two matches the one-to-one rule (room_member_count 2, as Synapse counts members).
+	third, _ := convOtherActor(t, pool, "mute-third", "Mute third")
+	_, err := pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, third, otherGroup)
+	require.NoError(t, err)
 	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
 		"uploader":  {Subject: senderSubject, RequesterID: sender, EffectiveID: sender, DeviceID: "MUTE-SEND"},
 		"recipient": {Subject: recipientSubject, RequesterID: recipient, EffectiveID: recipient, DeviceID: "MUTE-READ"},
@@ -653,8 +657,12 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 
 		rules(http.MethodPut, "underride/.m.rule.message/enabled", `{"enabled":false}`)
 		require.Equal(t, before+1, settled(otherGroup, "toggle-off", string(plain), "group"), "with the message rule off a group message alerts no one")
+		pair := convRoom(t, pool, sender, recipient, false)
+		require.Equal(t, before+2, settled(pair, "toggle-pair", string(plain), "group"), "a group of two matches the one-to-one rule, which still alerts")
+		_, path = deliveries(recipient, "group", "push")
+		require.Equal(t, "/?chat="+pair.String(), path, "the digest counts the group of two under the one-to-one rule")
 		rules(http.MethodPut, "underride/.m.rule.message/enabled", `{"enabled":true}`)
-		require.Equal(t, before+2, settled(otherGroup, "toggle-on", string(plain), "group"), "turning it on again restores the alerts")
+		require.Equal(t, before+3, settled(otherGroup, "toggle-on", string(plain), "group"), "turning it on again restores the alerts")
 		directBefore, _ := deliveries(recipient, "direct", "push")
 		rules(http.MethodPut, "underride/.m.rule.room_one_to_one/actions", `{"actions":[]}`)
 		require.Equal(t, directBefore, settled(direct, "toggle-direct", string(plain), "direct"), "a one-to-one rule that does not notify silences direct messages")
@@ -816,6 +824,12 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		got = <-received
 		require.Equal(t, groupEvent, got.EventID)
 		require.Equal(t, "low", got.Prio, "a group message only notifies, so it goes at low priority")
+		pair := convRoom(t, pool, sender, recipient, false)
+		stack.send(t, pair, "pusher-pair", plain, http.StatusOK)
+		intake(pair)
+		row, _ = latest(pair, recipient)
+		require.NoError(t, transports.send(ctx, row))
+		require.Equal(t, "high", (<-received).Prio, "a group of two matches the one-to-one rule, so its message sounds")
 		// The intake evaluates every default rule as the counts do: the recipient's display name highlights, a room
 		// mention highlights only from a sender at the room's notification level, and an edit newly mentioning the
 		// recipient pushes the edit event.

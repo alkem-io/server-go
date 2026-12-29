@@ -302,7 +302,8 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 
 // Element's per-room "Mentions and keywords only" is the room push rule with no notify action (#375): it is stored as the
 // reader's room tag, listed back as the room rule, and counts a message only when it mentions the reader, while a ring
-// still counts and a mute counts nothing.
+// still counts and a mute counts nothing. The room is a group of three, so only the message rule matches its messages
+// until a member leaves.
 func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -310,7 +311,7 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
 	sender, viewer, stranger := creationTestActors(t, pool)
 	conversations := app.ConversationService{Rooms: store}
-	room, err := conversations.CreateConversation(conversationCreateActor(ctx, sender), app.CreateConversationInput{Invitees: []uuid.UUID{viewer}})
+	room, err := conversations.CreateConversation(conversationCreateActor(ctx, sender), app.CreateConversationInput{Invitees: []uuid.UUID{viewer, stranger}})
 	require.NoError(t, err)
 	foreign, err := conversations.CreateConversation(conversationCreateActor(ctx, sender), app.CreateConversationInput{Invitees: []uuid.UUID{stranger}})
 	require.NoError(t, err)
@@ -435,6 +436,15 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	toggle("override/.m.rule.is_user_mention/actions", `{"actions":["notify",{"set_tweak":"sound","value":"default"},{"set_tweak":"highlight","value":true}]}`)
 	toggle("underride/.m.rule.message/enabled", `{"enabled":true}`)
 	both(every, "restored defaults count as before")
+
+	// room_member_count counts the joined members, as Synapse does (seed 2026-12-29): once a member leaves, the two left
+	// match the one-to-one rule, which still notifies with the message rule off.
+	toggle("underride/.m.rule.message/enabled", `{"enabled":false}`)
+	both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "a group of three counts no plain message without the message rule")
+	leave := &app.NativeConversationLeaveService{Repository: store}
+	require.NoError(t, leave.Leave(app.WithMessageIdentity(conversationCreateActor(ctx, stranger), app.MessageIdentity{DeviceID: "leaves-device",
+		Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession}), room))
+	both(every, "a group down to two members matches the one-to-one rule")
 }
 
 // matrixRulesClient is the reader's Matrix client over the sync and push rule routes.
