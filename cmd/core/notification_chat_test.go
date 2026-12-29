@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
 	"io"
+	"maps"
 	"mime/quotedprintable"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +33,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/push"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain/entity"
@@ -586,6 +590,194 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		tag(quiet, app.MatrixMutedTag, http.MethodPut, []byte("{}"))
 		ring("muted-ring")
 		require.Equal(t, 1, rings(recipient), "a muted room does not ring")
+	})
+
+	// Keywords and the account toggles are standard push rules (#375, seed decision 2026-12-29): a keyword alerts through
+	// a mentions-only room, a default rule turned off or changed to not notify stops its alerts, and the master rule stops
+	// every alert.
+	t.Run("keywords_and_account_toggles_change_alerts", func(t *testing.T) {
+		rules := func(method, path, body string) {
+			t.Helper()
+			stack.call(t, stack.core, method, "/_matrix/client/v3/pushrules/global/"+path, "recipient", "application/json", []byte(body), http.StatusOK)
+		}
+		settled := func(room uuid.UUID, txn, body, purpose string) int {
+			t.Helper()
+			stack.send(t, room, txn, []byte(body), http.StatusOK)
+			intake(room)
+			settle(recipient)
+			count, _ := deliveries(recipient, purpose, "push")
+			return count
+		}
+		keywordRoom := convRoom(t, pool, sender, recipient, false)
+		rules(http.MethodPut, "room/"+url.PathEscape(stack.ids.Room(keywordRoom)), `{"actions":[]}`)
+		rules(http.MethodPut, "content/launch", `{"pattern":"launch*","actions":["notify",{"set_tweak":"highlight"}]}`)
+		before, _ := deliveries(recipient, "group", "push")
+		require.Equal(t, before, settled(keywordRoom, "keyword-plain", string(plain), "group"), "a plain message in a mentions-only room starts no digest")
+		require.Equal(t, before+1, settled(keywordRoom, "keyword-hit", `{"msgtype":"m.text","body":"Launching today"}`, "group"),
+			"a keyword alerts through the mentions-only rule")
+		_, path := deliveries(recipient, "group", "push")
+		require.Equal(t, "/?chat=all", path, "the digest counts the keyword room beside the other group's unread")
+		rules(http.MethodDelete, "content/launch", "")
+		require.Equal(t, before+1, settled(keywordRoom, "keyword-removed", `{"msgtype":"m.text","body":"Launching again"}`, "group"),
+			"a removed keyword alerts no more")
+
+		rules(http.MethodPut, "underride/.m.rule.message/enabled", `{"enabled":false}`)
+		require.Equal(t, before+1, settled(otherGroup, "toggle-off", string(plain), "group"), "with the message rule off a group message alerts no one")
+		rules(http.MethodPut, "underride/.m.rule.message/enabled", `{"enabled":true}`)
+		require.Equal(t, before+2, settled(otherGroup, "toggle-on", string(plain), "group"), "turning it on again restores the alerts")
+		directBefore, _ := deliveries(recipient, "direct", "push")
+		rules(http.MethodPut, "underride/.m.rule.room_one_to_one/actions", `{"actions":[]}`)
+		require.Equal(t, directBefore, settled(direct, "toggle-direct", string(plain), "direct"), "a one-to-one rule that does not notify silences direct messages")
+		rules(http.MethodPut, "underride/.m.rule.room_one_to_one/actions", `{"actions":["notify",{"set_tweak":"sound","value":"default"}]}`)
+
+		master := convRoom(t, pool, sender, recipient, false)
+		rules(http.MethodPut, "override/.m.rule.master/enabled", `{"enabled":true}`)
+		stack.send(t, master, "master-mention", []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"master mention","m.mentions":{"user_ids":[%q]}}`,
+			stack.ids.User(recipient))), http.StatusOK)
+		intake(master)
+		var mentioned int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			WHERE o.aggregate_id=$1 AND d.purpose='mention' AND d.recipient_id=$2`, master, recipient).Scan(&mentioned))
+		require.Zero(t, mentioned, "the master rule silences even a mention")
+		rules(http.MethodPut, "override/.m.rule.master/enabled", `{"enabled":false}`)
+	})
+
+	// A stock Matrix client's pusher (#375, seed decision 2026-12-29): POST /pushers/set registers it on the caller's device,
+	// GET /pushers lists it, and each event the owner's rules notify of goes to its push gateway as event_id_only.
+	t.Run("a_stock_pusher_gets_each_notifying_event", func(t *testing.T) {
+		type gatewayNotification struct {
+			EventID string           `json:"event_id"`
+			RoomID  string           `json:"room_id"`
+			Prio    string           `json:"prio"`
+			Counts  map[string]any   `json:"counts"`
+			Devices []map[string]any `json:"devices"`
+		}
+		received := make(chan gatewayNotification, 4)
+		var rejecting atomic.Bool
+		gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct{ Notification gatewayNotification }
+			if r.URL.Path != app.MatrixPushGatewayPath || json.NewDecoder(r.Body).Decode(&body) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			received <- body.Notification
+			reply := `{"rejected":[]}`
+			if rejecting.Load() {
+				reply = `{"rejected":["PUSHKEY-A"]}`
+			}
+			_, _ = io.WriteString(w, reply)
+		}))
+		defer gateway.Close()
+		pusher := map[string]any{"kind": "http", "app_id": "io.element.fixture", "pushkey": "PUSHKEY-A", "app_display_name": "Element",
+			"device_display_name": "Phone", "lang": "en", "data": map[string]any{"url": gateway.URL + app.MatrixPushGatewayPath, "format": "event_id_only"}}
+		with := func(change func(map[string]any, map[string]any)) map[string]any {
+			changed := maps.Clone(pusher)
+			data := maps.Clone(pusher["data"].(map[string]any))
+			changed["data"] = data
+			change(changed, data)
+			return changed
+		}
+		set := func(token string, body map[string]any, status int, code string) {
+			t.Helper()
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			reply := stack.call(t, stack.core, http.MethodPost, "/_matrix/client/v3/pushers/set", token, "application/json", raw, status)
+			require.Contains(t, string(reply), code)
+		}
+		for name, change := range map[string]func(p, data map[string]any){
+			"M_MISSING_PARAM": func(p, _ map[string]any) { delete(p, "kind") },
+			"M_INVALID_PARAM": func(p, _ map[string]any) { p["kind"] = "email" },
+		} {
+			set("recipient", with(change), http.StatusBadRequest, name)
+		}
+		for _, change := range []func(p, data map[string]any){
+			func(_, data map[string]any) { data["url"] = "http://gateway.test" + app.MatrixPushGatewayPath },
+			func(_, data map[string]any) { data["url"] = gateway.URL + "/notify" },
+			func(_, data map[string]any) { delete(data, "format") },
+			func(p, _ map[string]any) { p["app_id"] = strings.Repeat("a", 65) },
+			func(p, _ map[string]any) { p["pushkey"] = strings.Repeat("k", 513) },
+			func(p, _ map[string]any) { delete(p, "lang") },
+		} {
+			set("recipient", with(change), http.StatusBadRequest, "M_INVALID_PARAM")
+		}
+		list := func(token string) string {
+			t.Helper()
+			return string(stack.call(t, stack.core, http.MethodGet, "/_matrix/client/v3/pushers", token, "", nil, http.StatusOK))
+		}
+		require.JSONEq(t, `{"pushers":[]}`, list("recipient"), "a refused pusher stores nothing")
+		set("recipient", pusher, http.StatusOK, "{}")
+		wire, err := json.Marshal(map[string]any{"pushers": []any{pusher}})
+		require.NoError(t, err)
+		require.JSONEq(t, string(wire), list("recipient"))
+		require.JSONEq(t, `{"pushers":[]}`, list("uploader"))
+		var device string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT device_id FROM push_subscription WHERE user_id=$1 AND app='io.element.fixture'`, recipient).Scan(&device))
+		require.Equal(t, "MUTE-READ", device, "the pusher is bound to the device that set it, so that device's logout ends it")
+
+		latest := func(room, actor uuid.UUID) (app.NotificationDelivery, int) {
+			t.Helper()
+			row := app.NotificationDelivery{Recipient: &actor, Purpose: kind.ChatMatrixEventPurpose, Channel: "push"}
+			var n int
+			err := pool.QueryRow(ctx, `SELECT count(*) OVER (),d.outbox_id,d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+				WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 ORDER BY d.outbox_id DESC LIMIT 1`,
+				room, kind.ChatMatrixEventPurpose, actor).Scan(&n, &row.OutboxID, &row.Payload)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return row, 0
+			}
+			require.NoError(t, err)
+			return row, n
+		}
+		transports := notificationTransports{store: store, blocksEmail: emptyTestEmailBlacklist, senders: map[string]app.NotificationSender{
+			"matrix": push.MatrixGateway{Client: gateway.Client(), Matrix: stack.ids}.Send}}
+		directEvent := stack.send(t, direct, "pusher-direct", plain, http.StatusOK)
+		intake(direct)
+		row, n := latest(direct, recipient)
+		require.Equal(t, 1, n)
+		require.NoError(t, transports.send(ctx, row))
+		got := <-received
+		require.Equal(t, directEvent, got.EventID)
+		require.Equal(t, stack.ids.Room(direct), got.RoomID)
+		require.Equal(t, "high", got.Prio, "a direct message sounds, so it goes at high priority")
+		require.Nil(t, got.Counts)
+		require.Equal(t, []map[string]any{{"app_id": "io.element.fixture", "pushkey": "PUSHKEY-A", "data": map[string]any{"format": "event_id_only"}}},
+			got.Devices, "the device's data goes without its url")
+		require.ErrorIs(t, transports.send(ctx, app.NotificationDelivery{OutboxID: row.OutboxID, Recipient: &recipient, Channel: "push",
+			Purpose: "user_conversation_message_direct", Payload: json.RawMessage(`{"title":"t","body":"b","url":"/"}`)}), app.ErrNotificationEndpointGone)
+		require.Empty(t, received, "a pusher takes the per-event push only")
+		stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/rooms/"+url.PathEscape(stack.ids.Room(direct))+"/send/m.room.message/pusher-reply",
+			"recipient", "application/json", plain, http.StatusOK)
+		intake(direct)
+		_, n = latest(direct, sender)
+		require.Zero(t, n, "a member without a pusher gets no per-event push")
+
+		groupEvent := stack.send(t, otherGroup, "pusher-group", plain, http.StatusOK)
+		intake(otherGroup)
+		row, _ = latest(otherGroup, recipient)
+		require.NoError(t, transports.send(ctx, row))
+		got = <-received
+		require.Equal(t, groupEvent, got.EventID)
+		require.Equal(t, "low", got.Prio, "a group message only notifies, so it goes at low priority")
+		_, before := latest(group, recipient)
+		stack.send(t, group, "pusher-muted", plain, http.StatusOK)
+		intake(group)
+		_, n = latest(group, recipient)
+		require.Equal(t, before, n, "a muted room pushes no event")
+
+		rejecting.Store(true)
+		require.ErrorIs(t, transports.send(ctx, row), app.ErrNotificationEndpointGone)
+		<-received
+		require.JSONEq(t, `{"pushers":[]}`, list("recipient"), "a pushkey the gateway rejects is deleted")
+
+		set("recipient", pusher, http.StatusOK, "{}")
+		set("uploader", with(func(p, _ map[string]any) { p["append"] = true }), http.StatusOK, "{}")
+		require.Contains(t, list("recipient"), "PUSHKEY-A")
+		require.Contains(t, list("uploader"), "PUSHKEY-A", "append keeps other people's pushers of the same pushkey")
+		set("uploader", pusher, http.StatusOK, "{}")
+		require.JSONEq(t, `{"pushers":[]}`, list("recipient"), "a pusher set without append ends other people's of the same pushkey")
+		for range 2 {
+			set("uploader", with(func(p, _ map[string]any) { p["kind"] = nil }), http.StatusOK, "{}")
+		}
+		require.JSONEq(t, `{"pushers":[]}`, list("uploader"), "kind null deletes the pusher")
 	})
 }
 

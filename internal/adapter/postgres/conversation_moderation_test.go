@@ -358,7 +358,7 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	require.NoError(t, store.SetMatrixRoomTag(candidateCtx, direct, app.MatrixMutedTag, &app.MatrixRoomTag{}))
 	require.NoError(t, store.SetMatrixRoomTag(candidateCtx, direct, app.MatrixMentionsOnlyTag, &app.MatrixRoomTag{}))
 	req(candidate, http.MethodPost, roomPath(direct, "/leave"), `{}`, http.StatusOK)
-	muted, mentionsOnly, err := store.ReadMatrixRoomLevels(candidateCtx)
+	muted, mentionsOnly, _, err := store.ReadMatrixPushState(candidateCtx)
 	require.NoError(t, err)
 	require.Empty(t, muted)
 	require.Empty(t, mentionsOnly) // #375: leaving ends the room's mentions-only level with its mute

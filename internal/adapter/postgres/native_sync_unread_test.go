@@ -395,4 +395,49 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	request(http.MethodDelete, rule, "", http.StatusOK)
 	require.Empty(t, roomRules())
 	both(every, "deleting the rule restores the counts")
+
+	// Keywords and account toggles (#375, seed decision 2026-12-29) are standard rules on the wire and change the counts
+	// the same way: a keyword rule precedes the room rule, a disabled or changed default rule stops or changes its match.
+	request(http.MethodPut, rule, `{"actions":[]}`, http.StatusOK)
+	tags := "/v3/user/" + url.PathEscape(ids.User(viewer)) + "/rooms/" + url.PathEscape(roomID) + "/tags"
+	require.NotContains(t, string(request(http.MethodGet, tags, "", http.StatusOK)), app.MatrixMentionsOnlyTag)
+	require.NotContains(t, string(request(http.MethodGet, "/v3/sync", "", http.StatusOK)), app.MatrixMentionsOnlyTag, "the room rule's tag stays internal")
+	keyword := "/v3/pushrules/global/content/plain-word"
+	request(http.MethodPut, "/v3/pushrules/global/content/.m.rule.mine", `{"pattern":"plain","actions":["notify"]}`, http.StatusBadRequest)
+	request(http.MethodPut, keyword, `{"pattern":"plain"}`, http.StatusBadRequest)
+	request(http.MethodPut, keyword, `{"pattern":"PLAIN","actions":["notify",{"set_tweak":"highlight"}]}`, http.StatusOK)
+	require.JSONEq(t, `{"rule_id":"plain-word","default":false,"enabled":true,"pattern":"PLAIN","actions":["notify",{"set_tweak":"highlight"}]}`,
+		string(request(http.MethodGet, keyword, "", http.StatusOK)))
+	var listed struct {
+		Global map[string][]struct {
+			RuleID string `json:"rule_id"`
+		}
+	}
+	require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/pushrules/", "", http.StatusOK), &listed))
+	require.Equal(t, "plain-word", listed.Global["content"][0].RuleID, "a keyword precedes the server content rules")
+	both(app.ConversationUnread{Notifications: 3, Highlights: 2}, "a keyword alerts and highlights through mentions-only")
+	request(http.MethodPut, keyword+"/enabled", `{"enabled":false}`, http.StatusOK)
+	both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "a disabled keyword matches nothing")
+	request(http.MethodDelete, keyword, "", http.StatusOK)
+	request(http.MethodDelete, keyword, "", http.StatusNotFound)
+	request(http.MethodDelete, rule, "", http.StatusOK)
+
+	toggle := func(path, body string) {
+		t.Helper()
+		request(http.MethodPut, "/v3/pushrules/global/"+path, body, http.StatusOK)
+	}
+	toggle("underride/.m.rule.message/enabled", `{"enabled":false}`)
+	require.JSONEq(t, `{"enabled":false}`, string(request(http.MethodGet, "/v3/pushrules/global/underride/.m.rule.message/enabled", "", http.StatusOK)))
+	both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "without the message rule a plain group message does not count")
+	toggle("override/.m.rule.is_user_mention/actions", `{"actions":["notify"]}`)
+	require.JSONEq(t, `{"actions":["notify"]}`, string(request(http.MethodGet, "/v3/pushrules/global/override/.m.rule.is_user_mention/actions", "", http.StatusOK)))
+	both(app.ConversationUnread{Notifications: 2}, "a mention rule that only notifies does not highlight")
+	toggle("override/.m.rule.master/enabled", `{"enabled":true}`)
+	both(app.ConversationUnread{}, "the master rule silences everything")
+	request(http.MethodPut, "/v3/pushrules/global/override/.m.rule.master/actions", `{"actions":"notify"}`, http.StatusBadRequest)
+	request(http.MethodPut, "/v3/pushrules/global/sender/"+url.PathEscape(ids.User(sender))+"/enabled", `{"enabled":false}`, http.StatusMethodNotAllowed)
+	toggle("override/.m.rule.master/enabled", `{"enabled":false}`)
+	toggle("override/.m.rule.is_user_mention/actions", `{"actions":["notify",{"set_tweak":"sound","value":"default"},{"set_tweak":"highlight","value":true}]}`)
+	toggle("underride/.m.rule.message/enabled", `{"enabled":true}`)
+	both(every, "restored defaults count as before")
 }

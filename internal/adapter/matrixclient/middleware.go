@@ -109,7 +109,9 @@ func (a *Auth) actorContext(ctx context.Context, p *app.MatrixPrincipal) (contex
 		return nil, a.unavailable(ctx, "matrix actor resolution failed")
 	}
 	actor.Requester = p.RequesterID
-	actor.Authentication = app.SessionInfo{Authenticated: true, AuthMethods: []string{"bearer"}}
+	// The grant's one Matrix device, as a device-bound bearer names it: what a pusher binds to (#270).
+	actor.Authentication = app.SessionInfo{Authenticated: true, AuthMethods: []string{"bearer"},
+		Device: &app.MatrixDevice{ID: p.DeviceID, Family: p.ConsentRequestID}}
 	return app.WithActor(ctx, actor), nil
 }
 

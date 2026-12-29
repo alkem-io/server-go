@@ -11,6 +11,37 @@ import (
 	"github.com/google/uuid"
 )
 
+const ActorsWithPushers = `-- name: ActorsWithPushers :many
+SELECT requested.id::uuid AS user_id
+FROM (SELECT DISTINCT unnest($1::uuid[]) AS id) requested
+CROSS JOIN LATERAL (
+    SELECT FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
+    WHERE p.user_id = requested.id AND p.status = 'active' AND t.options->>'class' = 'pusher' LIMIT 1
+) pusher
+`
+
+// The recipients with an active Matrix pusher: only they get the per-event Matrix push purpose. Each recipient's
+// registrations are read by its key.
+func (q *Queries) ActorsWithPushers(ctx context.Context, actors []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, ActorsWithPushers, actors)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const DeleteDevicePushSubscriptions = `-- name: DeleteDevicePushSubscriptions :exec
 DELETE FROM push_subscription WHERE user_id = $1::uuid AND device_id = $2::text
 `
@@ -22,6 +53,43 @@ type DeleteDevicePushSubscriptionsParams struct {
 
 func (q *Queries) DeleteDevicePushSubscriptions(ctx context.Context, arg DeleteDevicePushSubscriptionsParams) error {
 	_, err := q.db.Exec(ctx, DeleteDevicePushSubscriptions, arg.Actor, arg.Device)
+	return err
+}
+
+const DeleteMatrixPusher = `-- name: DeleteMatrixPusher :exec
+DELETE FROM push_subscription p USING attribute_type t
+WHERE p.endpoint = $1::text AND p.user_id = $2::uuid
+  AND t.id = p.transport_id AND t.options->>'class' = 'pusher'
+`
+
+type DeleteMatrixPusherParams struct {
+	Endpoint string
+	Actor    uuid.UUID
+}
+
+// POST /pushers/set with kind null: the caller's pusher of that app id and pushkey, by its registration endpoint, ends;
+// none to end is no error (Matrix client-server API).
+func (q *Queries) DeleteMatrixPusher(ctx context.Context, arg DeleteMatrixPusherParams) error {
+	_, err := q.db.Exec(ctx, DeleteMatrixPusher, arg.Endpoint, arg.Actor)
+	return err
+}
+
+const DeleteOtherMatrixPushers = `-- name: DeleteOtherMatrixPushers :exec
+DELETE FROM push_subscription p USING attribute_type t
+WHERE p.app = $1::text AND p.keys ? 'pushkey' AND p.keys->>'pushkey' = $2::text
+  AND p.user_id <> $3::uuid AND t.id = p.transport_id AND t.options->>'class' = 'pusher'
+`
+
+type DeleteOtherMatrixPushersParams struct {
+	App     string
+	Pushkey string
+	Actor   uuid.UUID
+}
+
+// POST /pushers/set without append: the pushers other people hold for the same app id and pushkey end (Matrix
+// client-server API), found by the pusher index.
+func (q *Queries) DeleteOtherMatrixPushers(ctx context.Context, arg DeleteOtherMatrixPushersParams) error {
+	_, err := q.db.Exec(ctx, DeleteOtherMatrixPushers, arg.App, arg.Pushkey, arg.Actor)
 	return err
 }
 
@@ -66,6 +134,40 @@ func (q *Queries) FindPushTransport(ctx context.Context, transport string) (Find
 	return i, err
 }
 
+const ListMatrixPushers = `-- name: ListMatrixPushers :many
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id = $1::uuid AND a.actor_id = $1::uuid AND a.value->>'state' = 'live'
+      AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+)
+SELECT p.keys
+FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
+WHERE p.user_id = $1::uuid AND t.options->>'class' = 'pusher'
+  AND (p.device_id IS NULL OR p.device_id IN (SELECT state_key FROM live_devices))
+ORDER BY p.created_at, p.id
+`
+
+// The caller's Matrix pushers on its live devices (GET /pushers); the caller's live devices are read once.
+func (q *Queries) ListMatrixPushers(ctx context.Context, actor uuid.UUID) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, ListMatrixPushers, actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var keys []byte
+		if err := rows.Scan(&keys); err != nil {
+			return nil, err
+		}
+		items = append(items, keys)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ListPushSubscriptions = `-- name: ListPushSubscriptions :many
 WITH live_devices AS MATERIALIZED (
     SELECT a.state_key FROM entity_actor_attribute a
@@ -75,6 +177,7 @@ WITH live_devices AS MATERIALIZED (
 SELECT p.id, substr(t.name, length('transport.') + 1)::text AS transport, p.status, p.user_agent, p.app
 FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
 WHERE p.user_id = $1 AND (p.device_id IS NULL OR p.device_id IN (SELECT state_key FROM live_devices))
+  AND t.options->>'class' <> 'pusher' -- a Matrix pusher is listed by GET /pushers only
 ORDER BY p.created_at DESC, p.id DESC
 `
 

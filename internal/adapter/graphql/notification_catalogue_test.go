@@ -57,7 +57,7 @@ func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
 	require.Empty(t, result.Errors, response.Body.String())
 	require.Equal(t, publicKey, result.Data.Config.VAPIDPublicKey)
-	require.Len(t, result.Data.Config.NotificationKinds, 51, response.Body.String())
+	require.Len(t, result.Data.Config.NotificationKinds, 52, response.Body.String())
 	byType := make(map[string]purpose, len(result.Data.Config.NotificationKinds))
 	for _, declaration := range result.Data.Config.NotificationKinds {
 		byType[declaration.Type] = declaration
@@ -85,6 +85,10 @@ func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
 	require.Equal(t, []string{"push"}, byType["user_conversation_call"].Channels)
 	require.Equal(t, []string{"push"}, byType["user_conversation_call"].Locked)
 	require.Zero(t, byType["user_conversation_call"].Push)
+	// A Matrix pusher's per-event push follows its owner's Matrix push rules, not the settings (#375).
+	require.Equal(t, []string{"push"}, byType["user_conversation_event"].Channels)
+	require.Equal(t, []string{"push"}, byType["user_conversation_event"].Locked)
+	require.Zero(t, byType["user_conversation_event"].Push)
 
 	invalid := notificationHTTPFixture{handler: server}.request(t, uuid.Nil, `{config{notificationKinds{debounce(channel:"sms"){quiet}}}}`, nil)
 	require.NotEmpty(t, invalid.Errors)

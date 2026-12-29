@@ -14,6 +14,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 const (
@@ -22,7 +23,11 @@ const (
 )
 
 type MatrixRoomTags interface {
-	ReadMatrixRoomLevels(context.Context) (muted, mentionsOnly []uuid.UUID, err error)
+	// ReadMatrixPushState is what the reader's push rules are made of: muted and mentions-only rooms and the
+	// account-level settings (#375).
+	ReadMatrixPushState(context.Context) (muted, mentionsOnly []uuid.UUID, settings kind.PushSettings, err error)
+	// ChangeMatrixPushSettings applies change to the reader's account-level push settings and wakes its syncs.
+	ChangeMatrixPushSettings(ctx context.Context, change func(*kind.PushSettings) error) error
 	ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error)
 	SetMatrixRoomTag(context.Context, uuid.UUID, string, *app.MatrixRoomTag) error
 	ReadMatrixMarkedUnread(context.Context, uuid.UUID) (json.RawMessage, error)

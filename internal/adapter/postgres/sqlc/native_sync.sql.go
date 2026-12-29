@@ -27,10 +27,10 @@ const NativeMatrixPreferences = `-- name: NativeMatrixPreferences :many
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
   AND (($1::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','chat_folders','device_notifications'))
-    OR (($2::boolean OR cardinality($3::uuid[])>0) AND t.name IN ('room_tags','marked_unread')))
+    OR (($2::boolean OR cardinality($3::uuid[])>0) AND t.name IN ('room_tags','marked_unread','push_rules')))
 ), keys AS (
   SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN $4::text ELSE '' END AS state_key
-  FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread')
+  FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread','push_rules')
 )
 SELECT k.name,NULL::uuid AS room,a.value FROM keys k
 CROSS JOIN LATERAL (
@@ -41,7 +41,7 @@ UNION ALL
 SELECT k.name,a.state_key::uuid AS room,a.value
 FROM kinds k
 JOIN entity_actor_attribute a ON a.entity_id=bound_actor() AND a.actor_id=bound_actor() AND a.attribute_type_id=k.id
-WHERE k.name IN ('room_tags','marked_unread') AND $2::boolean
+WHERE k.name IN ('room_tags','marked_unread','push_rules') AND $2::boolean
 UNION ALL
 SELECT k.name,a.state_key::uuid AS room,a.value
 FROM kinds k
@@ -68,7 +68,8 @@ type NativeMatrixPreferencesRow struct {
 	Value []byte
 }
 
-// Room account data (tags, marked unread): every room's for a read of all tagged rooms,
+// Room account data (tags, marked unread) and the push settings keyed by the reader itself: every room's for a read
+// of all tagged rooms,
 // else the named rooms', matched in the index condition, so each kind is read once however many rooms are named.
 func (q *Queries) NativeMatrixPreferences(ctx context.Context, arg NativeMatrixPreferencesParams) ([]NativeMatrixPreferencesRow, error) {
 	rows, err := q.db.Query(ctx, NativeMatrixPreferences,
@@ -786,7 +787,7 @@ const NativeSyncUnread = `-- name: NativeSyncUnread :many
 WITH whole AS MATERIALIZED (
   -- Each requested room once, with the reader's room-wide receipt.
   SELECT requested.id,COALESCE(receipt.ts,0) AS ts
-  FROM (SELECT DISTINCT unnest($3::uuid[]) AS id) requested
+  FROM (SELECT DISTINCT unnest($4::uuid[]) AS id) requested
   CROSS JOIN LATERAL (
     SELECT max(mark.target_ts) AS ts FROM read_marker mark
     WHERE mark.room_id=requested.id AND mark.reader_id=$2::uuid
@@ -806,7 +807,7 @@ WITH whole AS MATERIALIZED (
   ) kind
   WHERE m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM $2::uuid
     AND NOT message_redacted(m.id)
-    AND (kind.name='call_notify' AND m.payload->>'type'=ANY($4::text[])
+    AND (kind.name='call_notify' AND m.payload->>'type'=ANY($5::text[])
       OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
         AND m.payload->>'text_type' IS DISTINCT FROM 'notice')
 ), lane_receipts AS MATERIALIZED (
@@ -829,26 +830,30 @@ WITH whole AS MATERIALIZED (
 ), mentioned AS (
   SELECT o.payload->>'message_id' AS event_key
   FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
-  WHERE $5::text IS NOT NULL
+  WHERE $6::text IS NOT NULL
     AND d.recipient_id=$2::uuid AND d.purpose='mention'
-    AND d.channel=$5::text AND d.state IN ('sending','sent','sent_unknown')
+    AND d.channel=$6::text AND d.state IN ('sending','sent','sent_unknown')
 )
 SELECT scope_id AS room_id,
   COALESCE(CASE WHEN $1::boolean AND name<>'call_notify' THEN reply_root_id END,
     '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS thread_root,
   count(*)::bigint AS notifications,
   count(*) FILTER (WHERE name<>'call_notify' AND payload#>'{mentions,actors}' ? $2::uuid::text)::bigint AS highlights,
+  -- Messages that do not mention the reader but match its keyword rules (#375), Core's pattern, case-insensitively.
+  count(*) FILTER (WHERE name<>'call_notify' AND NOT COALESCE(payload#>'{mentions,actors}' ? $2::uuid::text,false)
+    AND payload->>'body' ~* $3::text)::bigint AS keywords,
   (CASE WHEN name='call_notify' THEN payload->>'type' ELSE '' END)::text AS call_type,
   COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notification_type}' END,'')::text AS notification_type,
   COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notify_type}' END,'')::text AS notify_type
 FROM unread
 WHERE NOT EXISTS (SELECT FROM mentioned WHERE mentioned.event_key=unread.id::text)
-GROUP BY 1,2,5,6,7
+GROUP BY 1,2,6,7,8
 `
 
 type NativeSyncUnreadParams struct {
 	ByThread       bool
 	Recipient      uuid.UUID
+	Keywords       *string
 	Rooms          []uuid.UUID
 	CallTypes      []string
 	MentionChannel *string
@@ -859,6 +864,7 @@ type NativeSyncUnreadRow struct {
 	ThreadRoot       uuid.UUID
 	Notifications    int64
 	Highlights       int64
+	Keywords         int64
 	CallType         string
 	NotificationType string
 	NotifyType       string
@@ -875,6 +881,7 @@ func (q *Queries) NativeSyncUnread(ctx context.Context, arg NativeSyncUnreadPara
 	rows, err := q.db.Query(ctx, NativeSyncUnread,
 		arg.ByThread,
 		arg.Recipient,
+		arg.Keywords,
 		arg.Rooms,
 		arg.CallTypes,
 		arg.MentionChannel,
@@ -891,6 +898,7 @@ func (q *Queries) NativeSyncUnread(ctx context.Context, arg NativeSyncUnreadPara
 			&i.ThreadRoot,
 			&i.Notifications,
 			&i.Highlights,
+			&i.Keywords,
 			&i.CallType,
 			&i.NotificationType,
 			&i.NotifyType,

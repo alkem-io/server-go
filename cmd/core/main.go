@@ -330,7 +330,8 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	keys := &matrixclient.KeyRoutes{
 		Directory: store, IDs: envelopes.IDs, Logger: logger, MaxRequestBytes: cfg.Matrix.MaxRequestBytes,
 	}
-	devices := matrixclient.DeviceRoutes{Auth: bearer, Directory: store}
+	devices := matrixclient.DeviceRoutes{Auth: bearer, Directory: store, Pushers: &app.NotificationService{Repo: store.Notifications()},
+		MaxRequestBytes: cfg.Matrix.MaxRequestBytes}
 	search := &app.MessageSearch{Repo: store, Index: index, Profiles: nativeProfiles}
 	routes := func(r chi.Router) {
 		r.Post("/v3/logout", bearer.Logout)

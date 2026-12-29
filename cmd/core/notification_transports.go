@@ -77,7 +77,8 @@ func (s notificationTransports) validate(ctx context.Context, channels map[strin
 		if !known {
 			return fmt.Errorf("notification push adapter %q: %w", adapter, domain.ErrKindUnbound)
 		}
-		configured = configured || sender != nil
+		// The Matrix gateway needs no configuration, so it shows no push provider configured.
+		configured = configured || sender != nil && adapter != "matrix"
 	}
 	if !configured {
 		return logging.Diagnostic("active notification push requires a configured sender")
@@ -88,6 +89,7 @@ func (s notificationTransports) validate(ctx context.Context, channels map[strin
 func loadNotificationTransports(ctx context.Context, store *postgres.Store, providers config.NotificationProviders, publicKey *string, matrix matrixclient.MatrixIDs, blocksEmail func(context.Context, string) (bool, error)) (notificationTransports, error) {
 	s := notificationTransports{store: store, supportEmail: providers.SupportEmail, blocksEmail: blocksEmail, senders: map[string]app.NotificationSender{
 		"smtp": nil, "webpush": nil, "apns": nil, "fcm": nil,
+		"matrix": push.MatrixGateway{Client: http.DefaultClient, Matrix: matrix}.Send,
 	}}
 	if providers.SMTP.Address != "" {
 		s.senders["smtp"] = smtp.Sender(providers.SMTP).Send
@@ -181,16 +183,16 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 			message.Badge = &badge
 		}
 	}
-	call := row.Purpose == kind.ChatCallPurpose
 	var failures error
 	var feedback []app.NotificationPushFeedback
 	delivered := false
 	key := row.ProviderKey()
 	for _, target := range targets {
-		skipped, err := s.sendTarget(ctx, target, call, key, message, row.Payload)
-		if skipped {
+		configured, takes := s.takes(target, row.Purpose)
+		if !takes {
 			continue
 		}
+		err := s.sendTarget(ctx, target, configured, key, message, row.Payload)
 		gone := errors.Is(err, app.ErrNotificationEndpointGone)
 		browser := target.Class == "browser"
 		if gone || (browser && err == nil) {
@@ -214,32 +216,44 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	return app.ErrNotificationEndpointGone
 }
 
-// sendTarget sends one registration its form of the message: a configured app the full message, any other registration
-// today's payload plus the iOS badge. skipped is a registration that takes no push of this kind.
-func (s notificationTransports) sendTarget(ctx context.Context, target app.NotificationPushTarget, call bool, key string, message app.PushMessage, stored json.RawMessage) (skipped bool, err error) {
+// takes is whether a registration takes a push of the purpose, and its configured app. A Matrix pusher takes the
+// per-event Matrix push only, which nothing else takes (#375). iOS ends an app whose VoIP push reports no call, and only
+// a configured app knows what a call push is.
+func (s notificationTransports) takes(target app.NotificationPushTarget, purpose string) (pushApp, bool) {
+	pusher := target.Class == "pusher"
+	if pusher != (purpose == kind.ChatMatrixEventPurpose) {
+		return pushApp{}, false
+	}
 	var configured pushApp
-	if target.App != nil {
+	if target.App != nil && !pusher { // a pusher's app is its Matrix app id
 		configured = s.apps[*target.App]
 	}
-	// iOS ends an app whose VoIP push reports no call, and only a configured app knows what a call push is.
-	if call && !configured.voip && !configured.fcm || !call && configured.voip {
-		return true, nil
+	if purpose == kind.ChatCallPurpose {
+		return configured, configured.voip || configured.fcm
 	}
+	return configured, !configured.voip
+}
+
+// sendTarget sends one registration its form of the message: a Matrix pusher the stored event push, a configured app the
+// full message, any other registration today's payload plus the iOS badge.
+func (s notificationTransports) sendTarget(ctx context.Context, target app.NotificationPushTarget, configured pushApp, key string, message app.PushMessage, stored json.RawMessage) error {
 	switch {
 	case !target.Live:
-		return false, app.ErrNotificationEndpointGone // a registration of a logged-out device is retired unsent
+		return app.ErrNotificationEndpointGone // a registration of a logged-out device is retired unsent
+	case target.Class == "pusher":
+		return s.sendTo(ctx, target.Adapter, target.Endpoint, key, target.Keys, stored)
 	case target.App != nil && configured.send == nil:
-		return false, fmt.Errorf("push app %q: %w", *target.App, domain.ErrUnavailable) // kept: a configuration gap is no dead token
+		return fmt.Errorf("push app %q: %w", *target.App, domain.ErrUnavailable) // kept: a configuration gap is no dead token
 	case configured.send != nil:
 		payload, _ := json.Marshal(message)
-		return false, configured.send(ctx, target.Endpoint, key, target.Keys, payload)
+		return configured.send(ctx, target.Endpoint, key, target.Keys, payload)
 	}
 	payload := stored
 	if target.Adapter == "apns" && message.Badge != nil {
 		legacy := app.PushMessage{Title: message.Title, Body: message.Body, URL: message.URL, Tag: message.Tag, Badge: message.Badge}
 		payload, _ = json.Marshal(legacy)
 	}
-	return false, s.sendTo(ctx, target.Adapter, target.Endpoint, key, target.Keys, payload)
+	return s.sendTo(ctx, target.Adapter, target.Endpoint, key, target.Keys, payload)
 }
 
 func (s notificationTransports) sendTo(ctx context.Context, transport, endpoint, key string, keys, payload json.RawMessage) error {

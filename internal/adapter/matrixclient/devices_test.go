@@ -27,10 +27,26 @@ func (d *matrixDeviceDirectoryWitness) LiveMatrixDeviceIDs(ctx context.Context) 
 	return d.ids, d.err
 }
 
+type matrixPushersWitness struct {
+	actors []app.ActorContext
+	set    []app.MatrixPusherRequest
+}
+
+func (p *matrixPushersWitness) MatrixPushers(ctx context.Context) ([]app.MatrixPusher, error) {
+	p.actors = append(p.actors, app.ActorFrom(ctx))
+	return []app.MatrixPusher{}, nil
+}
+
+func (p *matrixPushersWitness) SetMatrixPusher(ctx context.Context, request app.MatrixPusherRequest) error {
+	p.actors, p.set = append(p.actors, app.ActorFrom(ctx)), append(p.set, request)
+	return nil
+}
+
 func TestMatrixDevicesUseTheAdmittedBearer(t *testing.T) {
 	auth, provider := newAuthFixture()
 	directory := &matrixDeviceDirectoryWitness{ids: []string{"DEVICE", "OTHER"}}
-	devices := DeviceRoutes{Auth: auth, Directory: directory}
+	pushers := &matrixPushersWitness{}
+	devices := DeviceRoutes{Auth: auth, Directory: directory, Pushers: pushers, MaxRequestBytes: 4096}
 	router := chi.NewRouter()
 	Mount(router, RouteGroup{Authenticate: testBearer(auth), Routes: devices.Mount})
 	for _, read := range []struct{ path, wire string }{
@@ -45,10 +61,13 @@ func TestMatrixDevicesUseTheAdmittedBearer(t *testing.T) {
 		}
 	}
 	require.Len(t, directory.actors, 2, "pushers does not read the device directory")
-	for _, actor := range directory.actors {
+	require.Len(t, pushers.actors, 2)
+	for _, actor := range append(directory.actors, pushers.actors...) {
 		require.Equal(t, provider.principal.EffectiveID, actor.Effective)
 		require.Equal(t, provider.principal.Subject, actor.KratosID)
 	}
+	// A pusher binds to the grant's one device (#270), which the bearer names.
+	require.Equal(t, &app.MatrixDevice{ID: provider.principal.DeviceID, Family: provider.principal.ConsentRequestID}, pushers.actors[0].Authentication.Device)
 	directory.ids = nil
 	empty := deviceRouteRequest(router, http.MethodGet, "/v3/devices")
 	require.Equal(t, http.StatusOK, empty.Code)
@@ -92,8 +111,8 @@ func TestMatrixDeviceReadsRefuseNonStockSessions(t *testing.T) {
 			}
 			gateway, err := NewGateway(platform, auth, "https://platform.test", hubOrigins(nil))
 			require.NoError(t, err)
-			directory := &matrixDeviceDirectoryWitness{}
-			devices := DeviceRoutes{Auth: auth, Directory: directory}
+			directory, pushers := &matrixDeviceDirectoryWitness{}, &matrixPushersWitness{}
+			devices := DeviceRoutes{Auth: auth, Directory: directory, Pushers: pushers, MaxRequestBytes: 4096}
 			router := chi.NewRouter()
 			// A gateway-admitted anonymous viewer can access peek routes only.
 			Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler { return gateway.Admit(next, true) }, Routes: devices.Mount})
@@ -111,6 +130,7 @@ func TestMatrixDeviceReadsRefuseNonStockSessions(t *testing.T) {
 				require.Contains(t, got.Body.String(), tc.code)
 			}
 			require.Empty(t, directory.actors)
+			require.Empty(t, pushers.actors)
 		})
 	}
 }

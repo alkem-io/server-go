@@ -2,8 +2,8 @@ package matrixclient
 
 import (
 	"bytes"
-	_ "embed"
-	"encoding/json"
+	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,88 +12,254 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 const pushRulesType = "m.push_rules"
 
-//go:embed default_push_rules.json
-var defaultPushRules []byte
-
-// pushRuleID is the Matrix wire key for a default rule or room override.
-type pushRuleID string
-
-type pushRule struct {
-	ID         pushRuleID        `json:"rule_id"`
-	Default    bool              `json:"default"`
-	Enabled    bool              `json:"enabled"`
-	Actions    []any             `json:"actions"`
-	Conditions *[]map[string]any `json:"conditions,omitempty"`
-	Pattern    string            `json:"pattern,omitempty"`
-}
-
 type pushRulesContent struct {
-	Global map[string][]pushRule `json:"global"`
+	Global map[string][]kind.PushRule `json:"global"`
 }
 
-func (m MatrixIDs) pushRules(actor uuid.UUID, muted, mentionsOnly []uuid.UUID) (pushRulesContent, error) {
-	user, _ := json.Marshal(m.User(actor))
-	localpart, _ := json.Marshal(actor.String())
-	var rules pushRulesContent
-	raw := bytes.ReplaceAll(defaultPushRules, []byte(`"__user__"`), user)
-	raw = bytes.ReplaceAll(raw, []byte(`"__localpart__"`), localpart)
-	if err := json.Unmarshal(raw, &rules); err != nil {
-		return pushRulesContent{}, err
+// pushRules is the reader's ruleset on the wire. The rooms are sorted, so the content is the same whatever order the
+// tags were read in; the internal tags and settings never appear as such.
+func (m MatrixIDs) pushRules(actor uuid.UUID, muted, mentionsOnly []uuid.UUID, settings kind.PushSettings) (pushRulesContent, error) {
+	global, err := settings.Ruleset(m.User(actor), actor.String(), m.sortedRooms(muted), m.sortedRooms(mentionsOnly))
+	return pushRulesContent{Global: global}, err
+}
+
+func (m MatrixIDs) sortedRooms(rooms []uuid.UUID) []string {
+	ids := make([]string, 0, len(rooms))
+	for _, room := range slices.SortedFunc(slices.Values(rooms), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }) {
+		ids = append(ids, m.Room(room))
 	}
-	defaults := rules.Global["override"]
-	overrides := make([]pushRule, 0, len(defaults)+len(muted))
-	overrides = append(overrides, defaults[0]) // The master rule is first, before user overrides.
-	// Sorted, so the rules are the same content whatever order the tags were read in.
-	byID := func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }
-	for _, room := range slices.SortedFunc(slices.Values(muted), byID) {
-		id := m.Room(room)
-		overrides = append(overrides, pushRule{ID: pushRuleID(id), Enabled: true, Actions: []any{},
-			Conditions: &[]map[string]any{{"kind": "event_match", "key": "room_id", "pattern": id}}})
-	}
-	rules.Global["override"] = append(overrides, defaults[1:]...)
-	rooms := make([]pushRule, 0, len(mentionsOnly))
-	for _, room := range slices.SortedFunc(slices.Values(mentionsOnly), byID) {
-		rooms = append(rooms, pushRule{ID: pushRuleID(m.Room(room)), Enabled: true, Actions: []any{}})
-	}
-	rules.Global["room"] = rooms
-	return rules, nil
+	return ids
 }
 
 func (s *SyncRoutes) pushRuleRoutes(r chi.Router) {
 	const base = "/v3/pushrules"
-	const mute = base + "/global/override/{ruleId}"
-	const mentions = base + "/global/room/{ruleId}"
+	const rule = base + "/global/{kind}/{ruleId}"
 	r.Get(base+"/", s.getPushRules)
-	r.Put(mute, s.writeMuteRule)
-	r.Delete(mute, s.writeMuteRule)
-	r.Put(mentions, s.writeMentionsRule)
-	r.Delete(mentions, s.writeMentionsRule)
+	r.Get(base+"/global/", s.getPushRules)
+	r.Get(rule, s.getPushRule)
+	r.Get(rule+"/{attribute}", s.getPushRule)
+	r.Put(base+"/global/override/{ruleId}", s.writeMuteRule)
+	r.Delete(base+"/global/override/{ruleId}", s.writeMuteRule)
+	r.Put(base+"/global/room/{ruleId}", s.writeMentionsRule)
+	r.Delete(base+"/global/room/{ruleId}", s.writeMentionsRule)
+	r.Put(base+"/global/content/{ruleId}", s.writeKeywordRule)
+	r.Delete(base+"/global/content/{ruleId}", s.writeKeywordRule)
+	r.Put(rule+"/{attribute}", s.changePushRule)
 	unsupported := unrecognized(http.StatusMethodNotAllowed).ServeHTTP
 	r.Put(base+"/*", unsupported)
 	r.Delete(base+"/*", unsupported)
 }
 
+// readPushRules is the reader's global ruleset.
+func (s *SyncRoutes) readPushRules(ctx context.Context, actor uuid.UUID) (map[string][]kind.PushRule, error) {
+	muted, mentionsOnly, settings, err := s.RoomTags.ReadMatrixPushState(ctx)
+	if err != nil {
+		return nil, messageError(ctx, s.Logger, err)
+	}
+	rules, err := s.IDs.pushRules(actor, muted, mentionsOnly, settings)
+	if err != nil {
+		return nil, messageError(ctx, s.Logger, err)
+	}
+	return rules.Global, nil
+}
+
 func (s *SyncRoutes) getPushRules(w http.ResponseWriter, r *http.Request) {
+	ctx, session, err := verifiedWriteContext(r.Context())
+	if err == nil {
+		var global map[string][]kind.PushRule
+		if global, err = s.readPushRules(ctx, session.ActorID); err == nil {
+			if strings.HasSuffix(r.URL.Path, "/global/") {
+				WriteJSON(w, http.StatusOK, global)
+			} else {
+				WriteJSON(w, http.StatusOK, pushRulesContent{Global: global})
+			}
+			return
+		}
+	}
+	WriteError(w, err)
+}
+
+// getPushRule answers one rule, or its enabled flag or actions.
+func (s *SyncRoutes) getPushRule(w http.ResponseWriter, r *http.Request) {
 	ctx, session, err := verifiedWriteContext(r.Context())
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
-	muted, mentionsOnly, err := s.RoomTags.ReadMatrixRoomLevels(ctx)
+	global, err := s.readPushRules(ctx, session.ActorID)
 	if err != nil {
-		WriteError(w, messageError(ctx, s.Logger, err))
+		WriteError(w, err)
 		return
 	}
-	rules, err := s.IDs.pushRules(session.ActorID, muted, mentionsOnly)
-	if err != nil {
-		WriteError(w, messageError(ctx, s.Logger, err))
+	id := PathParam(r, "ruleId")
+	i := slices.IndexFunc(global[PathParam(r, "kind")], func(rule kind.PushRule) bool { return rule.ID == id })
+	if i < 0 {
+		WriteError(w, NotFound("push rule not found"))
 		return
 	}
-	WriteJSON(w, http.StatusOK, rules)
+	rule := global[PathParam(r, "kind")][i]
+	switch PathParam(r, "attribute") {
+	case "":
+		WriteJSON(w, http.StatusOK, rule)
+	case "enabled":
+		WriteJSON(w, http.StatusOK, map[string]bool{"enabled": rule.Enabled})
+	case "actions":
+		WriteJSON(w, http.StatusOK, map[string][]any{"actions": rule.Actions})
+	default:
+		WriteError(w, unrecognizedRule)
+	}
+}
+
+// writeKeywordRule keeps or removes the reader's keyword (content) rule (#375). Ids starting with "." are the server's.
+func (s *SyncRoutes) writeKeywordRule(w http.ResponseWriter, r *http.Request) {
+	ctx, _, err := verifiedWriteContext(r.Context())
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	id := PathParam(r, "ruleId")
+	if id == "" || strings.HasPrefix(id, ".") {
+		WriteError(w, InvalidParam("rule_id starting with . is reserved for server rules"))
+		return
+	}
+	rule := kind.PushRule{ID: id, Enabled: true}
+	if r.Method == http.MethodPut {
+		raw, err := readSendBody(w, r, s.MaxRequestBytes)
+		if err == nil {
+			_, err = app.DecodeStrictJSON(raw, &rule, "pattern", "actions")
+		}
+		if err != nil || rule.Pattern == "" || !validActions(rule.Actions) {
+			WriteError(w, BadJSON("a content rule takes a pattern and actions"))
+			return
+		}
+	}
+	err = s.RoomTags.ChangeMatrixPushSettings(ctx, func(settings *kind.PushSettings) error {
+		i := slices.IndexFunc(settings.Content, func(existing kind.PushRule) bool { return existing.ID == id })
+		switch {
+		case r.Method == http.MethodPut && i < 0:
+			settings.Content = append(settings.Content, rule)
+		case r.Method == http.MethodPut:
+			settings.Content[i] = rule
+		case i < 0:
+			return domain.ErrNotFound
+		default:
+			settings.Content = slices.Delete(settings.Content, i, i+1)
+		}
+		return nil
+	})
+	writePushRuleResult(ctx, w, s, err)
+}
+
+// changePushRule sets a server rule's or a keyword rule's enabled flag or actions (#375). A muted room's override and a
+// mentions-only room rule have no disabled form.
+func (s *SyncRoutes) changePushRule(w http.ResponseWriter, r *http.Request) {
+	ctx, _, err := verifiedWriteContext(r.Context())
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	ruleKind, id, attribute := PathParam(r, "kind"), PathParam(r, "ruleId"), PathParam(r, "attribute")
+	raw, err := readSendBody(w, r, s.MaxRequestBytes)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	if attribute != "enabled" && attribute != "actions" {
+		WriteError(w, unrecognizedRule)
+		return
+	}
+	body, err := decodeRuleAttribute(attribute, raw)
+	if err != nil {
+		WriteError(w, BadJSON("invalid "+attribute))
+		return
+	}
+	_, server := kind.ServerPushRule(ruleKind, id)
+	if !server && ruleKind != "content" {
+		WriteError(w, unrecognizedRule)
+		return
+	}
+	err = s.RoomTags.ChangeMatrixPushSettings(ctx, func(settings *kind.PushSettings) error {
+		if server {
+			key := ruleKind + "/" + id
+			if body.Enabled != nil {
+				settings.Enabled = setKey(settings.Enabled, key, *body.Enabled)
+			} else {
+				settings.Actions = setKey(settings.Actions, key, body.Actions)
+			}
+			return nil
+		}
+		i := slices.IndexFunc(settings.Content, func(rule kind.PushRule) bool { return rule.ID == id })
+		switch {
+		case i < 0:
+			return domain.ErrNotFound
+		case body.Enabled != nil:
+			settings.Content[i].Enabled = *body.Enabled
+		default:
+			settings.Content[i].Actions = body.Actions
+		}
+		return nil
+	})
+	writePushRuleResult(ctx, w, s, err)
+}
+
+// ruleAttribute is a rule's enabled flag or actions, as PUT sets one.
+type ruleAttribute struct {
+	Enabled *bool `json:"enabled"`
+	Actions []any `json:"actions"`
+}
+
+func decodeRuleAttribute(attribute string, raw []byte) (ruleAttribute, error) {
+	var body ruleAttribute
+	_, err := app.DecodeStrictJSON(raw, &body, attribute)
+	if err == nil && (attribute == "enabled" && body.Enabled == nil || attribute == "actions" && !validActions(body.Actions)) {
+		err = domain.ErrInvalid
+	}
+	return body, err
+}
+
+func setKey[V any](values map[string]V, key string, value V) map[string]V {
+	if values == nil {
+		values = map[string]V{}
+	}
+	values[key] = value
+	return values
+}
+
+func writePushRuleResult(ctx context.Context, w http.ResponseWriter, s *SyncRoutes, err error) {
+	switch {
+	case err == nil:
+		WriteJSON(w, http.StatusOK, struct{}{})
+	case errors.Is(err, domain.ErrNotFound):
+		WriteError(w, NotFound("push rule not found"))
+	default:
+		WriteError(w, messageError(ctx, s.Logger, err))
+	}
+}
+
+// validActions is a rule's actions as the push rules define them: strings ("notify", the legacy "dont_notify" and
+// "coalesce") and set_tweak objects.
+func validActions(actions []any) bool {
+	if actions == nil {
+		return false
+	}
+	for _, action := range actions {
+		switch action := action.(type) {
+		case string:
+		case map[string]any:
+			if _, tweak := action["set_tweak"].(string); !tweak {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // unrecognizedRule is the answer to a rule body that has no stored form: nothing is stored silently.

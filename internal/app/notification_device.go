@@ -57,6 +57,10 @@ type NotificationWriteTx interface {
 	DeletePush(ctx context.Context, actor, id uuid.UUID, device *string) error
 	TrimPush(context.Context, uuid.UUID, uuid.UUID, PushTransport) error
 	DeviceGrant(ctx context.Context, effectiveID uuid.UUID, deviceID string) (*DeviceGrant, error)
+	// DeleteMatrixPusher ends the actor's pusher of that registration endpoint, if it has one.
+	DeleteMatrixPusher(ctx context.Context, actor uuid.UUID, endpoint string) error
+	// DeleteOtherMatrixPushers ends the pushers other people hold for the same app id and pushkey.
+	DeleteOtherMatrixPushers(ctx context.Context, actor uuid.UUID, pusherApp, pushKey string) error
 }
 
 func (s *NotificationService) PushSubscriptions(ctx context.Context) ([]PushSub, error) {

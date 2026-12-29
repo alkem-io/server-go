@@ -11,6 +11,53 @@ import (
 	"github.com/google/uuid"
 )
 
+const MatrixActorStateForPairs = `-- name: MatrixActorStateForPairs :many
+SELECT pair.actor_id::uuid AS actor_id, pair.room_id::uuid AS room_id, tags.value
+FROM attribute_type kind
+CROSS JOIN (
+  SELECT DISTINCT p.actor_id, p.room_id FROM ROWS FROM (unnest($1::uuid[]), unnest($2::uuid[])) p(actor_id, room_id)
+) pair
+CROSS JOIN LATERAL (
+  SELECT a.value FROM entity_actor_attribute a WHERE a.entity_id=pair.actor_id AND a.actor_id=pair.actor_id
+    AND a.attribute_type_id=kind.id AND a.state_key=pair.room_id::text OFFSET 0
+) tags
+WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name=$3::text
+`
+
+type MatrixActorStateForPairsParams struct {
+	Actors []uuid.UUID
+	Rooms  []uuid.UUID
+	Name   string
+}
+
+type MatrixActorStateForPairsRow struct {
+	ActorID uuid.UUID
+	RoomID  uuid.UUID
+	Value   []byte
+}
+
+// Each actor's native state of that name under the paired key: a room's tags, or the actor's own push settings. Each
+// distinct pair is read once by its key.
+func (q *Queries) MatrixActorStateForPairs(ctx context.Context, arg MatrixActorStateForPairsParams) ([]MatrixActorStateForPairsRow, error) {
+	rows, err := q.db.Query(ctx, MatrixActorStateForPairs, arg.Actors, arg.Rooms, arg.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MatrixActorStateForPairsRow
+	for rows.Next() {
+		var i MatrixActorStateForPairsRow
+		if err := rows.Scan(&i.ActorID, &i.RoomID, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const MatrixRoomTagReadable = `-- name: MatrixRoomTagReadable :one
 WITH target AS MATERIALIZED (
  SELECT e.id FROM entity e
@@ -34,46 +81,6 @@ func (q *Queries) MatrixRoomTagReadable(ctx context.Context, room uuid.UUID) (bo
 	var allowed bool
 	err := row.Scan(&allowed)
 	return allowed, err
-}
-
-const MatrixRoomTagsForPairs = `-- name: MatrixRoomTagsForPairs :many
-SELECT pair.actor_id::uuid AS actor_id, pair.room_id::uuid AS room_id, tags.value
-FROM attribute_type kind
-CROSS JOIN ROWS FROM (unnest($1::uuid[]), unnest($2::uuid[])) pair(actor_id, room_id)
-JOIN entity_actor_attribute tags ON tags.entity_id=pair.actor_id AND tags.actor_id=pair.actor_id
-  AND tags.attribute_type_id=kind.id AND tags.state_key=pair.room_id::text
-WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
-`
-
-type MatrixRoomTagsForPairsParams struct {
-	Actors []uuid.UUID
-	Rooms  []uuid.UUID
-}
-
-type MatrixRoomTagsForPairsRow struct {
-	ActorID uuid.UUID
-	RoomID  uuid.UUID
-	Value   []byte
-}
-
-func (q *Queries) MatrixRoomTagsForPairs(ctx context.Context, arg MatrixRoomTagsForPairsParams) ([]MatrixRoomTagsForPairsRow, error) {
-	rows, err := q.db.Query(ctx, MatrixRoomTagsForPairs, arg.Actors, arg.Rooms)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []MatrixRoomTagsForPairsRow
-	for rows.Next() {
-		var i MatrixRoomTagsForPairsRow
-		if err := rows.Scan(&i.ActorID, &i.RoomID, &i.Value); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const ReadNativeRoomAccountData = `-- name: ReadNativeRoomAccountData :many

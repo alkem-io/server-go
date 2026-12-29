@@ -1,10 +1,12 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,6 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.RawMessage, error) {
@@ -27,8 +30,22 @@ func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.Ra
 		if len(rows) == 0 {
 			return json.RawMessage(`{"tags":{}}`), nil
 		}
-		return rows[0].Value, nil
+		return wireRoomTags(rows[0].Value)
 	})
+}
+
+// wireRoomTags is a room's tags as clients see them: without the internal notification-level tag, which reaches the
+// wire only as its push rule (#375).
+func wireRoomTags(stored json.RawMessage) (json.RawMessage, error) {
+	tags, err := decodeMatrixRoomTags(stored)
+	if err != nil {
+		return nil, err
+	}
+	if _, internal := tags.Tags[app.MatrixMentionsOnlyTag]; !internal {
+		return stored, nil
+	}
+	delete(tags.Tags, app.MatrixMentionsOnlyTag)
+	return json.Marshal(tags)
 }
 
 func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string, value *app.MatrixRoomTag) error {
@@ -40,9 +57,10 @@ func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string
 		if err != nil {
 			return err
 		}
-		if err := bound.changeMatrixRoomTag(ctx, room, kind, tag, value); err != nil || tag != app.MatrixMutedTag {
+		if err := bound.changeMatrixRoomTag(ctx, room, kind, tag, value); err != nil || tag != app.MatrixMutedTag && tag != app.MatrixMentionsOnlyTag {
 			return err
 		}
+		// A notification level changes the reader's push rules and counts on every device.
 		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
 			RoomID: app.VerdictActor(ctx), WakeChannel: pgscope.NativeStreamChannel,
 		})
@@ -172,4 +190,64 @@ func actorStateKind(ctx context.Context, bound *BoundStore, name string) (uuid.U
 		return uuid.Nil, fmt.Errorf("matrix %s: %w", name, domain.ErrKindUnbound)
 	}
 	return kind, err
+}
+
+// ChangeMatrixPushSettings applies change to the reader's account-level push settings, compared and swapped as a room's
+// tags are, and wakes the reader's syncs so every device reads the new rules (#375).
+func (s *Store) ChangeMatrixPushSettings(ctx context.Context, change func(*kind.PushSettings) error) error {
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		reader := app.VerdictActor(ctx)
+		stateKind, err := actorStateKind(ctx, bound, "push_rules")
+		if err != nil {
+			return err
+		}
+		for changed := int64(0); changed == 0; {
+			rows, err := bound.q.ReadNativeRoomAccountData(ctx, sqlc.ReadNativeRoomAccountDataParams{Rooms: []uuid.UUID{reader}, Kind: stateKind})
+			if err != nil {
+				return err
+			}
+			var settings kind.PushSettings
+			if len(rows) > 0 {
+				if err := json.Unmarshal(rows[0].Value, &settings); err != nil {
+					return fmt.Errorf("matrix push settings: %w", err)
+				}
+			}
+			if err := change(&settings); err != nil {
+				return err
+			}
+			encoded, err := json.Marshal(settings)
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				changed, err = bound.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{Kind: stateKind, Key: reader, Value: encoded})
+			} else {
+				changed, err = bound.q.UpdateMatrixActorState(ctx, sqlc.UpdateMatrixActorStateParams{
+					Key: reader, Kind: stateKind, Value: encoded, Previous: rows[0].Value,
+				})
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{RoomID: reader, WakeChannel: pgscope.NativeStreamChannel})
+	})
+}
+
+// readPushSettings is each actor's account-level push settings in one keyed read; an actor without any has none.
+func (s *BoundStore) readPushSettings(ctx context.Context, actors []uuid.UUID) (map[uuid.UUID]kind.PushSettings, error) {
+	actors = slices.Compact(slices.SortedFunc(slices.Values(actors), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }))
+	rows, err := s.q.MatrixActorStateForPairs(ctx, sqlc.MatrixActorStateForPairsParams{Actors: actors, Rooms: actors, Name: "push_rules"})
+	if err != nil {
+		return nil, err
+	}
+	settings := make(map[uuid.UUID]kind.PushSettings, len(rows))
+	for _, row := range rows {
+		var value kind.PushSettings
+		if err := json.Unmarshal(row.Value, &value); err != nil {
+			return nil, fmt.Errorf("matrix push settings: %w", err)
+		}
+		settings[row.ActorID] = value
+	}
+	return settings, nil
 }

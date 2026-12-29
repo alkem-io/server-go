@@ -15,6 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 func (s *Store) ReadMatrixPreferences(ctx context.Context) (map[string]json.RawMessage, error) {
@@ -25,13 +26,13 @@ func (s *Store) ReadMatrixPreferences(ctx context.Context) (map[string]json.RawM
 	})
 }
 
-func (s *Store) ReadMatrixRoomLevels(ctx context.Context) (muted, mentionsOnly []uuid.UUID, err error) {
+func (s *Store) ReadMatrixPushState(ctx context.Context) (muted, mentionsOnly []uuid.UUID, settings kind.PushSettings, err error) {
 	page, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.ConversationSyncPage, error) {
 		var page app.ConversationSyncPage
 		err := bound.readMatrixAccountData(ctx, &page, sqlc.NativeMatrixPreferencesParams{GlobalTags: true})
 		return page, err
 	})
-	return page.MutedRooms, page.MentionsOnlyRooms, err
+	return page.MutedRooms, page.MentionsOnlyRooms, page.PushSettings, err
 }
 
 func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.ConversationSyncPage, params sqlc.NativeMatrixPreferencesParams) error {
@@ -66,6 +67,10 @@ func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.Conver
 			if err := readRoomTagsRow(page, indices, row, params.GlobalTags); err != nil {
 				return err
 			}
+		case "push_rules":
+			if err := json.Unmarshal(row.Value, &page.PushSettings); err != nil {
+				return fmt.Errorf("matrix push settings: %w", err)
+			}
 		default:
 			page.Preferences[row.Name] = row.Value
 		}
@@ -90,7 +95,11 @@ func readRoomTagsRow(page *app.ConversationSyncPage, indices map[uuid.UUID]int, 
 	}
 	if i, joined := indices[*row.Room]; joined {
 		room := &page.Rooms[i]
-		room.TagData = row.Value
+		wire, err := wireRoomTags(row.Value)
+		if err != nil {
+			return err
+		}
+		room.TagData = wire
 		room.Tags = make(map[string]bool, len(value.Tags))
 		for tag := range value.Tags {
 			room.Tags[tag] = true
@@ -242,7 +251,7 @@ func readClassicRoomData(ctx context.Context, bound *BoundStore, req app.Convers
 		}
 	}
 	if req.Unread {
-		if err := readConversationUnread(ctx, bound, page.Rooms, req.ThreadUnread); err != nil {
+		if err := readConversationUnread(ctx, bound, page, req.ThreadUnread); err != nil {
 			return err
 		}
 	}
@@ -333,10 +342,21 @@ func readSlidingRooms(ctx context.Context, bound *BoundStore, req app.Conversati
 		}
 		page.RoomFacts = facts
 	}
-	return readConversationUnread(ctx, bound, page.Rooms, false)
+	return readConversationUnread(ctx, bound, page, false)
 }
 
-func readConversationUnread(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom, byThread bool) error {
+// readConversationUnread counts each room's unread events under the reader's push rules (#375). The settings come with
+// the account data when that read took the room tags, else from one keyed read.
+func readConversationUnread(ctx context.Context, bound *BoundStore, page *app.ConversationSyncPage, byThread bool) error {
+	rooms, reader, settings := page.Rooms, app.ActorFrom(ctx).Effective, page.PushSettings
+	if page.MutedRooms == nil {
+		all, err := bound.readPushSettings(ctx, []uuid.UUID{reader})
+		if err != nil {
+			return err
+		}
+		settings = all[reader]
+	}
+	rules := kind.NewPushRules(settings)
 	ids := make([]uuid.UUID, 0, len(rooms))
 	index := make(map[uuid.UUID]int, len(rooms))
 	for i := range rooms {
@@ -356,7 +376,7 @@ func readConversationUnread(ctx context.Context, bound *BoundStore, rooms []app.
 		rtcNotification = "org.matrix.msc4075.rtc.notification"
 	)
 	rows, err := bound.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
-		Rooms: ids, ByThread: byThread, Recipient: app.ActorFrom(ctx).Effective,
+		Rooms: ids, ByThread: byThread, Recipient: reader, Keywords: keywordPattern(rules),
 		CallTypes: []string{callInvite, callNotify, rtcNotification},
 	})
 	if err != nil {
@@ -368,11 +388,7 @@ func readConversationUnread(ctx context.Context, bound *BoundStore, rooms []app.
 			continue
 		}
 		room := &rooms[index[row.RoomID]]
-		count := app.ConversationUnread{Notifications: row.Notifications, Highlights: row.Highlights}
-		// Under a mentions-only room rule a message notifies only when it mentions the reader; a ring's override still notifies.
-		if room.Tags[app.MatrixMentionsOnlyTag] && row.CallType == "" {
-			count.Notifications = count.Highlights
-		}
+		count := pushUnread(rules, row, room.DirectPeer != uuid.Nil, room.Tags[app.MatrixMentionsOnlyTag])
 		if row.ThreadRoot == uuid.Nil {
 			room.Unread.Notifications += count.Notifications
 			room.Unread.Highlights += count.Highlights
@@ -602,4 +618,35 @@ func conversationRecord(ctx context.Context, row sqlc.NativeSyncConversationTime
 			DisplayName: row.Name, MimeType: row.Mime, Size: row.Size, ContentMetadata: row.ContentMetadata}
 	}
 	return record
+}
+
+// pushUnread is a row of unread events counted under the reader's push rules: a row of rings or call invites by its
+// kind, a row of messages as its plain messages, its mentions of the reader and its keyword messages (#375).
+func pushUnread(rules kind.PushRules, row sqlc.NativeSyncUnreadRow, direct, mentionsOnly bool) app.ConversationUnread {
+	var count app.ConversationUnread
+	add := func(event kind.PushEvent, n int64) {
+		event.Direct, event.MentionsOnly = direct, mentionsOnly
+		notifications, highlights := rules.Count(event, n)
+		count.Notifications += notifications
+		count.Highlights += highlights
+	}
+	switch row.CallType {
+	case "":
+		add(kind.PushEvent{}, row.Notifications-row.Highlights-row.Keywords)
+		add(kind.PushEvent{MentionsMe: true}, row.Highlights)
+		add(kind.PushEvent{Keyword: true}, row.Keywords)
+	case "m.call.invite":
+		add(kind.PushEvent{CallInvite: true}, row.Notifications)
+	default:
+		add(kind.PushEvent{Ring: true}, row.Notifications)
+	}
+	return count
+}
+
+// keywordPattern is the count read's keyword pattern, nil without keyword rules.
+func keywordPattern(rules kind.PushRules) *string {
+	if pattern := rules.KeywordPattern(); pattern != "" {
+		return &pattern
+	}
+	return nil
 }

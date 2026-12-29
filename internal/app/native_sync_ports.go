@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 // MatrixDeliveryRefreshInterval is the cadence for expiry refresh and sweep.
@@ -201,6 +203,7 @@ type ConversationSyncPage struct {
 	Preferences       map[string]json.RawMessage
 	MutedRooms        []uuid.UUID
 	MentionsOnlyRooms []uuid.UUID
+	PushSettings      kind.PushSettings // the reader's account-level push rules, read with the room tags
 	Rooms             []ConversationSyncRoom
 	RoomFacts         *SyncRoomFacts
 	Left              []MessageRecord

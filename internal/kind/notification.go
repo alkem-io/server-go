@@ -21,6 +21,8 @@ type NotificationRenderInput struct {
 	FirstName   string
 	ProfilePath *string
 	Channel     string
+	// Push is the recipient's push-rule outcome for a chat event, for a purpose that resolved one (#375).
+	Push PushOutcome
 }
 
 type NotificationRenderer func(context.Context, NotificationRenderInput) (json.RawMessage, error)
@@ -52,9 +54,13 @@ type NotificationReads struct {
 
 type NotificationAudience struct {
 	MuteRoom uuid.UUID `json:"-"`
-	// Mentioned, when not nil, is who the message mentions: in MuteRoom set to mentions only (#375) a recipient outside it
-	// is dropped. Nil, as for a ring, passes that rule, as the MSC4075 ring override precedes room rules.
-	Mentioned   []uuid.UUID       `json:"-"`
+	// Push, when set, is the chat event in MuteRoom the purpose alerts for: each recipient's push rules (the room's mute
+	// and mentions-only rule, keywords, account toggles) decide whether it notifies them; Mentioned are who it mentions
+	// (#375). Without it only the room's mute applies.
+	Push      *PushEvent  `json:"-"`
+	Mentioned []uuid.UUID `json:"-"`
+	// PushersOnly keeps the recipients with a Matrix pusher: the per-event Matrix push reaches no one else.
+	PushersOnly bool              `json:"-"`
 	Recipients  []uuid.UUID       `json:"recipients,omitempty"`
 	ResourceID  *uuid.UUID        `json:"resource_id,omitempty"`
 	Roles       []credential.Role `json:"roles,omitempty"`

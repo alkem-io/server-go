@@ -110,7 +110,7 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	request(writer, http.MethodDelete, "/v3/pushrules/global/override/.m.rule.master", "", http.StatusMethodNotAllowed)
 	request(writer, http.MethodPut, rulePath+"/enabled", `{"enabled":false}`, http.StatusMethodNotAllowed)
 	request(writer, http.MethodPut, rulePath+"/actions", `{"actions":["notify"]}`, http.StatusMethodNotAllowed)
-	request(writer, http.MethodGet, rulePath, "", http.StatusMethodNotAllowed)
+	request(writer, http.MethodGet, rulePath, "", http.StatusNotFound) // no such rule until the room is muted
 	request(writer, http.MethodPut, rulePath, elementWeb, http.StatusOK)
 	rule := fmt.Sprintf(`{"rule_id":%q,"default":false,"enabled":true,"actions":[],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID, roomID)
 	require.JSONEq(t, rule, readRule())

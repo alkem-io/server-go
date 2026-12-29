@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,6 +93,9 @@ type notificationPurposePlan struct {
 	replaceKey   *uuid.UUID
 	muteRoom     uuid.UUID
 	mentioned    []uuid.UUID
+	push         *kind.PushEvent
+	outcomes     map[uuid.UUID]kind.PushOutcome // each recipient's push-rule outcome for push
+	pushersOnly  bool
 	excludePush  *uuid.UUID
 	supersededBy string
 	noEmail      bool
@@ -145,11 +149,14 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 		}
 		plan := notificationPurposePlan{render: render,
 			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom, mentioned: audience.Mentioned,
-			supersededBy: audience.SupersededBy, noEmail: audience.NoEmail}
+			push: audience.Push, pushersOnly: audience.PushersOnly, supersededBy: audience.SupersededBy, noEmail: audience.NoEmail}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
 		}
 		plan.Name = purpose.Name
+		if plan.push != nil {
+			plan.outcomes = map[uuid.UUID]kind.PushOutcome{}
+		}
 		plan.SupportFallback = plan.SupportFallback && audience.FallbackToSupport
 		plans[purpose.ID] = plan
 		selectors = append(selectors, selector{purpose.ID, audience})
@@ -161,36 +168,91 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	if err != nil {
 		return nil, nil, err
 	}
-	var actors, rooms []uuid.UUID
-	for _, row := range rows {
-		if room := plans[row.PurposeID].muteRoom; room != uuid.Nil {
-			actors, rooms = append(actors, row.RecipientID), append(rooms, room)
-		}
-	}
-	levels, err := s.roomLevelPairs(ctx, actors, rooms)
+	rules, err := s.recipientPushRules(ctx, rows, plans)
 	if err != nil {
 		return nil, nil, err
 	}
 	return slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool {
-		plan := plans[row.PurposeID]
-		return levels[[2]uuid.UUID{row.RecipientID, plan.muteRoom}].silences(plan, row.RecipientID)
+		return rules.silences(plans[row.PurposeID], row.RecipientID)
 	}), plans, nil
+}
+
+// recipientPushRules is what decides whether a chat event notifies each recipient: their notification level of its
+// room, their push rules and whether they have a Matrix pusher, each read once for every recipient (#375).
+type recipientPushRules struct {
+	levels   map[[2]uuid.UUID]roomLevel
+	rules    map[uuid.UUID]kind.PushRules
+	settings map[uuid.UUID]kind.PushSettings
+	pushers  map[uuid.UUID]bool
+}
+
+func (s *BoundStore) recipientPushRules(ctx context.Context, rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) (recipientPushRules, error) {
+	var actors, rooms, pushed, pusherCandidates []uuid.UUID
+	for _, row := range rows {
+		plan := plans[row.PurposeID]
+		if plan.muteRoom != uuid.Nil {
+			actors, rooms = append(actors, row.RecipientID), append(rooms, plan.muteRoom)
+		}
+		if plan.push != nil {
+			pushed = append(pushed, row.RecipientID)
+		}
+		if plan.pushersOnly {
+			pusherCandidates = append(pusherCandidates, row.RecipientID)
+		}
+	}
+	result := recipientPushRules{rules: map[uuid.UUID]kind.PushRules{}, pushers: map[uuid.UUID]bool{}}
+	var err error
+	if result.levels, err = s.roomLevelPairs(ctx, actors, rooms); err != nil {
+		return result, err
+	}
+	if len(pushed) > 0 {
+		if result.settings, err = s.readPushSettings(ctx, pushed); err != nil {
+			return result, err
+		}
+	}
+	if len(pusherCandidates) > 0 {
+		slices.SortFunc(pusherCandidates, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		withPushers, err := s.q.ActorsWithPushers(ctx, slices.Compact(pusherCandidates))
+		if err != nil {
+			return result, err
+		}
+		for _, actor := range withPushers {
+			result.pushers[actor] = true
+		}
+	}
+	return result, nil
+}
+
+// silences drops the reader: one without a pusher from a pushers-only purpose; else, for a chat event, unless their push
+// rules notify them of it, and for any other purpose in a room, when they muted the room.
+func (r recipientPushRules) silences(plan notificationPurposePlan, reader uuid.UUID) bool {
+	level := r.levels[[2]uuid.UUID{reader, plan.muteRoom}]
+	switch {
+	case plan.pushersOnly && !r.pushers[reader]:
+		return true
+	case plan.push == nil:
+		return level.muted
+	}
+	rules, compiled := r.rules[reader]
+	if !compiled {
+		rules = kind.NewPushRules(r.settings[reader])
+		r.rules[reader] = rules
+	}
+	event := *plan.push
+	event.MentionsMe, event.Muted, event.MentionsOnly = slices.Contains(plan.mentioned, reader), level.muted, level.mentionsOnly
+	outcome := rules.Evaluate(event)
+	plan.outcomes[reader] = outcome
+	return !outcome.Notify
 }
 
 // roomLevel is a reader's notification level of a room, translated from Matrix push rules into private tags.
 type roomLevel struct{ muted, mentionsOnly bool }
 
-// silences drops the reader: a mute always, mentions-only unless the message mentions the reader (#375); a purpose that
-// names no mentions, a ring, passes mentions-only.
-func (l roomLevel) silences(plan notificationPurposePlan, reader uuid.UUID) bool {
-	return l.muted || l.mentionsOnly && plan.mentioned != nil && !slices.Contains(plan.mentioned, reader)
-}
-
 func (s *BoundStore) roomLevelPairs(ctx context.Context, actors, rooms []uuid.UUID) (map[[2]uuid.UUID]roomLevel, error) {
 	if len(rooms) == 0 {
 		return nil, nil
 	}
-	rows, err := s.q.MatrixRoomTagsForPairs(ctx, sqlc.MatrixRoomTagsForPairsParams{Actors: actors, Rooms: rooms})
+	rows, err := s.q.MatrixActorStateForPairs(ctx, sqlc.MatrixActorStateForPairsParams{Actors: actors, Rooms: rooms, Name: "room_tags"})
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +429,7 @@ func (s *BoundStore) notificationDrafts(ctx context.Context, id int64, event kin
 		}
 		draft, err := renderNotification(ctx, plan.render, kind.NotificationRenderInput{
 			Event: event, Recipient: &row.RecipientID, Channel: channel, FirstName: row.FirstName,
-			ProfilePath: headers[row.RecipientID].URL(headers),
+			ProfilePath: headers[row.RecipientID].URL(headers), Push: plan.outcomes[row.RecipientID],
 		}, row.Purpose, row.Address)
 		if errors.Is(err, domain.ErrNotFound) {
 			app.RequestLogger(ctx).Info("notification intake suppressed", zap.Int64("outboxID", id),
@@ -733,6 +795,11 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	if err != nil {
 		return nil, "", err
 	}
+	pushSettings, err := s.readPushSettings(ctx, actors[:1])
+	if err != nil {
+		return nil, "", err
+	}
+	rules := kind.NewPushRules(pushSettings[recipient])
 	names := make(map[uuid.UUID]string, len(rooms))
 	for _, room := range rooms {
 		names[room.ID] = room.Name
@@ -746,14 +813,11 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 		mentionChannel = &channel
 	}
 	unread, err := s.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
-		Recipient: recipient, Rooms: ids, MentionChannel: mentionChannel,
+		Recipient: recipient, Rooms: ids, MentionChannel: mentionChannel, Keywords: keywordPattern(rules),
 	})
 	result := make([]kind.NotificationUnreadRoom, 0, len(unread))
-	for _, row := range unread {
-		count := row.Notifications
-		if levels[[2]uuid.UUID{recipient, row.RoomID}].mentionsOnly { // only its mentions count (#375)
-			count = row.Highlights
-		}
+	for _, row := range unread { // counted under the reader's push rules (#375)
+		count := pushUnread(rules, row, roomKind == "direct", levels[[2]uuid.UUID{recipient, row.RoomID}].mentionsOnly).Notifications
 		if count > 0 {
 			result = append(result, kind.NotificationUnreadRoom{ID: row.RoomID, Name: names[row.RoomID], Count: count})
 		}
@@ -1049,4 +1113,28 @@ func (s *BoundStore) PatchNotificationPreferences(ctx context.Context, user uuid
 	return s.q.DeleteDefaultNotificationPreferences(ctx, sqlc.DeleteDefaultNotificationPreferencesParams{
 		UserID: user, Patch: raw,
 	})
+}
+
+func (r *notificationRepo) ListMatrixPushers(ctx context.Context, actor uuid.UUID) ([]app.MatrixPusher, error) {
+	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]app.MatrixPusher, error) {
+		rows, err := bound.q.ListMatrixPushers(ctx, actor)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		pushers := make([]app.MatrixPusher, len(rows))
+		for i, keys := range rows {
+			if err := json.Unmarshal(keys, &pushers[i]); err != nil {
+				return nil, fmt.Errorf("matrix pusher: %w", err)
+			}
+		}
+		return pushers, nil
+	})
+}
+
+func (s *BoundStore) DeleteMatrixPusher(ctx context.Context, actor uuid.UUID, endpoint string) error {
+	return mapErr(s.q.DeleteMatrixPusher(ctx, sqlc.DeleteMatrixPusherParams{Endpoint: endpoint, Actor: actor}))
+}
+
+func (s *BoundStore) DeleteOtherMatrixPushers(ctx context.Context, actor uuid.UUID, pusherApp, pushKey string) error {
+	return mapErr(s.q.DeleteOtherMatrixPushers(ctx, sqlc.DeleteOtherMatrixPushersParams{App: pusherApp, Pushkey: pushKey, Actor: actor}))
 }

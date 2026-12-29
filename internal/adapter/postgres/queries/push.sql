@@ -38,6 +38,7 @@ WITH live_devices AS MATERIALIZED (
 SELECT p.id, substr(t.name, length('transport.') + 1)::text AS transport, p.status, p.user_agent, p.app
 FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
 WHERE p.user_id = $1 AND (p.device_id IS NULL OR p.device_id IN (SELECT state_key FROM live_devices))
+  AND t.options->>'class' <> 'pusher' -- a Matrix pusher is listed by GET /pushers only
 ORDER BY p.created_at DESC, p.id DESC;
 
 -- name: OwnedPushSubscription :one
@@ -100,3 +101,40 @@ SET status=CASE WHEN f.gone THEN 'expired' ELSE d.status END,
 FROM feedback f
 WHERE d.id=f.id AND d.user_id=sqlc.arg(actor)::uuid AND d.transport_id=f.transport_id
   AND f.browser AND d.status='active';
+
+-- name: ListMatrixPushers :many
+-- The caller's Matrix pushers on its live devices (GET /pushers); the caller's live devices are read once.
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id = sqlc.arg('actor')::uuid AND a.actor_id = sqlc.arg('actor')::uuid AND a.value->>'state' = 'live'
+      AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+)
+SELECT p.keys
+FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
+WHERE p.user_id = sqlc.arg('actor')::uuid AND t.options->>'class' = 'pusher'
+  AND (p.device_id IS NULL OR p.device_id IN (SELECT state_key FROM live_devices))
+ORDER BY p.created_at, p.id;
+
+-- name: DeleteMatrixPusher :exec
+-- POST /pushers/set with kind null: the caller's pusher of that app id and pushkey, by its registration endpoint, ends;
+-- none to end is no error (Matrix client-server API).
+DELETE FROM push_subscription p USING attribute_type t
+WHERE p.endpoint = sqlc.arg('endpoint')::text AND p.user_id = sqlc.arg('actor')::uuid
+  AND t.id = p.transport_id AND t.options->>'class' = 'pusher';
+
+-- name: DeleteOtherMatrixPushers :exec
+-- POST /pushers/set without append: the pushers other people hold for the same app id and pushkey end (Matrix
+-- client-server API), found by the pusher index.
+DELETE FROM push_subscription p USING attribute_type t
+WHERE p.app = sqlc.arg('app')::text AND p.keys ? 'pushkey' AND p.keys->>'pushkey' = sqlc.arg('pushkey')::text
+  AND p.user_id <> sqlc.arg('actor')::uuid AND t.id = p.transport_id AND t.options->>'class' = 'pusher';
+
+-- name: ActorsWithPushers :many
+-- The recipients with an active Matrix pusher: only they get the per-event Matrix push purpose. Each recipient's
+-- registrations are read by its key.
+SELECT requested.id::uuid AS user_id
+FROM (SELECT DISTINCT unnest(sqlc.arg('actors')::uuid[]) AS id) requested
+CROSS JOIN LATERAL (
+    SELECT FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
+    WHERE p.user_id = requested.id AND p.status = 'active' AND t.options->>'class' = 'pusher' LIMIT 1
+) pusher;

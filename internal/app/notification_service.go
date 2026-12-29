@@ -30,6 +30,7 @@ type NotificationRepository interface {
 	NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, limit int) ([]NotificationPreviewRecipient, error)
 	MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error
 	ListPush(ctx context.Context, userID uuid.UUID) ([]PushSub, error)
+	ListMatrixPushers(ctx context.Context, actor uuid.UUID) ([]MatrixPusher, error)
 	WithNotificationWrite(ctx context.Context, write func(context.Context, NotificationWriteTx) error) error
 }
 

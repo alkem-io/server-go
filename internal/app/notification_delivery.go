@@ -130,6 +130,8 @@ type PushMessage struct {
 	Caller     *uuid.UUID `json:"caller,omitempty"`
 	CallerName string     `json:"caller_name,omitempty"`
 	Video      bool       `json:"video,omitempty"`
+	// Priority is a Matrix pusher's push priority: high for an event its rules sound or highlight, else low (#375).
+	Priority string `json:"prio,omitempty"`
 }
 
 type NotificationAddress struct {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 type tagStoreFixture struct {
@@ -27,8 +28,12 @@ type tagStoreFixture struct {
 	marked json.RawMessage
 }
 
-func (*tagStoreFixture) ReadMatrixRoomLevels(context.Context) (muted, mentionsOnly []uuid.UUID, err error) {
-	return nil, nil, nil
+func (*tagStoreFixture) ReadMatrixPushState(context.Context) (muted, mentionsOnly []uuid.UUID, settings kind.PushSettings, err error) {
+	return nil, nil, kind.PushSettings{}, nil
+}
+
+func (*tagStoreFixture) ChangeMatrixPushSettings(context.Context, func(*kind.PushSettings) error) error {
+	return domain.ErrForbidden
 }
 
 func (*tagStoreFixture) ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error) {
