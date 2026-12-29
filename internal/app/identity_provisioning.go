@@ -141,15 +141,16 @@ func (s IdentityProvisioner) provisionObserved(ctx context.Context, match Identi
 	return s.bindRegistration(ctx, tx, actor, observed, true, social)
 }
 
-// bindRegistration binds the identity to its user and projects it; an initial projection records no provider facts.
+// bindRegistration binds the identity to its user, records the registration and then projects the identity, so a
+// sign-up created by its verification reads as registered, then verified; an initial projection records no facts.
 func (s IdentityProvisioner) bindRegistration(ctx context.Context, tx IdentityProvisionTx, actor uuid.UUID, observed *identity.Identity, created, initial bool) error {
 	if err := tx.BindIdentity(ctx, actor, observed.ID); err != nil {
 		return err
 	}
-	if err := tx.ProjectRegistration(ctx, actor, observed, initial); err != nil {
+	if err := s.recordIdentityProvision(ctx, actor, tx, observed.ID, created); err != nil {
 		return err
 	}
-	return s.recordIdentityProvision(ctx, actor, tx, observed.ID, created)
+	return tx.ProjectRegistration(ctx, actor, observed, initial)
 }
 
 func (s IdentityProvisioner) createRegistrationUser(ctx context.Context, tx userGraphWriter, observed *identity.Identity) (uuid.UUID, error) {

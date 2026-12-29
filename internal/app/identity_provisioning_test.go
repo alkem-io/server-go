@@ -127,11 +127,11 @@ func TestIdentityProvisioningWritesTheFactOnlyWithANewActor(t *testing.T) {
 		writeErr   error
 		operations []string
 	}{
-		{"verified sign-up", IdentityProvisionMatch{}, true, "password", nil, []string{"user", "assistant defaults", "binding", "verified projection", "created", "registration fact"}},
+		{"verified sign-up", IdentityProvisionMatch{}, true, "password", nil, []string{"user", "assistant defaults", "binding", "created", "registration fact", "verified projection"}},
 		{"unverified sign-up", IdentityProvisionMatch{}, false, "password", nil, nil},
 		{"unverified passkey sign-up", IdentityProvisionMatch{}, false, "passkey", nil, nil},
-		{"social sign-up", IdentityProvisionMatch{}, false, "oidc", nil, []string{"user", "assistant defaults", "binding", "initial projection", "created", "registration fact"}},
-		{"verified link", unbound, true, "password", nil, []string{"binding", "initial projection", "linked"}},
+		{"social sign-up", IdentityProvisionMatch{}, false, "oidc", nil, []string{"user", "assistant defaults", "binding", "created", "registration fact", "initial projection"}},
+		{"verified link", unbound, true, "password", nil, []string{"binding", "linked", "initial projection"}},
 		{"unverified link", unbound, false, "password", nil, nil},
 		{"same binding", bound, true, "password", nil, nil},
 		{"different binding", conflict, true, "password", ErrIdentityProvisionConflict, nil},

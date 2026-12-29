@@ -227,7 +227,7 @@ func TestIdentityCaptureBootstrapUnionAndGenerationRepair(t *testing.T) {
 	require.ErrorIs(t, service.Bootstrap(t.Context()), domain.ErrConflict)
 	require.Equal(t, 1, provider.reads, "known binding absent from listing is read once")
 	require.Equal(t, []string{observed.Email}, registration.planned, "the same unbound key on multiple pages provisions once")
-	require.Equal(t, []string{"user", "assistant defaults", "binding", "verified projection", "created", "registration fact"}, registration.commits)
+	require.Equal(t, []string{"user", "assistant defaults", "binding", "created", "registration fact", "verified projection"}, registration.commits)
 	require.True(t, repo.tx.projection.Email == provider.observed[0].Email)
 	require.Nil(t, repo.written)
 }
