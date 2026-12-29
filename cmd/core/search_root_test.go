@@ -279,8 +279,8 @@ func TestCoreOpsRefreshAvatarOverHTTP(t *testing.T) {
 	if binary := os.Getenv("SEARCH_TEST_FILE_BINARY"); binary != "" {
 		filePublic = mountAvatarRepairFile(t, f, store, ops, binary)
 	} else {
-		// Native CI's non-vips build keeps the Core transaction witness. The package gate
-		// supplies the real vips File binary to exercise the same cases across both mains.
+		// Native CI's non-vips build keeps the Core transaction witness. make vips-check supplies the
+		// vips File binary, which measures images as an avatar slot requires, to run the same cases across both mains.
 		ops.AvatarFiles = avatarIngestFixture{store: func(candidate app.InternalFileCreate, data []byte) uuid.UUID {
 			require.Equal(t, bucket, candidate.Bucket)
 			require.True(t, candidate.Temporary)

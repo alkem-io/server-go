@@ -217,7 +217,8 @@ vips-check:
 	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -p=1 $$(go list -tags "$(VIPS_TAGS)" ./cmd/file/trust-gateway/... | grep -v '/e2e$$')
 	@set -eu; dir=$$(mktemp -d); trap 'rm -rf -- "$$dir"' EXIT; \
 	CGO_ENABLED=1 go build -tags "$(VIPS_TAGS)" -o "$$dir/file" ./cmd/file; \
-	FILE_TEST_BINARY="$$dir/file" CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -p=1 -run 'TestUploadNormalizesImagesThroughTheMountedRoute|TestRequestUploadThenPublishANormalizedImage|TestFileServiceRepairsLegacyImageDimensions|TestFileImageDownscaleUsesTheOrdinaryReadAndCache|TestWithNoTrustSettingTheFileContainerServesFilesAndNoTrustRoute|TestATaggedFileContainerServesTheGatewayWithItsSettings|TestMemoImageTurnsUprightByItsEXIF|TestMemoPDFEmbedsItsOwnImagesThroughLibvips|TestDocumentDownloadServesEachKindsOnePath|TestSigningJourneyAgainstTheReferenceMock|TestTrustedVerbatimImageKeepsBytesAndMeasuresDimensions' ./cmd/file/
+	FILE_TEST_BINARY="$$dir/file" CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -p=1 -run 'TestUploadNormalizesImagesThroughTheMountedRoute|TestRequestUploadThenPublishANormalizedImage|TestFileServiceRepairsLegacyImageDimensions|TestFileImageDownscaleUsesTheOrdinaryReadAndCache|TestWithNoTrustSettingTheFileContainerServesFilesAndNoTrustRoute|TestATaggedFileContainerServesTheGatewayWithItsSettings|TestMemoImageTurnsUprightByItsEXIF|TestMemoPDFEmbedsItsOwnImagesThroughLibvips|TestDocumentDownloadServesEachKindsOnePath|TestSigningJourneyAgainstTheReferenceMock|TestTrustedVerbatimImageKeepsBytesAndMeasuresDimensions' ./cmd/file/; \
+	SEARCH_TEST_FILE_BINARY="$$dir/file" CGO_ENABLED=1 go test -count=1 -run '^TestCoreOpsRefreshAvatarOverHTTP$$' ./cmd/core/
 
 .PHONY: check-file-references
 check-file-references:
