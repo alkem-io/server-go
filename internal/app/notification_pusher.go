@@ -56,8 +56,8 @@ func (s *NotificationService) MatrixPushers(ctx context.Context) ([]MatrixPusher
 	return s.Repo.ListMatrixPushers(ctx, actor.Effective)
 }
 
-// SetMatrixPusher creates, replaces or deletes the caller's pusher. Only a device-bound caller sets one, so its device's
-// logout ends it; any of the caller's sessions deletes one.
+// SetMatrixPusher creates, replaces or deletes the caller's pusher, for a device-bound caller only: the pusher it sets is
+// bound to that device, so the device's logout ends it.
 func (s *NotificationService) SetMatrixPusher(ctx context.Context, request MatrixPusherRequest) error {
 	actor := ActorFrom(ctx)
 	if actor.Anonymous || actor.Authentication.Device == nil {

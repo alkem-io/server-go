@@ -399,7 +399,7 @@ WITH selectors AS MATERIALIZED (
     JOIN readers a ON a.recipient_id=d.recipient_id
     JOIN attribute_type t ON t.kind='notification' AND t.name=d.purpose
     WHERE d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
-      AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest'
+      AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest' AND d.purpose<>ALL($4::text[])
     GROUP BY d.recipient_id
 ), push_limit AS MATERIALIZED (
     SELECT (options#>>'{notifications,push,max_per_minute}')::int AS maximum
@@ -419,9 +419,10 @@ ORDER BY c.recipient_id,t.name
 `
 
 type NotificationRecipientDecisionsParams struct {
-	Selectors []byte
-	Privilege AuthzPrivilege
-	SourceID  uuid.UUID
+	Selectors  []byte
+	Privilege  AuthzPrivilege
+	SourceID   uuid.UUID
+	Unbudgeted []string
 }
 
 type NotificationRecipientDecisionsRow struct {
@@ -438,7 +439,12 @@ type NotificationRecipientDecisionsRow struct {
 }
 
 func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg NotificationRecipientDecisionsParams) ([]NotificationRecipientDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.Selectors, arg.Privilege, arg.SourceID)
+	rows, err := q.db.Query(ctx, NotificationRecipientDecisions,
+		arg.Selectors,
+		arg.Privilege,
+		arg.SourceID,
+		arg.Unbudgeted,
+	)
 	if err != nil {
 		return nil, err
 	}

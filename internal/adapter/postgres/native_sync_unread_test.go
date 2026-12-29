@@ -528,7 +528,11 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 		"keyword across lines":     room([3]string{"text", "member", text("the plain\nwords", "")}),
 		"keyword inside a word":    room([3]string{"text", "member", text("plain-wordsé", "")}),
 		"keyword by case folding":  room([3]string{"text", "member", text("the plain-wordſ", "")}),
+		"silent keyword":           room([3]string{"text", "member", text("the quietword", "")}),
 	}
+	// Each message takes the actions of the first keyword rule that matches it, not of the first rule: a silent keyword
+	// listed first silences only its own matches.
+	request(http.MethodPut, "/v3/pushrules/global/content/quiet", `{"pattern":"quietword","actions":[]}`, http.StatusOK)
 	// A keyword is matched as a push matches it (Core decides both): `*` stays on one line, a word boundary is a
 	// character other than a letter, digit or underscore, and case folds as Go folds it (ſ is s), whatever the
 	// database's locale.
@@ -555,7 +559,7 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 		"@room, admin": highlight, "@room, member": notify, "room mention, admin": highlight, "room mention, member": notify,
 		"notice": {}, "edit mentioning": {Notifications: 2, Highlights: 1}, "edit": notify, "reaction": notify, "member event": {},
 		"room ring, admin": notify, "room ring, member": {}, "ring naming the viewer": notify,
-		"keyword": highlight, "keyword across lines": notify, "keyword inside a word": notify, "keyword by case folding": highlight,
+		"keyword": highlight, "keyword across lines": notify, "keyword inside a word": notify, "keyword by case folding": highlight, "silent keyword": {},
 	}
 	check(want, "the default rules")
 	for path, actions := range map[string]string{

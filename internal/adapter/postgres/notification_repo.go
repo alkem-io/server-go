@@ -164,6 +164,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	selectorsJSON, _ := json.Marshal(selectors)
 	rows, err := s.q.NotificationRecipientDecisions(ctx, sqlc.NotificationRecipientDecisionsParams{
 		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
+		Unbudgeted: kind.UnbudgetedPushPurposes,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -448,7 +449,7 @@ func (s *BoundStore) notificationDrafts(ctx context.Context, id int64, event kin
 	var drafts []notificationDraft
 	for i, target := range targets {
 		channel, row := target.channel, target.row
-		if !ready[i] || channel == "push" && pushUsed[row.RecipientID] >= row.Remaining {
+		if !ready[i] || channel == "push" && pushBudgeted(row.Purpose) && pushUsed[row.RecipientID] >= row.Remaining {
 			continue
 		}
 		plan := plans[row.PurposeID]
@@ -473,7 +474,7 @@ func (s *BoundStore) notificationDrafts(ctx context.Context, id int64, event kin
 			draft.TypeID = row.PurposeID
 			draft.ID = uuid.NewSHA1(row.RecipientID, fmt.Appendf(nil, "%d:%s", id, row.Purpose))
 		}
-		if channel == "push" {
+		if channel == "push" && pushBudgeted(row.Purpose) {
 			pushUsed[row.RecipientID]++
 		}
 		drafts = append(drafts, draft)
@@ -519,6 +520,9 @@ func notificationTargets(rows []sqlc.NotificationRecipientDecisionsRow, plans ma
 	return preferImmediateNotices(targets, plans)
 }
 
+// pushBudgeted is whether a push of the purpose draws on the recipient's per-minute push budget.
+func pushBudgeted(purpose string) bool { return !slices.Contains(kind.UnbudgetedPushPurposes, purpose) }
+
 func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
 	if !slices.ContainsFunc(targets, func(t notificationTarget) bool { return plans[t.row.PurposeID].supersededBy != "" }) {
 		return targets
@@ -531,7 +535,7 @@ func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]no
 	for _, target := range targets {
 		plan := plans[target.row.PurposeID]
 		if plan.render != nil && plan.Debounce[target.channel].Mode == "immediate" &&
-			(target.channel != "push" || target.row.Remaining > 0) {
+			(target.channel != "push" || target.row.Remaining > 0 || !pushBudgeted(target.row.Purpose)) {
 			immediate[key{target.row.RecipientID, target.channel, target.row.Purpose}] = true
 		}
 	}

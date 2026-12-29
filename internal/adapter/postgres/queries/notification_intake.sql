@@ -62,7 +62,7 @@ WITH selectors AS MATERIALIZED (
     JOIN readers a ON a.recipient_id=d.recipient_id
     JOIN attribute_type t ON t.kind='notification' AND t.name=d.purpose
     WHERE d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
-      AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest'
+      AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest' AND d.purpose<>ALL(sqlc.arg(unbudgeted)::text[])
     GROUP BY d.recipient_id
 ), push_limit AS MATERIALIZED (
     SELECT (options#>>'{notifications,push,max_per_minute}')::int AS maximum

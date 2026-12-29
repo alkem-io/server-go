@@ -92,7 +92,7 @@ func previewChannels(id uuid.UUID, targets []notificationTarget, plans map[uuid.
 		case "inapp":
 			recipient.InApp = true
 		case "push":
-			recipient.Push = recipient.Push || row.Remaining > 0 || plan.Debounce["push"].Mode == "digest"
+			recipient.Push = recipient.Push || row.Remaining > 0 || !pushBudgeted(row.Purpose) || plan.Debounce["push"].Mode == "digest"
 		}
 	}
 	return recipient
