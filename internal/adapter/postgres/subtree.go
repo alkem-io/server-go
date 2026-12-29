@@ -59,7 +59,7 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		switch {
 		case query.Keyed && cardFaces(params):
 			var cards []sqlc.ReadCardFacesRow
-			cards, err = bound.q.ReadCardFaces(ctx, sqlc.ReadCardFacesParams(params))
+			cards, err = bound.q.ReadCardFaces(ctx, cardFacesParams(params))
 			rows = make([]sqlc.ReadSubtreePageRow, len(cards))
 			for i, row := range cards {
 				rows[i] = sqlc.ReadSubtreePageRow(row)
@@ -104,8 +104,9 @@ var (
 
 // cardFaces reports a keyed read inside the card envelope: its selection is within the card inbox's own lists and it sets
 // no parameter beyond those a card read sets (its keys, row bound, selection and the registry's meta and reference
-// declarations). ReadCardFaces compiles out the arms such a read leaves empty; any other read, including one that sets a
-// parameter or selects a field added later, stays on ReadKeyedFaces.
+// declarations). ReadCardFaces is ReadKeyedFaces' template without the arms such a read cannot fill, so its plan is sized for
+// a card page (#451); any other read, including one that sets a parameter or selects a field added later, stays on
+// ReadKeyedFaces.
 func cardFaces(p sqlc.ReadSubtreePageParams) bool {
 	within := func(have, allowed []string) bool {
 		return !slices.ContainsFunc(have, func(name string) bool { return !slices.Contains(allowed, name) })
@@ -119,6 +120,15 @@ func cardFaces(p sqlc.ReadSubtreePageParams) bool {
 	rest.MetaSections, rest.MetaChoices, rest.MetaLinks, rest.VideoCallBaseUrl = nil, nil, nil, ""
 	set, err := json.Marshal(rest)
 	return err == nil && string(set) == string(noPageParams)
+}
+
+// cardFacesParams are a card read's parameters: the ones cardFaces lets a read inside the envelope set. Every other
+// parameter of a card read is zero.
+func cardFacesParams(p sqlc.ReadSubtreePageParams) sqlc.ReadCardFacesParams {
+	return sqlc.ReadCardFacesParams{Fields: p.Fields, Can: p.Can, ActorFields: p.ActorFields, Parents: p.Parents,
+		CommentRooms: p.CommentRooms, ReferencePaths: p.ReferencePaths, MetaTiers: p.MetaTiers, MetaChoiceTypes: p.MetaChoiceTypes,
+		MetaLinkTiers: p.MetaLinkTiers, MetaSections: p.MetaSections, MetaChoices: p.MetaChoices, MetaLinks: p.MetaLinks,
+		Ids: p.Ids, First: p.First}
 }
 
 func viewerFaceQuery(query app.SubtreeQuery, after *uuid.UUID, actor uuid.UUID) bool {
@@ -226,9 +236,9 @@ func (s *Store) readRouteResolution(ctx context.Context, query app.SubtreeQuery)
 				if actor {
 					header.Details.HandlePolicy = r.HandlePolicy
 					header.Details.Actor = &app.ActorDetails{Identity: &app.ActorIdentity{}}
-					err = decodeActorSettings(header, r.Settings, nil, r.AllowedFields, s.schemas)
+					err = decodeActorSettings(header, r.Settings, subspaceSidebar{r.SubspaceSidebarPhase, r.SubspaceSidebar}, nil, r.AllowedFields, s.schemas)
 				} else {
-					err = decodeSpaceSettings(header, r.Settings, app.SpaceFacts{AllowCallouts: r.AllowCallouts, AllowGuests: r.AllowGuests,
+					err = decodeSpaceSettings(header, r.Settings, subspaceSidebar{r.SubspaceSidebarPhase, r.SubspaceSidebar}, app.SpaceFacts{AllowCallouts: r.AllowCallouts, AllowGuests: r.AllowGuests,
 						AllowPlatformSupportAsAdmin: r.AllowPlatformSupportAsAdmin, AllowSubspaces: r.AllowSubspaces,
 						InheritMembership: r.InheritMembership, MembershipPolicy: shown(r.MembershipPolicy != "", &r.MembershipPolicy),
 						SubspaceInvites: r.SubspaceInvites})
@@ -657,7 +667,10 @@ func (s *Store) foldPageFields(header *app.NodeHeader, values []metaValue, heade
 	slices.SortFunc(header.Details.Curated, func(a, b app.BootReference) int {
 		return cmp.Or(cmp.Compare(a.Role, b.Role), cmp.Compare(a.SortOrder, b.SortOrder), slices.Compare(a.TargetID[:], b.TargetID[:]))
 	})
-	if !header.Details.IsActor || !header.Details.ReadFieldVerdicts["notificationPrefs"] {
+	// the preferences belong to the actor face: the header itself, or the one its node face carries when the page reached
+	// the id both ways (BootDocument.Place)
+	actor := headers.Actor(header.ID)
+	if actor == nil || !actor.Details.ReadFieldVerdicts["notificationPrefs"] {
 		return
 	}
 	for _, purpose := range s.registry.notificationPurposes {
@@ -666,10 +679,10 @@ func (s *Store) foldPageFields(header *app.NodeHeader, values []metaValue, heade
 			channels = map[string]*bool{"inapp": &flags[0], "email": &flags[1], "push": &flags[2]}
 		}
 		if effective := purpose.EffectiveChannels(channels); len(effective) != 0 {
-			if header.Details.NotificationPrefs == nil {
-				header.Details.NotificationPrefs = map[string]any{}
+			if actor.Details.NotificationPrefs == nil {
+				actor.Details.NotificationPrefs = map[string]any{}
 			}
-			header.Details.NotificationPrefs[purpose.Name] = effective
+			actor.Details.NotificationPrefs[purpose.Name] = effective
 		}
 	}
 }
@@ -775,17 +788,20 @@ func pageFacts(header *app.NodeHeader, row sqlc.ReadSubtreePageRow) error {
 	if err := spaceValues(header, row); err != nil {
 		return err
 	}
-	return decodeSpaceSettings(header, row.Settings, app.SpaceFacts{AllowCallouts: row.AllowCallouts, AllowGuests: row.AllowGuests,
+	return decodeSpaceSettings(header, row.Settings, pageSidebar(row), app.SpaceFacts{AllowCallouts: row.AllowCallouts, AllowGuests: row.AllowGuests,
 		AllowPlatformSupportAsAdmin: row.AllowPlatformSupportAsAdmin, AllowSubspaces: row.AllowSubspaces,
 		InheritMembership: row.InheritMembership, MembershipPolicy: row.MembershipPolicy, SubspaceInvites: row.SubspaceInvites})
 }
 
-func decodeSpaceSettings(header *app.NodeHeader, settings []byte, facts app.SpaceFacts) error {
+func decodeSpaceSettings(header *app.NodeHeader, settings []byte, sidebar subspaceSidebar, facts app.SpaceFacts) error {
 	if settings == nil || !header.Details.ReadFieldVerdicts["settings"] {
 		return nil
 	}
 	if err := json.Unmarshal(settings, &header.Details.Settings); err != nil {
 		return fmt.Errorf("space settings: %w", err)
+	}
+	if err := sidebar.apply(header.Details.Settings); err != nil {
+		return err
 	}
 	return facts.MergeInto(header.Details.Settings)
 }
@@ -954,10 +970,39 @@ func actorValues(h *app.NodeHeader, row sqlc.ReadSubtreePageRow, allowed []strin
 			actor.Keywords = append(actor.Keywords, row.ProfileValues[i])
 		}
 	}
-	return decodeActorSettings(h, row.Settings, row.MaskedLeaves, allowed, schemas)
+	return decodeActorSettings(h, row.Settings, pageSidebar(row), row.MaskedLeaves, allowed, schemas)
 }
 
-func decodeActorSettings(h *app.NodeHeader, value []byte, masked, allowed []string, schemas *kind.Schemas) error {
+// subspaceSidebar is a shown subspace's first-phase sidebar beside the settings its space row stores: the phase is the one
+// place the sidebar is kept, and a statement returns it as its own columns rather than merging JSON in the query.
+type subspaceSidebar struct {
+	phase bool   // a first phase applies to these settings
+	value []byte // that phase's stored sidebar, when it is an array
+}
+
+func pageSidebar(row sqlc.ReadSubtreePageRow) subspaceSidebar {
+	return subspaceSidebar{row.SubspaceSidebarPhase != nil && *row.SubspaceSidebarPhase, row.SubspaceSidebar}
+}
+
+// apply serves the sidebar as settings.subspace_sidebar on the decoded settings, or drops the key when the first phase
+// has none.
+func (s subspaceSidebar) apply(settings map[string]any) error {
+	if !s.phase || settings == nil {
+		return nil
+	}
+	if s.value == nil {
+		delete(settings, "subspace_sidebar")
+		return nil
+	}
+	var sidebar any
+	if err := json.Unmarshal(s.value, &sidebar); err != nil {
+		return fmt.Errorf("subspace sidebar: %w", err)
+	}
+	settings["subspace_sidebar"] = sidebar
+	return nil
+}
+
+func decodeActorSettings(h *app.NodeHeader, value []byte, sidebar subspaceSidebar, masked, allowed []string, schemas *kind.Schemas) error {
 	selected, canApply := slices.Contains(allowed, "settings"), h.Details.ReadFieldVerdicts["can.apply"]
 	if !selected && !canApply {
 		return nil
@@ -983,6 +1028,9 @@ func decodeActorSettings(h *app.NodeHeader, value []byte, masked, allowed []stri
 	var settings map[string]any
 	if err := json.Unmarshal(value, &settings); err != nil {
 		return fmt.Errorf("actor settings: %w", err)
+	}
+	if err := sidebar.apply(settings); err != nil {
+		return err
 	}
 	enabled, _ := settings["allow_applications"].(bool)
 	h.Details.CanApplyActor = canApply && enabled

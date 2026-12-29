@@ -54,23 +54,18 @@ type notificationCard struct {
 	}
 }
 
-// statementCapture keeps the SQL text and arguments of each named statement a request ran, beside the product tracer.
+// statementCapture keeps the named statements a request ran, beside the product tracer.
 type statementCapture struct {
 	postgres.SQLTracer
 	mu    sync.Mutex
-	seen  map[string]capturedStatement
+	seen  map[string]bool
 	named []string
-}
-
-type capturedStatement struct {
-	sql  string
-	args []any
 }
 
 func (c *statementCapture) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.mu.Lock()
 	name := pgscope.StatementName(data.SQL)
-	c.seen[name] = capturedStatement{data.SQL, data.Args}
+	c.seen[name] = true
 	if name != "raw SQL" {
 		c.named = append(c.named, name)
 	}
@@ -88,12 +83,13 @@ func (c *statementCapture) statements() []string {
 	return named
 }
 
-func (c *statementCapture) take(name string) (capturedStatement, bool) {
+// take reports whether the named statement ran since it was last taken, and forgets it.
+func (c *statementCapture) take(name string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	statement, ok := c.seen[name]
+	ran := c.seen[name]
 	delete(c.seen, name)
-	return statement, ok
+	return ran
 }
 
 // Notification.actor, space and subject face the page's refs in one batch and only where the viewer may see them: an
@@ -182,7 +178,7 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 
 	// count the page's SQL statements
 	cfg := f.pool.Config().Copy()
-	capture := &statementCapture{seen: map[string]capturedStatement{}}
+	capture := &statementCapture{seen: map[string]bool{}}
 	cfg.ConnConfig.Tracer = capture
 	traced, err := pgxpool.NewWithConfig(ctx, cfg)
 	require.NoError(t, err)
@@ -273,48 +269,23 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	require.Positive(t, without.Extensions.SQLQueries)
 	require.Less(t, without.Extensions.SQLQueries, wholePage, "an unselected reference reads nothing beyond the inbox")
 
-	// the card page reads the cards profile, and ReadKeyedFaces answers the page's own parameters with the same rows: the
-	// arms the profile compiles out are empty for them; a card selecting a field outside the card envelope reads ReadKeyedFaces
-	_, _ = capture.take("ReadKeyedFaces")
+	// the card page reads ReadCardFaces, which answers as ReadKeyedFaces (TestKeyedCardFacesAnswerAsTheKeyedRead); a card
+	// selecting a field outside the card envelope reads ReadKeyedFaces
+	_ = capture.take("ReadKeyedFaces")
 	_ = capture.statements()
 	read(f.member, 20)
-	// the card inbox request the Pi measured (#419 fields, first:20) runs the inbox, the cards profile and one read per kind
+	// the card inbox request the Pi measured (#419 fields, first:20) runs the inbox, the card face read and one read per kind
 	// of content, and no other named statement
 	require.Equal(t, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPlainPostFace"}, capture.statements(),
 		"the measured card inbox request keeps its statements")
-	cardRead, ok := capture.take("ReadCardFaces")
-	require.True(t, ok, "the card page reads the cards profile")
-	_, ok = capture.take("ReadKeyedFaces")
-	require.False(t, ok, "the card page reads no ReadKeyedFaces")
+	require.True(t, capture.take("ReadCardFaces"), "the card page reads the card face read")
+	require.False(t, capture.take("ReadKeyedFaces"), "the card page reads no ReadKeyedFaces")
 	tagged := strings.Replace(notificationCardsDocument, "space{id url about{displayName}}", "space{id url about{displayName} tags}", 1)
 	require.NotEqual(t, notificationCardsDocument, tagged)
 	response := f.do(t, f.member, tagged, map[string]any{"first": 20})
 	require.Empty(t, response.Errors, "%+v", response.Errors)
-	keyedRead, ok := capture.take("ReadKeyedFaces")
-	require.True(t, ok, "a card selecting a field outside the card envelope reads ReadKeyedFaces")
-	_, ok = capture.take("ReadCardFaces")
-	require.False(t, ok, "a card selecting a field outside the card envelope reads no cards profile")
-	rowsOf := func(sql string) [][]any {
-		tx, err := f.pool.Begin(ctx)
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		_, err = tx.Exec(ctx, `SELECT set_config('app.actor',$1,true),set_config('app.requester',$1,true)`, f.member.String())
-		require.NoError(t, err)
-		rows, err := tx.Query(ctx, sql, cardRead.args...)
-		require.NoError(t, err)
-		defer rows.Close()
-		var out [][]any
-		for rows.Next() {
-			values, err := rows.Values()
-			require.NoError(t, err)
-			out = append(out, values)
-		}
-		require.NoError(t, rows.Err())
-		return out
-	}
-	faced := rowsOf(cardRead.sql)
-	require.NotEmpty(t, faced, "the page's faces")
-	require.Equal(t, rowsOf(keyedRead.sql), faced, "the cards profile answers as ReadKeyedFaces")
+	require.True(t, capture.take("ReadKeyedFaces"), "a card selecting a field outside the card envelope reads ReadKeyedFaces")
+	require.False(t, capture.take("ReadCardFaces"), "a card selecting a field outside the card envelope reads no card face read")
 
 	// the root's budget covers the page that selects all three references
 	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
