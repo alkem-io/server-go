@@ -60,15 +60,17 @@ func listField(field graphql.CollectedField) bool {
 
 // fragmentTypes are the type conditions of a selection's fragments, nested ones included, so every fragment's fields are
 // walked.
-func fragmentTypes(operation *graphql.OperationContext, selections ast.SelectionSet) []string {
+func fragmentTypes(operation *graphql.OperationContext, parts ...ast.SelectionSet) []string {
 	var types []string
-	for _, selection := range selections {
-		switch s := selection.(type) {
-		case *ast.InlineFragment:
-			types = append(append(types, s.TypeCondition), fragmentTypes(operation, s.SelectionSet)...)
-		case *ast.FragmentSpread:
-			if fragment := operation.Doc.Fragments.ForName(s.Name); fragment != nil {
-				types = append(append(types, fragment.TypeCondition), fragmentTypes(operation, fragment.SelectionSet)...)
+	for _, part := range parts {
+		for _, selection := range part {
+			switch s := selection.(type) {
+			case *ast.InlineFragment:
+				types = append(append(types, s.TypeCondition), fragmentTypes(operation, s.SelectionSet)...)
+			case *ast.FragmentSpread:
+				if fragment := operation.Doc.Fragments.ForName(s.Name); fragment != nil {
+					types = append(append(types, fragment.TypeCondition), fragmentTypes(operation, fragment.SelectionSet)...)
+				}
 			}
 		}
 	}

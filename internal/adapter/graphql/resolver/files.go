@@ -52,7 +52,7 @@ func (r *mutationResolver) deleteResult(ctx context.Context, deleted, parent uui
 		// The deletion has committed: a failed parent lookup fails that field only, never the answered deletedId.
 		n, headers, err := r.Svc.Boot.Node(ctx, parent, nodeSelection(operation, field.Selections))
 		if err == nil {
-			result.Parent, err = boundedNode(operation, field.Selections, n, headers)
+			result.Parent, err = boundedNode(operation, n, headers, field.Selections)
 		}
 		if err != nil {
 			graphql.AddError(graphql.WithPathContext(ctx, graphql.NewPathWithField(field.Alias)), err)
@@ -93,8 +93,8 @@ func (r *queryResolver) Files(ctx context.Context, resource uuid.UUID, includeSu
 		if err != nil {
 			return err
 		}
-		files := childSelections(ctx, childSelections(ctx, graphql.GetFieldContext(ctx).Field.Selections, "edges"), "node")
-		folders, uploaders := childSelections(ctx, files, "folder"), childSelections(ctx, files, "uploadedBy")
+		operation, files := graphql.GetOperationContext(ctx), connectionNodes(ctx)
+		folders, uploaders := selectedChildren(operation, files, "folder"), selectedChildren(operation, files, "uploadedBy")
 		var actors, items []uuid.UUID
 		for _, file := range page.Files {
 			if file.Folder != nil && len(folders) > 0 {
@@ -104,8 +104,7 @@ func (r *queryResolver) Files(ctx context.Context, resource uuid.UUID, includeSu
 				actors = append(actors, *file.UploadedBy)
 			}
 		}
-		operation := graphql.GetOperationContext(ctx)
-		faces, err = r.Svc.Boot.Faces(ctx, actors, items, app.MergeSelections(nodeSelection(operation, folders), nodeSelection(operation, uploaders)))
+		faces, err = r.Svc.Boot.Faces(ctx, actors, items, app.MergeSelections(nodeSelection(operation, folders...), nodeSelection(operation, uploaders...)))
 		return err
 	})
 	if err != nil {

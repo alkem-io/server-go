@@ -5,6 +5,7 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/google/uuid"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
@@ -82,7 +83,7 @@ func reread[T any](ctx context.Context, svc *app.Services, id uuid.UUID, project
 	if n == nil {
 		return none, domain.ErrNotFound
 	}
-	if err := checkFace(operation, selections, n); err != nil {
+	if err := checkFace(operation, []ast.SelectionSet{selections}, n); err != nil {
 		return none, err
 	}
 	return project(n, headers)
