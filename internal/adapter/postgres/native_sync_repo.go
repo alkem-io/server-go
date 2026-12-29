@@ -502,7 +502,7 @@ func syncRosterQuery(viewer uuid.UUID, rooms []app.ConversationSyncRoom, lazy bo
 // (Reread), otherwise every room the request scopes.
 func readPageRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, previous *string,
 ) (rooms []app.ConversationSyncRoom, reread map[uuid.UUID]bool, err error) {
-	if req.KeepDelivered && previous != nil {
+	if req.KeepDelivered && previous != nil && req.Room == nil && req.ConversationRooms != nil {
 		rooms, reread, err = readDeltaRooms(ctx, bound, req, *previous)
 	} else {
 		rooms, err = readConversationSyncRooms(ctx, bound, req)

@@ -147,7 +147,8 @@ type ConversationSyncRead struct {
 	SelectRooms func([]ConversationSyncRoom) map[uuid.UUID]ConversationSyncWindow
 	WatchRooms  func([]ConversationSyncRoom)
 	// KeepDelivered reads, of the rooms DeliveredMembers lists, only those with a row or a change mark Since does not
-	// show, besides the rooms not served yet and the named ones; it keeps the others as delivered (Reread, #325).
+	// show, besides the rooms not served yet and the named ones; it keeps the others as delivered (Reread, #325). It
+	// applies to a read scoped by ConversationRooms alone; any other read is a full one, refused when it names no scope.
 	KeepDelivered bool
 }
 

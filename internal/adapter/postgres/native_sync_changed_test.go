@@ -12,6 +12,7 @@ import (
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -192,4 +193,8 @@ func TestConversationSyncKeepsDeliveredRooms(t *testing.T) {
 
 	unrecorded := read(map[uuid.UUID][]uuid.UUID{busy: {viewer, peer}})
 	require.Equal(t, map[uuid.UUID]bool{busy: true, quiet: true}, unrecorded.Reread, "a room recorded without its peers is read")
+
+	_, err = store.ReadConversationSync(bound, app.ConversationSyncRead{Roster: true,
+		Since: &first.Next, KeepDelivered: true, DeliveredMembers: served, DeliveredPeers: peers})
+	require.ErrorIs(t, err, domain.ErrInvalid, "a continuing read that names no conversations is refused, as a full one is (#330)")
 }
