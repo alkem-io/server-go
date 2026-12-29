@@ -68,6 +68,10 @@ func TestIdentityCaptureRegistrationAcknowledgesOnlyObservedHints(t *testing.T) 
 	runOne()
 	require.NoError(t, pool.QueryRow(ctx, `SELECT email FROM "user" WHERE id=$1`, binding.ActorID).Scan(&email))
 	require.Equal(t, after, email)
+	var methods []string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT credential_types FROM identity_binding WHERE provider='kratos' AND external_id=($1::uuid)::text`,
+		subject).Scan(&methods))
+	require.NotContains(t, methods, "webauthn", "the e-mail identifier's key-less WebAuthn entry is no second factor (#395)")
 	hint, err = source.Next(ctx)
 	require.NoError(t, err)
 	require.Nil(t, hint)

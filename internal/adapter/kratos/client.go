@@ -141,7 +141,8 @@ func (e adminStatusError) Unwrap() error   { return e.cause }
 func (e adminStatusError) HTTPStatus() int { return e.status }
 
 func (c *Client) Identity(ctx context.Context, id uuid.UUID) (*identity.Identity, error) {
-	raw, _, err := c.admin(ctx, http.MethodGet, "/"+id.String(), nil)
+	// The WebAuthn key metadata tells an enrolled key from the key-less entry Kratos keeps for the e-mail identifier.
+	raw, _, err := c.admin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
 	if err != nil {
 		return nil, fmt.Errorf("kratos identity %s: %w", id, err)
 	}
@@ -262,9 +263,9 @@ type kratosIdentity struct {
 		Passkey *struct{} `json:"passkey"`
 		// The second-factor methods, present without their secrets. WebAuthn is a second factor only, passkeys being
 		// their own method (kratos.yml webauthn passwordless: false, as legacy's 29f3090c8 .build/ory/kratos/kratos.yml:71-75).
-		TOTP     *struct{} `json:"totp"`
-		WebAuthn *struct{} `json:"webauthn"`
-		Recovery *struct{} `json:"lookup_secret"`
+		TOTP     *struct{}     `json:"totp"`
+		WebAuthn *webauthnKeys `json:"webauthn"`
+		Recovery *struct{}     `json:"lookup_secret"`
 	} `json:"credentials"`
 	Traits struct {
 		Email       string `json:"email"`
@@ -281,6 +282,30 @@ type kratosIdentity struct {
 		Status   string `json:"status"`
 		Verified bool   `json:"verified"`
 	} `json:"verifiable_addresses"`
+}
+
+// webauthnKeys is the WebAuthn key metadata include_credential=webauthn returns; Core reads no key material.
+type webauthnKeys struct {
+	Config struct {
+		Credentials []struct {
+			Passwordless bool `json:"is_passwordless"`
+		} `json:"credentials"`
+	} `json:"config"`
+}
+
+// secondFactors counts the enrolled keys that are not passwordless: Kratos also keeps a key-less WebAuthn entry for the
+// identity schema's e-mail identifier (deploy/dev/kratos/identity.schema.json), which is no second factor.
+func (w *webauthnKeys) secondFactors() int {
+	if w == nil {
+		return 0
+	}
+	n := 0
+	for _, key := range w.Config.Credentials {
+		if !key.Passwordless {
+			n++
+		}
+	}
+	return n
 }
 
 func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
@@ -301,7 +326,7 @@ func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
 	if k.Credentials.TOTP != nil {
 		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorTOTP))
 	}
-	if k.Credentials.WebAuthn != nil {
+	if k.Credentials.WebAuthn.secondFactors() > 0 {
 		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorWebAuthn))
 	}
 	if k.Credentials.Recovery != nil {
@@ -411,15 +436,9 @@ func (c *Client) SecondFactorWays(ctx context.Context, id uuid.UUID) (int, error
 	var body struct {
 		ID          uuid.UUID
 		Credentials struct {
-			TOTP     *struct{} `json:"totp"`
-			Recovery *struct{} `json:"lookup_secret"`
-			WebAuthn struct {
-				Config struct {
-					Credentials []struct {
-						Passwordless bool `json:"is_passwordless"`
-					}
-				}
-			} `json:"webauthn"`
+			TOTP     *struct{}     `json:"totp"`
+			Recovery *struct{}     `json:"lookup_secret"`
+			WebAuthn *webauthnKeys `json:"webauthn"`
 		}
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
@@ -434,12 +453,7 @@ func (c *Client) SecondFactorWays(ctx context.Context, id uuid.UUID) (int, error
 			count++
 		}
 	}
-	for _, key := range body.Credentials.WebAuthn.Config.Credentials {
-		if !key.Passwordless {
-			count++
-		}
-	}
-	return count, nil
+	return count + body.Credentials.WebAuthn.secondFactors(), nil
 }
 
 // CleverbaseSubject is the signer a Cleverbase journey must match for this identity, read at signing time (legacy

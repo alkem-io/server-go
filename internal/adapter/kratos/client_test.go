@@ -53,11 +53,12 @@ func TestIdentityReadsRedactedCredentialMetadata(t *testing.T) {
 	id := uuid.New()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/admin/identities/"+id.String(), r.URL.Path)
-		require.Empty(t, r.URL.Query())
+		require.Equal(t, []string{"webauthn"}, r.URL.Query()["include_credential"], "WebAuthn key metadata only")
+		require.Len(t, r.URL.Query(), 1)
 		_, err := fmt.Fprintf(w, `{"id":%q,"state":"active","updated_at":"2026-10-22T10:00:00Z",
 			"traits":{"email":"person@example.test","accepted_terms":true,"name":{"first":"First","last":"Last"}},
 			"verifiable_addresses":[{"value":"other@example.test","verified":true},{"value":"PERSON@example.test","verified":false}],
-			"credentials":{"password":{"updated_at":"2026-10-22T09:00:00Z"},"webauthn":{},"totp":{},
+			"credentials":{"password":{"updated_at":"2026-10-22T09:00:00Z"},"webauthn":{"config":{"credentials":[{"is_passwordless":false}]}},"totp":{},
 			"oidc":{"identifiers":["linkedin:one","github:one","github:two","partner-SSO:one","partner-SSO:two","cleverbase:one","microsoft:one","apple:one","apple:two","apple-other:one","github-other:one","unknown:one","broken","broken:"]}}}`, id)
 		require.NoError(t, err)
 	}))
@@ -77,16 +78,28 @@ func TestIdentityReadsRedactedCredentialMetadata(t *testing.T) {
 	require.Equal(t, []string{"github", "linkedin", "partner-SSO"}, observed.OIDCProviders)
 }
 
-func TestIdentityReportsSeparatePasskey(t *testing.T) {
-	id := uuid.New()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, err := fmt.Fprintf(w, `{"id":%q,"credentials":{"webauthn":{},"passkey":{},"lookup_secret":{}}}`, id)
-		require.NoError(t, err)
-	}))
-	defer server.Close()
-	observed, err := kratos.NewClient(server.URL, server.URL).Identity(t.Context(), id)
-	require.NoError(t, err)
-	require.Equal(t, []string{"passkey", "webauthn", "lookup_secret"}, observed.CredentialTypes, "a passkey is not a second-factor key")
+func TestIdentityListsWebAuthnOnlyForAnEnrolledSecondFactorKey(t *testing.T) {
+	for _, test := range []struct {
+		name, webauthn string
+		want           []string
+	}{
+		// The identity schema's e-mail identifier leaves a key-less WebAuthn credential on every identity (#395).
+		{"identifier only", `{"identifiers":["person@example.test"],"config":{"credentials":[]}}`, []string{"passkey", "lookup_secret"}},
+		{"passwordless key", `{"config":{"credentials":[{"is_passwordless":true}]}}`, []string{"passkey", "lookup_secret"}},
+		{"second-factor key", `{"config":{"credentials":[{"is_passwordless":true},{"is_passwordless":false}]}}`, []string{"passkey", "webauthn", "lookup_secret"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id := uuid.New()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, err := fmt.Fprintf(w, `{"id":%q,"credentials":{"webauthn":%s,"passkey":{},"lookup_secret":{}}}`, id, test.webauthn)
+				require.NoError(t, err)
+			}))
+			defer server.Close()
+			observed, err := kratos.NewClient(server.URL, server.URL).Identity(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, test.want, observed.CredentialTypes, "a passkey or the identifier entry is not a second-factor key")
+		})
+	}
 }
 
 func TestKratosAdminErrorsFailClosedAndDeleteAbsentIsDone(t *testing.T) {

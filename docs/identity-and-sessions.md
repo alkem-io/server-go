@@ -262,7 +262,7 @@ Kratos identities and platform users are different records. The link is a row in
 | `provider`, `external_id` | `kratos` and the Kratos identity id. Primary key. |
 | `state` | `bound`, `unconfirmed` or `deleted`. |
 | `sessions_not_before`, `platform_sessions_not_before` | Cutoffs: an authentication older than these is not admitted. |
-| `credential_types`, `oidc_providers` | The account's credential types, second factors included (`totp`, `webauthn`, `lookup_secret`), and linked social providers, as last observed. `User.credentialTypes` serves the types to a viewer with `READ_USER_AUTHENTICATION` on the user. Users who had a second factor before the types carried them were filled in once, for every user, at the first Core start after migration `0055_identity_capture_second_factors` (#395; the user, 2026-12-29). |
+| `credential_types`, `oidc_providers` | The account's credential types, second factors included (`totp`, `webauthn`, `lookup_secret`), and linked social providers, as last observed. `webauthn` means an enrolled key that is not a passkey: the capture reads the keys' metadata, because Kratos keeps a key-less WebAuthn entry on every identity for the schema's e-mail identifier. `User.credentialTypes` serves the types to a viewer with `READ_USER_AUTHENTICATION` on the user. Users who had a second factor before the types carried them were filled in once, for every user, at the first Core start after migration `0055_identity_capture_second_factors` (#395; the user, 2026-12-29). |
 
 An actor has at most one binding per provider that is not `deleted`.
 
