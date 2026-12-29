@@ -1348,7 +1348,7 @@ func TestMain(m *testing.M) {
 	}
 	a := planAudit{
 		seen: map[string]observedPlan{}, offenders: map[string]float64{},
-		report: os.Getenv("SQL_PLAN_GUARD_REPORT") != "",
+		report: config.IntegrationPlanGuardReport(),
 	}
 	a.install()
 	rc := m.Run()
@@ -1364,7 +1364,7 @@ func TestMain(m *testing.M) {
 	if len(a.seen) != 0 && a.generic(cfg) != 0 {
 		rc = 1
 	}
-	if path := os.Getenv("SQL_PLAN_GUARD_STATEMENTS"); path != "" {
+	if path := config.IntegrationPlanGuardStatements(); path != "" {
 		if err := a.writeStatements(path); err != nil {
 			fmt.Println("sql-plan cannot write the audited statements:", err)
 			rc = 1
