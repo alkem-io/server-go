@@ -22,7 +22,7 @@ func (r RoomContextRequest) NeighborLimits() (before, after int) {
 	if r.Limit <= 0 {
 		return 0, 0
 	}
-	return min(r.Limit/2, maxTimelineWindow), min(r.Limit-r.Limit/2, maxTimelineWindow)
+	return min(r.Limit/2, contextNeighborLimit), min(r.Limit-r.Limit/2, contextNeighborLimit)
 }
 
 // RoomContextPage is the event, the events before it (newest first) and after it (oldest first), the cursors that

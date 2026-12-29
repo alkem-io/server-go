@@ -127,7 +127,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	if err != nil {
 		return logging.Diagnostic("file cache").Wrap(err)
 	}
-	core, err := httpadapter.NewFileCoreClient(cfg.CoreInternalURL, cfg.CoreTimeout)
+	core, err := httpadapter.NewFileCoreClient(cfg.CoreInternalURL)
 	if err != nil {
 		return logging.Diagnostic("core client").Wrap(err)
 	}
@@ -174,8 +174,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	go func(ctx context.Context) {
 		defer close(replicationDone)
 		app.TickLoop(ctx, cfg.ReplicaInterval, 0, func(ctx context.Context) error {
-			_, err := replication.Replicate(ctx, replicaBatch)
-			return err
+			return replicateDue(ctx, replication, replicaPage)
 		}, func(cause any, panicked bool) {
 			logger.Error("replication pass failed", zap.Any("cause", cause), zap.Bool("panic", panicked))
 		})
@@ -216,7 +215,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	internalRoutes(internal, documents)
 	imaging, _ := upload.ingest.Images.(memoImaging) // libvips in the vips build; none otherwise
 	pdfs := documentPDFs(cfg, store, download, documents, imaging, logger)
-	files := &legacyHandler{fileOrigin: cfg.PublicFileOrigin, store: store, ingest: upload.ingest, stall: cfg.UploadStallTimeout, maxUploadSize: cfg.InternalUploadLimit, deletes: deletes,
+	files := &legacyHandler{fileOrigin: cfg.PublicFileOrigin, store: store, ingest: upload.ingest, stall: cfg.UploadStallTimeout, deletes: deletes,
 		download: download, system: actor, logger: logger, metrics: metrics}
 	legacyRoutes(internal, files)
 	signatureRoutes(internal, files, pdfs, signer)
@@ -362,9 +361,7 @@ func router(pool pinger, targets map[string]app.BlobStorage, download *app.FileD
 	serveChain(r, logger, false)
 	r.Get("/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := ready(ctx, pool, targets); err != nil {
+		if err := ready(r.Context(), pool, targets); err != nil {
 			logger.Warn("file server not ready", zap.Error(err))
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -382,9 +379,6 @@ func router(pool pinger, targets map[string]app.BlobStorage, download *app.FileD
 	}
 	return r
 }
-
-// wopiMaxFileBytes bounds one WOPI GetFile read of a document's content.
-const wopiMaxFileBytes = 256 << 20
 
 // documentPDFs composes the PDF paths: Collabora through the moved WOPI service, a whiteboard through collab's private listener;
 // either unset answers UNAVAILABLE for its kinds.
@@ -423,7 +417,7 @@ func wopiDocuments(ctx context.Context, cfg config.File, deps wopi.Deps) *wopi.S
 	if cfg.WOPI.CollaboraURL == "" {
 		return nil
 	}
-	deps.Config, deps.MaxFileBytes, deps.CoreInternalURL, deps.CoreTimeout = cfg.WOPI, wopiMaxFileBytes, cfg.CoreInternalURL, cfg.CoreTimeout
+	deps.Config, deps.CoreInternalURL = cfg.WOPI, cfg.CoreInternalURL
 	moved := wopi.New(deps)
 	moved.Start(ctx)
 	return moved
@@ -445,8 +439,24 @@ func ready(ctx context.Context, pool pinger, targets map[string]app.BlobStorage)
 	return nil
 }
 
-// replicaBatch is the ledger rows one replication pass claims, the ledger's batch size elsewhere (file.sql, file_staging.sql).
-const replicaBatch = 1000
+// replicaPage is the ledger rows one claim reads, the ledger's page size elsewhere (file.sql, file_staging.sql). A pass
+// claims pages until one makes no replica present, so the page bounds no work.
+const replicaPage = 1000
+
+// replicateDue is one replication pass: it claims page after page of due rows, each row's failure kept, until a page makes
+// no replica present or the pass's context ends. A row that fails again is claimed after the rows not yet tried, so a page
+// of only failing rows makes nothing present and ends the pass.
+func replicateDue(ctx context.Context, replication *app.FileReplicationService, page int32) error {
+	var failures []error
+	for ctx.Err() == nil {
+		copied, err := replication.Replicate(ctx, page)
+		failures = append(failures, err)
+		if copied == 0 {
+			break
+		}
+	}
+	return errors.Join(failures...)
+}
 
 // stageCleanupAfterGrace is the platform.options.file_processing.stage_cleanup value that runs the crash-stage reaper (the
 // seeded value); "disabled" runs none, and any other value stops the container.
@@ -531,8 +541,7 @@ func serve(ctx context.Context, server *http.Server, logger *zap.Logger) error {
 	case err := <-result:
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		return server.Shutdown(shutdown)
+		// Requests drain until they end; the orchestrator's kill at the pod's grace period is the bound.
+		return server.Shutdown(context.WithoutCancel(ctx))
 	}
 }

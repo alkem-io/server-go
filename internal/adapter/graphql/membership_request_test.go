@@ -157,10 +157,12 @@ func TestRequestsPageOverHTTP(t *testing.T) {
 
 	t.Run("exactly one key and a bounded page", func(t *testing.T) {
 		for _, variables := range []map[string]any{{"first": 10}, {"resource": f.space, "actor": invitees[1], "first": 10},
-			{"resource": f.space, "first": 501}, {"resource": f.space, "first": 0}, {"resource": f.space, "first": 10, "after": "not-a-cursor"}} {
+			{"resource": f.space, "first": 0}, {"resource": f.space, "first": 10, "after": "not-a-cursor"}} {
 			_, codes := page(t, f.admin, variables)
 			require.Equal(t, []string{"VALIDATION"}, codes, "%v", variables)
 		}
+		_, codes := page(t, f.admin, map[string]any{"resource": f.space, "first": 501})
+		require.Empty(t, codes, "a page size above the maximum is a full page of it, never refused (#237)")
 	})
 
 	t.Run("one snapshot per read scope", func(t *testing.T) { // a request's page, views and faces agree

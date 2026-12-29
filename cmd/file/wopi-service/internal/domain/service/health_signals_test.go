@@ -81,7 +81,7 @@ func TestPutFile_WrapsLockRepoError(t *testing.T) {
 	svc := NewWOPIService(
 		&failFileService{docs: map[string]*model.Document{"doc-1": {ID: "doc-1"}}},
 		&failLockRepo{findErr: errors.New("db down")},
-		"https://wopi.example.com", "", 0, zap.NewNop(),
+		"https://wopi.example.com", "", zap.NewNop(),
 	)
 	token := &model.AccessToken{FileID: "doc-1", Permissions: "read,write"}
 
@@ -101,7 +101,7 @@ func TestPutFile_WrapsFileWriteError(t *testing.T) {
 			writeErr: errors.New("file-service 500"),
 		},
 		&failLockRepo{}, // no lock, no error
-		"https://wopi.example.com", "", 0, zap.NewNop(),
+		"https://wopi.example.com", "", zap.NewNop(),
 	)
 	token := &model.AccessToken{FileID: "doc-1", Permissions: "read,write"}
 

@@ -36,14 +36,13 @@ func renderSavedMemo(ctx context.Context, doc *ycrdt.Doc, collect ...func(string
 
 const memoBlankLine = "\u00a0"
 
-type memoMarkdownLimits struct{ depth, nodes, bytes int }
+type memoMarkdownLimits struct{ depth, bytes int }
 
-var memoRenderLimits = memoMarkdownLimits{depth: 32, nodes: 16 << 10, bytes: 2 << 20}
+var memoRenderLimits = memoMarkdownLimits{depth: 32, bytes: 2 << 20}
 
 type memoMarkdown struct {
 	ctx     context.Context //nolint:containedctx // Lifetime is one bounded renderer traversal.
 	limits  memoMarkdownLimits
-	seen    int
 	collect func(string)
 }
 
@@ -52,7 +51,7 @@ func serializeMemoMarkdown(ctx context.Context, doc *ycrdt.Doc, limits memoMarkd
 		return "", err
 	}
 	root := doc.GetXMLFragment(memoRoot)
-	if root == nil || root.GetLength() > limits.nodes {
+	if root == nil {
 		return "", ErrSavedContent
 	}
 	m := memoMarkdown{ctx: ctx, limits: limits}
@@ -69,12 +68,11 @@ func serializeMemoMarkdown(ctx context.Context, doc *ycrdt.Doc, limits memoMarkd
 	return trimECMAScript(result), nil
 }
 
-func (m *memoMarkdown) visit(depth, children int) error {
+func (m *memoMarkdown) visit(depth int) error {
 	if err := m.ctx.Err(); err != nil {
 		return err
 	}
-	m.seen++
-	if depth > m.limits.depth || children > m.limits.nodes-m.seen {
+	if depth > m.limits.depth {
 		return ErrSavedContent
 	}
 	return nil
@@ -116,7 +114,7 @@ func (m *memoMarkdown) blocks(children ycrdt.ArrayAny, depth int, sep string, ro
 // root selects the server's outer serializer. Nested blocks use the pinned
 // TipTap defaults except in lists, where the server owns nesting/indentation.
 func (m *memoMarkdown) block(node *ycrdt.YXmlElement, depth int, root bool) (string, error) {
-	if err := m.visit(depth, node.GetLength()); err != nil {
+	if err := m.visit(depth); err != nil {
 		return "", err
 	}
 	children, attrs := node.ToArray(), node.GetAttributes()
@@ -178,7 +176,7 @@ func (m *memoMarkdown) inline(children ycrdt.ArrayAny, depth int, code bool) (st
 	var out strings.Builder
 	placeholder := false
 	for _, child := range children {
-		if err := m.visit(depth, 0); err != nil {
+		if err := m.visit(depth); err != nil {
 			return "", false, err
 		}
 		switch node := child.(type) {
@@ -205,7 +203,7 @@ func (m *memoMarkdown) inline(children ycrdt.ArrayAny, depth int, code bool) (st
 }
 
 func (m *memoMarkdown) textRun(out *strings.Builder, depth int, code bool, op ycrdt.EventOperator) error {
-	if err := m.visit(depth, 0); err != nil {
+	if err := m.visit(depth); err != nil {
 		return err
 	}
 	if op.GetKind() != ycrdt.EventOperatorInsertText {
@@ -312,7 +310,7 @@ func (m *memoMarkdown) list(items ycrdt.ArrayAny, ordered, custom bool, indent s
 		if !ok || item.NodeName != "listItem" {
 			return "", ErrSavedContent
 		}
-		if err := m.visit(depth, item.GetLength()); err != nil {
+		if err := m.visit(depth); err != nil {
 			return "", err
 		}
 		marker := memoListMarker(i, ordered, custom)
@@ -368,7 +366,7 @@ func (m *memoMarkdown) listItem(children ycrdt.ArrayAny, indent, marker string, 
 			}
 		}
 		if node.NodeName == "orderedList" || node.NodeName == "bulletList" {
-			if err := m.visit(depth, node.GetLength()); err != nil {
+			if err := m.visit(depth); err != nil {
 				return "", err
 			}
 			if i == 0 {
@@ -447,7 +445,7 @@ func (m *memoMarkdown) table(rows ycrdt.ArrayAny, depth int, root bool) (string,
 }
 
 func (m *memoMarkdown) tableRow(out *strings.Builder, row *ycrdt.YXmlElement, depth int, root bool) error {
-	if err := m.visit(depth, row.GetLength()); err != nil {
+	if err := m.visit(depth); err != nil {
 		return err
 	}
 	if err := m.append(out, "|"); err != nil {
@@ -458,7 +456,7 @@ func (m *memoMarkdown) tableRow(out *strings.Builder, row *ycrdt.YXmlElement, de
 		if !ok || (cell.NodeName != "tableCell" && cell.NodeName != "tableHeader") {
 			return ErrSavedContent
 		}
-		if err := m.visit(depth+1, cell.GetLength()); err != nil {
+		if err := m.visit(depth + 1); err != nil {
 			return err
 		}
 		body, err := m.cell(cell.ToArray(), depth+2, root)
@@ -490,7 +488,7 @@ func (m *memoMarkdown) cell(children ycrdt.ArrayAny, depth int, root bool) (stri
 			}
 			continue
 		}
-		if err := m.visit(depth, paragraph.GetLength()); err != nil {
+		if err := m.visit(depth); err != nil {
 			return "", err
 		}
 		text, placeholder, err := m.inline(paragraph.ToArray(), depth+1, false)

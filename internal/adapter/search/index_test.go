@@ -10,7 +10,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/elastic/elastic-transport-go/v8/elastictransport"
+	"github.com/elastic/go-elasticsearch/v9"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -141,3 +145,30 @@ func TestSearchQueryBodies(t *testing.T) {
 	require.Len(t, asked.Highlight.Fields, 8)
 	require.Equal(t, []map[string]any{{"ids": map[string]any{"values": []any{scope.String()}}}}, asked.Query.Bool.Filter)
 }
+
+// A bulk write takes as long as the cluster needs: an answer after twelve seconds completes the write.
+func TestSearchIndexWaitsForASlowBulk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slow := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(12 * time.Second):
+			}
+			header := http.Header{"X-Elastic-Product": {"Elasticsearch"}, "Content-Type": {"application/json"}}
+			return &http.Response{StatusCode: http.StatusOK, Header: header, Request: r,
+				Body: io.NopCloser(strings.NewReader(`{"errors":false,"items":[{"index":{"status":201}}]}`))}, nil
+		})
+		client, err := elasticsearch.New(elasticsearch.WithAddresses("http://elasticsearch.test"),
+			elasticsearch.WithTransportOptions(elastictransport.WithDisableRetry(), elastictransport.WithTransport(slow)))
+		require.NoError(t, err)
+		index := &Index{client: client, name: "test-entities-v" + mappingVersion}
+		rejected, err := index.Bulk(t.Context(), []Action{{ID: uuid.New(), Document: &Document{}}})
+		require.NoError(t, err, "a bulk answered after twelve seconds is written")
+		require.Empty(t, rejected)
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

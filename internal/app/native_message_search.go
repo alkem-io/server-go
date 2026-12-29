@@ -61,8 +61,6 @@ type MessageSearchPage struct {
 
 func (s MessageSearch) Search(ctx context.Context, req MessageSearchQuery) (MessageSearchPage, error) {
 	var result MessageSearchPage
-	ctx, cancel := context.WithTimeout(ctx, searchDeadline)
-	defer cancel()
 	if s.Index == nil {
 		return result, domain.ErrUnavailable
 	}

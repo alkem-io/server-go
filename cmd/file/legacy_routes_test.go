@@ -183,10 +183,15 @@ func TestKeptLegacyInternalRoutes(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, status)
 	status, _ = f.call(http.MethodPatch, "/internal/file/"+uuid.NewString(), `{"displayName":"x.txt"}`)
 	require.Equal(t, http.StatusNotFound, status)
-	for label, name := range map[string]string{"nul": `"a\u0000b"`, "too long": `"` + strings.Repeat("n", 513) + `"`} {
-		status, _ = f.call(http.MethodPatch, "/internal/file/"+plain.String(), `{"displayName":`+name+`}`)
-		require.Equal(t, http.StatusBadRequest, status, label)
-	}
+	status, _ = f.call(http.MethodPatch, "/internal/file/"+plain.String(), `{"displayName":"a\u0000b"}`)
+	require.Equal(t, http.StatusBadRequest, status, "nul")
+	// a 2 MiB name: above the removed 1 MiB body and 512-byte name limits, judged by the name rules only
+	longName := strings.Repeat("n", 2<<20)
+	status, body = f.call(http.MethodPatch, "/internal/file/"+plain.String(), `{"displayName":"`+longName+`"}`)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, longName, body["displayName"])
+	status, _ = f.call(http.MethodPatch, "/internal/file/"+plain.String(), `{"displayName":"renamed.txt"}`)
+	require.Equal(t, http.StatusOK, status)
 
 	other := planted("another "+uuid.NewString(), "attachment", false)
 	_, err = pool.Exec(t.Context(), `UPDATE file SET content_metadata=content_metadata||'{"imageWidth":640,"imageHeight":480}' WHERE id=$1`, other)
@@ -237,12 +242,19 @@ func TestKeptLegacyInternalRoutes(t *testing.T) {
 	}, "a disconnected body is aborted instead of sending a second HTTP status")
 	for label, request := range map[string]string{"empty": `{"ids":[]}`, "unknown": `{"ids":["` + plain.String() + `"],"more":1}`,
 		"malformed id": `{"ids":["bad"]}`, "null id": `{"ids":["` + plain.String() + `",null]}`,
-		"too many": `{"ids":[` + strings.TrimSuffix(strings.Repeat(`"`+plain.String()+`",`, 257), ",") + `]}`} {
+		"long malformed id": `{"ids":["` + strings.Repeat("x", 17<<10) + `"]}`} {
 		status, _ = f.call(http.MethodPost, "/internal/file/content-batch", request)
 		require.Equal(t, http.StatusBadRequest, status, label)
 	}
-	status, _ = f.call(http.MethodPost, "/internal/file/content-batch", `{"ids":["`+strings.Repeat("x", 17<<10)+`"]}`)
-	require.Equal(t, http.StatusRequestEntityTooLarge, status)
+	// 500 ids in a 19 KiB body: above the removed 256-id and 16 KiB request limits, every id is answered
+	status, body = f.call(http.MethodPost, "/internal/file/content-batch",
+		`{"ids":[`+strings.TrimSuffix(strings.Repeat(`"`+plain.String()+`",`, 500), ",")+`]}`)
+	require.Equal(t, http.StatusOK, status, body)
+	items = body["items"].([]any)
+	require.Len(t, items, 500)
+	for i := range items {
+		require.True(t, found(i), "item %d", i)
+	}
 	limited := (&app.FileDownloadService{Repository: store, Cache: cache, Targets: map[string]app.BlobStorage{"upload": target}}).
 		ReadContentBatch(app.WithActor(t.Context(), app.ActorContext{Requester: system, Effective: system}), []uuid.UUID{plain, other}, 60)
 	require.True(t, limited[0].Found)

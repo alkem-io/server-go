@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -32,7 +31,8 @@ func NewPreviewFiles(cfg Config) (port.PreviewFiles, error) {
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("preview file-service needs a trusted HTTP base URL")
 	}
-	client := http.Client{Timeout: 5 * time.Second}
+	// No client timeout: each call is bounded by its caller's context.
+	client := http.Client{}
 	if cfg.HTTPClient != nil {
 		client = *cfg.HTTPClient
 	}
@@ -49,7 +49,7 @@ func (f *previewFiles) LookupPreviewAsset(ctx context.Context, id uuid.UUID) (po
 }
 
 func (f *previewFiles) metadata(ctx context.Context, path string) (port.PreviewFile, error) {
-	raw, err := f.exchange(ctx, http.MethodGet, path, "", nil, 16<<10)
+	raw, err := f.exchange(ctx, http.MethodGet, path, "", nil, readAll)
 	if err != nil {
 		return port.PreviewFile{}, err
 	}
@@ -60,31 +60,48 @@ func (f *previewFiles) metadata(ctx context.Context, path string) (port.PreviewF
 	return file, nil
 }
 
-// ReadPreviewAsset reads bounded immutable bytes through the internal blob route.
-func (f *previewFiles) ReadPreviewAsset(ctx context.Context, hash string, maxBytes int64) ([]byte, error) {
+// ReadPreviewAsset reads exactly the stated size of immutable bytes through the
+// internal blob route.
+func (f *previewFiles) ReadPreviewAsset(ctx context.Context, hash string, size int64) ([]byte, error) {
 	if len(hash) != 64 || strings.IndexFunc(hash, func(r rune) bool {
 		return (r < '0' || r > '9') && (r < 'a' || r > 'f')
-	}) >= 0 || maxBytes <= 0 || maxBytes > 32<<20 {
-		return nil, errors.New("invalid asset hash or read bound")
+	}) >= 0 {
+		return nil, errors.New("invalid asset hash")
 	}
-	return f.exchange(ctx, http.MethodGet, "/internal/blob/"+hash+"/content", "", nil, maxBytes)
+	if size <= 0 {
+		return nil, fmt.Errorf("asset read needs the stored size, got %d", size)
+	}
+	return f.exchange(ctx, http.MethodGet, "/internal/blob/"+hash+"/content", "", nil, size)
 }
 
 // ReplacePreview changes bytes behind the ID without allocating a new row.
 func (f *previewFiles) ReplacePreview(ctx context.Context, id uuid.UUID, mediaType string, body []byte) error {
-	if id == uuid.Nil || previewFilename(mediaType) == "" || len(body) == 0 || len(body) > 8<<20 {
-		return errors.New("invalid preview ID or output size")
+	if err := checkPreviewOutput(id, mediaType, body); err != nil {
+		return err
 	}
 	_, err := f.exchange(ctx, http.MethodPut, "/internal/file/"+id.String()+"/content", mediaType, body, 0)
 	return err
 }
 
 func (f *previewFiles) CreatePreview(ctx context.Context, bucket uuid.UUID, mediaType string, body []byte) (uuid.UUID, error) {
-	name := previewFilename(mediaType)
-	if bucket == uuid.Nil || name == "" || len(body) == 0 || len(body) > 8<<20 {
-		return uuid.Nil, errors.New("invalid preview bucket or output size")
+	if err := checkPreviewOutput(bucket, mediaType, body); err != nil {
+		return uuid.Nil, err
 	}
-	return createFile(ctx, f.client, f.base, bucket.String(), f.actor, name, mediaType, 8<<20, true, body)
+	// maxFileSize 0: the bucket's own rules bound the file.
+	return createFile(ctx, f.client, f.base, bucket.String(), f.actor, previewFilename(mediaType), mediaType, 0, true, body)
+}
+
+// checkPreviewOutput names the one cause that refuses a preview write.
+func checkPreviewOutput(target uuid.UUID, mediaType string, body []byte) error {
+	switch {
+	case target == uuid.Nil:
+		return errors.New("preview write needs a file or bucket ID")
+	case previewFilename(mediaType) == "":
+		return fmt.Errorf("unsupported preview media type %q", mediaType)
+	case len(body) == 0:
+		return errors.New("preview output is empty")
+	}
+	return nil
 }
 
 func previewFilename(mediaType string) string {
@@ -98,6 +115,11 @@ func previewFilename(mediaType string) string {
 	}
 }
 
+// readAll asks exchange for the whole response body.
+const readAll int64 = -1
+
+// exchange reads no body when limit is 0, the whole body when it is readAll, and
+// otherwise exactly up to limit bytes, refusing a longer body.
 func (f *previewFiles) exchange(ctx context.Context, method, path, contentType string, data []byte, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, f.base+path, bytes.NewReader(data))
 	if err != nil {
@@ -128,15 +150,18 @@ func (f *previewFiles) exchange(ctx context.Context, method, path, contentType s
 	default:
 		return nil, logging.Diagnostic(fmt.Sprintf("preview file-service status %d", res.StatusCode))
 	}
-	if limit == 0 {
+	switch limit {
+	case 0:
 		return nil, nil
+	case readAll:
+		return io.ReadAll(res.Body)
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(raw)) > limit {
-		return nil, errors.New("preview response exceeded byte bound")
+		return nil, fmt.Errorf("file-service returned more than the stored size of %d bytes", limit)
 	}
 	return raw, nil
 }

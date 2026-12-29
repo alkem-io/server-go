@@ -62,9 +62,6 @@ func TestReauthorizeIncludesPendingMembersAndSkipsUnrelatedActors(t *testing.T) 
 // A busy room delays only itself: while its loop is busy and its queue full, the pass succeeds and the other room ends its
 // revoked session. The busy room ends its own once its loop turns.
 func TestReauthorizeDoesNotWaitForABusyRoom(t *testing.T) {
-	previous := enqueueDeadline
-	enqueueDeadline = 10 * time.Millisecond
-	t.Cleanup(func() { enqueueDeadline = previous })
 	cfg := fastConfig()
 	cfg.SaveDebounce = time.Hour
 	mgr, _ := testManager(t, cfg)
@@ -97,7 +94,7 @@ func TestReauthorizeDoesNotWaitForABusyRoom(t *testing.T) {
 
 	require.NoError(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}), "the fact is acknowledged")
 	waitForEnd(t, clients[otherDoc])
-	time.Sleep(5 * enqueueDeadline) // the full queue refuses the end more than once
+	time.Sleep(50 * time.Millisecond) // the end waits on the full queue
 	end, _ := clients[busyDoc].sessionEnd()
 	require.Nil(t, end, "the busy room has not turned yet")
 	turn()

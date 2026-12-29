@@ -86,11 +86,12 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 	if pr.remaining < 0 {
 		return 0, app.ErrFileSize
 	}
-	if int64(len(p)) > pr.remaining+1 {
+	if int64(len(p))-1 > pr.remaining {
 		// Allow exactly one byte over the cap through the limiter so the
 		// over-limit condition is detectable (io.LimitReader idiom). When
 		// remaining == 0 this also lets the underlying reader prove EOF,
-		// rather than falsely rejecting an exact-cap body.
+		// rather than falsely rejecting an exact-cap body. Written so that a
+		// math.MaxInt64 cap (no cap) cannot overflow.
 		p = p[:pr.remaining+1]
 	}
 

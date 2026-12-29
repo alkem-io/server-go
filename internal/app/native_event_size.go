@@ -8,11 +8,18 @@ import (
 )
 
 // NativeEventMaxBytes bounds one admitted client event: the canonical serialization of the immutable admission-time
-// event.
+// event. It is the Matrix protocol maximum ("The complete event MUST NOT be larger than 65536 bytes"), which every
+// Matrix client may assume when it holds an event.
 const NativeEventMaxBytes = 65536
 
-// ErrNativeEventTooLarge refuses a write whose client event exceeds NativeEventMaxBytes (Matrix M_TOO_LARGE).
-var ErrNativeEventTooLarge = fmt.Errorf("%w: client event exceeds %d bytes", domain.ErrInvalid, NativeEventMaxBytes)
+// NativeEventTooLarge refuses a write whose client event exceeds NativeEventMaxBytes (Matrix M_TOO_LARGE).
+type NativeEventTooLarge struct{ Bytes int }
+
+func (e *NativeEventTooLarge) Error() string {
+	return fmt.Sprintf("event is %d bytes, maximum is %d (Matrix event size limit)", e.Bytes, NativeEventMaxBytes)
+}
+
+func (e *NativeEventTooLarge) Unwrap() error { return domain.ErrInvalid }
 
 // NativeEventRenderer is the ONE client-event renderer, injected at startup with the configured server name and shared
 // with sync delivery. ClientEventBytes is the length of a record's event as admitted: event_id, room_id, sender,
@@ -34,7 +41,7 @@ func AdmitNativeEventSize(r NativeEventRenderer, rec MessageRecord) error {
 		return fmt.Errorf("render event %s: %w", rec.ID, err)
 	}
 	if n > NativeEventMaxBytes {
-		return fmt.Errorf("event %s is %d bytes: %w", rec.ID, n, ErrNativeEventTooLarge)
+		return &NativeEventTooLarge{Bytes: n}
 	}
 	return nil
 }

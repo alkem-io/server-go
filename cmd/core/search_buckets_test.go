@@ -242,7 +242,7 @@ func TestSearchBucketsOverHTTP(t *testing.T) {
 	for name, input := range map[string]map[string]any{
 		"six terms":              {"terms": []string{"a", "b", "c", "d", "e", "f"}},
 		"a term of 129":          {"terms": []string{strings.Repeat("x", 129)}},
-		"size × buckets > 40":    {"terms": []string{token}, "size": 9},
+		"size 0":                 {"terms": []string{token}, "size": 0},
 		"a repeated category":    {"terms": []string{token}, "categories": []string{"SPACES", "SPACES"}},
 		"an unknown category":    {"terms": []string{token}, "categories": []string{"spaces"}},
 		"a cursor not asked for": {"terms": []string{token}, "categories": []string{"SPACES"}, "cursors": map[string]string{"FRAMINGS": "x"}},

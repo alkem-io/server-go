@@ -138,9 +138,6 @@ func registerCJKFonts(chars map[rune]bool, register func(string, string)) []stri
 			panic("invalid pinned font manifest")
 		}
 		if coversAny(intervals, chars) {
-			if len(fallback) >= 40 {
-				panic("saved scene font work exceeds preview bound")
-			}
 			alias := fmt.Sprintf("Xiaolai %d", i)
 			register(alias, name)
 			fallback = append(fallback, alias)

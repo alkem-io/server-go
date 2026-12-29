@@ -277,7 +277,7 @@ func newEvalCollaboration(t *testing.T, pool *pgxpool.Pool, coreURL string) *App
 	cfg.DB = coreconfig.DB{URL: dbURL.String(), TransactionTimeout: 10 * time.Second}
 	cfg.NATSURL = coreconfig.IntegrationNATSURL()
 	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
-	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: coreURL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
+	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: coreURL}
 	collab, err := New(t.Context(), cfg, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(collab.Close)

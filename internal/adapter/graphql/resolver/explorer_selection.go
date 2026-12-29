@@ -85,7 +85,7 @@ func checkSpacesPage(ctx context.Context, operation *graphql.OperationContext, e
 	if err != nil {
 		return err
 	}
-	first := app.SpacesPageSize
+	first := app.SpacesListLimit
 	if value := args["first"]; value != nil {
 		parsed, err := graphql.UnmarshalInt(value)
 		if err != nil {
@@ -127,7 +127,7 @@ func spacesPageScope(operation *graphql.OperationContext, edges ast.SelectionSet
 	var days *int
 	if value := filter["mostActiveDays"]; value != nil {
 		parsed, err := graphql.UnmarshalInt(value)
-		if err != nil || parsed < 1 || parsed > 3650 {
+		if err != nil || parsed < 1 {
 			return app.SubtreeQuery{}, domain.ErrInvalid
 		}
 		days = &parsed

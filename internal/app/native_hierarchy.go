@@ -44,7 +44,8 @@ type HierarchyPage struct {
 // ErrHierarchyAnchorGone restarts pagination: the anchor is no longer in the caller's current hierarchy.
 var ErrHierarchyAnchorGone = errors.New("hierarchy anchor is no longer visible")
 
-const hierarchyMaxLimit = 100
+// The hierarchy names its own page maximum like the other lists: 500 rooms, a larger limit is a full page and a next_batch.
+const hierarchyPageLimit = 500
 
 func (s *NativeHierarchyService) Hierarchy(ctx context.Context, q HierarchyQuery) (*HierarchyPage, error) {
 	nodes, err := s.Projection.ProjectedNodes(ctx, ProjectionQuery{ActorID: q.ActorID, RootID: &q.RootID})
@@ -119,8 +120,8 @@ func hierarchyPage(order []uuid.UUID, q HierarchyQuery) ([]uuid.UUID, bool, erro
 		start = i + 1
 	}
 	limit := q.Limit
-	if limit <= 0 || limit > hierarchyMaxLimit {
-		limit = hierarchyMaxLimit
+	if limit <= 0 || limit > hierarchyPageLimit {
+		limit = hierarchyPageLimit
 	}
 	end := min(start+limit, len(order))
 	return order[start:end], end < len(order), nil

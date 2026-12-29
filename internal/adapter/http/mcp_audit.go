@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -44,8 +45,8 @@ func callAnalyzeAudit(w http.ResponseWriter, ctx context.Context, _ app.Whiteboa
 	query := app.AuditQuery{Category: input.Category}
 	switch input.Action {
 	case "summary":
-		days := int(min(max(input.WindowDays, 1), 365))
-		since := time.Now().UTC().Truncate(time.Millisecond).AddDate(0, 0, -days)
+		days := int(min(max(input.WindowDays, 1), math.MaxInt32)) // the float's day count held to an int's range before the conversion
+		since := app.DaysBefore(time.Now().UTC().Truncate(time.Millisecond), days)
 		var summary app.AuditSummary
 		summary, err = svc.Audit.Summary(ctx, input.Category, since)
 		if err == nil {
@@ -56,7 +57,7 @@ func callAnalyzeAudit(w http.ResponseWriter, ctx context.Context, _ app.Whiteboa
 			return mcpToolFailure(w, "VALIDATION", "Set subjectUserId to the UUID of the user whose audit history you want to read.")
 		}
 		query.Subject = &input.SubjectUserID
-		result, err = mcpAuditHistory(ctx, svc.Audit, query, int32(min(max(input.Limit, 1), 200)), input.IncludeDetails)
+		result, err = mcpAuditHistory(ctx, svc.Audit, query, int32(min(max(input.Limit, 1), app.AuditHistoryLimit)), input.IncludeDetails)
 	default:
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}

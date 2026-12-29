@@ -199,8 +199,9 @@ WITH RECURSIVE route AS MATERIALIZED (
    AND c.role::public.authz_relation=cfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>now())
   WHERE cfg.entity_type='space')
 ), chunk(k,id,pos,held,listed,hi,found,cursor_ok) AS (
- -- F1 in chunks of first+1, twice and four times that after the cursor row; the order match and the cursor
- -- row's candidacy are checked before the first, whose one call also decides the cursor row: its verdict gates the rest.
+ -- F1 in chunks of first+1, each twice the last, after the cursor row, until first+1 rows are listed or no candidate
+ -- lies beyond; the order match and the cursor row's candidacy are checked before the first, whose one call also decides
+ -- the cursor row: its verdict gates the rest.
  -- Keep only paging keys and verdicts in the recursive rows. Card values are joined after the page is cut.
  SELECT 0,NULL::uuid,NULL::bigint,NULL::public.authz_privilege[],false,COALESCE(c.pos,0),0::bigint,
   i.after IS NULL OR i.order_name=o.name AND c.pos IS NOT NULL
@@ -218,7 +219,7 @@ WITH RECURSIVE route AS MATERIALIZED (
     FROM candidate c CROSS JOIN (VALUES ('READ'::public.authz_privilege),('READ_META')) p(privilege)
     WHERE c.pos>w.hi AND c.pos<=w.hi+((i.first+1)<<w.k) OR w.k=0 AND c.id=i.after),false) v(target,privilege,allowed,proofs)
    GROUP BY v.target) a JOIN candidate c ON c.id=a.target) d
- WHERE w.id IS NULL AND w.k<3 AND w.cursor_ok AND w.found<=i.first AND EXISTS(SELECT FROM candidate c WHERE c.pos>w.hi)
+ WHERE w.id IS NULL AND w.cursor_ok AND w.found<=i.first AND EXISTS(SELECT FROM candidate c WHERE c.pos>w.hi)
 ), status AS MATERIALIZED (
  SELECT w.cursor_valid,w.held::text[] AS root_privileges,w.ended,w.found,NULL::text AS order_name FROM walk w WHERE w.rank=0
  UNION ALL SELECT true,NULL,true,0,NULL FROM input i WHERE i.root IS NULL AND NOT i.list
@@ -1503,8 +1504,9 @@ WITH RECURSIVE route AS MATERIALIZED (
    AND c.role::public.authz_relation=cfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>now())
   WHERE cfg.entity_type='space')
 ), chunk(k,id,pos,held,listed,hi,found,cursor_ok) AS (
- -- F1 in chunks of first+1, twice and four times that after the cursor row; the order match and the cursor
- -- row's candidacy are checked before the first, whose one call also decides the cursor row: its verdict gates the rest.
+ -- F1 in chunks of first+1, each twice the last, after the cursor row, until first+1 rows are listed or no candidate
+ -- lies beyond; the order match and the cursor row's candidacy are checked before the first, whose one call also decides
+ -- the cursor row: its verdict gates the rest.
  -- Keep only paging keys and verdicts in the recursive rows. Card values are joined after the page is cut.
  SELECT 0,NULL::uuid,NULL::bigint,NULL::public.authz_privilege[],false,COALESCE(c.pos,0),0::bigint,
   i.after IS NULL OR i.order_name=o.name AND c.pos IS NOT NULL
@@ -1522,7 +1524,7 @@ WITH RECURSIVE route AS MATERIALIZED (
     FROM candidate c CROSS JOIN (VALUES ('READ'::public.authz_privilege),('READ_META')) p(privilege)
     WHERE c.pos>w.hi AND c.pos<=w.hi+((i.first+1)<<w.k) OR w.k=0 AND c.id=i.after),false) v(target,privilege,allowed,proofs)
    GROUP BY v.target) a JOIN candidate c ON c.id=a.target) d
- WHERE w.id IS NULL AND w.k<3 AND w.cursor_ok AND w.found<=i.first AND EXISTS(SELECT FROM candidate c WHERE c.pos>w.hi)
+ WHERE w.id IS NULL AND w.cursor_ok AND w.found<=i.first AND EXISTS(SELECT FROM candidate c WHERE c.pos>w.hi)
 ), status AS MATERIALIZED (
  SELECT w.cursor_valid,w.held::text[] AS root_privileges,w.ended,w.found,NULL::text AS order_name FROM walk w WHERE w.rank=0
  UNION ALL SELECT true,NULL,true,0,NULL FROM input i WHERE i.root IS NULL AND NOT i.list

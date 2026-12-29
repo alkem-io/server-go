@@ -22,14 +22,9 @@ type NotificationPreviewPage struct {
 
 func (s *NotificationService) Preview(ctx context.Context, source, purpose string, entity uuid.UUID, fields map[string]any, trigger *uuid.UUID, first int, after *string) (NotificationPreviewPage, error) {
 	out := NotificationPreviewPage{}
-	limit, err := clampFirst(first)
+	limit, err := clampPage(&first, notificationPreviewPageLimit)
 	if err != nil {
 		return out, err
-	}
-	for _, field := range []string{"mentioned_actor_ids", "affected_actor_ids"} {
-		if ids, ok := fields[field].([]any); ok && len(ids) > pageMax {
-			return out, domain.ErrInvalid
-		}
 	}
 	if trigger != nil {
 		attribution, _ := fields["attribution"].(map[string]any)

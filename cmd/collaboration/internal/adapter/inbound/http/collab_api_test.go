@@ -65,6 +65,20 @@ func TestCreateDocumentPreRegisters(t *testing.T) {
 	}
 }
 
+// TestCreateDocumentAcceptsALargeBody: the create body is not cut at a byte
+// count. 6 KiB of JSON whitespace, above the 4 KiB the handler once truncated
+// the body to, still creates the document.
+func TestCreateDocumentAcceptsALargeBody(t *testing.T) {
+	lc := &fakeLifecycle{}
+	r := newCollabRouter(&CollabAPIHandler{Lifecycle: lc})
+	body := `{"contentType":` + strings.Repeat(" ", 6<<10) + `"memo"}`
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/collab/doc-large", strings.NewReader(body)))
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%s", rr.Code, rr.Body.String())
+	}
+}
+
 // TestCreateDocumentDefaultsContentType asserts an empty/absent content type
 // defaults to memo (the document convention default).
 func TestCreateDocumentDefaultsContentType(t *testing.T) {

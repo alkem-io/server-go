@@ -152,9 +152,7 @@ func (s OfferService) Exchange(ctx context.Context, token string, whiteboard uui
 	})
 	if err != nil {
 		if result.NewSession != "" {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			defer cancel()
-			err = errors.Join(err, s.Sessions.Destroy(cleanup, result.NewSession, "offer_exchange_failed"))
+			err = errors.Join(err, s.Sessions.Destroy(context.WithoutCancel(ctx), result.NewSession, "offer_exchange_failed"))
 		}
 		return OfferExchange{}, err
 	}

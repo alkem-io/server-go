@@ -3,7 +3,6 @@ package config
 import (
 	"context"
 	"os"
-	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -16,7 +15,9 @@ import (
 )
 
 // StartTracing exports spans when OTEL_EXPORTER_OTLP_ENDPOINT is set. The exporter, the sampler and the resource
-// attributes follow the standard OTEL_* variables. The returned function sends the remaining spans.
+// attributes follow the standard OTEL_* variables. The returned function sends the remaining spans; only the end of the
+// process (the pod's grace period) cuts it short, and the exporter's own OTEL_EXPORTER_OTLP_TIMEOUT and retry settings
+// bound each export.
 func StartTracing(ctx context.Context, service string, logger *zap.Logger) (func(), error) {
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" {
 		return func() {}, nil
@@ -34,8 +35,6 @@ func StartTracing(ctx context.Context, service string, logger *zap.Logger) (func
 	otel.SetTracerProvider(provider)
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { logger.Warn("trace export failed", zap.Error(err)) }))
 	return func() {
-		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = provider.Shutdown(flush)
+		_ = provider.Shutdown(context.WithoutCancel(ctx))
 	}, nil
 }

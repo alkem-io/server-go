@@ -576,7 +576,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	internal := internalRouter(store, logger)
 	internal.Post(httpadapter.LiveAccessRoute(svc.CoreServiceActor, store.LiveAccess))
 	internal.Get("/internal/ai/invocations/{invocation}", httpadapter.VCInvocationInput(svc.vcInvocations))
-	internal.Method(http.MethodGet, "/metrics", coreMetrics(ctx, pool))
+	internal.Method(http.MethodGet, "/metrics", coreMetrics(pool))
 	if err := mountCoreInternalGateway(internal, cfg, authCfg, store, svc.Upload, matrix, graphql, logger); err != nil {
 		return logging.Diagnostic("mount Core internal routes").Annotate(err)
 	}

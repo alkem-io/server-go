@@ -131,7 +131,7 @@ The write path and the background replication share the `blob_replica` ledger (`
 3. The `file` row, the blob's `committed` flag and the accepting target's `present` mark are committed in one transaction.
 4. A replication pass, every `FILE_REPLICA_INTERVAL`, copies each due blob from any present replica to the targets that lack it. It verifies size and hash of the source before publishing.
 
-A pass claims up to 1000 ledger rows and copies with 8 workers. A row stops being retried after 8 attempts. A target that fails 5 puts in a row is skipped for one minute. A pass also adds ledger rows for a target that was enabled after a blob was written.
+A pass claims due ledger rows page after page until none is due, and copies with 8 workers. A row stops being retried after 8 attempts. A target that fails 5 puts in a row is skipped for one minute. A pass also adds ledger rows for a target that was enabled after a blob was written.
 
 ### Local cache and staging
 
@@ -296,13 +296,13 @@ The WOPI service lives in `cmd/file/wopi-service` and is mounted in the file con
 
 The file replicas share the durable `wopi-access-change` consumer. It rechecks active tokens on access changes and deletes tokens that lose `READ` or write tokens that lose `UPDATE_CONTENT`. An acknowledged event has committed its token deletions. The platform startup recheck covers existing tokens when the consumer is introduced.
 
-Locks are kept on the document row (`wopi_lock`, `wopi_lock_expires_at`, `wopi_lock_acquired_at`); a lock held longer than `WOPI_MAX_LOCK_LIFETIME` (default 4 h) can be taken over. Expired tokens and locks are cleaned up in the background.
+Locks are kept on the document row (`wopi_lock`, `wopi_lock_expires_at`, `wopi_lock_acquired_at`); a lock its editor keeps refreshing stays that editor's however long it is held, and another editor meets a conflict until it is released or expires. Expired tokens and locks are cleaned up in the background.
 
 Replacing an office file from the browser uses `requestUpload` with `REPLACE_CONTENT`. The new type must be of the same document kind as the current one.
 
 ### Office previews
 
-After each save, and after a `REPLACE_CONTENT` upload, the file container queues a preview refresh (`internal/app/file_preview.go`). A worker sends the committed content to Collabora's thumbnail endpoint, receives a PNG and stores it as the document's preview file. Publication is skipped when the content changed while rendering, so a preview never describes older content than it claims. Two renders run at a time, each bounded to one minute; the queue holds `WOPI_PREVIEW_RENDER_QUEUE_CAPACITY` requests (default 8). A failed render leaves the previous preview in place. At start-up the container renders previews for office documents that have none.
+After each save, and after a `REPLACE_CONTENT` upload, the file container queues a preview refresh (`internal/app/file_preview.go`). A worker sends the committed content to Collabora's thumbnail endpoint, receives a PNG and stores it as the document's preview file. Publication is skipped when the content changed while rendering, so a preview never describes older content than it claims. Two renders run at a time; the queue keeps every pending request until a renderer takes it. A failed render leaves the previous preview in place. At start-up the container renders previews for office documents that have none.
 
 ### PDF of a document
 
@@ -365,7 +365,7 @@ A user can sign a document with a qualified signature from an external provider.
 
 1. **Request.** `requestSignature(subject)` in core (`internal/app/signing.go`) checks, in order: the document exists and is signable, the caller has `CONTRIBUTE` on it, it is not a template's body, the space holds the signing entitlement, and the caller has a linked signer identity at the provider. A refusal writes nothing.
 2. **Attempt.** Core records an `attestation` row with status `pending`, kind `trust.content_signature` and format `pades`, then calls `POST /internal/document/{id}/signature` on the file container.
-3. **Preview.** The file container renders the document's PDF by the same per-type path as the PDF download (at most 20 MiB), stores it as a file and starts the provider journey on exactly those bytes, naming the expected signer. Core returns the preview file and the provider's consent URL to the browser.
+3. **Preview.** The file container renders the document's PDF by the same per-type path as the PDF download, stores it as a file and starts the provider journey on exactly those bytes, naming the expected signer. Core returns the preview file and the provider's consent URL to the browser.
 4. **Journey.** The user consents at the provider, which returns to the gateway's callback on the public listener. The journey's state is stored in `attestation.session`, so any instance of the file container can resume it. The provider SDK's session handle is encrypted at rest with the key in `ENCRYPTION_KEY`.
 5. **Result.** On completion the gateway stores the signed PDF as a file in the same transaction that records the completed journey, and, when a return URL is configured, redirects the browser to the document's page with `?signingAttemptId=<attestation>`.
 6. **Completion.** `completeSignature(attestation)` (`internal/app/signing_complete.go`) is callable by the attempt's issuer with `CONTRIBUTE` on the document. It ends the attempt according to the journey:
@@ -388,14 +388,12 @@ File container (`internal/config/file.go` and neighbours):
 |---|---|---|
 | `DATABASE_URL`, `DB_TRANSACTION_TIMEOUT` | required | Database. |
 | `CORE_INTERNAL_URL` | required | Core's internal origin, for verdicts. |
-| `FILE_CORE_TIMEOUT` | `10s` | Timeout of a call to core. |
 | `FILE_PORT`, `FILE_INTERNAL_ADDRESS` | `4003`, `:8443` | Listeners. |
 | `FILE_CACHE_DIR`, `FILE_CACHE_BYTES` | required | Local cache and staging directory; cache size. |
 | `FILE_REPLICA_INTERVAL` | required | Pause between replication passes. |
 | `FILE_STORAGE_CREDENTIALS` | empty | S3 credentials per target. |
 | `UPLOAD_PUBLIC_KEYS` | required | Ed25519 keys that verify upload tokens. |
 | `FILE_UPLOAD_STALL_TIMEOUT` | `30s` | Idle limit of an upload body. |
-| `MAX_UPLOAD_SIZE` | 32 MiB | Body limit of internal uploads. |
 | `IMAGE_PIXEL_BUDGET` | 100,000,000 | Largest decoded image. |
 | `WOPI_COLLABORA_URL`, `WOPI_BASE_URL`, `WOPI_TOKEN_SECRET` | unset | Enable and configure WOPI. |
 | `NATS_URL` | unset | Broker of the access changes that revoke Office tokens; required when `WOPI_COLLABORA_URL` is set. |

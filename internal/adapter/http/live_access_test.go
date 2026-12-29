@@ -63,10 +63,10 @@ func (c *liveAccessCore) sizes() []int {
 	return sizes
 }
 
-// liveAccessClient serves the route and returns a client whose requests time out after timeout. Each call takes 5 ms, long
-// enough for calls made together to overlap, and then answers according to its number, counted from 1: the calls in failing
-// answer 503 and the calls in silent never answer within the timeout.
-func liveAccessClient(t *testing.T, timeout time.Duration, failing, silent []int) (*httpadapter.FileCoreClient, *liveAccessCore) {
+// liveAccessClient serves the route and returns a client whose requests end with their caller's context. Each call takes
+// 5 ms, long enough for calls made together to overlap, and then answers according to its number, counted from 1: the
+// calls in failing answer 503 and the calls in silent never answer before the caller gives up.
+func liveAccessClient(t *testing.T, failing, silent []int) (*httpadapter.FileCoreClient, *liveAccessCore) {
 	t.Helper()
 	core := &liveAccessCore{}
 	path, handler := httpadapter.LiveAccessRoute(uuid.New(), func(ctx context.Context, request domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
@@ -99,7 +99,7 @@ func liveAccessClient(t *testing.T, timeout time.Duration, failing, silent []int
 	server.Config.Protocols.SetUnencryptedHTTP2(true)
 	server.Start()
 	t.Cleanup(server.Close)
-	client, err := httpadapter.NewFileCoreClient(server.URL, timeout)
+	client, err := httpadapter.NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 	return client, core
@@ -116,7 +116,7 @@ func liveAccessRequest() domain.LiveAccessRequest {
 
 // A snapshot larger than one batch is asked in fixed batches, one after another, and every pair is answered in one answer.
 func TestLiveAccessCarriesASnapshotInBatches(t *testing.T) {
-	client, core := liveAccessClient(t, 5*time.Second, nil, nil)
+	client, core := liveAccessClient(t, nil, nil)
 	request := liveAccessRequest()
 	levels, err := client.LiveAccess(t.Context(), request)
 	require.NoError(t, err)
@@ -131,7 +131,7 @@ func TestLiveAccessCarriesASnapshotInBatches(t *testing.T) {
 // The pairs of a document travel together: callers hold their pairs in no order, and batches cut from that order would each
 // carry a few pairs of every document, so Core would read each document once per batch instead of once.
 func TestLiveAccessAsksThePairsOfADocumentTogether(t *testing.T) {
-	client, core := liveAccessClient(t, 5*time.Second, nil, nil)
+	client, core := liveAccessClient(t, nil, nil)
 	request := domain.LiveAccessRequest{Scope: domain.AccessScope{Kind: "subtree", ID: uuid.New()}}
 	documents := make([]uuid.UUID, 10)
 	for i := range documents {
@@ -158,7 +158,7 @@ func TestLiveAccessAsksThePairsOfADocumentTogether(t *testing.T) {
 
 // A batch Core answers with a failure leaves its own pairs unchanged, the others are still checked, and the failure is returned.
 func TestLiveAccessFailedBatchLeavesItsPairsAndChecksTheOthers(t *testing.T) {
-	client, core := liveAccessClient(t, 5*time.Second, []int{2}, nil)
+	client, core := liveAccessClient(t, []int{2}, nil)
 	request := liveAccessRequest()
 	levels, err := client.LiveAccess(t.Context(), request)
 	require.Error(t, err)
@@ -180,9 +180,11 @@ func TestLiveAccessFailedBatchLeavesItsPairsAndChecksTheOthers(t *testing.T) {
 // A batch Core does not answer at all ends the asking: the next batch would wait as long for the same silence, so it is
 // not asked, its pairs stay unchanged and the silence is returned.
 func TestLiveAccessStopsAskingAfterABatchCoreDoesNotAnswer(t *testing.T) {
-	client, core := liveAccessClient(t, 200*time.Millisecond, nil, []int{2})
+	client, core := liveAccessClient(t, nil, []int{2})
 	request := liveAccessRequest()
-	levels, err := client.LiveAccess(t.Context(), request)
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) // the caller's deadline ends the silent batch
+	defer cancel()
+	levels, err := client.LiveAccess(ctx, request)
 	require.Error(t, err)
 	require.Equal(t, []int{100, 100}, core.sizes(), "the third batch is not asked")
 	answered := map[domain.LiveAccessPair]bool{}
@@ -200,7 +202,7 @@ func TestLiveAccessStopsAskingAfterABatchCoreDoesNotAnswer(t *testing.T) {
 
 // Once the context has ended no further batch is asked: every remaining pair stays unchanged and the end is returned.
 func TestLiveAccessStopsAskingOnceTheContextEnds(t *testing.T) {
-	client, core := liveAccessClient(t, 5*time.Second, nil, nil)
+	client, core := liveAccessClient(t, nil, nil)
 	request := liveAccessRequest()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

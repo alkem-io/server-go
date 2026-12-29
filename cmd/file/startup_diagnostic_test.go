@@ -85,7 +85,6 @@ func TestFileStartupNamesTheSettingAndTheStorageTargetThatStopIt(t *testing.T) {
 	for name, setting := range map[string]struct{ env, value, message string }{
 		"a replica interval":      {"FILE_REPLICA_INTERVAL", "0s", "FILE_REPLICA_INTERVAL is required: a positive duration such as 10s"},
 		"a port":                  {"FILE_PORT", "abc", "FILE_PORT must be a valid port"},
-		"a core timeout":          {"FILE_CORE_TIMEOUT", "0s", "FILE_CORE_TIMEOUT must be positive"},
 		"a cache size":            {"FILE_CACHE_BYTES", "0", "FILE_CACHE_BYTES must be positive"},
 		"a transaction timeout":   {"DB_TRANSACTION_TIMEOUT", "0s", "DB_TRANSACTION_TIMEOUT is required: a duration of at least 1ms such as 30s"},
 		"an office service value": {"WOPI_COLLABORA_URL", "http://127.0.0.1:1", "WOPI_BASE_URL and WOPI_TOKEN_SECRET are required when WOPI_COLLABORA_URL is set"},

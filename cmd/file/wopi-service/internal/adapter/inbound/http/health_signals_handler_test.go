@@ -91,7 +91,7 @@ func TestPutFile_WriteFailed_EmitsRecord(t *testing.T) {
 	docID := uuid.New().String()
 	wopiSvc := service.NewWOPIService(
 		&errFileSvc{doc: &model.Document{ID: docID}, writeErr: errors.New("file-service 500")},
-		newHandlerMockLockRepo(), "https://wopi.example.com", "", 0, logger,
+		newHandlerMockLockRepo(), "https://wopi.example.com", "", logger,
 	)
 	handler := NewWOPIHandler(wopiSvc, nil, &mockPublisher{}, logger)
 
@@ -118,7 +118,7 @@ func TestPutFile_LockRepoError_EmitsRecord(t *testing.T) {
 	wopiSvc := service.NewWOPIService(
 		&errFileSvc{doc: &model.Document{ID: docID}},
 		&errLockRepo{findErr: errors.New("lock db down")},
-		"https://wopi.example.com", "", 0, logger,
+		"https://wopi.example.com", "", logger,
 	)
 	handler := NewWOPIHandler(wopiSvc, nil, &mockPublisher{}, logger)
 
@@ -173,7 +173,7 @@ func TestPutFile_NotAuthorized_NoRecord(t *testing.T) {
 func setupWOPIHandlerWith(logger *zap.Logger) (*WOPIHandler, *handlerMockFileService, *handlerMockLockRepo) {
 	fileSvc := newHandlerMockFileService()
 	lockRepo := newHandlerMockLockRepo()
-	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, "https://wopi.example.com", "", 4*time.Hour, logger)
+	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, "https://wopi.example.com", "", logger)
 	return NewWOPIHandler(wopiSvc, nil, &mockPublisher{}, logger), fileSvc, lockRepo
 }
 
@@ -375,23 +375,20 @@ func TestHealth_HardDepDown_503_NoProbe(t *testing.T) {
 	}
 }
 
-// A hung Collabora must not stall /health beyond the probe bound.
-func TestHealth_HungCollabora_BoundedReturns200(t *testing.T) {
+// A hung Collabora holds /health only until the caller's own deadline, then reports unreachable.
+func TestHealth_HungCollabora_CallerDeadlineReturns200(t *testing.T) {
 	h := NewHealthHandler(fakePinger{}, nil, fakeProber{block: true}, zap.NewNop())
 	rr := httptest.NewRecorder()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
 
-	start := time.Now()
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/health", nil))
-	elapsed := time.Since(start)
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/health", nil).WithContext(ctx))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 even when Collabora hangs", rr.Code)
 	}
 	if decodeHealth(t, rr).Collabora != "unreachable" {
 		t.Error("hung Collabora must report unreachable")
-	}
-	if elapsed > collaboraProbeTimeout+2*time.Second {
-		t.Errorf("/health took %v; must stay near the %v probe bound", elapsed, collaboraProbeTimeout)
 	}
 }
 

@@ -145,7 +145,7 @@ func (s *MembershipService) RequestsPage(ctx context.Context, in RequestPageInpu
 	if (in.Resource == nil) == (in.Actor == nil) {
 		return nil, domain.ErrInvalid
 	}
-	limit, err := clampPage(first, requestsPageLimit)
+	limit, err := clampPage(&first, requestsPageLimit)
 	if err != nil {
 		return nil, err
 	}

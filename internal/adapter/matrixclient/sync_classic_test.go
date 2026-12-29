@@ -134,7 +134,7 @@ func TestClassicBearerFilterBelongsToThePathOwner(t *testing.T) {
 	ids := MatrixIDs{Server: "example.test"}
 	tokens, err := NewSyncTokens(make([]byte, 32))
 	require.NoError(t, err)
-	routes := &SyncRoutes{Envelopes: Envelopes{IDs: ids}, Tokens: tokens, Logger: zap.NewNop()}
+	routes := &SyncRoutes{Envelopes: Envelopes{IDs: ids}, Tokens: tokens, Logger: zap.NewNop(), MaxRequestBytes: 256 << 10}
 	router := chi.NewRouter()
 	reader := &matrixPreferenceFixture{}
 	Mount(router,
@@ -170,6 +170,11 @@ func TestClassicBearerFilterBelongsToThePathOwner(t *testing.T) {
 	assert.Equal(t, false, at(filter, "room", "state", "lazy_load_members"))
 	assert.Equal(t, "M_BAD_JSON", request(http.MethodPost, owner, `{"room":`, http.StatusBadRequest)["errcode"])
 	assert.Equal(t, "M_INVALID_PARAM", request(http.MethodPost, owner, `{"room":{"timeline":{"limit":-1}}}`, http.StatusBadRequest)["errcode"])
+	padded := func(n int) string { return `{"event_fields":["` + strings.Repeat("x", n) + `"]}` }
+	assert.NotEmpty(t, request(http.MethodPost, owner, padded(200<<10), http.StatusOK)["filter_id"], "a 200 KiB filter is accepted")
+	tooLarge := request(http.MethodPost, owner, padded(256<<10), http.StatusRequestEntityTooLarge)
+	assert.Equal(t, "M_TOO_LARGE", tooLarge["errcode"])
+	assert.Equal(t, "request body is 262165 bytes, maximum is 262144 (MATRIX_MAX_REQUEST_BYTES)", tooLarge["error"])
 
 	other := path(uuid.New())
 	assert.NotContains(t, request(http.MethodPost, other, filterBody, http.StatusForbidden), "filter_id")

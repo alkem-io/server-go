@@ -379,19 +379,18 @@ func (c *wsConn) closeWith(end model.SessionEnd) {
 //
 // Every code is listed explicitly rather than derived from the disposition
 // alone, because the two transient codes want different statuses: a shutdown is
-// the endpoint going away, while a rate-limited member is being asked to come
-// back later, and 1013 says that precisely. The default is unreachable
+// the endpoint going away, while a member whose update was not accepted is being
+// asked to come back later, and 1013 says that precisely. The default is unreachable
 // (NewSessionEnd rejects unknown codes) but degrades on disposition rather than
 // inventing a status.
 func closeStatusFor(end model.SessionEnd) (websocket.StatusCode, string) {
 	switch end.Code {
 	case model.CodeServerShutdown:
 		return websocket.StatusGoingAway, end.Code
-	case model.CodeUpdateRateExceeded, model.CodeUpdateNotAccepted:
-		// 1013 Try Again Later for BOTH member-scoped transient causes: the client
+	case model.CodeUpdateNotAccepted:
+		// 1013 Try Again Later for the member-scoped transient cause: the client
 		// was refused, nothing about the document is wrong, and reconnecting with
-		// backoff is the right response. They stay distinguishable by the close
-		// REASON, which is the code itself.
+		// backoff is the right response.
 		return websocket.StatusTryAgainLater, end.Code
 	case model.CodeDocumentSizeLimitExceeded, model.CodeDocumentDeleted, model.CodeEditsNotSaved,
 		model.CodeContentRefused, model.CodeForbidden:

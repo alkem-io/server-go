@@ -127,11 +127,12 @@ func (r membershipRoles) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[u
 	return out, nil
 }
 
-// DirectCandidates reads the picker's candidates and, in the same snapshot, the caller's verdict on each grant
-// privilege the role's declarations name on the resource.
-func (s *Store) DirectCandidates(ctx context.Context, resource uuid.UUID, role string, actorType, terms *string) ([]app.DirectCandidate, map[app.AuthorizationPrivilege]bool, error) {
+// DirectCandidates reads, in one snapshot, the caller's verdict on each grant privilege the role's declarations name on
+// the resource and the first limit candidates after the input's cursor that setRoles would accept from the caller.
+func (s *Store) DirectCandidates(ctx context.Context, input app.MembershipListInput, limit int32) ([]app.DirectCandidate, map[app.AuthorizationPrivilege]bool, error) {
 	var candidates []app.DirectCandidate
 	allowed := map[app.AuthorizationPrivilege]bool{}
+	resource, role := input.Resource, *input.Role
 	err := s.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
 		privileges, err := bound.q.RoleGrantPrivileges(ctx, sqlc.RoleGrantPrivilegesParams{Resource: resource, Role: role})
 		if err != nil {
@@ -148,18 +149,21 @@ func (s *Store) DirectCandidates(ctx context.Context, resource uuid.UUID, role s
 		if err != nil {
 			return err
 		}
+		var held []string
 		for _, d := range decisions {
 			allowed[d.Privilege] = d.Allowed
+			if d.Allowed {
+				held = append(held, string(d.Privilege))
+			}
 		}
-		rows, err := bound.q.DirectCandidates(ctx, sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: actorType, Terms: terms})
+		rows, err := bound.q.DirectCandidates(ctx, sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: input.ActorType,
+			Terms: input.Terms, Allowed: held, AfterID: input.AfterID, AfterUnpromoted: input.AfterUnpromoted, AfterName: input.AfterName, PageLimit: limit})
 		if err != nil {
 			return mapErr(err)
 		}
 		candidates = make([]app.DirectCandidate, len(rows))
 		for i, row := range rows {
-			candidates[i] = app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, GrantPrivilege: app.AuthorizationPrivilege(row.GrantPrivilege),
-				Active: row.Active, Declared: row.Declared, Placement: row.Placement, EntryHeld: row.EntryHeld, ParentHeld: row.ParentHeld, Held: row.Held,
-				Unpromoted: row.Unpromoted}
+			candidates[i] = app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, Unpromoted: row.Unpromoted}
 		}
 		return nil
 	})

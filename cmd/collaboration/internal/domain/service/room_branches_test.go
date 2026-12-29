@@ -57,27 +57,6 @@ type noopSubscription struct{}
 func (noopSubscription) SourceID() backend.SourceID { return "" }
 func (noopSubscription) Close() error               { return nil }
 
-// --- limits.go ---
-
-// TestNewTokenBucketDefaultsBurstToRate asserts that a non-positive burst
-// defaults to the rate (so a misconfigured burst still admits a sensible burst of
-// messages rather than zero, which would reject everything at a positive rate).
-func TestNewTokenBucketDefaultsBurstToRate(t *testing.T) {
-	now := time.Unix(0, 0)
-	clock := func() time.Time { return now }
-	// burst <= 0 with a positive rate → burst defaults to the rate (5).
-	b := newTokenBucket(5, 0, clock)
-	admitted := 0
-	for i := 0; i < 10; i++ {
-		if b.allow() {
-			admitted++
-		}
-	}
-	if admitted != 5 {
-		t.Fatalf("burst defaulted to %d, want 5 (the rate)", admitted)
-	}
-}
-
 // --- awareness_wire.go ---
 
 // TestAwarenessBodyRejectsMalformed asserts a frame whose awareness payload is
@@ -171,16 +150,16 @@ func TestCloseDeletedAbsentDocumentInstallsTombstoneWithoutError(t *testing.T) {
 	}
 }
 
-// TestJoinReturnsRoomUnavailableAfterRetries asserts Join fails with
-// errRoomUnavailable when every acquired room is already torn down (enqueue
-// returns false on both attempts) — the narrow acquire/join teardown race
-// exhausting its retry budget.
-func TestJoinReturnsRoomUnavailableAfterRetries(t *testing.T) {
+// TestJoinIntoDeadRoomsEndsWithTheCallersContext asserts Join keeps retrying
+// while every acquired room is torn down, and stops when the caller's context
+// ends. Join has no retry count of its own.
+func TestJoinIntoDeadRoomsEndsWithTheCallersContext(t *testing.T) {
 	mgr := NewManager(context.Background(), newTestDeps().Deps, fastConfig(), nil, nil)
 
 	// Pre-register a room whose done channel is already closed, so enqueue always
-	// reports the room is gone. acquire returns this cached instance, so both
-	// attempts hit the dead room and Join exhausts its retries.
+	// reports the room is gone. Teardown removes a real room from the registry
+	// before it closes done; this cached instance stands in for an endless run of
+	// teardowns.
 	dead := &Room{ctx: context.Background(),
 		id:       "dead",
 		done:     make(chan struct{}),
@@ -196,9 +175,11 @@ func TestJoinReturnsRoomUnavailableAfterRetries(t *testing.T) {
 	if err := mgr.PreRegister(context.Background(), model.Metadata{ID: "dead", ContentType: model.ContentTypeMemo}); err != nil {
 		t.Fatalf("pre-register: %v", err)
 	}
-	_, _, err := mgr.Join(context.Background(), JoinRequest{ID: "dead", Content: model.ContentTypeMemo, Conn: &captureConn{}})
-	if !errors.Is(err, errRoomUnavailable) {
-		t.Fatalf("Join err = %v, want errRoomUnavailable", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, _, err := mgr.Join(ctx, JoinRequest{ID: "dead", Content: model.ContentTypeMemo, Conn: &captureConn{}})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Join err = %v, want the caller's context.DeadlineExceeded", err)
 	}
 }
 

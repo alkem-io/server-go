@@ -11,6 +11,9 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+// mcpSearchResults is search_content's default: legacy's 40 results over all categories, shared among them.
+const mcpSearchResults = 40
+
 func mcpSearchTerms(query string) []string {
 	terms := strings.Fields(query)
 	return terms[:min(len(terms), 5)]
@@ -24,9 +27,9 @@ func (s *SearchService) MCPContent(ctx context.Context, query string, limit floa
 	if s == nil || len(s.Declarations.Categories) == 0 {
 		return nil, nil, domain.ErrUnavailable
 	}
-	size := max(1, searchResultLimit/len(s.Declarations.Categories))
-	if limit > 0 && limit < float64(size) {
-		size = max(1, int(limit))
+	size := max(1, mcpSearchResults/len(s.Declarations.Categories))
+	if limit > 0 {
+		size = max(1, int(min(limit, SearchBucketLimit)))
 	}
 	buckets, err := s.Search(ctx, SearchRequest{Terms: terms, Size: size,
 		Selection: SpaceSelection{Fields: []string{"id", "url", "depth", "docType", "about", "displayName"},
@@ -68,17 +71,15 @@ func (s *SearchService) MCPTemplates(ctx context.Context, query string, pack *uu
 		return page, err
 	}
 	defer release()
-	indexCtx, cancel := context.WithTimeout(ctx, searchDeadline)
-	defer cancel()
 	// The v1 alias can serve ordinary hits while the new template index fills.
-	current, err := s.Index.ServesCurrent(indexCtx)
+	current, err := s.Index.ServesCurrent(ctx)
 	if err != nil {
 		return page, fmt.Errorf("template search alias: %w: %w", domain.ErrUnavailable, err)
 	}
 	if !current {
 		return page, domain.ErrUnavailable
 	}
-	ranks, err := s.Index.Rank(indexCtx, SearchCriteria{Terms: terms, Scope: pack,
+	ranks, err := s.Index.Rank(ctx, SearchCriteria{Terms: terms, Scope: pack,
 		Tuples: []SearchTuple{{EntityType: "template", Kinds: kinds, Position: "any"}}})
 	if err != nil {
 		return page, fmt.Errorf("rank templates: %w: %w", domain.ErrUnavailable, err)

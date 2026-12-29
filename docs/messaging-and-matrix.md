@@ -153,7 +153,7 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 1. The caller must be an authenticated actor with a verified message identity (a Matrix device, or a trusted server-side sender). Anonymous actors cannot write.
 2. The client transaction ID is required. It yields the row's `dedupe_key`, and a hash of the request is stored beside it; a retry with the same request returns the original event ID, and the same transaction ID with a different request is refused.
 3. Admission, insert, room summary update and any outbox rows (notifications, activity) commit together.
-4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`). In comment rooms, user-authored text, captions, replies and edits also have a 2,000-character limit (`M_INVALID_PARAM`). This uses the composer's UTF-16 count and counts each mention by its displayed label.
+4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`). Comment rooms have no shorter text limit.
 5. An insert trigger issues `pg_notify('native_stream', …)` with the room, or with the owner for a private row, so waiting syncs wake on commit. A read marker write sends the same notification itself: the room for a public receipt, the reader for a private receipt or `m.fully_read`.
 
 ### Replies, threads and edits
@@ -198,7 +198,7 @@ Pagination tokens are opaque envelopes signed with an HMAC key (`MATRIX_SYNC_TOK
 
 `POST /v3/search` searches message text (`internal/adapter/matrixclient/search.go`, `internal/app/native_message_search.go`). It needs a signed-in Matrix session; an anonymous peek cannot search.
 
-- **Request.** Only the `room_events` category is served, with `search_term`, `keys` limited to `content.body`, `order_by` absent or `recent`, a `filter` with `rooms`, `not_rooms` and `limit` (default 10, at most 100), and an optional `event_context` with `before_limit` and `after_limit` (default 5, at most 100 each) and `include_profile`. Any other field is refused.
+- **Request.** Only the `room_events` category is served, with `search_term`, `keys` limited to `content.body`, `order_by` absent or `recent`, a `filter` with `rooms`, `not_rooms` and `limit` (default 10, at most 500; a larger limit is served as 500 results), and an optional `event_context` with `before_limit` and `after_limit` (default 5, at most 100 each; a larger value is served as 100) and `include_profile`. Any other field is refused.
 - **Rooms searched.** With a `rooms` filter, the listed rooms the caller can read. Without one, the caller's direct and group conversations, the same rooms a sync naming no room carries. `not_rooms` narrows either set. Spaces are not searched.
 - **Matching.** The term is matched against the message entries of the Elasticsearch index (see [Events, notifications and search](events-notifications-search.md#search)), newest first. The index returns ids only.
 - **Admission.** Each candidate is read again from the database. It is returned only when its room is still one the caller may search, the message still exists unredacted, and the indexed text is that of its current revision. Events, context and sender profiles are rendered from the database; profiles are the senders' current ones.
@@ -386,7 +386,6 @@ Live updates for rooms and conversations are delivered through Matrix sync, not 
 | `MATRIX_MAX_REQUEST_BYTES` | request body limit for Matrix routes |
 | `MATRIX_SYNC_TOKEN_KEY` | secret (at least 32 bytes) that signs sync, history and filter tokens |
 | `MATRIX_SYNC_MAX_WAIT` | upper bound of a sync long-poll |
-| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | validated but read nowhere; kept while deployment files set them |
 | `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_URIS`, `MATRIX_TURN_SHARED_SECRET` | enable the call routes |
 | `matrix.mentionable_actor_kinds` (`alkemio.yml`) | actor kinds that can be mentioned |
 

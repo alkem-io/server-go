@@ -60,11 +60,11 @@ type ActorDirectory struct {
 }
 
 func (d *ActorDirectory) Actors(ctx context.Context, ids []uuid.UUID, types []string, terms *string, first int, after *string, selection SpaceSelection) (*DirectoryPage, error) {
-	maxFirst := pageMax
+	maxFirst := actorsPageLimit
 	if ids != nil {
 		maxFirst = actorFacesByIDLimit
 	}
-	limit, err := clampPage(first, maxFirst)
+	limit, err := clampPage(&first, maxFirst)
 	if err != nil {
 		return nil, err
 	}
@@ -107,9 +107,6 @@ func (d *ActorDirectory) Actors(ctx context.Context, ids []uuid.UUID, types []st
 }
 
 func (d *ActorDirectory) actorFacesByID(ctx context.Context, ids []uuid.UUID, query DirectoryQuery, selection SpaceSelection) (*DirectoryPage, error) {
-	if len(ids) > actorFacesByIDLimit {
-		return nil, domain.ErrInvalid
-	}
 	page := &DirectoryPage{HasPrevious: query.After != nil}
 	if len(ids) == 0 {
 		return page, nil

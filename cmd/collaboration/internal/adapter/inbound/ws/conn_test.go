@@ -162,19 +162,17 @@ func TestCloseAfterDrainDoesNotBlockOnAFullQueue(t *testing.T) {
 
 // TestCloseStatusPerCode pins the transport mapping for every code, so a client
 // that only inspects the close event still gets a value it can branch on, and so
-// the two transient codes stay distinguishable (a restart is not a rate limit).
+// the two transient codes stay distinguishable (a restart is not a refused update).
 func TestCloseStatusPerCode(t *testing.T) {
 	want := map[model.SessionEndCode]websocket.StatusCode{
 		model.CodeServerShutdown:            websocket.StatusGoingAway,
-		model.CodeUpdateRateExceeded:        websocket.StatusTryAgainLater,
 		model.CodeDocumentSizeLimitExceeded: websocket.StatusPolicyViolation,
 		model.CodeDocumentDeleted:           websocket.StatusPolicyViolation,
 		model.CodeEditsNotSaved:             websocket.StatusPolicyViolation,
 		model.CodeContentRefused:            websocket.StatusPolicyViolation,
 		model.CodeForbidden:                 websocket.StatusPolicyViolation,
-		// Member-scoped and transient, like the rate limit: the client should retry,
-		// so it gets 1013 rather than a policy violation. The two remain
-		// distinguishable by the close reason, which is always the code itself.
+		// Member-scoped and transient: the client should retry, so it gets 1013
+		// rather than a policy violation. The close reason is always the code itself.
 		model.CodeUpdateNotAccepted: websocket.StatusTryAgainLater,
 	}
 	codes := model.SessionEndCodes()

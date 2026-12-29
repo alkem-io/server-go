@@ -66,7 +66,6 @@ func TestBackendCallIsTimeoutBounded(t *testing.T) {
 	bc := &blockingHub{}
 	cfg := fastConfig()
 	cfg.BackendTimeout = 50 * time.Millisecond
-	cfg.Limits.UpdateRatePerSec = 0
 	deps := newTestDeps()
 	deps.Hub = bc
 	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
@@ -126,7 +125,6 @@ func TestHungBackendDoesNotWedgeRoomRelease(t *testing.T) {
 	cfg := fastConfig()
 	cfg.BackendTimeout = 50 * time.Millisecond
 	cfg.IdleTimeout = 10 * time.Millisecond
-	cfg.Limits.UpdateRatePerSec = 0
 	deps := newTestDeps()
 	deps.Hub = bc
 	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)

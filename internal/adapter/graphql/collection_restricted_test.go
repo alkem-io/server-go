@@ -42,7 +42,7 @@ func TestSubtreeRestrictedRuntimeUsesAuthorizedConnection(t *testing.T) {
 		{name: "unknown", actor: f.actor, root: uuid.New(), include: true, unknown: true, first: 1},
 		{name: "negative depth", actor: f.actor, root: f.root, depth: -1, first: 1, invalid: true},
 		{name: "zero first", actor: f.actor, root: f.root, invalid: true},
-		{name: "oversized first", actor: f.actor, root: f.root, first: 501, invalid: true},
+		{name: "first above the maximum", actor: f.actor, root: f.root, empty: true, first: 501}, // a full page, never refused (#237 A-L02)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := f.trace.reads.Load()

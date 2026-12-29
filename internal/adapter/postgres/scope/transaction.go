@@ -61,9 +61,7 @@ func run(ctx context.Context, source interface {
 	return nil
 }
 func rollback(ctx context.Context, tx pgx.Tx) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	defer cancel()
-	_ = tx.Rollback(cleanup)
+	_ = tx.Rollback(context.WithoutCancel(ctx))
 }
 func (t *transaction) context(ctx context.Context) (context.Context, context.CancelFunc) {
 	if t.deadline.IsZero() {

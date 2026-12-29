@@ -34,7 +34,7 @@ func (s *stubPublisher) Close() error { return nil }
 func setupWOPIHandlerWithWindow(pub *stubPublisher) (*WOPIHandler, *handlerMockFileService, *service.ContributionWindow) {
 	fileSvc := newHandlerMockFileService()
 	lockRepo := newHandlerMockLockRepo()
-	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, "https://wopi.example.com", "https://wopi.example.com", 4*time.Hour, zap.NewNop())
+	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, "https://wopi.example.com", "https://wopi.example.com", zap.NewNop())
 	window := service.NewContributionWindow(pub, time.Hour, zap.NewNop())
 	handler := NewWOPIHandler(wopiSvc, window, &mockPublisher{}, zap.NewNop())
 	return handler, fileSvc, window

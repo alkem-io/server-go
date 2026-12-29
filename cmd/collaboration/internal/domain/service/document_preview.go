@@ -95,11 +95,12 @@ type previewWorker struct {
 	cancel context.CancelFunc
 }
 
-func newPreviewWorker(parent context.Context, capacity int, render func(context.Context, previewCandidate)) *previewWorker {
+// newPreviewWorker renders queued candidates one at a time. The queue holds at
+// most one pending candidate per document.
+func newPreviewWorker(parent context.Context, render func(context.Context, previewCandidate)) *previewWorker {
 	ctx, cancel := context.WithCancel(parent)
 	w := &previewWorker{
 		ctx: ctx, stop: cancel, render: render, wake: make(chan struct{}, 1), done: make(chan struct{}),
-		queue: make([]previewCandidate, 0, capacity),
 	}
 	go w.run(render)
 	return w
@@ -125,9 +126,6 @@ func (w *previewWorker) offer(c previewCandidate) bool {
 	sameActive := w.cancel != nil && w.active == c
 	if sameActive && !final {
 		return true
-	}
-	if slot < 0 && len(w.queue) == cap(w.queue) {
-		return false
 	}
 	if w.cancel != nil && w.active.id == c.id && !sameActive {
 		w.cancel()
@@ -197,7 +195,7 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 const PreviewSnapshotLimit = 0
 
 func newDocumentPreviewWorker(ctx context.Context, deps Deps, logger *zap.Logger) *previewWorker {
-	return newPreviewWorker(ctx, 4, documentPreviewFor(deps, logger).run)
+	return newPreviewWorker(ctx, documentPreviewFor(deps, logger).run)
 }
 
 func documentPreviewFor(deps Deps, logger *zap.Logger) documentPreview {

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +19,7 @@ import (
 
 func TestFileCoreClientRefusesUnsafeConfiguredOrigins(t *testing.T) {
 	for _, origin := range []string{"", "https://core.test", "http://", "http://user@core.test", "http://user:password@core.test", "http://core.test?query=credential", "http://core.test#fragment", "http://core.test/internal", "http://core.test//other.test", "http://core.test/%2fother"} {
-		client, err := NewFileCoreClient(origin, time.Second)
+		client, err := NewFileCoreClient(origin)
 		require.Error(t, err, origin)
 		require.Nil(t, client, origin)
 	}
@@ -60,7 +59,7 @@ func TestMatrixCoreClientPinsEveryOperationToConfiguredAuthority(t *testing.T) {
 	configured, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	expectedHost = configured.Host
-	client, err := NewFileCoreClient(server.URL, time.Second)
+	client, err := NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	defer client.Close()
 	credentials := fileverdict.MatrixRequest{ServerName: "evil.test/../../", MediaID: "//evil.test/locator", ActorContext: "gateway-actor"}

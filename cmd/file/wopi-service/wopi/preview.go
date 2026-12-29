@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"time"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -22,15 +22,47 @@ type previewRequest struct {
 	onlyMissing    bool
 }
 
-// SchedulePreview accepts work IDs from trusted callers. Preview reads use the ordinary file route.
-func (s *Service) SchedulePreview(document, file uuid.UUID) bool {
-	select {
-	case s.previews <- previewRequest{document: document, file: file}:
-		return true
-	default:
-		s.logger.Warn("Office preview refresh queue is full", zap.Stringer("document_id", document), zap.Stringer("file_id", file))
-		return false
+// previewQueue holds every pending refresh until a renderer takes it; ready wakes one idle renderer.
+type previewQueue struct {
+	mu      sync.Mutex
+	pending []previewRequest
+	ready   chan struct{}
+}
+
+func newPreviewQueue() *previewQueue { return &previewQueue{ready: make(chan struct{}, 1)} }
+
+func (q *previewQueue) push(request previewRequest) {
+	q.mu.Lock()
+	q.pending = append(q.pending, request)
+	q.mu.Unlock()
+	q.wake()
+}
+
+// pop takes the oldest pending refresh and wakes another renderer while more remain.
+func (q *previewQueue) pop() (previewRequest, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.pending) == 0 {
+		return previewRequest{}, false
 	}
+	request := q.pending[0]
+	q.pending = q.pending[1:]
+	if len(q.pending) > 0 {
+		q.wake()
+	}
+	return request, true
+}
+
+func (q *previewQueue) wake() {
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+}
+
+// SchedulePreview accepts work IDs from trusted callers. Preview reads use the ordinary file route.
+func (s *Service) SchedulePreview(document, file uuid.UUID) {
+	s.previews.push(previewRequest{document: document, file: file})
 }
 
 func (s *Service) SchedulePreviewRequest(w http.ResponseWriter, r *http.Request) {
@@ -39,10 +71,7 @@ func (s *Service) SchedulePreviewRequest(w http.ResponseWriter, r *http.Request)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if !s.SchedulePreview(document, uuid.Nil) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
+	s.SchedulePreview(document, uuid.Nil)
 	w.WriteHeader(http.StatusAccepted)
 }
 
@@ -70,28 +99,29 @@ func previewRefresher(previews *app.OfficePreviewService, renderer *collabora.Th
 		return renderer.Render(ctx, extension, source)
 	}
 	return func(ctx context.Context, request previewRequest) error {
-		run, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-		return previews.Refresh(run, request.document, request.file, request.onlyMissing, render)
+		return previews.Refresh(ctx, request.document, request.file, request.onlyMissing, render)
 	}
 }
 
 // renderPreviews reads only committed saves. A failed render leaves the previous preview intact.
-func renderPreviews(ctx context.Context, pending <-chan previewRequest, refresh func(context.Context, previewRequest) error, logger *zap.Logger) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case request := <-pending:
-			err := refresh(ctx, request)
-			switch {
-			case err == nil || ctx.Err() != nil:
-			case errors.Is(err, domain.ErrConflict):
-				logger.Info("Office preview render discarded: the content, preview or preview settings changed during the render",
-					zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file))
-			default:
-				logger.Warn("Office preview refresh failed", zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file), zap.Error(err))
+func renderPreviews(ctx context.Context, pending *previewQueue, refresh func(context.Context, previewRequest) error, logger *zap.Logger) {
+	for ctx.Err() == nil {
+		request, ok := pending.pop()
+		if !ok {
+			select {
+			case <-ctx.Done():
+			case <-pending.ready:
 			}
+			continue
+		}
+		err := refresh(ctx, request)
+		switch {
+		case err == nil || ctx.Err() != nil:
+		case errors.Is(err, domain.ErrConflict):
+			logger.Info("Office preview render discarded: the content, preview or preview settings changed during the render",
+				zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file))
+		default:
+			logger.Warn("Office preview refresh failed", zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file), zap.Error(err))
 		}
 	}
 }

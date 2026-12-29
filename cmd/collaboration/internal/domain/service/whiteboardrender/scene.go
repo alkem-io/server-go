@@ -3,6 +3,7 @@ package whiteboardrender
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"math"
 	"slices"
 
@@ -117,7 +118,7 @@ func savedElements(doc *yjs.Doc, report func(error)) []savedElement {
 		}
 		live++
 		if live > maxLiveElements {
-			panic(logging.Diagnostic("saved scene exceeds the 10,000-live-element bound"))
+			continue // counted for the refusal below, never read
 		}
 		e, err := readSavedElement(node)
 		if err != nil {
@@ -128,6 +129,9 @@ func savedElements(doc *yjs.Doc, report func(error)) []savedElement {
 			continue
 		}
 		out = append(out, e)
+	}
+	if live > maxLiveElements {
+		panic(logging.Diagnostic(fmt.Sprintf("saved scene has %d live elements, over maxLiveElements %d", live, maxLiveElements)))
 	}
 	slices.SortFunc(out, func(a, b savedElement) int {
 		if order := cmp.Compare(a.Index, b.Index); order != 0 {

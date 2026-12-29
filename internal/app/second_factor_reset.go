@@ -127,9 +127,7 @@ func (s *SecondFactorResetService) applyProviderReset(ctx context.Context, outco
 			removed[factor] = true
 		}
 		if pass == 0 {
-			session, cancel := context.WithTimeout(ctx, 5*time.Second)
-			revoked, err := s.Provider.RevokeResetSessions(session, outcome.IdentityID)
-			cancel()
+			revoked, err := s.Provider.RevokeResetSessions(ctx, outcome.IdentityID)
 			if err != nil {
 				return "kratos_sessions", err
 			}

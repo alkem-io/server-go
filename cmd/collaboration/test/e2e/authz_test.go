@@ -79,12 +79,7 @@ func authzevalConfig(authURL string) *config.Config {
 	cfg.AuthMode = config.AuthModeHeader
 	cfg.Auth.ActorIDHeader = e2eActorIDHeader
 	cfg.AuthZMode = config.AuthZModeEval
-	cfg.AuthZEval = config.AuthZEvalConfig{
-		ServiceURL:              authURL,
-		BreakerFailureThreshold: 3,
-		BreakerTimeoutSeconds:   15,
-		BreakerHalfOpenMaxReqs:  2,
-	}
+	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: authURL}
 	return cfg
 }
 

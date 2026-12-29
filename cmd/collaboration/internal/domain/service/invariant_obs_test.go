@@ -126,18 +126,18 @@ func saturateCommandBuffer(room *Room) {
 
 // TestManagerCloseSignalIsBoundedBySingleDeadline is the OBS-3 ratchet. Manager.Close
 // used to enqueue cmdClose SERIALLY with an unbounded (context.Background) enqueue, so
-// a single room whose command buffer was saturated blocked the whole signal phase up
-// to enqueueDeadline (30s) per room — N rooms ⇒ up to N×30s before the drain even
-// started, far past the shutdown deadline. The fix signals every room CONCURRENTLY,
+// a single room whose command buffer was saturated blocked the whole signal phase
+// until that room drained, room after room, before the drain even started, far past
+// the shutdown deadline. The fix signals every room CONCURRENTLY,
 // each bounded by one shared shutdownCtx (budget + grace), and drains against the same
 // ctx.
 //
 // Here three rooms have saturated, never-draining command buffers (no run loop). Close
-// must still return within one shutdown deadline (~BackendTimeout + grace), not N×30s.
+// must still return within one shutdown deadline (~BackendTimeout + grace).
 //
-// Non-vacuity: revert Close to the serial `room.enqueue(cmdClose)` loop and each
-// saturated room blocks the signal phase for enqueueDeadline (30s); Close cannot return
-// within the 15s bound and the test goes RED.
+// Non-vacuity: revert Close to the serial `room.enqueue(cmdClose)` loop and the first
+// saturated room blocks the signal phase for as long as it never drains; Close cannot
+// return within the 15s bound and the test goes RED.
 func TestManagerCloseSignalIsBoundedBySingleDeadline(t *testing.T) {
 	m, deps := testManager(t, RoomConfig{
 		SendBuffer: 16, SaveDebounce: time.Hour, IdleTimeout: time.Hour, BackendTimeout: 200 * time.Millisecond,
@@ -153,12 +153,12 @@ func TestManagerCloseSignalIsBoundedBySingleDeadline(t *testing.T) {
 	go func() { m.Close(); close(closed) }()
 
 	// One shutdown deadline is BackendTimeout(200ms) + shutdownDrainGrace(5s) ≈ 5.2s;
-	// 15s leaves ample margin yet is well under a single enqueueDeadline (30s), so the
-	// serial-signal regression cannot pass.
+	// 15s leaves ample margin, and the serial-signal regression never returns, so it
+	// cannot pass.
 	select {
 	case <-closed:
 	case <-time.After(15 * time.Second):
-		t.Fatal("Manager.Close did not return within one shutdown deadline; the cmdClose signal is not bounded (serial unbounded enqueue blocks N×enqueueDeadline)")
+		t.Fatal("Manager.Close did not return within one shutdown deadline; the cmdClose signal is not bounded (a serial enqueue waits on each saturated room)")
 	}
 }
 

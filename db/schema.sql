@@ -283,7 +283,7 @@ CHECK (COALESCE(
   AND ((VALUE).id IS NOT NULL OR (VALUE).parent IS NOT NULL)
   AND (VALUE).mine IS NOT NULL
   AND (VALUE).ordering IS NOT NULL
-  AND (VALUE).first BETWEEN 0 AND 100
+  AND (VALUE).first >= 0
   AND (VALUE).after_id IS NOT NULL
   AND (VALUE).after_sort_order IS NOT NULL
   AND (VALUE).after_created_at IS NOT NULL

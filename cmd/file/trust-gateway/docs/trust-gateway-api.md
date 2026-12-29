@@ -34,9 +34,8 @@ Starts a signing journey.
 - `document` may be omitted only when the deployed binary carries a sample PDF.
 - `conformanceLevel` is `B-B` or `B-T`; omission uses `TRUST_GATEWAY_DEFAULT_CONFORMANCE`.
 - `expectedSigner` is optional; when present, both `matchOn` and `value` are required.
-- `clientState` is opaque, is never interpreted or logged, and is limited to 1024 bytes. It is
+- `clientState` is opaque and is never interpreted or logged. It is
   required whenever `TRUST_GATEWAY_RETURN_URL` is configured.
-- The decoded PDF is limited to 20 MiB.
 
 Success is `200`:
 
@@ -118,7 +117,7 @@ Verifies the internal integrity of one unsigned or singly-signed PDF without cre
 { "document": "<base64 PDF>" }
 ```
 
-The decoded PDF is limited to 20 MiB. Success is `200` with an integrity verdict:
+Success is `200` with an integrity verdict:
 
 ```json
 {

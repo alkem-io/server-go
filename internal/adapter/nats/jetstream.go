@@ -62,12 +62,10 @@ func Connect(ctx context.Context, url string, logger *zap.Logger) (*Client, erro
 	return &Client{conn: conn, js: js, logger: logger}, nil
 }
 
-func (c *Client) Close(ctx context.Context) error {
-	err := c.conn.FlushWithContext(ctx)
+// Close writes what the client still buffers to the server and closes the connection. It waits for no round trip:
+// nats.go refuses a flush under a context without a deadline, and a shutdown has none.
+func (c *Client) Close(context.Context) error {
 	c.conn.Close()
-	if err != nil {
-		return fmt.Errorf("flush nats before close: %w", err)
-	}
 	return nil
 }
 func (c *Client) Ready(ctx context.Context) error { _, err := c.js.Stream(ctx, StreamName); return err }

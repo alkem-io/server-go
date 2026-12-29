@@ -44,23 +44,20 @@ Q`))
 	}
 }
 
-// fakeImaging stands in for libvips: the image's size from its header, and the chain's output or failure.
+// fakeImaging stands in for libvips: the chain's output or failure.
 type fakeImaging struct {
-	width, height, out int
-	err                error
+	out int
+	err error
 }
 
-func (f fakeImaging) MeasureDims(context.Context, io.Reader, string) (int, int, error) {
-	return f.width, f.height, nil
-}
 func (f fakeImaging) FlattenedJPEG(context.Context, []byte, int, int) ([]byte, error) {
 	return make([]byte, f.out), f.err
 }
 
-// TestMemoImagesKeepLegacysLimits: legacy's 16,777,216 source pixels from the header and its 16 MiB summed over the normalised JPEGs
-// (memo.pdf.image.resolver.ts:56-88); an image libvips cannot render is legacy's labelled link, and a build without libvips answers
-// UNAVAILABLE.
-func TestMemoImagesKeepLegacysLimits(t *testing.T) {
+// TestMemoImagesHaveNoCountOrSizeCap: a memo with 30 of its own images (above the removed 20) whose normalised JPEGs total
+// 40 MiB (above the removed 16 MiB) prepares every image; an image libvips cannot render is legacy's labelled link
+// (memo.pdf.image.resolver.ts:56-88), and a build without libvips answers UNAVAILABLE.
+func TestMemoImagesHaveNoCountOrSizeCap(t *testing.T) {
 	recorded := func(content string) func(context.Context, uuid.UUID) (app.FileDownload, app.BlobReader, error) {
 		return func(context.Context, uuid.UUID) (app.FileDownload, app.BlobReader, error) {
 			return app.FileDownload{Hash: sha256.Sum256([]byte(content)), Size: int64(len(content))}, struct {
@@ -70,23 +67,26 @@ func TestMemoImagesKeepLegacysLimits(t *testing.T) {
 		}
 	}
 	open := recorded("stored")
-	size := 0
-	_, err := memoImage(t.Context(), open, fakeImaging{width: 4097, height: 4097}, uuid.New(), &size)
-	require.ErrorContains(t, err, "Memo PDF image supports at most 16777216 source pixels")
-	for range 2 {
-		normalised, err := memoImage(t.Context(), open, fakeImaging{width: 1536, height: 1536, out: 800_000}, uuid.New(), &size)
-		require.NoError(t, err)
-		require.Len(t, normalised, 800_000)
+	owned := make([]uuid.UUID, 30)
+	var body strings.Builder
+	for i := range owned {
+		owned[i] = uuid.New()
+		body.WriteString(`<img alt="picture" src="/api/files/` + owned[i].String() + `">`)
 	}
-	require.Equal(t, 1_600_000, size, "the budget counts the normalised bytes")
-	size = memoImageBytes - 10
-	_, err = memoImage(t.Context(), open, fakeImaging{width: 10, height: 10, out: 11}, uuid.New(), &size)
-	require.ErrorContains(t, err, "Memo PDF images exceed the 16 MiB normalized size limit")
-	_, err = memoImage(t.Context(), open, fakeImaging{width: 10, height: 10, err: errors.New("unsupported")}, uuid.New(), &size)
+	each := fakeImaging{out: 40<<20/len(owned) + 1}
+	_, images, err := memoPage(t.Context(), []byte("<p>"+body.String()+"</p>"), owned, open, each, "https://memo.example.test")
+	require.NoError(t, err)
+	require.Len(t, images, len(owned), "every one of the memo's 30 images is prepared")
+	total := 0
+	for _, data := range images {
+		total += len(data)
+	}
+	require.GreaterOrEqual(t, total, 40<<20, "the prepared images total at least 40 MiB")
+	_, err = memoImage(t.Context(), open, fakeImaging{err: errors.New("unsupported")}, uuid.New())
 	require.ErrorIs(t, err, errMemoUnrenderable)
-	_, err = memoImage(t.Context(), open, nil, uuid.New(), &size)
+	_, err = memoImage(t.Context(), open, nil, uuid.New())
 	require.ErrorIs(t, err, domain.ErrUnavailable)
-	_, err = memoImage(t.Context(), recorded("forged"), fakeImaging{width: 10, height: 10, out: 1}, uuid.New(), new(int))
+	_, err = memoImage(t.Context(), recorded("forged"), fakeImaging{out: 1}, uuid.New())
 	require.ErrorContains(t, err, "mismatch", "bytes that are not the recorded ones")
 	require.NotErrorIs(t, err, errMemoUnrenderable, "a refused memo, not a labelled link")
 }

@@ -48,10 +48,10 @@ func comparePairs(a, b domain.LiveAccessPair) int {
 
 // LiveAccess answers every requested pair, a batch at a time. The pairs go in document order, so the pairs of one document
 // share a batch and Core weighs them in one statement. A batch Core answers with a failure leaves its pairs unchanged and
-// the others are still checked. A batch Core does not answer at all, with no connection or within no time the client
-// allows, ends the asking: the next batch would wait as long for the same silence, so the pairs not yet asked stay
+// the others are still checked. A batch Core does not answer at all, with no connection or before the caller's context
+// ends, ends the asking: the next batch would wait as long for the same silence, so the pairs not yet asked stay
 // unchanged too. The error joins the failed batches, so the caller reports it and the change is tried again. The client
-// asks the next batch only after the one before has been answered or has timed out.
+// asks the next batch only after the one before has been answered or the caller's context has ended it.
 func (c *FileCoreClient) LiveAccess(ctx context.Context, request domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
 	levels := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(request.Pairs))
 	for _, pair := range request.Pairs {

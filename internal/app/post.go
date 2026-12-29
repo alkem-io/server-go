@@ -257,7 +257,7 @@ type PostReadResult struct {
 }
 
 func (s *PostService) Read(ctx context.Context, filter PostFilter, first int, after *string, selections []PostSelection, fields ...PostReadFields) (*PostReadResult, error) {
-	request, err := newPostReadRequest("root", filter, first, after)
+	request, err := newPostReadRequest("root", filter, first, SpacePostsLimit, after)
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +397,7 @@ func appendResponseRequests(requests []PostReadRequest, children map[string][]Po
 		f.Parent = &parent
 		key := parent.String() + "/" + selection.Key
 		if _, exists := children[key]; !exists {
-			child, err := newPostReadRequest(key, f, selection.First, selection.After)
+			child, err := newPostReadRequest(key, f, selection.First, PostResponsesLimit, selection.After)
 			if err != nil {
 				return nil, err
 			}
@@ -540,8 +540,17 @@ func postHeaderIDs(result *PostReadResult) []uuid.UUID {
 	return ids
 }
 
-func newPostReadRequest(key string, f PostFilter, first int, after *string) (PostReadRequest, error) {
-	if first < 0 || first > 100 || !slices.Contains([]string{"MANUAL", "NEWEST", "OLDEST", "MOST_ACTIVE"}, f.Order) || f.ID == nil && f.Parent == nil {
+// Each post list names its own page maximum until release: the user's 500 per request (S23-LIST-PAGE-500), reduced later with
+// care (OPS-LIST-LIMITS-REDUCE-LATER). A client that asks for more is not refused: it gets a full page of that size with a
+// next page and a cursor, and keeps paging.
+const (
+	SpacePostsLimit    = 500
+	PostResponsesLimit = 500
+)
+
+func newPostReadRequest(key string, f PostFilter, first, maxFirst int, after *string) (PostReadRequest, error) {
+	first = min(first, maxFirst)
+	if first < 0 || !slices.Contains([]string{"MANUAL", "NEWEST", "OLDEST", "MOST_ACTIVE"}, f.Order) || f.ID == nil && f.Parent == nil {
 		return PostReadRequest{}, domain.ErrInvalid
 	}
 	cursor, fingerprint, err := f.cursor(after)

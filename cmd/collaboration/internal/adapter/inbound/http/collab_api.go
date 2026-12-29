@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 
@@ -38,9 +37,6 @@ type CollabAPIHandler struct {
 	// Lifecycle is the domain manager the handlers drive.
 	Lifecycle CollabLifecycle
 }
-
-// maxCreateBody bounds the create request body (it is a tiny JSON document).
-const maxCreateBody = 4 << 10
 
 // CreateDocumentRequest is the POST /collab/{documentId} body: the document's
 // content type and optional lifecycle owner. An absent content type defaults to
@@ -112,7 +108,7 @@ func (h *CollabAPIHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req CreateDocumentRequest
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxCreateBody))
+	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		ErrorResponse{Error: "malformed request body"}.Render(w, http.StatusBadRequest)

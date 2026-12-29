@@ -35,6 +35,16 @@ type searchCursor struct {
 	Seen map[uuid.UUID]int `json:"seen"`
 }
 
+// A search names its own page maximum like the other Matrix lists: 500 results, a larger filter limit is a full page and a next_batch.
+const searchPageLimit = 500
+
+// The events around a hit are a sub-list of each result, not a page with a continuation token, so each side keeps its own
+// maximum at the old 100 (a larger request is served as 100, never refused) until the user decides a number (#237).
+const (
+	searchContextBeforeLimit = 100
+	searchContextAfterLimit  = 100
+)
+
 func (s *SyncRoutes) MessageSearch(service *app.MessageSearch) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.serveMessageSearch(w, r, service)
@@ -109,8 +119,8 @@ func (s *SyncRoutes) messageSearchQuery(w http.ResponseWriter, r *http.Request) 
 	query.Term = strings.Join(strings.Fields(in.Term), " ")
 	if c := in.Context; c != nil {
 		query.WithContext, query.WithProfiles = true, c.IncludeProfile
-		query.Before = min(100, *cmp.Or(c.Before, new(defaultSearchContext)))
-		query.After = min(100, *cmp.Or(c.After, new(defaultSearchContext)))
+		query.Before = min(searchContextBeforeLimit, *cmp.Or(c.Before, new(defaultSearchContext)))
+		query.After = min(searchContextAfterLimit, *cmp.Or(c.After, new(defaultSearchContext)))
 	}
 	if query.Term == "" || in.Order != "" && in.Order != "recent" || query.Before < 0 || query.After < 0 ||
 		slices.ContainsFunc(in.Keys, func(key string) bool { return key != "content.body" }) {
@@ -121,7 +131,7 @@ func (s *SyncRoutes) messageSearchQuery(w http.ResponseWriter, r *http.Request) 
 		if *in.Filter.Limit <= 0 {
 			return query, InvalidParam("search limit must be positive")
 		}
-		query.Limit = min(100, *in.Filter.Limit)
+		query.Limit = min(searchPageLimit, *in.Filter.Limit)
 	}
 	var err error
 	query.Rooms, err = s.searchRoomIDs(in.Filter.Rooms)

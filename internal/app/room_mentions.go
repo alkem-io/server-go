@@ -14,7 +14,7 @@ type RoomMentionCandidate struct {
 }
 
 func (d *ActorDirectory) MentionCandidates(ctx context.Context, room uuid.UUID, prefix string, first int, after *string, selection SpaceSelection) (*DirectoryPage, error) {
-	limit, err := clampFirst(first)
+	limit, err := clampPage(&first, mentionCandidatesPageLimit)
 	if err != nil {
 		return nil, err
 	}

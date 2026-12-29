@@ -11,7 +11,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/antst/go-yjs/backend"
 	yhub "github.com/antst/go-yjs/backend/hub"
@@ -43,7 +42,7 @@ type client interface {
 // them, what a keep-alive counts as — is reachable from a test. Those are the
 // parts a real server produces only occasionally, or not at all.
 type pubsubConn interface {
-	ReceiveTimeout(ctx context.Context, timeout time.Duration) (any, error)
+	Receive(ctx context.Context) (any, error)
 	Channel(opts ...goredis.ChannelOption) <-chan *goredis.Message
 	Close() error
 }
@@ -338,13 +337,6 @@ func (h *Hub) removeSubscriber(doc backend.DocumentID, id uint64) {
 	}
 }
 
-// startPump subscribes to the document's two channels and drains them.
-// subscribeConfirmTimeout bounds the wait for Redis to confirm a subscription. It
-// is a network round-trip to a server this pod already has a connection to, so
-// silence means something is wrong rather than slow — and a join must not hang on
-// it indefinitely.
-const subscribeConfirmTimeout = 10 * time.Second
-
 // startPump opens this document's Redis subscription and returns only once the
 // server has CONFIRMED it.
 //
@@ -410,7 +402,7 @@ func (h *Hub) startPump(ctx context.Context, doc backend.DocumentID) (*pump, err
 }
 
 // awaitSubscribed reads want subscription confirmations, returning any real
-// messages that arrived among them.
+// messages that arrived among them. The wait is bounded by ctx only.
 //
 // Interleaving is possible: SUBSCRIBE with two channels is confirmed one channel
 // at a time, and a publish on the first can land before the second is confirmed.
@@ -419,7 +411,7 @@ func (h *Hub) startPump(ctx context.Context, doc backend.DocumentID) (*pump, err
 func awaitSubscribed(ctx context.Context, ps pubsubConn, want int) ([]*goredis.Message, error) {
 	var early []*goredis.Message
 	for confirmed := 0; confirmed < want; {
-		raw, err := ps.ReceiveTimeout(ctx, subscribeConfirmTimeout)
+		raw, err := ps.Receive(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("redis hub: subscription not confirmed: %w", err)
 		}
@@ -485,30 +477,19 @@ func channelFor(doc backend.DocumentID, kind yhub.MessageKind) string {
 	return documentChannelPrefix + string(doc)
 }
 
-// maxIDLen bounds the two length-prefixed header fields. Both are process-local
-// identifiers — a UUID and a room's source id — so the cap is far above any real
-// value; it exists so the uint32 length prefix cannot be handed something it
-// cannot represent, rather than to constrain callers.
-const maxIDLen = 1 << 16
-
 // encode frames [instanceLen][instance][sourceLen][source][payload].
 //
 // Length-prefixed rather than delimited because a source id is caller-supplied
 // and could contain any byte; a delimiter would let one subscriber's id forge
-// another's.
+// another's. Both ids are written whole: they are process-local identifiers (a
+// UUID and a room's source id), far below the uint32 prefix's range.
 func encode(instance string, source backend.SourceID, payload []byte) []byte {
-	if len(instance) > maxIDLen {
-		instance = instance[:maxIDLen]
-	}
-	if len(source) > maxIDLen {
-		source = source[:maxIDLen]
-	}
 	out := make([]byte, 0, 8+len(instance)+len(source)+len(payload))
 	var n [4]byte
-	binary.BigEndian.PutUint32(n[:], uint32(len(instance))) //nolint:gosec // bounded by maxIDLen above
+	binary.BigEndian.PutUint32(n[:], uint32(len(instance))) //nolint:gosec // G115: a process-local id, far below 4 GiB
 	out = append(out, n[:]...)
 	out = append(out, instance...)
-	binary.BigEndian.PutUint32(n[:], uint32(len(source))) //nolint:gosec // bounded by maxIDLen above
+	binary.BigEndian.PutUint32(n[:], uint32(len(source))) //nolint:gosec // G115: a process-local id, far below 4 GiB
 	out = append(out, n[:]...)
 	out = append(out, source...)
 	return append(out, payload...)

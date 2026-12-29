@@ -154,9 +154,9 @@ type ConversationSyncWindow struct {
 
 func (r ConversationSyncRead) TimelineLimit() int {
 	if r.Room != nil {
-		return min(r.Limit, maxRoomHistoryPage)
+		return min(r.Limit, roomHistoryPageLimit)
 	}
-	return min(r.Limit, maxTimelineWindow)
+	return min(r.Limit, syncTimelineLimit)
 }
 
 type ConversationSyncRoom struct {
@@ -232,5 +232,5 @@ type ConversationEventPage struct {
 	Next   int64
 }
 
-func (r ConversationThreadRead) TimelineLimit() int   { return min(r.Limit, maxTimelineWindow) }
-func (r ConversationRelationRead) TimelineLimit() int { return min(r.Limit, maxTimelineWindow) }
+func (r ConversationThreadRead) TimelineLimit() int   { return min(r.Limit, threadTimelineLimit) }
+func (r ConversationRelationRead) TimelineLimit() int { return min(r.Limit, relationTimelineLimit) }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
@@ -53,4 +54,35 @@ func TestRunReplicatesAnUploadToEveryTarget(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, content, stored)
 	}
+}
+
+// TestReplicationPassCopiesEveryDuePage: one pass copies every due row however many claim pages they fill (the removed
+// per-pass cap of 1000 rows left the rest for later ticks); with a page of two, five rows take three pages of one pass.
+func TestReplicationPassCopiesEveryDuePage(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
+	system, err := store.ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: system, Effective: system})
+	sourceRoot, siblingRoot := t.TempDir(), t.TempDir()
+	source, err := storage.OpenLocal(ctx, sourceRoot)
+	require.NoError(t, err)
+	sibling, err := storage.OpenLocal(ctx, siblingRoot)
+	require.NoError(t, err)
+	staging, _, err := storage.OpenStages(ctx, t.TempDir())
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO storage_target(name,kind,endpoint,priority) VALUES ('source','fs',$1,1),('sibling','fs',$2,2)`,
+		sourceRoot, siblingRoot)
+	require.NoError(t, err)
+	hashes := make([][]byte, 5)
+	for i := range hashes {
+		blob := plantReplicaSource(t, ctx, pool, source, "page payload "+uuid.NewString())
+		hashes[i] = blob.Hash[:]
+	}
+	replication := app.NewFileReplicationService(store, staging, map[string]app.BlobStorage{"source": source, "sibling": sibling}, zap.NewNop())
+	require.NoError(t, replicateDue(ctx, replication, 2))
+	var present int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM blob_replica WHERE target='sibling' AND state='present' AND content_hash=ANY($1)`,
+		hashes).Scan(&present))
+	require.Equal(t, len(hashes), present, "one pass made every due replica present")
 }

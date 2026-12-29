@@ -159,15 +159,11 @@ redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 return 1
 `)
 
-// updateAttempts bounds retries when a session record changes before an atomic write.
-const updateAttempts = 4
-
-var errUpdateContended error = logging.Diagnostic("the session changed under every update attempt")
-
 // Update replaces a live session and never creates one: a session that expired (domain.ErrNotFound) or was torn down
 // (*session.TerminatedError) stays gone, and a record that does not decode is left as it is, so a request that raced a
 // logout cannot undo it. It is a compare-and-swap on the bytes it decoded: if Destroy or another Update got in between,
-// the swap does nothing and Update reads again, so Destroy wins whichever order they reach the server.
+// the swap does nothing and Update reads again, until it swaps or the caller's context ends, so Destroy wins whichever
+// order they reach the server.
 func (s *Store) Update(ctx context.Context, sid string, sess *session.Session) error {
 	return s.update(ctx, sid, func(current *session.Session) {
 		activityAt := max(current.LastExtendedAt, sess.LastExtendedAt)
@@ -184,7 +180,7 @@ func (s *Store) Renew(ctx context.Context, sessionKey string, activityAt int64) 
 
 func (s *Store) update(ctx context.Context, sessionKey string, change func(*session.Session)) error {
 	key := keyPrefix + sessionKey
-	for range updateAttempts {
+	for ctx.Err() == nil {
 		current, err := s.fetch(ctx, key)
 		if err != nil {
 			return err
@@ -206,7 +202,7 @@ func (s *Store) update(ctx context.Context, sessionKey string, change func(*sess
 			return nil
 		}
 	}
-	return logging.Diagnostic("redis session update").Wrap(errUpdateContended)
+	return logging.Diagnostic("redis session update").Wrap(ctx.Err())
 }
 
 // Destroy replaces the record with a tombstone so concurrent tabs read an

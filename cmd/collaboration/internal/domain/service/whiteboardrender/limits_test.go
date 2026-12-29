@@ -81,6 +81,7 @@ func TestHugeHatchAndFreehandKeepDrawableNeighbours(t *testing.T) {
 			err := strict.paint(t.Context(), items)
 			require.ErrorIs(t, err, ErrInvalidScene)
 			require.Contains(t, fmt.Sprint(logging.ErrorDetails(err).Interface), "exceeds paint bound")
+			require.Regexp(t, fmt.Sprintf(`\d+ bytes built and \d+ more needed, paintCapacity %d`, paintCapacity), fmt.Sprint(logging.ErrorDetails(err).Interface))
 
 			var degraded []error
 			preview := scenePainter{report: func(err error) { degraded = append(degraded, err) }}
@@ -100,6 +101,50 @@ func TestHugeHatchAndFreehandKeepDrawableNeighbours(t *testing.T) {
 			require.Equal(t, color.NRGBA{G: 255, A: 255}, color.NRGBAModel.Convert(img.At(90, 10)))
 		})
 	}
+}
+
+// TestKeptRenderLimitsNameTheLimitAndTheSize: each kept render bound says which
+// bound fired, its value and the size it measured.
+func TestKeptRenderLimitsNameTheLimitAndTheSize(t *testing.T) {
+	diagnostic := func(err error) string { return fmt.Sprint(logging.ErrorDetails(err).Interface) }
+	var small bytes.Buffer
+	require.NoError(t, png.Encode(&small, image.NewRGBA(image.Rect(0, 0, 4, 4))))
+	assets := func(bytesUsed int, raw []byte) *assetImages {
+		doc := yjs.NewDoc("kept-limits")
+		t.Cleanup(doc.Destroy)
+		files := doc.GetMap("files")
+		files.Set("a", "locator")
+		return &assetImages{locations: files, images: make(map[string]preparedAsset), loader: make(boardImages), bytes: bytesUsed,
+			load: func(context.Context, string, int64) (string, []byte, error) { return "image/png", raw, nil }}
+	}
+
+	t.Run("maxSourceBytes", func(t *testing.T) {
+		_, err := assets(0, make([]byte, maxSourceBytes+1)).get(t.Context(), "a")
+		require.Contains(t, diagnostic(err), fmt.Sprintf("whiteboard asset a of %d bytes exceeds maxSourceBytes %d", maxSourceBytes+1, maxSourceBytes))
+	})
+	t.Run("maxSourcePixels", func(t *testing.T) {
+		var big bytes.Buffer
+		require.NoError(t, png.Encode(&big, image.NewGray(image.Rect(0, 0, 4097, 4097))))
+		_, _, err := normalizeRaster(t.Context(), "image/png", big.Bytes())
+		require.Contains(t, diagnostic(err), fmt.Sprintf("stored image of 4097x4097 pixels exceeds maxSourcePixels %d", maxSourcePixels))
+	})
+	t.Run("maxPreparedBytes", func(t *testing.T) {
+		_, err := assets(maxPreparedBytes, small.Bytes()).get(t.Context(), "a")
+		var measured int
+		_, scanErr := fmt.Sscanf(diagnostic(err), "whiteboard asset a: prepared images would take %d bytes, over maxPreparedBytes "+strconv.Itoa(maxPreparedBytes), &measured)
+		require.NoError(t, scanErr, diagnostic(err))
+		require.Greater(t, measured, maxPreparedBytes)
+	})
+	t.Run("maxLiveElements", func(t *testing.T) {
+		doc := yjs.NewDoc("kept-limits-elements")
+		defer doc.Destroy()
+		scene := doc.GetMap("elements")
+		for i := range maxLiveElements + 1 {
+			scene.Set(strconv.Itoa(i), "unread")
+		}
+		require.PanicsWithError(t, fmt.Sprintf("saved scene has %d live elements, over maxLiveElements %d", maxLiveElements+1, maxLiveElements),
+			func() { savedElements(doc, func(error) {}) })
+	})
 }
 
 func TestZeroStrokeHatchStillHasAPositiveScanStep(t *testing.T) {

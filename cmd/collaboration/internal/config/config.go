@@ -124,16 +124,6 @@ type LimitsConfig struct {
 	// (MAX_DOC_BYTES, default 30 MiB — deliberately below file-service's 32 MiB
 	// rewrite-body cap; see defaultMaxDocBytes).
 	MaxDocBytes int
-	// MaxConnsPerRoom caps concurrent connections per room (MAX_CONNS_PER_ROOM,
-	// default 50). This is the global fallback; per-document refinement from a
-	// document's maxCollaborators is a future enhancement, not yet wired in.
-	MaxConnsPerRoom int
-	// UpdateRatePerSec is the per-connection token-bucket refill rate
-	// (UPDATE_RATE_PER_SEC, default 0/off). A non-zero value counts every inbound
-	// wire frame, including awareness and ephemeral traffic.
-	UpdateRatePerSec int
-	// UpdateBurst is the token-bucket depth (UPDATE_BURST, default = rate).
-	UpdateBurst int
 	// ContributionWindowSeconds is the contribution-metric flush cadence
 	// (CONTRIBUTION_WINDOW_SECONDS, default 600s; 0 disables).
 	ContributionWindowSeconds int
@@ -144,15 +134,6 @@ type LimitsConfig struct {
 	// snapshot is persisted (SAVE_DEBOUNCE_MILLIS, default 2000ms). Further edits
 	// do not reset it. 0 disables periodic saves, leaving idle-release/close.
 	SaveDebounceMillis int
-	// FlushFailureThreshold is how many CONSECUTIVE failed flushes a document
-	// tolerates before durability escalation tears the room down and discards the
-	// unsaved edits (FLUSH_FAILURE_THRESHOLD, default 5; 0 uses the default).
-	//
-	// It is a tolerance for TRANSIENT backend faults, not a retry budget to be
-	// maximised: every additional attempt is another window in which edits keep
-	// accumulating with nowhere durable to go. Raising it trades a longer degraded
-	// window for fewer disconnects; lowering it does the reverse.
-	FlushFailureThreshold int
 }
 
 // RedisConfig configures the redis fan-out broadcaster.
@@ -161,14 +142,12 @@ type RedisConfig struct {
 	URL string
 }
 
-// FileServiceConfig configures the file-service blob backend.
+// FileServiceConfig configures the file-service blob backend. There is NO bucket
+// setting: every snapshot is written into the document's OWN bucket, carried per
+// document on the collaboration-fetch metadata. A document whose row names no
+// bucket is refused at save time rather than redirected to a deployment-wide one.
 type FileServiceConfig struct {
 	BaseURL string
-	// MaxUploadSize caps one snapshot. There is NO bucket setting: every snapshot
-	// is written into the document's OWN bucket, carried per document on the
-	// collaboration-fetch metadata. A document whose row names no bucket is
-	// refused at save time rather than redirected to a deployment-wide one.
-	MaxUploadSize int64
 }
 
 // AuthConfig holds the handshake auth settings common to both auth modes.
@@ -185,10 +164,7 @@ type AuthConfig struct {
 
 // AuthZEvalConfig configures the authzeval auth backend.
 type AuthZEvalConfig struct {
-	ServiceURL              string
-	BreakerFailureThreshold int
-	BreakerTimeoutSeconds   int
-	BreakerHalfOpenMaxReqs  int
+	ServiceURL string
 }
 
 // Load assembles the Config from environment variables, applying the tests/local
@@ -293,12 +269,9 @@ const (
 	// own budget check — the document would be accepted and then permanently
 	// unsaveable. 30 MiB leaves headroom for framing.
 	defaultMaxDocBytes           = 30 << 20 // 30 MiB
-	defaultMaxConnsPerRoom       = 50
-	defaultUpdateRatePerSec      = 0
 	defaultContributionWindowSec = 600
 	defaultIdleReleaseSec        = 30   // matches service.DefaultRoomConfig().IdleTimeout
 	defaultSaveDebounceMillis    = 2000 // matches service.DefaultRoomConfig().SaveDebounce
-	defaultFlushFailureThreshold = 5    // matches service.DefaultRoomConfig().Limits.FlushFailureThreshold
 )
 
 // loadLimitsConfig reads the enforcement/presence tunables, applying the
@@ -312,13 +285,9 @@ func loadLimitsConfig(inputs *coreconfig.Inputs) (LimitsConfig, error) {
 		dst *int
 	}{
 		{"MAX_DOC_BYTES", defaultMaxDocBytes, &lc.MaxDocBytes},
-		{"MAX_CONNS_PER_ROOM", defaultMaxConnsPerRoom, &lc.MaxConnsPerRoom},
-		{"UPDATE_RATE_PER_SEC", defaultUpdateRatePerSec, &lc.UpdateRatePerSec},
-		{"UPDATE_BURST", 0, &lc.UpdateBurst},
 		{"CONTRIBUTION_WINDOW_SECONDS", defaultContributionWindowSec, &lc.ContributionWindowSeconds},
 		{"IDLE_RELEASE_SECONDS", defaultIdleReleaseSec, &lc.IdleReleaseSeconds},
 		{"SAVE_DEBOUNCE_MILLIS", defaultSaveDebounceMillis, &lc.SaveDebounceMillis},
-		{"FLUSH_FAILURE_THRESHOLD", defaultFlushFailureThreshold, &lc.FlushFailureThreshold},
 	} {
 		v, err := getenvInt(inputs, f.key, f.def)
 		if err != nil {
@@ -328,13 +297,9 @@ func loadLimitsConfig(inputs *coreconfig.Inputs) (LimitsConfig, error) {
 	}
 	for name, v := range map[string]int{
 		"MAX_DOC_BYTES":               lc.MaxDocBytes,
-		"MAX_CONNS_PER_ROOM":          lc.MaxConnsPerRoom,
-		"UPDATE_RATE_PER_SEC":         lc.UpdateRatePerSec,
-		"UPDATE_BURST":                lc.UpdateBurst,
 		"CONTRIBUTION_WINDOW_SECONDS": lc.ContributionWindowSeconds,
 		"IDLE_RELEASE_SECONDS":        lc.IdleReleaseSeconds,
 		"SAVE_DEBOUNCE_MILLIS":        lc.SaveDebounceMillis,
-		"FLUSH_FAILURE_THRESHOLD":     lc.FlushFailureThreshold,
 	} {
 		if v < 0 {
 			return LimitsConfig{}, fmt.Errorf("%s must be >= 0 (0 disables)", name)
@@ -470,22 +435,8 @@ func loadCheckpointStoreConfig(inputs *coreconfig.Inputs, cfg *Config) error {
 	if cfg.CheckpointStore != CheckpointStoreFileService {
 		return nil
 	}
-	maxUpload, err := getenvInt64(inputs, "MAX_UPLOAD_SIZE", 0)
-	if err != nil {
-		return err
-	}
-	// A negative cap is a configuration error, not a disable: the fileservice
-	// guard is `limit > 0`, so a negative MAX_UPLOAD_SIZE silently turns the upload
-	// cap OFF (uploads of any size pass) rather than rejecting oversize snapshots.
-	// Use 0 to mean "fall back to file-service's own ceiling" — reject anything
-	// below it, consistently with loadLimitsConfig (no silent safety-limit
-	// corruption).
-	if maxUpload < 0 {
-		return fmt.Errorf("MAX_UPLOAD_SIZE must be >= 0 (0 uses file-service's default ceiling)")
-	}
 	cfg.FileService = FileServiceConfig{
-		BaseURL:       inputs.Get("FILE_SERVICE_URL"),
-		MaxUploadSize: maxUpload,
+		BaseURL: inputs.Get("FILE_SERVICE_URL"),
 	}
 	if cfg.FileService.BaseURL == "" {
 		return fmt.Errorf("CHECKPOINT_STORE=file-service requires FILE_SERVICE_URL")
@@ -540,23 +491,8 @@ func loadAuthZEvalConfig(inputs *coreconfig.Inputs, cfg *Config) error {
 	if cfg.AuthZMode != AuthZModeEval {
 		return nil
 	}
-	failureThreshold, err := getenvInt(inputs, "AUTH_BREAKER_FAILURE_THRESHOLD", 3)
-	if err != nil {
-		return err
-	}
-	breakerTimeout, err := getenvInt(inputs, "AUTH_BREAKER_TIMEOUT_SECONDS", 15)
-	if err != nil {
-		return err
-	}
-	halfOpenMax, err := getenvInt(inputs, "AUTH_BREAKER_HALF_OPEN_MAX_REQUESTS", 2)
-	if err != nil {
-		return err
-	}
 	cfg.AuthZEval = AuthZEvalConfig{
-		ServiceURL:              inputs.Get("AUTH_SERVICE_URL"),
-		BreakerFailureThreshold: failureThreshold,
-		BreakerTimeoutSeconds:   breakerTimeout,
-		BreakerHalfOpenMaxReqs:  halfOpenMax,
+		ServiceURL: inputs.Get("AUTH_SERVICE_URL"),
 	}
 	if cfg.AuthZEval.ServiceURL == "" {
 		return fmt.Errorf("AUTHZ_MODE=authzeval requires AUTH_SERVICE_URL")
@@ -655,8 +591,8 @@ func deriveAuthZMode(authN AuthMode) AuthZMode {
 
 // getenvInt reads an integer env var, falling back to a default when unset. A
 // SET-but-malformed value is a configuration error (fail-fast): these
-// helpers back hard limits and safety-sensitive adapter settings (MAX_DOC_BYTES,
-// SAVE_DEBOUNCE_MILLIS, the breaker tunables), so a typo
+// helpers back hard limits and safety-sensitive settings (MAX_DOC_BYTES,
+// SAVE_DEBOUNCE_MILLIS), so a typo
 // must not silently fall back to a default and quietly change runtime behavior.
 func getenvInt(inputs *coreconfig.Inputs, key string, fallback int) (int, error) {
 	v := inputs.Get(key)
@@ -664,21 +600,6 @@ func getenvInt(inputs *coreconfig.Inputs, key string, fallback int) (int, error)
 		return fallback, nil
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil {
-		return 0, fmt.Errorf("%s: invalid integer %q", key, v)
-	}
-	return n, nil
-}
-
-// getenvInt64 reads an int64 env var, falling back to a default when unset. As
-// with getenvInt, a SET-but-malformed value fails fast rather than silently
-// using the default.
-func getenvInt64(inputs *coreconfig.Inputs, key string, fallback int64) (int64, error) {
-	v := inputs.Get(key)
-	if v == "" {
-		return fallback, nil
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("%s: invalid integer %q", key, v)
 	}

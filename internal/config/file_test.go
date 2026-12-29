@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -23,14 +25,12 @@ func TestFileConfigurationRequiresKeysStorageAndCore(t *testing.T) {
 	t.Setenv("FILE_CACHE_DIR", t.TempDir())
 	t.Setenv("FILE_CACHE_BYTES", "4096")
 	t.Setenv("FILE_PORT", "4003")
-	t.Setenv("FILE_CORE_TIMEOUT", "3s")
 	t.Setenv("FILE_UPLOAD_STALL_TIMEOUT", "5s")
 	t.Setenv("FILE_REPLICA_INTERVAL", "10s")
 	cfg, err := LoadFile()
 	require.NoError(t, err)
 	require.Equal(t, public, cfg.UploadPublicKeys["fixture"])
 	require.EqualValues(t, 4096, cfg.CacheBytes)
-	require.Equal(t, 3*time.Second, cfg.CoreTimeout)
 	require.Equal(t, 5*time.Second, cfg.UploadStallTimeout)
 	require.Equal(t, ":8443", cfg.InternalAddress)
 	require.Equal(t, 10*time.Second, cfg.ReplicaInterval)
@@ -62,7 +62,7 @@ func TestFileConfigurationRequiresKeysStorageAndCore(t *testing.T) {
 			require.ErrorContains(t, err, "UPLOAD_PUBLIC_KEYS")
 		}
 	})
-	for _, name := range []string{"CORE_INTERNAL_URL", "FILE_CACHE_DIR", "FILE_CACHE_BYTES", "FILE_PORT", "FILE_CORE_TIMEOUT", "FILE_UPLOAD_STALL_TIMEOUT", "FILE_REPLICA_INTERVAL", "MAX_UPLOAD_SIZE", "DATABASE_URL", "COLLAB_INTERNAL_URL"} {
+	for _, name := range []string{"CORE_INTERNAL_URL", "FILE_CACHE_DIR", "FILE_CACHE_BYTES", "FILE_PORT", "FILE_UPLOAD_STALL_TIMEOUT", "FILE_REPLICA_INTERVAL", "DATABASE_URL", "COLLAB_INTERNAL_URL"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "invalid")
 			if name == "CORE_INTERNAL_URL" || name == "DATABASE_URL" {
@@ -70,6 +70,20 @@ func TestFileConfigurationRequiresKeysStorageAndCore(t *testing.T) {
 			}
 			_, err := LoadFile()
 			require.ErrorContains(t, err, name)
+		})
+	}
+}
+
+// TestFileDeploymentRefusesRemovedLimitKeys: a deployment file still naming a removed limit refuses startup and names the key,
+// rather than starting with a setting nothing reads.
+func TestFileDeploymentRefusesRemovedLimitKeys(t *testing.T) {
+	for _, key := range []string{"file_core_timeout", "max_upload_size", "wopi_max_lock_lifetime", "wopi_preview_render_queue_capacity"} {
+		t.Run(key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "alkemio.yml")
+			require.NoError(t, os.WriteFile(path, []byte("file:\n  "+key+": 1\n"), 0o600))
+			t.Setenv("ALKEMIO_CONFIG_PATH", path)
+			_, err := LoadFile()
+			require.ErrorContains(t, err, "unknown settings: "+key)
 		})
 	}
 }

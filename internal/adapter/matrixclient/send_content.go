@@ -113,8 +113,10 @@ func (h *SendHandler) sendEvent(ctx context.Context, room uuid.UUID, eventType, 
 		if len(relationFields) != 3 || relation.Type != "m.annotation" || relationFields["key"] == nil || string(relationFields["key"]) == "null" {
 			return app.MessageWriteResult{}, InvalidParam("invalid reaction")
 		}
-		if utf8.RuneCountInString(relation.Key) > 500 {
-			return app.MessageWriteResult{}, &Error{Status: http.StatusBadRequest, Code: "M_UNKNOWN", Message: "Aggregation key is too long"}
+		// Synapse's bound (handlers/message.py): the key is stored and kept unique per sender, so it stays short.
+		if n := utf8.RuneCountInString(relation.Key); n > 500 {
+			return app.MessageWriteResult{}, &Error{Status: http.StatusBadRequest, Code: "M_UNKNOWN",
+				Message: fmt.Sprintf("Aggregation key is too long: %d characters, maximum is 500", n)}
 		}
 		target, err := ParseEvent(relation.EventID)
 		if err != nil {

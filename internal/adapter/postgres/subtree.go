@@ -310,7 +310,8 @@ func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.B
 	return nil
 }
 
-// readSpaceChildren lists Space.subspaces' child ids, in order, for every space on the page that admits the field.
+// readSpaceChildren lists Space.subspaces' child ids, in order, for every space on the page that admits the field: as many
+// as the largest first the operation asks of a subspaces list.
 func readSpaceChildren(ctx context.Context, bound *BoundStore, headers app.BootDocument, fields []string) error {
 	if !slices.Contains(fields, "subspaces") {
 		return nil
@@ -321,10 +322,14 @@ func readSpaceChildren(ctx context.Context, bound *BoundStore, headers app.BootD
 			parents = append(parents, id)
 		}
 	}
-	if len(parents) == 0 {
+	var perParent int64
+	for _, path := range app.BootFieldsFrom(ctx).SubspacePaths {
+		perParent = max(perParent, int64(path[len(path)-1].First))
+	}
+	if len(parents) == 0 || perParent == 0 {
 		return nil
 	}
-	rows, err := bound.q.ReadSpaceChildren(ctx, parents)
+	rows, err := bound.q.ReadSpaceChildren(ctx, sqlc.ReadSpaceChildrenParams{Parents: parents, PerParent: perParent})
 	if err != nil {
 		return fmt.Errorf("read space children: %w", mapErr(err))
 	}
@@ -753,7 +758,7 @@ func (s *Store) subtreePageParams(query app.SubtreeQuery, fields []string, after
 		}
 		params.Membership, params.Recent, params.Newest = query.List.Membership, query.List.Recent, query.List.Newest
 		params.IncludeChildren = query.List.IncludeChildren
-		if days := query.List.MostActiveDays; days != nil { // 1..3650, refused otherwise by the root's preflight
+		if days := query.List.MostActiveDays; days != nil { // at least 1, refused otherwise by the root's preflight
 			n := int64(*days)
 			params.MostActiveDays = &n
 		}

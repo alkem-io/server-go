@@ -209,9 +209,9 @@ type countingProvider struct {
 	calls atomic.Int64
 }
 
-func (p *countingProvider) ListIdentities(ctx context.Context, token string) ([]identity.ProviderIdentity, string, error) {
+func (p *countingProvider) ListIdentities(ctx context.Context, token string, size int) ([]identity.ProviderIdentity, string, error) {
 	p.calls.Add(1)
-	return p.Client.ListIdentities(ctx, token)
+	return p.Client.ListIdentities(ctx, token, size)
 }
 
 type identitiesPage struct {
@@ -234,8 +234,9 @@ type identitiesPage struct {
 	}
 }
 
-// identities against a live Kratos: the provider's listing filtered by verification within a
-// bounded window of provider pages, (token, offset) positions, PLATFORM_USERS_ADMIN, and UNAVAILABLE without the provider.
+// identities against a live Kratos: the provider's listing filtered by verification, read page by page until first matches
+// and a lookahead are found or the listing ends (#237 A-O40: no window of provider pages ends a page short), (token, offset)
+// positions, PLATFORM_USERS_ADMIN, and UNAVAILABLE without the provider.
 func TestIdentitiesOverHTTP(t *testing.T) {
 	// Serial: it starts a Kratos container.
 	f := newProfileFixture(t)
@@ -243,23 +244,23 @@ func TestIdentitiesOverHTTP(t *testing.T) {
 	client := kratos.NewClient(provider.AdminURL, provider.PublicURL)
 	counted := &countingProvider{Client: client}
 	server := func(p interface {
-		ListIdentities(context.Context, string) ([]identity.ProviderIdentity, string, error)
+		ListIdentities(context.Context, string, int) ([]identity.ProviderIdentity, string, error)
 	}) http.Handler {
 		return graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
 			Resolvers: &resolver.Resolver{Svc: &app.Services{IdentityRead: &app.IdentityReadService{Access: f.store.Credentials(), Provider: p}}}}), true, false)
 	}
 	live := server(counted)
-	const window, providerPage = 2, 250
-	createIdentities(t, provider.AdminURL, window+2, providerPage)
+	const batches, providerPage = 4, 250
+	createIdentities(t, provider.AdminURL, batches, providerPage)
 	// Imported identities can lack the name required by today's registration schema.
 	unnamed, err := provider.Owner.Exec(t.Context(), `UPDATE identities SET traits=traits::jsonb-'name'
 	  WHERE traits::jsonb#>>'{name,first}'='Historical'`)
 	require.NoError(t, err)
-	require.EqualValues(t, (window+2)*(providerPage-1), unnamed.RowsAffected())
+	require.EqualValues(t, batches*(providerPage-1), unnamed.RowsAffected())
 	var order []uuid.UUID
 	pages := 0
 	for token := ""; ; {
-		rows, next, err := client.ListIdentities(t.Context(), token)
+		rows, next, err := client.ListIdentities(t.Context(), token, 0)
 		require.NoError(t, err)
 		pages++
 		for _, row := range rows {
@@ -269,7 +270,7 @@ func TestIdentitiesOverHTTP(t *testing.T) {
 			break
 		}
 	}
-	require.Len(t, order, (window+2)*providerPage)
+	require.Len(t, order, batches*providerPage)
 	unverify := func(t *testing.T, ids ...uuid.UUID) {
 		t.Helper()
 		ids = append(make([]uuid.UUID, 0, len(ids)), ids...) // never NULL: none unverified is an empty set
@@ -298,7 +299,7 @@ func TestIdentitiesOverHTTP(t *testing.T) {
 			data, answer, calls := ask(t, live, f.operator, map[string]any{"v": verification, "first": first, "after": after})
 			require.Empty(t, answer.Errors)
 			require.Equal(t, 2, answer.Extensions.SQL, "SET and the admission; no SQL read beyond it")
-			require.LessOrEqual(t, calls, int64(window), "no operation reads more than the window")
+			require.LessOrEqual(t, calls, int64(pages), "no operation reads a provider page twice")
 			operations++
 			for _, edge := range data.Identities.Edges {
 				ids = append(ids, edge.Node.ID)
@@ -327,14 +328,20 @@ func TestIdentitiesOverHTTP(t *testing.T) {
 		}
 	}
 
-	t.Run("unverified past an empty first window", func(t *testing.T) {
+	t.Run("unverified past the first provider pages", func(t *testing.T) {
 		targets := []uuid.UUID{order[2*providerPage+10], order[2*providerPage+100], order[3*providerPage+5]}
 		unverify(t, targets...)
 		first, answer, _ := ask(t, live, f.operator, map[string]any{"v": "UNVERIFIED", "first": 1})
 		require.Empty(t, answer.Errors)
-		require.Empty(t, first.Identities.Edges, "the first window holds no unverified identity")
+		require.Len(t, first.Identities.Edges, 1, "the first match two provider pages in, never an empty page")
+		require.Equal(t, targets[0], first.Identities.Edges[0].Node.ID)
 		require.True(t, first.Identities.PageInfo.HasNextPage)
 		require.NotNil(t, first.Identities.PageInfo.EndCursor)
+		three, answer, calls := ask(t, live, f.operator, map[string]any{"v": "UNVERIFIED", "first": 3})
+		require.Empty(t, answer.Errors)
+		require.Len(t, three.Identities.Edges, 3, "3 of 1000 identities match: first 3 gets all three in one request")
+		require.False(t, three.Identities.PageInfo.HasNextPage)
+		require.EqualValues(t, pages, calls, "the request reads the listing to its end for the lookahead")
 		ids, _, _ := walk(t, "UNVERIFIED", 1)
 		require.Equal(t, targets, ids, "each unverified identity once, in the provider's order")
 	})
@@ -343,7 +350,7 @@ func TestIdentitiesOverHTTP(t *testing.T) {
 		unverify(t)
 		ids, operations, _ := walk(t, "UNVERIFIED", 1)
 		require.Empty(t, ids)
-		require.Equal(t, (pages+window-1)/window, operations, "ceil(provider pages / window) operations")
+		require.Equal(t, 1, operations, "one operation reads the listing to its end")
 	})
 
 	t.Run("final-page lookahead", func(t *testing.T) {
@@ -358,7 +365,7 @@ func TestIdentitiesOverHTTP(t *testing.T) {
 		unverify(t)
 		ids, _, _ := walk(t, "ALL", 100)
 		require.Equal(t, order, ids)
-		require.Equal(t, window+2, named, "the trait names, one named identity per batch")
+		require.Equal(t, batches, named, "the trait names, one named identity per batch")
 		verified, _, _ := walk(t, "VERIFIED", 100)
 		require.True(t, slices.Equal(order, verified))
 	})

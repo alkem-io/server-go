@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -42,7 +41,7 @@ func TestCoreClientDecodesSnapshotConflict(t *testing.T) {
 	}))
 	startCoreH2C(t, server)
 	t.Cleanup(server.Close)
-	client, err := NewFileCoreClient(server.URL, time.Second)
+	client, err := NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 	result, err := client.Snapshot(t.Context(), document, "session", 1, input)

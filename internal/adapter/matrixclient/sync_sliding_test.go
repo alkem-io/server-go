@@ -102,6 +102,7 @@ func (f *slidingTypingFixture) Typists(context.Context, []uuid.UUID, time.Time) 
 type slidingTestReply struct {
 	Pos        string                     `json:"pos"`
 	ErrCode    string                     `json:"errcode"`
+	Error      string                     `json:"error"`
 	Rooms      map[string]json.RawMessage `json:"rooms"`
 	Extensions map[string]json.RawMessage `json:"extensions"`
 	Lists      map[string]struct {
@@ -313,23 +314,53 @@ func TestSlidingSyncsChatsPlusNamedAndSubscribedRooms(t *testing.T) {
 	require.Nil(t, reader.last.SelectRooms, "a rejected room set never reads room data")
 }
 
+// A timeline_limit above the list maximum of 500 is served as a full page of 500, never refused (S23-LIST-PAGE-500).
+func TestSlidingTimelineLimitAboveTheMaximumIsServedAsAFullPage(t *testing.T) {
+	ctx, sess := platformEntryContext()
+	ids := MatrixIDs{Server: "fixture.test"}
+	direct := uuid.New()
+	rooms := []app.ConversationSyncRoom{{ID: direct, Activity: 1, IsConversation: true, DirectPeer: uuid.New()}}
+	reader := &slidingReaderFixture{viewer: sess.ActorID, rooms: rooms, page: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}}
+	post := slidingFixture(t, ids, ctx, reader, nil)
+	for _, limit := range []int{501, 1001, 1 << 30} {
+		post("", fmt.Sprintf(`{"conn_id":"rooms","lists":{"one":{"ranges":[[0,0]],"timeline_limit":%d}}}`, limit), http.StatusOK)
+		require.Equal(t, map[uuid.UUID]app.ConversationSyncWindow{direct: {Limit: 500, Fresh: true}}, reader.windows, "timeline_limit %d", limit)
+	}
+	post("", fmt.Sprintf(`{"room_subscriptions":{%q:{"timeline_limit":100000}}}`, ids.Room(direct)), http.StatusOK)
+	require.Equal(t, map[uuid.UUID]app.ConversationSyncWindow{direct: {Limit: 500, Fresh: true}}, reader.windows)
+}
+
+// MSC4186 gives conn_id no length, and neither does Synapse: a 40-character one opens and continues its connection.
+func TestSlidingAcceptsALongConnectionID(t *testing.T) {
+	ctx, sess := platformEntryContext()
+	reader := &slidingReaderFixture{viewer: sess.ActorID, page: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}}
+	post := slidingFixture(t, MatrixIDs{Server: "fixture.test", System: uuid.New()}, ctx, reader, nil)
+	body := fmt.Sprintf(`{"conn_id":%q}`, strings.Repeat("c", 40))
+	first := post("", body, http.StatusOK)
+	require.NotEmpty(t, post(first.Pos, body, http.StatusOK).Pos)
+}
+
 func TestSlidingRejectsInvalidRequestBeforeReadingTheRoomList(t *testing.T) {
 	ctx, sess := platformEntryContext()
 	ids := MatrixIDs{Server: "fixture.test"}
 	reader := &slidingReaderFixture{viewer: sess.ActorID}
 	post := slidingFixture(t, ids, ctx, reader, nil)
 	for _, body := range []string{
-		`{"conn_id":"an excessively long connection identifier"}`,
 		fmt.Sprintf(`{"lists":{%q:{"ranges":[[0,0]]}}}`, strings.Repeat("l", 65)),
 		`{"lists":{"rooms":{"required_state":[["m.room.name","$ME"]]}}}`,
 		`{"lists":{"rooms":{"required_state":[["m.room.member"]]}}}`,
 		`{"lists":{"rooms":{"required_state":[["","*"]]}}}`,
-		`{"lists":{"rooms":{"timeline_limit":1001}}}`,
 		fmt.Sprintf(`{"room_subscriptions":{%q:{"timeline_limit":-1}}}`, ids.Room(uuid.New())),
-		fmt.Sprintf(`{"room_subscriptions":{%q:{"timeline_limit":1001}}}`, ids.Room(uuid.New())),
 	} {
 		require.Equal(t, "M_INVALID_PARAM", post("", body, http.StatusBadRequest).ErrCode)
 	}
+	lists := make([]string, 101)
+	for i := range lists {
+		lists[i] = fmt.Sprintf(`"l%d":{}`, i)
+	}
+	require.Equal(t, "too many lists: 101, maximum is 100", post("", `{"lists":{`+strings.Join(lists, ",")+`}}`, http.StatusBadRequest).Error)
+	require.Equal(t, "list name is 65 bytes, maximum is 64",
+		post("", fmt.Sprintf(`{"lists":{%q:{}}}`, strings.Repeat("l", 65)), http.StatusBadRequest).Error)
 	require.Equal(t, "M_BAD_JSON", post("", `null`, http.StatusBadRequest).ErrCode)
 	oversized := `{"padding":"` + strings.Repeat("x", 65536) + `"}`
 	require.Equal(t, "M_TOO_LARGE", post("", oversized, http.StatusRequestEntityTooLarge).ErrCode)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -206,11 +207,11 @@ func TestMCPResourcesThroughPublicHTTP(t *testing.T) {
 	}
 	_, err = f.pool.Exec(ctx, `SELECT create_space_graph($1,'child-'||n::text,'Fixture subspace',
  '{"allow_subspaces":false,"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)
- FROM generate_series(1,$3::int) n`, f.space, f.admin, app.MaxSubspaces+1)
+ FROM generate_series(1,$3::int) n`, f.space, f.admin, app.SubspacesLimit+1)
 	require.NoError(t, err)
 	spaceURI := "alkemio://spaces/" + f.space.String()
 	space := read(spaceURI)
-	require.Equal(t, float64(app.MaxSubspaces+1), space["subspaceCount"])
+	require.Equal(t, float64(app.SubspacesLimit+1), space["subspaceCount"])
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
  SELECT $1,id,'member' FROM entity WHERE parent_id=$2 AND handle='child-1'`, f.member, f.space)
 	require.NoError(t, err)
@@ -901,6 +902,9 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 	admin, end := readPage("list-admin", "recent", "", 100)
 	require.Empty(t, end)
 	require.Greater(t, len(admin), 1)
+	wide, end := readPage("list-admin", "recent", "", 5000)
+	require.Equal(t, admin, wide, "a limit above the page maximum is served, never refused (#237 A-L26)")
+	require.Empty(t, end)
 	adminFirst, next := readPage("list-admin", "recent", "", 1)
 	require.Equal(t, admin[:1], adminFirst)
 	require.NotEmpty(t, next)
@@ -919,10 +923,11 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 	require.True(t, denied)
 	require.Contains(t, message, "[VALIDATION]")
 
+	// a page of 100 visits widths of 102, 204 and 408 (limit+2, doubled), 714 boards: one more is left past them
 	_, err = f.pool.Exec(ctx, `WITH withheld AS (
  INSERT INTO document(id,doc_type,role)
  SELECT create_entity_with_profile('document',$1,'sparse-board-'||n,'Sparse fixture',NULL,NULL,$2,'excalidraw'),'excalidraw','content'
- FROM generate_series(1,708) n RETURNING id
+ FROM generate_series(1,715) n RETURNING id
  ) SELECT count(*) FROM withheld`, callout, f.admin)
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `UPDATE entity SET updated_at='2050-01-01' WHERE handle LIKE 'sparse-board-%'`)
@@ -934,7 +939,7 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 	require.Equal(t, beforeSamples+3, faults.samples.Load())
 	require.Equal(t, beforePages, faults.pages.Load(), "empty continued pages do not load faces")
 	var withheld uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM entity WHERE handle LIKE 'sparse-board-%' ORDER BY id OFFSET 706 LIMIT 1`).Scan(&withheld))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM entity WHERE handle LIKE 'sparse-board-%' ORDER BY id OFFSET 713 LIMIT 1`).Scan(&withheld))
 	sealed, err := base64.RawURLEncoding.DecodeString(anchor)
 	require.NoError(t, err)
 	require.False(t, json.Valid(sealed))
@@ -1327,6 +1332,10 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 	require.Empty(t, failure)
 	require.Equal(t, float64(4), semantic["stats"].(map[string]any)["totalActivities"])
 	require.Contains(t, semantic["interpretation"], "Your participation rate: 25%")
+	// no 365-day ceiling (#237 A-O39): the widest window the argument takes reads all there is
+	widest, failure, _ := invoke("community-member", "", map[string]any{"analysisType": "semantic", "daysBack": math.MaxInt32})
+	require.Empty(t, failure)
+	require.Equal(t, semantic["stats"], widest["stats"])
 	quiet := child(entity.PlatformID, "Earlier community")
 	busy := child(entity.PlatformID, "Busier community")
 	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member'),($1,$3,'member')`, f.member, quiet, busy)
@@ -2173,14 +2182,14 @@ func TestMCPAnalyzeAuditLogOverHTTP(t *testing.T) {
 	}
 
 	empty := read("audit-reader", "", map[string]any{"action": "summary", "windowDays": 1000, "category": "email_change"})
-	require.Equal(t, float64(365), empty["window"].(map[string]any)["days"])
+	require.Equal(t, float64(1000), empty["window"].(map[string]any)["days"], "a window above the old 365 days is the window asked (#237 A-O39)")
 	require.Equal(t, float64(0), empty["totals"].(map[string]any)["entries"])
 	require.Contains(t, empty["interpretation"].([]any)[1], "No failure")
 	historyInput := map[string]any{"action": "user_history", "subjectUserId": f.outsider, "limit": 999}
 	history := read("audit-reader", "", historyInput)
 	require.Equal(t, float64(205), history["total"])
-	require.Equal(t, float64(200), history["returned"])
-	require.Equal(t, true, history["truncated"])
+	require.Equal(t, float64(205), history["returned"], "999 asks above the old 200: every entry up to the 500 maximum (#237 A-L30)")
+	require.Equal(t, false, history["truncated"])
 	first := history["entries"].([]any)[0].(map[string]any)
 	require.Equal(t, "email_change", first["category"])
 	require.Equal(t, "conflict", first["failureReason"])

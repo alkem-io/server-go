@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,8 +36,9 @@ func TestMemoMarkdownHTTPContract(t *testing.T) {
 			calls := 0
 			router := NewMemoMarkdownRouter(func(ctx context.Context, id model.DocumentID) (string, error) {
 				calls++
-				if _, ok := ctx.Deadline(); !ok || id != memoFixtureID {
-					t.Fatalf("reader: id=%s or missing deadline", id)
+				// The request carries no deadline, and the route adds none of its own.
+				if _, ok := ctx.Deadline(); ok || id != memoFixtureID {
+					t.Fatalf("reader: id=%s or a private deadline", id)
 				}
 				return tt.markdown, tt.err
 			})
@@ -67,46 +69,59 @@ func TestMemoMarkdownPublicRouterNeverReachesPrivateReader(t *testing.T) {
 	}
 }
 
-func TestMemoMarkdownSaturationAndCancellation(t *testing.T) {
-	started := make(chan struct{}, 3)
+// TestMemoMarkdownConcurrencyAndCancellation: there is no cap on concurrent saved
+// reads. Twenty readers run at once — each waits until all twenty have started —
+// and every one answers 200; a cancelled caller's read ends with its request.
+func TestMemoMarkdownConcurrencyAndCancellation(t *testing.T) {
+	const readers = 20
+	var arrived sync.WaitGroup
+	arrived.Add(readers)
+	all := make(chan struct{})
+	go func() { arrived.Wait(); close(all) }()
 	router := NewMemoMarkdownRouter(func(ctx context.Context, _ model.DocumentID) (string, error) {
-		started <- struct{}{}
-		<-ctx.Done()
-		return "", ctx.Err()
+		if ctx.Value(cancelledRead{}) != nil {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		arrived.Done()
+		select {
+		case <-all:
+			return "# Saved\n", nil
+		case <-time.After(5 * time.Second):
+			return "", errors.New("the readers did not run concurrently")
+		}
 	})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan struct{}, 2)
-	for range 2 {
+	codes := make(chan int, readers)
+	for range readers {
 		go func() {
-			router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, memoFixturePath, nil))
-			done <- struct{}{}
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, memoFixturePath, nil))
+			codes <- resp.Code
 		}()
 	}
-	for range 2 {
-		select {
-		case <-started:
-		case <-time.After(time.Second):
-			t.Fatal("two admitted memo readers did not start")
+	for range readers {
+		if code := <-codes; code != http.StatusOK {
+			t.Fatalf("a concurrent saved read answered %d, want 200", code)
 		}
 	}
-	saturated := httptest.NewRecorder()
-	router.ServeHTTP(saturated, httptest.NewRequest(http.MethodGet, memoFixturePath, nil))
-	if saturated.Code != http.StatusServiceUnavailable || len(started) != 0 {
-		t.Fatalf("third request got %d or reached the reader", saturated.Code)
-	}
+
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), cancelledRead{}, true))
+	done := make(chan struct{})
+	go func() {
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, memoFixturePath, nil))
+		close(done)
+	}()
 	cancel()
-	for range 2 {
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("client cancellation did not reach the memo reader")
-		}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("client cancellation did not reach the memo reader")
 	}
 }
 
-// TestCurrentReadsHTTPContract: the whiteboard PDF and memo HTML routes answer as the memo route, and a memo over legacy's PDF budget
-// is 422 with legacy's message.
+type cancelledRead struct{}
+
+// TestCurrentReadsHTTPContract: the whiteboard PDF and memo HTML routes answer as the memo route.
 func TestCurrentReadsHTTPContract(t *testing.T) {
 	read := func(body string, err error) func(context.Context, model.DocumentID) ([]byte, error) {
 		return func(context.Context, model.DocumentID) ([]byte, error) { return []byte(body), err }
@@ -118,7 +133,7 @@ func TestCurrentReadsHTTPContract(t *testing.T) {
 	}{
 		{"/internal/whiteboards/" + memoFixtureID + "/pdf", "application/pdf", read("%PDF-", nil), 200},
 		{"/internal/memos/" + memoFixtureID + "/html", "text/html; charset=utf-8", read("<p>memo</p>", nil), 200},
-		{"/internal/memos/" + memoFixtureID + "/html", "application/json", read("", service.ErrMemoTooLarge), 422},
+		{"/internal/memos/" + memoFixtureID + "/html", "application/json", read("", service.ErrSavedContent), 502},
 	} {
 		router := NewMemoMarkdownRouter(nil)
 		MountCurrentReads(router, tt.read, tt.read)
@@ -127,26 +142,28 @@ func TestCurrentReadsHTTPContract(t *testing.T) {
 		if resp.Code != tt.status || !strings.HasPrefix(resp.Header().Get("Content-Type"), tt.mime) {
 			t.Fatalf("%s: %d %q", tt.path, resp.Code, resp.Header().Get("Content-Type"))
 		}
-		if tt.status == 422 && !strings.Contains(resp.Body.String(), "1,000,000 bytes") {
-			t.Fatalf("legacy's budget message: %q", resp.Body.String())
-		}
 	}
 }
 
-func TestWhiteboardPDFUsesCallerDeadline(t *testing.T) {
+// TestCurrentReadsUseCallerDeadline: the PDF and the memo HTML read under the
+// caller's own deadline; neither route substitutes a private one.
+func TestCurrentReadsUseCallerDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	router := NewMemoMarkdownRouter(nil)
-	MountCurrentReads(router, func(ctx context.Context, _ model.DocumentID) ([]byte, error) {
+	read := func(ctx context.Context, _ model.DocumentID) ([]byte, error) {
 		if got, _ := ctx.Deadline(); !got.Equal(deadline) {
-			t.Fatalf("PDF read replaced the caller deadline: %v", got)
+			t.Fatalf("read replaced the caller deadline: %v", got)
 		}
 		return nil, service.ErrSavedContent
-	}, nil)
-	resp := httptest.NewRecorder()
-	router.ServeHTTP(resp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/internal/whiteboards/"+memoFixtureID+"/pdf", nil))
-	if resp.Code != http.StatusBadGateway {
-		t.Fatalf("storage error returned %d, want 502", resp.Code)
+	}
+	router := NewMemoMarkdownRouter(nil)
+	MountCurrentReads(router, read, read)
+	for _, path := range []string{"/internal/whiteboards/" + memoFixtureID + "/pdf", "/internal/memos/" + memoFixtureID + "/html"} {
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+		if resp.Code != http.StatusBadGateway {
+			t.Fatalf("%s: storage error returned %d, want 502", path, resp.Code)
+		}
 	}
 }

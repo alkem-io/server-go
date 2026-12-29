@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,7 +30,6 @@ import (
 // notice it is missing.
 func TestEverySessionEndCodeCarriesScopeAndDisposition(t *testing.T) {
 	want := map[model.SessionEndCode]model.SessionEnd{
-		model.CodeUpdateRateExceeded:        {Code: model.CodeUpdateRateExceeded, Scope: model.ScopeMember, Disposition: model.DispositionTransient},
 		model.CodeDocumentSizeLimitExceeded: {Code: model.CodeDocumentSizeLimitExceeded, Scope: model.ScopeMember, Disposition: model.DispositionManual},
 		model.CodeDocumentDeleted:           {Code: model.CodeDocumentDeleted, Scope: model.ScopeDocument, Disposition: model.DispositionTerminal},
 		model.CodeEditsNotSaved:             {Code: model.CodeEditsNotSaved, Scope: model.ScopeDocument, Disposition: model.DispositionTerminal},
@@ -102,16 +102,12 @@ func TestServerShutdownIsAnnouncedAndRetryable(t *testing.T) {
 }
 
 // TestPerMemberLimitIsScopedToTheMember pins the distinction the old contract
-// could not express: a rate-limited client was told "room-closed", the same
-// words the room used when it genuinely ended, even though the room was still
-// serving everybody else.
+// could not express: a client refused by a per-member limit was told
+// "room-closed", the same words the room used when it genuinely ended, even
+// though the room was still serving everybody else.
 func TestPerMemberLimitIsScopedToTheMember(t *testing.T) {
 	cfg := fastConfig()
-	// The same budget the rate-limit test uses: loose enough that ordinary
-	// handshake and sync traffic is not charged into a disconnect, tight enough
-	// that a burst of 30 edits from one member trips it.
-	cfg.Limits.UpdateRatePerSec = 5
-	cfg.Limits.UpdateBurst = 2
+	cfg.Limits.MaxDocBytes = 256 // tiny, so one modest edit from one member breaches it
 	mgr, _ := testManager(t, cfg)
 
 	a := newFakeClient(t)
@@ -120,20 +116,15 @@ func TestPerMemberLimitIsScopedToTheMember(t *testing.T) {
 	b.join(mgr, "scoped", model.ContentTypeMemo)
 	a.observeUpdates()
 
-	for i := 0; i < 30; i++ {
-		a.insertText("x")
-	}
+	a.insertText(strings.Repeat("lorem ", 200))
 
-	waitFor(t, "rate-limited member ended", func() bool {
-		return hasControlCode(a, model.CodeUpdateRateExceeded)
+	waitFor(t, "oversized member ended", func() bool {
+		return hasControlCode(a, model.CodeDocumentSizeLimitExceeded)
 	})
 	for _, m := range a.controlMessages() {
-		if m.Kind == model.ControlSessionEnd && m.Code == model.CodeUpdateRateExceeded {
+		if m.Kind == model.ControlSessionEnd && m.Code == model.CodeDocumentSizeLimitExceeded {
 			if m.Scope != model.ScopeMember {
-				t.Errorf("rate-limit scope = %q, want %q: the room is still serving other members", m.Scope, model.ScopeMember)
-			}
-			if m.Disposition != model.DispositionTransient {
-				t.Errorf("rate-limit disposition = %q, want %q: the bucket refills, so a backoff genuinely resolves it", m.Disposition, model.DispositionTransient)
+				t.Errorf("size-limit scope = %q, want %q: the room is still serving other members", m.Scope, model.ScopeMember)
 			}
 		}
 	}

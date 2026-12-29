@@ -23,6 +23,10 @@ var mcpTemplateKinds = map[string]string{
 	"guidelines": "community-guidelines", "classification": "classification",
 }
 
+// templatesLimit is navigate_templates' list and search maximum (S23-LIST-PAGE-500; the user, 2026-12-29): a larger limit
+// answers that many.
+const templatesLimit = 500
+
 type templateNavigation struct {
 	Action, TemplateType, SearchQuery, OutputMode string
 	TemplateID, InnovationPackID                  *uuid.UUID
@@ -64,7 +68,7 @@ func (input templateNavigation) search(w http.ResponseWriter, ctx context.Contex
 			kinds = append(kinds, kind)
 		}
 	}
-	page, err := svc.Search.MCPTemplates(ctx, input.SearchQuery, input.InnovationPackID, kinds, min(max(input.Limit, 1), 50))
+	page, err := svc.Search.MCPTemplates(ctx, input.SearchQuery, input.InnovationPackID, kinds, min(max(input.Limit, 1), templatesLimit))
 	if errors.Is(err, domain.ErrInvalid) {
 		return mcpToolFailure(w, "VALIDATION", "Set query to the words you want to find.")
 	}
@@ -116,7 +120,7 @@ func (input templateNavigation) read(ctx context.Context, svc app.MCPResourceSer
 	if err != nil {
 		return nil, err
 	}
-	limit := min(max(input.Limit, 1), 50)
+	limit := min(max(input.Limit, 1), templatesLimit)
 	return listMCPTemplates(packs, input.TemplateType, input.OutputMode, limit), nil
 }
 

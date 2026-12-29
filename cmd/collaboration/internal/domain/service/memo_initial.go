@@ -56,7 +56,7 @@ func EncodeMemoMarkdown(ctx context.Context, markdown string, maxBytes int) ([]b
 
 func (m *memoMarkdown) seedChildren(out *ycrdt.YXmlFragment, parent ast.Node, source []byte, marks ycrdt.Object, depth int) error {
 	for node := parent.FirstChild(); node != nil; node = node.NextSibling() {
-		if err := m.visit(depth, 0); err != nil {
+		if err := m.visit(depth); err != nil {
 			return err
 		}
 		if name, attrs := memoSeedMark(node, source); name != "" {

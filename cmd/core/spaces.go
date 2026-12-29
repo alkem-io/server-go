@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,7 +53,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	geocoding := &app.GeocodingConsumer{Actor: coreActor, Read: store.AboutLocationToGeocode, Store: store.StoreAboutCoordinates}
 	if cfg.Geocoding != nil {
 		geocoding.Find = (geoapify.Client{Endpoint: cfg.Geocoding.Endpoint, APIKey: cfg.Geocoding.APIKey,
-			HTTP: &http.Client{Timeout: 5 * time.Second}}).Geocode
+			HTTP: &http.Client{}}).Geocode
 	}
 	vcStore := &postgres.VCInvocationStore{Store: store, OpenSecret: config.OpenPersonaSecret}
 	vcInvocations := app.VCInvocations{Repository: vcStore, Actor: coreActor}

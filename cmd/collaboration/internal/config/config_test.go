@@ -202,8 +202,8 @@ func TestRedisLoadsURL(t *testing.T) {
 	}
 }
 
-// TestFileServiceLoadsSettings pins the WHOLE file-service input set: a URL and an
-// upload cap, and nothing else.
+// TestFileServiceLoadsSettings pins the WHOLE file-service input set: a URL, and
+// nothing else.
 //
 // It deliberately sets NO bucket id and NO authorization id. Both envs once
 // existed here and neither is read any more — the destination bucket is
@@ -216,12 +216,11 @@ func TestFileServiceLoadsSettings(t *testing.T) {
 	t.Setenv("CHECKPOINT_STORE", "file-service")
 	nativeBackend(t)
 	t.Setenv("FILE_SERVICE_URL", "http://fs:4003")
-	t.Setenv("MAX_UPLOAD_SIZE", "1048576")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.FileService.BaseURL != "http://fs:4003" || cfg.FileService.MaxUploadSize != 1048576 {
+	if cfg.FileService.BaseURL != "http://fs:4003" {
 		t.Errorf("FileService = %+v", cfg.FileService)
 	}
 	if cfg.AuthZEval.ServiceURL != "http://core:8443" {
@@ -229,39 +228,44 @@ func TestFileServiceLoadsSettings(t *testing.T) {
 	}
 }
 
-// TestMaxUploadSizeRejectsNegative asserts a negative MAX_UPLOAD_SIZE fails fast
-// rather than silently disabling the upload cap. The fileservice Put guard is
-// `limit > 0`, so a negative value would turn oversize rejection OFF (any-size
-// uploads pass) — a safety-limit corruption, not a disable (0 means "use
-// file-service's default ceiling").
-//
-// Non-vacuity: remove the `if maxUpload < 0` guard in loadCheckpointStoreConfig and this
-// test fails — Load returns nil for MAX_UPLOAD_SIZE=-1, admitting an uncapped store.
-func TestMaxUploadSizeRejectsNegative(t *testing.T) {
+// TestRemovedCollaborationLimitsAreNotRead: the collaboration service reads no
+// MAX_UPLOAD_SIZE (MAX_DOC_BYTES is its one stored-size limit), no connection
+// cap, no update rate, no flush-failure threshold and no circuit breaker. Values
+// that the old parsers refused now leave startup untouched.
+func TestRemovedCollaborationLimitsAreNotRead(t *testing.T) {
 	pinKnownGood(t)
 	t.Setenv("CHECKPOINT_STORE", "file-service")
 	nativeBackend(t)
 	t.Setenv("FILE_SERVICE_URL", "http://fs:4003")
-	t.Setenv("MAX_UPLOAD_SIZE", "-1")
-	if _, err := Load(); err == nil {
-		t.Fatal("MAX_UPLOAD_SIZE=-1: expected a fail-fast error (negative disables the cap), got nil")
+	for _, key := range []string{
+		"MAX_UPLOAD_SIZE", "MAX_CONNS_PER_ROOM", "UPDATE_RATE_PER_SEC", "UPDATE_BURST", "FLUSH_FAILURE_THRESHOLD",
+		"AUTH_BREAKER_FAILURE_THRESHOLD", "AUTH_BREAKER_TIMEOUT_SECONDS", "AUTH_BREAKER_HALF_OPEN_MAX_REQUESTS",
+	} {
+		t.Setenv(key, "-1")
+	}
+	if _, err := Load(); err != nil {
+		t.Fatalf("a removed limit is still read: %v", err)
 	}
 }
 
-// TestMaxUploadSizeZeroIsAllowed asserts 0 is accepted: it is the documented
-// "fall back to file-service's own 32 MiB ceiling" sentinel, not an error.
-func TestMaxUploadSizeZeroIsAllowed(t *testing.T) {
-	pinKnownGood(t)
-	t.Setenv("CHECKPOINT_STORE", "file-service")
-	nativeBackend(t)
-	t.Setenv("FILE_SERVICE_URL", "http://fs:4003")
-	t.Setenv("MAX_UPLOAD_SIZE", "0")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("MAX_UPLOAD_SIZE=0 should be accepted (use file-service default): %v", err)
-	}
-	if cfg.FileService.MaxUploadSize != 0 {
-		t.Fatalf("MaxUploadSize = %d, want 0", cfg.FileService.MaxUploadSize)
+// TestDeploymentRefusesRemovedCollaborationLimitKeys: a deployment file still
+// naming a removed limit refuses startup and names the key, rather than starting
+// with a setting nothing reads.
+func TestDeploymentRefusesRemovedCollaborationLimitKeys(t *testing.T) {
+	for _, key := range []string{
+		"max_upload_size", "max_conns_per_room", "update_rate_per_sec", "update_burst", "flush_failure_threshold",
+		"auth_breaker_failure_threshold", "auth_breaker_timeout_seconds", "auth_breaker_half_open_max_requests",
+	} {
+		t.Run(key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "alkemio.yml")
+			if err := os.WriteFile(path, []byte("collaboration:\n  "+key+": 1\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ALKEMIO_CONFIG_PATH", path)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "unknown settings: "+key) {
+				t.Fatalf("Load = %v, want unknown settings: %s", err, key)
+			}
+		})
 	}
 }
 
@@ -316,40 +320,12 @@ func TestAuthZEvalRequiresServiceURL(t *testing.T) {
 	}
 }
 
-func TestAuthZEvalLoadsBreakerDefaults(t *testing.T) {
-	pinKnownGood(t)
-	t.Setenv("AUTH_MODE", "header")
-	t.Setenv("AUTH_TOKEN_HEADER", "X-Alkemio-Actor-Id")
-	t.Setenv("AUTH_SERVICE_URL", "http://auth:6060")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.AuthZEval.BreakerFailureThreshold != 3 || cfg.AuthZEval.BreakerTimeoutSeconds != 15 {
-		t.Errorf("breaker defaults = %+v", cfg.AuthZEval)
-	}
-}
-
-func TestAuthZEvalDoesNotIgnoreMalformedCircuitBreakerLimits(t *testing.T) {
-	for _, key := range []string{"AUTH_BREAKER_FAILURE_THRESHOLD", "AUTH_BREAKER_HALF_OPEN_MAX_REQUESTS"} {
-		t.Run(key, func(t *testing.T) {
-			pinKnownGood(t)
-			t.Setenv("AUTHZ_MODE", "authzeval")
-			t.Setenv("AUTH_SERVICE_URL", "http://auth:6060")
-			t.Setenv(key, "not-an-integer")
-			if _, err := Load(); err == nil || !strings.Contains(err.Error(), key) {
-				t.Fatalf("malformed auth breaker setting was ignored or misreported: %v", err)
-			}
-		})
-	}
-}
-
 func TestLimitsDefaults(t *testing.T) {
 	pinKnownGood(t)
 	// Clear any ambient limit overrides so the test asserts the built-in defaults
 	// regardless of the runner's environment (getenv treats "" as unset).
 	for _, k := range []string{
-		"MAX_DOC_BYTES", "MAX_CONNS_PER_ROOM", "UPDATE_RATE_PER_SEC", "UPDATE_BURST",
+		"MAX_DOC_BYTES",
 		"CONTRIBUTION_WINDOW_SECONDS",
 		"IDLE_RELEASE_SECONDS", "SAVE_DEBOUNCE_MILLIS",
 	} {
@@ -362,9 +338,6 @@ func TestLimitsDefaults(t *testing.T) {
 	if cfg.Limits.MaxDocBytes != 30<<20 {
 		t.Errorf("MaxDocBytes = %d, want 30MiB", cfg.Limits.MaxDocBytes)
 	}
-	if cfg.Limits.MaxConnsPerRoom != 50 || cfg.Limits.UpdateRatePerSec != 0 {
-		t.Errorf("limit defaults = %+v", cfg.Limits)
-	}
 	if cfg.Limits.ContributionWindowSeconds != 600 {
 		t.Errorf("presence cadence defaults = %+v", cfg.Limits)
 	}
@@ -376,8 +349,6 @@ func TestLimitsDefaults(t *testing.T) {
 func TestLimitsOverridable(t *testing.T) {
 	pinKnownGood(t)
 	t.Setenv("MAX_DOC_BYTES", "1048576")
-	t.Setenv("MAX_CONNS_PER_ROOM", "8")
-	t.Setenv("UPDATE_RATE_PER_SEC", "20")
 	t.Setenv("CONTRIBUTION_WINDOW_SECONDS", "90")
 	t.Setenv("IDLE_RELEASE_SECONDS", "0") // immediate release
 	t.Setenv("SAVE_DEBOUNCE_MILLIS", "25")
@@ -385,8 +356,7 @@ func TestLimitsOverridable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Limits.MaxDocBytes != 1048576 || cfg.Limits.MaxConnsPerRoom != 8 ||
-		cfg.Limits.UpdateRatePerSec != 20 || cfg.Limits.ContributionWindowSeconds != 90 {
+	if cfg.Limits.MaxDocBytes != 1048576 || cfg.Limits.ContributionWindowSeconds != 90 {
 		t.Errorf("overridden limits = %+v", cfg.Limits)
 	}
 	if cfg.Limits.IdleReleaseSeconds != 0 || cfg.Limits.SaveDebounceMillis != 25 {
@@ -507,15 +477,10 @@ func TestPortAndIntegerParsingRejectNonsense(t *testing.T) {
 		{"non-numeric port", "PORT", "eighty"},
 		{"port zero", "PORT", "0"},
 		{"port above the range", "PORT", "70000"},
-		{"non-numeric size", "MAX_UPLOAD_SIZE", "big"},
+		{"non-numeric size", "MAX_DOC_BYTES", "big"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(tc.key, tc.value)
-			if tc.key == "MAX_UPLOAD_SIZE" {
-				t.Setenv("CHECKPOINT_STORE", "file-service")
-				nativeBackend(t)
-				t.Setenv("FILE_SERVICE_URL", "http://file-service:4003")
-			}
 			if _, err := Load(); err == nil {
 				t.Fatalf("%s=%q must fail startup rather than silently falling back to a default", tc.key, tc.value)
 			}
@@ -652,14 +617,6 @@ func TestNumericEnvRejectsMalformed(t *testing.T) {
 	}{
 		{key: "MAX_DOC_BYTES", val: "not-a-number"},
 		{key: "SAVE_DEBOUNCE_MILLIS", val: "12.5"},
-		{key: "MAX_UPLOAD_SIZE", val: "ten", extra: map[string]string{
-			"CHECKPOINT_STORE": "file-service",
-			"FILE_SERVICE_URL": "http://files:4000",
-		}},
-		{key: "AUTH_BREAKER_TIMEOUT_SECONDS", val: "soon", extra: map[string]string{ //nolint:gosec // G101: test-fixture env values (URLs/header names), not credentials.
-			"AUTH_MODE": "header", "AUTH_TOKEN_HEADER": "X-Alkemio-Actor-Id",
-			"AUTHZ_MODE": "authzeval", "AUTH_SERVICE_URL": "http://auth:6060",
-		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {

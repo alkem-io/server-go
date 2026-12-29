@@ -134,10 +134,6 @@ const (
 type SessionEndCode = string
 
 const (
-	// CodeUpdateRateExceeded means this member exceeded its update rate budget. The
-	// token bucket refills on its own, so reconnecting after a backoff genuinely
-	// resolves it.
-	CodeUpdateRateExceeded SessionEndCode = "update-rate-exceeded"
 	// CodeDocumentSizeLimitExceeded means this member sent an update that would push
 	// the document past MAX_DOC_BYTES. The update was refused BEFORE it was
 	// applied, so the document never grew and reconnecting works — but the
@@ -151,10 +147,9 @@ const (
 	// not merely pointless but a loop against a permanent refusal.
 	CodeDocumentDeleted SessionEndCode = "document-deleted"
 	// CodeEditsNotSaved means the in-memory document was abandoned WITHOUT being
-	// persisted, so edits made since the last successful flush are gone. All three
-	// no-flush teardowns report it:
-	// durability escalation, registry generation invalidation, and teardown after
-	// a panic on the document's own processing path. The client must surface data
+	// persisted, so edits made since the last successful flush are gone. Both
+	// no-flush teardowns report it: registry generation invalidation, and teardown
+	// after a panic on the document's own processing path. The client must surface data
 	// loss rather than silently reconnecting into an older document.
 	CodeEditsNotSaved SessionEndCode = "edits-not-saved"
 	// CodeServerShutdown means the service is going away (graceful shutdown, or an
@@ -163,8 +158,8 @@ const (
 	CodeServerShutdown SessionEndCode = "server-shutdown"
 
 	// CodeUpdateNotAccepted means an inbound update was refused by BACKPRESSURE:
-	// the room was ALIVE and its command buffer stayed full past the deadline. The
-	// update was NOT applied, NOT broadcast and NOT saved.
+	// the room was ALIVE and its command buffer stayed full until the connection
+	// ended. The update was NOT applied, NOT broadcast and NOT saved.
 	//
 	// BACKPRESSURE ONLY, and the narrowness is load-bearing. An enqueue is also
 	// refused when the room has left Active, and that case is deliberately SILENT
@@ -172,7 +167,7 @@ const (
 	// document-scoped end (document-deleted, edits-not-saved, server-shutdown). A
 	// member-scoped transient end from the refusal path would reach the
 	// connection's terminal boundary first and make the real one be refused — so a
-	// deletion or a data-loss escalation would reach the user as "try again later".
+	// deletion or a data-loss end would reach the user as "try again later".
 	// Teardown owns its own ending; this code speaks only for a live room that
 	// could not keep up.
 	//
@@ -242,9 +237,8 @@ type SessionEnd struct {
 
 // sessionEndTable is the ONE place a code's scope and disposition are decided.
 // Emitters name a code and get the rest, so the wire contract cannot drift
-// between the four teardown paths and the two per-member limits.
+// between the teardown paths and the per-member refusals.
 var sessionEndTable = map[SessionEndCode]SessionEnd{
-	CodeUpdateRateExceeded:        {CodeUpdateRateExceeded, ScopeMember, DispositionTransient},
 	CodeDocumentSizeLimitExceeded: {CodeDocumentSizeLimitExceeded, ScopeMember, DispositionManual},
 	CodeDocumentDeleted:           {CodeDocumentDeleted, ScopeDocument, DispositionTerminal},
 	CodeEditsNotSaved:             {CodeEditsNotSaved, ScopeDocument, DispositionTerminal},
@@ -307,9 +301,6 @@ const (
 	// ReasonNoUpdateAccess marks a read-only client whose authZ granted read but
 	// denied update-content, so the actor is a viewer (legacy "no-update-access").
 	ReasonNoUpdateAccess ReadOnlyReason = "no-update-access"
-	// ReasonRoomCapacityReached marks a read-only/refused client because the room
-	// is at its connection cap (ROOM_CAPACITY_REACHED).
-	ReasonRoomCapacityReached ReadOnlyReason = "room-capacity-reached"
 	// ReasonMultiUserNotAllowed marks the second writer on a document whose
 	// server-owned license permits only one live editor.
 	ReasonMultiUserNotAllowed ReadOnlyReason = "multi-user-not-allowed"
@@ -318,15 +309,13 @@ const (
 // CollaboratorModeReason is the code explaining a collaborator-mode
 // downgrade, carried in ControlMessage.Reason on a ControlCollaboratorMode. It
 // is the subset of reasons that drive today's collaborator-mode UX:
-// capacity/multi-user contention and inactivity.
+// multi-user contention and inactivity.
 type CollaboratorModeReason = string
 
 const (
 	// ReasonInactivity marks an idle collaborator downgraded to viewer after an
 	// explicitly configured inactivity window.
 	ReasonInactivity CollaboratorModeReason = "inactivity"
-	// ReasonRoomCapacityReached is shared with the
-	// read-only reasons above; they also surface as collaborator-mode reasons.
 )
 
 // ControlMessage is the JSON body of a WireControl message. Only the fields

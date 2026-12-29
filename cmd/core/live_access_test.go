@@ -40,7 +40,7 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 	server.Config.Protocols.SetUnencryptedHTTP2(true)
 	server.Start()
 	defer server.Close()
-	client, err := httpadapter.NewFileCoreClient(server.URL, 5*time.Second)
+	client, err := httpadapter.NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	defer client.Close()
 	batch := func(scope domain.AccessScope, pairs []domain.LiveAccessPair) map[domain.LiveAccessPair]domain.LiveAccessLevel {

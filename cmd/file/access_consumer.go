@@ -44,11 +44,9 @@ func serveAccessChanges(ctx context.Context, url string, logger *zap.Logger, rec
 				}
 				stop()
 			}
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			if closeErr := broker.Close(shutdown); closeErr != nil {
+			if closeErr := broker.Close(context.WithoutCancel(ctx)); closeErr != nil {
 				logger.Warn("close NATS", zap.Error(closeErr))
 			}
-			cancel()
 			if err == nil || ctx.Err() != nil {
 				return
 			}

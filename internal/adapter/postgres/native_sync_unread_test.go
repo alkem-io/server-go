@@ -80,7 +80,7 @@ func TestMatrixClassicUnreadUsesCurrentRoomAndThreadReceipts(t *testing.T) {
 	handler := &matrixclient.StateHandler{Messages: &app.NativeMessageService{Controls: controls}, ReceiptKinds: kinds, IDs: ids, Logger: logger, MaxRequestBytes: 2048}
 	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
 	require.NoError(t, err)
-	sync := &matrixclient.SyncRoutes{Tokens: tokens, Logger: logger, Envelopes: envelopes}
+	sync := &matrixclient.SyncRoutes{Tokens: tokens, Logger: logger, Envelopes: envelopes, MaxRequestBytes: 2048}
 	router := chi.NewRouter()
 	matrixclient.Mount(router, matrixclient.RouteGroup{
 		Authenticate: func(next http.Handler) http.Handler { return next },

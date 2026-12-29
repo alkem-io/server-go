@@ -79,11 +79,12 @@ The seed declares these families:
 
 Each core process runs one relay loop (`runOutboxRelay` in `cmd/core/outbox.go`). Every second it:
 
-1. reads up to 100 rows with `published_at IS NULL`, in `id` order;
+1. reads rows with `published_at IS NULL`, in `id` order, 100 at a time until a read returns fewer than 100 (a backlog is drained in one pass);
 2. publishes each to JetStream;
-3. after the broker acknowledges, sets `published_at` on the row matching both `id` and the `redelivery` it read.
+3. after the broker acknowledges, sets `published_at` on the row matching both `id` and the `redelivery` it read;
+4. reads the next 100 until a read comes back short, so one tick publishes the whole backlog.
 
-A batch stops at the first publish or write-back error and resumes on the next tick. Because the write-back follows the publish, a crash between the two republishes the row: delivery is at least once. Several core replicas may relay the same row; they send the same message id, which the broker deduplicates within its window.
+A run takes as long as the broker needs; no deadline of its own cuts it. It stops at the first publish or write-back error and resumes on the next tick. Because the write-back follows the publish, a crash between the two republishes the row: delivery is at least once. Several core replicas may relay the same row; they send the same message id, which the broker deduplicates within its window.
 
 A row older than its kind's lifetime is not published; a kind that never expires keeps retrying. It is deleted and an `audit_entry` with category `outbox`, action `abandoned` is written in the same transaction, recording the outbox id, kind, subject ids and age.
 
@@ -168,7 +169,7 @@ For each message the consumer (`internal/adapter/nats/consumer.go`):
 
 ### Coalescing consumers
 
-The `search` consumer runs in coalescing mode. After the first message it keeps pulling for a 250 ms window, up to 100 messages, then makes one reconcile call for the distinct targets of the whole window. Each message keeps its own admission check and is acknowledged only if all of its own targets succeeded. This turns a burst of edits to one entity into one index write.
+The `search` consumer runs in coalescing mode. After the first message it keeps pulling for a 250 ms window, every message that arrives in it, then makes one reconcile call for the distinct targets of the whole window. Each message keeps its own admission check and is acknowledged only if all of its own targets succeeded. This turns a burst of edits to one entity into one index write.
 
 ### Operator replay
 
@@ -316,7 +317,7 @@ The search index holds nothing that is not derived from PostgreSQL. Every write 
 - index writes carry no version;
 - deleting the index loses nothing: a full pass rebuilds it from the database.
 
-Search is on when `ELASTICSEARCH_URL` is set; core then also requires `COLLAB_EDIT_URL` and `FILE_INTERNAL_URL`, the private addresses it reads document text from, and refuses to start without them. The client (`internal/adapter/search/index.go`) uses an optional API key and an optional CA certificate as the only trust root. Every call has a 10-second timeout and client retries are disabled. Building the client contacts nothing, so core starts and serves while Elasticsearch is down.
+Search is on when `ELASTICSEARCH_URL` is set; core then also requires `COLLAB_EDIT_URL` and `FILE_INTERNAL_URL`, the private addresses it reads document text from, and refuses to start without them. The client (`internal/adapter/search/index.go`) uses an optional API key and an optional CA certificate as the only trust root. A call lasts as long as its caller's context: a search read has its request deadline, an index write its consumer's context. Client retries are disabled. Building the client contacts nothing, so core starts and serves while Elasticsearch is down.
 
 Writes and reads use different names (`internal/adapter/search/alias.go`):
 
@@ -370,7 +371,7 @@ The `content` of a document entry is read, at indexing time, from the service th
 | Whiteboard (`excalidraw`) | Collaboration, `GET /internal/whiteboards/{id}/search-text`: the text elements of the saved scene, deleted ones left out (`cmd/collaboration/internal/domain/service/whiteboard_search_text.go`) | 32 KiB |
 | Office document or PDF | File, `GET /internal/blob/{hash}/search-text?mime=`: text extracted from the stored file (`cmd/file/document_search_text.go`) | 1,000,000 UTF-16 code units |
 
-File extracts text from PDF, CSV, RTF, Word, Excel, PowerPoint and OpenDocument text, spreadsheet and presentation files. A source file over 15 MiB or of another type has no body text. Each read has a 5-second timeout. A body that cannot be read is indexed as empty, with a warning in the log; the entry itself is still written.
+File extracts text from PDF, CSV, RTF, Word, Excel, PowerPoint and OpenDocument text, spreadsheet and presentation files. A source file over 15 MiB or of another type has no body text. A read takes as long as the extraction needs, until the consumer's context ends. A body that cannot be read is indexed as empty, with a warning in the log; the entry itself is still written.
 
 ### How facts keep the index current
 
@@ -398,7 +399,7 @@ A build-time gate, `tools/gates/check_search_facts.py`, keeps the fact coverage 
 
 ### Full pass and reconcile
 
-A full pass is the outbox command `search.reindex.v1`, handled by the `search-reindex` consumer with a 30-minute acknowledgement wait (`internal/search/pass.go`):
+A full pass is the outbox command `search.reindex.v1`, handled by the `search-reindex` consumer (`internal/search/pass.go`). While the pass runs, the consumer tells the broker the command is in progress at half its acknowledgement deadline, so however long the pass takes, the command is not handed to a second core meanwhile:
 
 1. page through every entity of an indexed type and every template in the database, 500 ids at a time, and write the entry of each indexable one;
 2. page through every message, 500 ids at a time, and write the entry of each one that has searchable text;
@@ -419,7 +420,7 @@ A changed mapping changes the index name, so a new mapping version starts from a
 
 `search(input: SearchInput!)` (`internal/adapter/graphql/schema/search.graphql`, `internal/app/search.go`) returns one bucket per requested category, in seeded order.
 
-- Input: 1 to 5 terms of at most 128 characters; optional `scope` (a space), `stage`, `categories`, `types`; `size` times the number of categories at most 40.
+- Input: 1 to 5 terms of at most 128 characters; optional `scope` (a space), `stage`, `categories`, `types`; `size` is per bucket, at least 1, and a size above a bucket's maximum of 500 (`SearchBucketLimit`) is served as a full page of 500 with a cursor, never refused.
 - `types` takes `SearchResultType` values: `SPACE`, `SUBSPACE`, `CALLOUT`, `POST`, `WHITEBOARD`, `MEMO`, `COLLABORA_DOCUMENT`, `USER`, `ORGANIZATION` (`internal/app/search_types.go`). A type only narrows a category's declared tuples and never adds to them: `CALLOUT` and `POST` select posts by position, `WHITEBOARD` and `MEMO` select those document kinds, `COLLABORA_DOCUMENT` selects every other document kind, and `SPACE` and `SUBSPACE` select spaces by depth. A category that none of the given types applies to is left unrestricted.
 - Terms are matched as plain text with a `multi_match` over display name (weight 3), tags (weight 2), tagline, description, location, content and a space's purpose texts. They are never parsed as a query language.
 - Elasticsearch returns up to 1,000 ranked candidate ids per bucket and no content.
@@ -427,7 +428,7 @@ A changed mapping changes the index name, so a new mapping version starts from a
 - Returned hits are rendered from the database, not from the index. A second index query supplies the matched terms.
 - Bucket cursors are sealed and bound to the request's terms, scope, stage, types and category.
 
-At most eight searches are evaluated at once per core process, and the index work of one request is bounded to five seconds. When search is off, the index is unreachable, or the deadline passes, the query fails as unavailable; it does not return a partial answer.
+At most eight searches are evaluated at once per core process; a search beyond them waits for a slot as long as its caller does. The index work of one request has no deadline of its own: it runs under the request's context. When search is off, the index is unreachable, or the caller gives up, the query fails as unavailable; it does not return a partial answer.
 
 ### Search through MCP
 

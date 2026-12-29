@@ -17,7 +17,7 @@ import (
 )
 
 //nolint:gocyclo // One trace keeps queue pressure, concurrent readers and the durability assertions synchronized.
-func TestBlockedPreviewAndFullQueueDoNotDelayAnotherBoardDurability(t *testing.T) {
+func TestBlockedPreviewAndQueuedPreviewsDoNotDelayAnotherBoardDurability(t *testing.T) {
 	cfg := fastConfig()
 	cfg.IdleTimeout = 0
 	manager, _ := testManager(t, cfg)
@@ -26,7 +26,7 @@ func TestBlockedPreviewAndFullQueueDoNotDelayAnotherBoardDurability(t *testing.T
 	draw := make(chan struct{})
 	rendered := make(chan error, 1)
 	measureRenderer := os.Getenv("COLLAB_MEASURE_PREVIEWS") == "1"
-	worker := newPreviewWorker(context.Background(), 4, func(ctx context.Context, c previewCandidate) {
+	worker := newPreviewWorker(context.Background(), func(ctx context.Context, c previewCandidate) {
 		if c.id == "held-preview" {
 			close(started)
 			if measureRenderer {
@@ -86,13 +86,10 @@ func TestBlockedPreviewAndFullQueueDoNotDelayAnotherBoardDurability(t *testing.T
 	default:
 		t.Fatal("no close admission was observed")
 	}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 50; i++ {
 		if !worker.offer(previewTestCandidate(model.DocumentID(fmt.Sprintf("queued-%d", i)), "fixture")) {
-			t.Fatal("pending buffer refused its advertised capacity")
+			t.Fatal("the pending queue refused a document")
 		}
-	}
-	if worker.offer(previewTestCandidate("overflow", "fixture")) {
-		t.Fatal("accepted work over the bound")
 	}
 
 	memoDoc := ycrdt.NewDoc("memo-while-preview-blocked")

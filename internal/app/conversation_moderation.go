@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -59,7 +60,8 @@ func (s *ConversationModerationService) Update(ctx context.Context, in Conversat
 		in.Name = strings.TrimSpace(in.Name)
 		// An empty name clears the group's name.
 		if n := utf8.RuneCountInString(in.Name); n != 0 && n < 3 || n > 128 {
-			return ConversationUpdateResult{}, domain.ErrInvalid
+			return ConversationUpdateResult{}, &ValidationError{
+				Message: fmt.Sprintf("a group name is 3 to 128 characters, this one has %d", n), Cause: domain.ErrInvalid}
 		}
 	case ConversationInvite, ConversationKick, ConversationBan, ConversationUnban:
 		if in.Target == uuid.Nil || in.Target == actor.Effective {

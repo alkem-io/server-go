@@ -15,7 +15,7 @@ const DirectCandidates = `-- name: DirectCandidates :many
 WITH resource AS MATERIALIZED (
  SELECT r.id,r.parent_id,s.account_id,rc.direct_grant_existing_role
  FROM entity r JOIN entity_type_config rc ON rc.entity_type=r.entity_type LEFT JOIN space s ON s.id=r.id
- WHERE r.id=$1::uuid
+ WHERE r.id=$2::uuid
 ), sources AS (
  SELECT c.actor_id AS id FROM credential c JOIN resource r ON c.resource_id IN (r.id,r.parent_id)
  UNION SELECT e.id FROM entity e JOIN resource r ON e.parent_id=r.account_id
@@ -23,63 +23,79 @@ WITH resource AS MATERIALIZED (
  SELECT a.id,a.entity_type,COALESCE(p.display_name,'') AS display_name
  FROM sources s JOIN entity a ON a.id=s.id JOIN entity_type_config tc ON tc.entity_type=a.entity_type AND tc.is_actor
  LEFT JOIN profile p ON p.entity_id=a.id
- WHERE ($2::text IS NULL OR a.entity_type::text=$2::text)
-   AND ($3::text IS NULL OR p.display_name ILIKE '%'||$3::text||'%')
+ WHERE ($3::text IS NULL OR a.entity_type::text=$3::text)
+   AND ($4::text IS NULL OR p.display_name ILIKE '%'||$4::text||'%')
 ), rules AS MATERIALIZED (
  SELECT ((k.demand).actor_type).entity_type AS entity_type,k.admits,(k.policy).grant_privilege AS grant_privilege,
   (k.policy).direct_grant_new_holder AS direct_grant_new_holder,(k.policy).requires_entry_role AS requires_entry_role,
   (k.policy).requires_same_role_in_parent AS requires_same_role_in_parent,(k.policy).role AS role
  FROM authz_credential_role_selection(ARRAY(
-  SELECT DISTINCT ROW($1::uuid,$4::text::public.authz_credential_role,
+  SELECT DISTINCT ROW($2::uuid,$5::text::public.authz_credential_role,
    ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
   FROM actors a
  ),false) AS k(demand,policy,admits)
+ WHERE k.admits AND (k.policy).grant_privilege::text=ANY($6::text[])
+), ordered AS (
+ SELECT a.id,a.display_name,o.unpromoted,k.entity_type, k.admits, k.grant_privilege, k.direct_grant_new_holder, k.requires_entry_role, k.requires_same_role_in_parent, k.role,r.id AS resource_id,r.parent_id AS resource_parent,r.direct_grant_existing_role
+ FROM actors a JOIN rules k ON k.entity_type=a.entity_type CROSS JOIN resource r
+ CROSS JOIN LATERAL (SELECT NOT EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='promote'
+  AND (f.value).boolean_value) AS unpromoted) o
+ WHERE ($7::uuid IS NULL OR (o.unpromoted,a.display_name COLLATE "C",a.id)
+   >($8::boolean,$9::text COLLATE "C",$7::uuid))
+ ORDER BY o.unpromoted,a.display_name COLLATE "C",a.id
+ OFFSET 0
 )
-SELECT a.id,a.display_name,k.grant_privilege::text AS grant_privilege,
- (NOT EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='promote' AND (f.value).boolean_value))::boolean AS unpromoted,
- public.actor_active(a.id)::boolean AS active,
- k.admits::boolean AS declared,
- (public.membership_direct_grant_placement_allowed(r.id,a.id,k.direct_grant_new_holder)
-  OR EXISTS(SELECT FROM credential c WHERE c.actor_id=a.id AND c.resource_id=r.id
-   AND c.role::public.authz_relation=r.direct_grant_existing_role::public.authz_relation))::boolean AS placement,
- (k.requires_entry_role IS NULL OR EXISTS(SELECT FROM credential c
-   WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::public.authz_relation=k.requires_entry_role))::boolean AS entry_held,
- (NOT k.requires_same_role_in_parent OR EXISTS(SELECT FROM credential c
-   WHERE c.actor_id=a.id AND c.resource_id=r.parent_id AND c.role::public.authz_relation=k.role::public.authz_relation))::boolean AS parent_held,
- EXISTS(SELECT FROM credential c WHERE c.actor_id=a.id AND c.resource_id=r.id
-  AND c.role::public.authz_relation=k.role::public.authz_relation)::boolean AS held
-FROM actors a JOIN rules k ON k.entity_type=a.entity_type CROSS JOIN resource r
+SELECT o.id,o.display_name,o.unpromoted::boolean AS unpromoted
+FROM ordered o
+WHERE public.actor_active(o.id)
+ AND (public.membership_direct_grant_placement_allowed(o.resource_id,o.id,o.direct_grant_new_holder)
+  OR EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=o.resource_id
+   AND c.role::public.authz_relation=o.direct_grant_existing_role::public.authz_relation))
+ AND (o.requires_entry_role IS NULL OR EXISTS(SELECT FROM credential c
+   WHERE c.actor_id=o.id AND c.resource_id=o.resource_id AND c.role::public.authz_relation=o.requires_entry_role))
+ AND (NOT o.requires_same_role_in_parent OR EXISTS(SELECT FROM credential c
+   WHERE c.actor_id=o.id AND c.resource_id=o.resource_parent AND c.role::public.authz_relation=o.role::public.authz_relation))
+ AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=o.resource_id
+  AND c.role::public.authz_relation=o.role::public.authz_relation)
+ORDER BY o.unpromoted,o.display_name COLLATE "C",o.id
+LIMIT $1::int
 `
 
 type DirectCandidatesParams struct {
-	Resource  uuid.UUID
-	ActorType *string
-	Terms     *string
-	Role      string
+	PageLimit       int32
+	Resource        uuid.UUID
+	ActorType       *string
+	Terms           *string
+	Role            string
+	Allowed         []string
+	AfterID         *uuid.UUID
+	AfterUnpromoted *bool
+	AfterName       *string
 }
 
 type DirectCandidatesRow struct {
-	ID             uuid.UUID
-	DisplayName    string
-	GrantPrivilege string
-	Unpromoted     bool
-	Active         bool
-	Declared       bool
-	Placement      bool
-	EntryHeld      bool
-	ParentHeld     bool
-	Held           bool
+	ID          uuid.UUID
+	DisplayName string
+	Unpromoted  bool
 }
 
 // Actors setRoles could add the role to directly. Every direct grant needs a held entry role, the same role on the
 // parent, or a host account (placement same_account_at_root), so the sources are those holders and that account's actors.
 // The caller has read the role's declarations on the resource (RoleGrantPrivileges), so the role name is a role.
+// Only the actors setRoles would accept from this caller (allowed: the grant privileges the caller holds) are returned,
+// promoted first, then by display name (byte order) and id, after the cursor, page_limit at most: the per-actor checks run
+// in that order until the page is full (alkem-io/server-go#237).
 func (q *Queries) DirectCandidates(ctx context.Context, arg DirectCandidatesParams) ([]DirectCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, DirectCandidates,
+		arg.PageLimit,
 		arg.Resource,
 		arg.ActorType,
 		arg.Terms,
 		arg.Role,
+		arg.Allowed,
+		arg.AfterID,
+		arg.AfterUnpromoted,
+		arg.AfterName,
 	)
 	if err != nil {
 		return nil, err
@@ -88,18 +104,7 @@ func (q *Queries) DirectCandidates(ctx context.Context, arg DirectCandidatesPara
 	var items []DirectCandidatesRow
 	for rows.Next() {
 		var i DirectCandidatesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.DisplayName,
-			&i.GrantPrivilege,
-			&i.Unpromoted,
-			&i.Active,
-			&i.Declared,
-			&i.Placement,
-			&i.EntryHeld,
-			&i.ParentHeld,
-			&i.Held,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.DisplayName, &i.Unpromoted); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

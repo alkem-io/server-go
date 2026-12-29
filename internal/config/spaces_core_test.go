@@ -26,7 +26,7 @@ func spacesCoreEnvironment(t *testing.T) {
 func TestSpacesCoreConfigHasNoUnservedRuntimeDependencies(t *testing.T) {
 	spacesCoreEnvironment(t)
 	for _, key := range []string{"MATRIX_SERVER_NAME", "MATRIX_HOMESERVER_URL", "MATRIX_MAX_REQUEST_BYTES",
-		"MATRIX_SYNC_TOKEN_KEY", "MATRIX_SYNC_MAX_WAIT", "MATRIX_SYNC_POLL", "MATRIX_SYNC_TYPING_HORIZON",
+		"MATRIX_SYNC_TOKEN_KEY", "MATRIX_SYNC_MAX_WAIT",
 		"UPLOAD_PRIVATE_KEY", "WOPI_PUBLIC_KEYS", "CORE_INTERNAL_ADDRESS"} {
 		t.Setenv(key, "")
 	}
@@ -45,7 +45,7 @@ func TestCoreLoadsExplicitMatrixSyncConfiguration(t *testing.T) {
 	for key, value := range map[string]string{
 		"MATRIX_SERVER_NAME": "platform.test", "MATRIX_HOMESERVER_URL": "https://platform.test",
 		"MATRIX_MAX_REQUEST_BYTES": "1048576", "MATRIX_SYNC_TOKEN_KEY": strings.Repeat("ef", 32),
-		"MATRIX_SYNC_MAX_WAIT": "20s", "MATRIX_SYNC_POLL": "1s", "MATRIX_SYNC_TYPING_HORIZON": "10m",
+		"MATRIX_SYNC_MAX_WAIT": "20s",
 	} {
 		t.Setenv(key, value)
 	}

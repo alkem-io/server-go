@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -48,7 +47,7 @@ func TestMatrixMediaThumbnailRequiresReadAndReturnsPrivateOutput(t *testing.T) {
 			}))
 			startCoreH2C(t, verdict)
 			t.Cleanup(verdict.Close)
-			core, err := NewFileCoreClient(verdict.URL, time.Second)
+			core, err := NewFileCoreClient(verdict.URL)
 			require.NoError(t, err)
 			t.Cleanup(core.Close)
 			verdicts, err := fileverdict.NewCoreVerdictClient(core)

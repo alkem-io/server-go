@@ -38,7 +38,7 @@ type MyTasks struct {
 }
 
 func (s *MyTasks) Page(ctx context.Context, first int, after *string, selection SpaceSelection) (*MyTasksPage, error) {
-	limit, err := clampFirst(first)
+	limit, err := clampPage(&first, myTasksPageLimit)
 	if err != nil {
 		return nil, err
 	}

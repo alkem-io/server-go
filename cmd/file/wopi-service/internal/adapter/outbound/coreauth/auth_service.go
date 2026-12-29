@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -37,11 +36,12 @@ type AuthService struct {
 	FreshReads bool
 }
 
-func New(origin string, timeout time.Duration, documents app.ContentDocuments, system uuid.UUID) *AuthService {
+// New asks core at origin; each call ends with its caller's context.
+func New(origin string, documents app.ContentDocuments, system uuid.UUID) *AuthService {
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
 	return &AuthService{origin: strings.TrimRight(origin, "/"),
-		client:    &http.Client{Transport: &http.Transport{Protocols: protocols}, Timeout: timeout},
+		client:    &http.Client{Transport: &http.Transport{Protocols: protocols}},
 		documents: documents, system: system}
 }
 
@@ -94,7 +94,7 @@ func (s *AuthService) ask(ctx context.Context, path string, body map[string]stri
 		return nil, fmt.Errorf("core authorization check: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	answer, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return nil, err
 	}

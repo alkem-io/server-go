@@ -15,6 +15,10 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+// whiteboardListLimit is list_whiteboards' page maximum (S23-LIST-PAGE-500; the user, 2026-12-29): a larger limit is a full
+// page of it and a cursor.
+const whiteboardListLimit = 500
+
 func callListWhiteboards(w http.ResponseWriter, ctx context.Context, _ app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
 	input := struct {
 		Filter string
@@ -29,7 +33,7 @@ func callListWhiteboards(w http.ResponseWriter, ctx context.Context, _ app.White
 			return mcpToolFailure(w, "VALIDATION", mcpArguments)
 		}
 	}
-	limit := min(max(input.Limit, 1), 100)
+	limit := min(max(input.Limit, 1), whiteboardListLimit)
 	page, err := svc.WhiteboardPage(ctx, input.SortBy, input.Filter == "my_contributions", limit, input.Cursor)
 	if errors.Is(err, domain.ErrInvalid) {
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)

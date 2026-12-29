@@ -73,7 +73,6 @@ type durabilityMetrics struct {
 	// undurable is one entry per DocumentUndurable call, in order.
 	undurable []undurableSample
 	restored  int
-	escalated []time.Duration
 	// connClosed counts ConnClosed, so a test can prove the degraded state was
 	// visible BEFORE anyone was disconnected rather than at the same moment.
 	connClosed int
@@ -101,12 +100,6 @@ func (m *durabilityMetrics) DocumentDurabilityRestored(string) {
 	m.mu.Unlock()
 }
 
-func (m *durabilityMetrics) DocumentEscalated(_ string, undurableFor time.Duration) {
-	m.mu.Lock()
-	m.escalated = append(m.escalated, undurableFor)
-	m.mu.Unlock()
-}
-
 func (m *durabilityMetrics) ConnClosed() {
 	m.mu.Lock()
 	m.connClosed++
@@ -123,12 +116,6 @@ func (m *durabilityMetrics) restoredCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.restored
-}
-
-func (m *durabilityMetrics) escalations() []time.Duration {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]time.Duration(nil), m.escalated...)
 }
 
 // controlMessages returns every control message the client received, decoded.

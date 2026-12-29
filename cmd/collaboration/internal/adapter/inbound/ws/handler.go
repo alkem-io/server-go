@@ -162,8 +162,8 @@ func (h *Handler) serve(ctx context.Context, conn *websocket.Conn, id model.Docu
 	})
 	if err != nil {
 		// A refused join closes the upgraded socket with a reason-specific status:
-		// room-full is retryable, access-denied is a policy violation, and a
-		// fail-closed authZ error is internal.
+		// access-denied is a policy violation, and a fail-closed authZ error is
+		// internal.
 		status, reason := joinCloseStatus(err)
 		h.Logger.Warn("room join refused", zap.String("doc", string(id)), zap.Error(err))
 		_ = conn.Close(status, reason)
@@ -210,21 +210,15 @@ func (h *Handler) readLoop(ctx context.Context, conn *websocket.Conn, session *s
 			// y-protocols framing is binary; ignore stray text frames.
 			continue
 		}
-		session.Forward(data)
+		session.Forward(ctx, data)
 	}
 }
 
 // joinCloseStatus maps a refused-join error to a WebSocket close status and
-// reason. A full room is retryable, access denial is a policy violation, and
-// any other error (a fail-closed authZ failure) is internal.
-// The close reason for a full room is the canonical room-capacity-reached code
-// so the client preserves its read-only/collaborator-mode UX granularity
-// — the join is refused (no control frame is sent on a refused join), so the code
-// rides the close reason instead.
+// reason. Access denial is a policy violation, and any other error (a
+// fail-closed authZ failure) is internal.
 func joinCloseStatus(err error) (websocket.StatusCode, string) {
 	switch {
-	case errors.Is(err, service.ErrRoomFull):
-		return websocket.StatusTryAgainLater, model.ReasonRoomCapacityReached
 	case errors.Is(err, service.ErrForbidden), errors.Is(err, service.ErrDocumentUnknown):
 		// ONE refusal for both. A separate status or reason for "no such document"
 		// would let anyone holding a socket enumerate which document ids exist by

@@ -2,7 +2,6 @@ package config
 
 import (
 	"crypto/ed25519"
-	"strconv"
 	"time"
 
 	"github.com/alkem-io/server-go/internal/logging"
@@ -15,10 +14,9 @@ type File struct {
 	CacheMaxResidence time.Duration
 	Shared            Shared
 	FileServe
-	InternalAddress     string
-	UploadPublicKeys    map[string]ed25519.PublicKey
-	UploadStallTimeout  time.Duration
-	InternalUploadLimit int64
+	InternalAddress    string
+	UploadPublicKeys   map[string]ed25519.PublicKey
+	UploadStallTimeout time.Duration
 	// ReplicaInterval paces the replication passes; it has no code default (legacy's 10 s floor is the deployments' value).
 	ReplicaInterval time.Duration
 	// WOPI configures the moved WOPI service; it is mounted only when its Collabora URL is set.
@@ -48,10 +46,6 @@ func LoadFile() (File, error) {
 	if err != nil {
 		return File{}, logging.Diagnostic("FILE_UPLOAD_STALL_TIMEOUT must be a positive duration")
 	}
-	internalUploadLimit, err := strconv.ParseInt(inputs.String("MAX_UPLOAD_SIZE", "33554432"), 10, 64)
-	if err != nil || internalUploadLimit <= 0 || internalUploadLimit > 1<<30 {
-		return File{}, logging.Diagnostic("MAX_UPLOAD_SIZE must be a positive byte count of at most 1 GiB")
-	}
 	replicaInterval, err := time.ParseDuration(inputs.String("FILE_REPLICA_INTERVAL", ""))
 	if err != nil || replicaInterval <= 0 {
 		return File{}, logging.Diagnostic("FILE_REPLICA_INTERVAL is required: a positive duration such as 10s")
@@ -79,7 +73,7 @@ func LoadFile() (File, error) {
 	if cache.MaxResidence <= 0 {
 		return File{}, logging.Diagnostic("file.cache.max_residence must be a positive duration")
 	}
-	return File{Logging: inputs.Logging(), Imaging: imaging, CacheMaxResidence: cache.MaxResidence, Shared: inputs.Shared, FileServe: serve, InternalAddress: inputs.String("FILE_INTERNAL_ADDRESS", ":8443"), UploadPublicKeys: keys, UploadStallTimeout: stall, InternalUploadLimit: internalUploadLimit,
+	return File{Logging: inputs.Logging(), Imaging: imaging, CacheMaxResidence: cache.MaxResidence, Shared: inputs.Shared, FileServe: serve, InternalAddress: inputs.String("FILE_INTERNAL_ADDRESS", ":8443"), UploadPublicKeys: keys, UploadStallTimeout: stall,
 		ReplicaInterval: replicaInterval, WOPI: wopi, NATSURL: natsURL, Trust: loadTrust(inputs), CollabInternalURL: collab, PublicFileOrigin: publicOrigin}, inputs.Err()
 }
 

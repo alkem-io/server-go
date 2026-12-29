@@ -6,7 +6,6 @@ import (
 	"errors"
 	"expvar"
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
@@ -109,8 +108,7 @@ func observeFileRoutes(r chi.Router, service app.ActorContext, targets map[strin
 		writeJSON(w, vars)
 	})
 	r.Get("/metrics", func(w http.ResponseWriter, req *http.Request) {
-		ctx, cancel := context.WithTimeout(app.WithActor(req.Context(), service), 5*time.Second)
-		defer cancel()
+		ctx := app.WithActor(req.Context(), service)
 		var open []string
 		for name := range targets {
 			if circuit.Down(name) {

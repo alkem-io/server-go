@@ -14,10 +14,6 @@ import (
 	"github.com/alkem-io/server-go/internal/identity"
 )
 
-// identityScanWindow is the most provider pages one identities operation reads (provisional: to be set so
-// the operation stays under 500 ms).
-const identityScanWindow = 2
-
 type identityPosition struct {
 	Token  string `json:"token"`
 	Offset int    `json:"offset"`
@@ -39,14 +35,16 @@ type IdentityReadService struct {
 		HasPrivilege(ctx context.Context, actor, target uuid.UUID, privilege string) (bool, error)
 	}
 	Provider interface {
-		ListIdentities(ctx context.Context, token string) ([]identity.ProviderIdentity, string, error)
+		// ListIdentities reads the provider page at token: size identities, or the provider's whole page when size is 0.
+		ListIdentities(ctx context.Context, token string, size int) ([]identity.ProviderIdentity, string, error)
 	}
 }
 
-// Identities filters the provider's listing by verification under PLATFORM_USERS_ADMIN, reading at most the window's pages
-// from the cursor's position; hasNextPage holds while a lookahead match or a further provider page remains.
+// Identities filters the provider's listing by verification under PLATFORM_USERS_ADMIN, reading provider pages from the
+// cursor's position until first matches and a lookahead are found or the provider has no more; hasNextPage holds while a
+// lookahead match remains.
 func (s *IdentityReadService) Identities(ctx context.Context, verification string, first int, after *string) (*IdentityPage, error) {
-	if _, err := clampFirst(first); err != nil {
+	if _, err := clampPage(&first, identitiesPageLimit); err != nil {
 		return nil, err
 	}
 	at := identityPosition{}
@@ -66,12 +64,16 @@ func (s *IdentityReadService) Identities(ctx context.Context, verification strin
 	return s.scan(ctx, at, verification, first)
 }
 
-// scan reads at most the window's provider pages from at, returning at the lookahead match; otherwise the page ends at
-// the first unread provider page, or at its last edge when the provider has no more.
+// scan reads provider pages from at, returning at the lookahead match; otherwise the page ends at its last edge when the
+// provider has no more (#237 A-O40: no window of pages ends it short).
 func (s *IdentityReadService) scan(ctx context.Context, at identityPosition, verification string, first int) (*IdentityPage, error) {
 	page, next := &IdentityPage{Edges: []IdentityEdge{}}, &at
-	for read := 0; read < identityScanWindow && next != nil; read++ {
-		rows, token, err := s.Provider.ListIdentities(ctx, next.Token)
+	for read := 0; next != nil; read++ {
+		size := 0 // a verification filter reads whole provider pages; without one, every row read is an edge or the lookahead
+		if verification == "" {
+			size = next.Offset + first + 1 - len(page.Edges)
+		}
+		rows, token, err := s.Provider.ListIdentities(ctx, next.Token, size)
 		switch {
 		case err == nil:
 		case read == 0 && next.Token != "" && errors.Is(err, domain.ErrInvalid): // the provider refused the caller's cursor
@@ -93,9 +95,7 @@ func (s *IdentityReadService) scan(ctx context.Context, at identityPosition, ver
 			next = &identityPosition{Token: token}
 		}
 	}
-	if next != nil {
-		page.HasNext, page.EndCursor = true, new(encodeJSONCursor(*next))
-	} else if n := len(page.Edges); n > 0 {
+	if n := len(page.Edges); n > 0 {
 		page.EndCursor = &page.Edges[n-1].Cursor
 	}
 	return page, nil

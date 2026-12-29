@@ -10,12 +10,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// collaboraProbeTimeout bounds the per-request Collabora reachability probe so a
-// hung or slow Collabora yields a prompt "unreachable" without delaying the
-// readiness response. It is independent of the 30s discovery-fetch
-// timeout.
-const collaboraProbeTimeout = 2 * time.Second
-
 // dbPinger is the subset of *pgxpool.Pool the health check needs. An interface
 // so the handler is unit-testable without a live database.
 type dbPinger interface {
@@ -70,12 +64,10 @@ func (r healthResponse) Render(w http.ResponseWriter, statusCode int) {
 
 // ServeHTTP handles GET /health. Hard dependencies (own db; nats when
 // configured) determine the HTTP status. Collabora is a soft dependency: it is
-// probed once per request (≤2s) on the healthy path and reported in the body
-// only — it never changes the status code.
+// probed once per request on the healthy path and reported in the body
+// only — it never changes the status code. Both checks end with the caller's request.
 func (h *HealthHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-
+	ctx := r.Context()
 	if err := h.wopiPool.Ping(ctx); err != nil {
 		h.logger.Warn("wopi db health check failed", zap.Error(err))
 		healthResponse{Status: "db_unavailable"}.Render(w, http.StatusServiceUnavailable)
@@ -90,10 +82,7 @@ func (h *HealthHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	resp := healthResponse{Status: "ok"}
 	if h.prober != nil {
-		probeCtx, probeCancel := context.WithTimeout(r.Context(), collaboraProbeTimeout)
-		defer probeCancel()
-
-		reachable, lastSuccess := h.prober.Probe(probeCtx)
+		reachable, lastSuccess := h.prober.Probe(ctx)
 		if reachable {
 			resp.Collabora = "reachable"
 		} else {

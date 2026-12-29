@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -89,7 +88,7 @@ func TestFileCoreClientUsesH2CAndCanonicalWire(t *testing.T) {
 	}))
 	startCoreH2C(t, server)
 	defer server.Close()
-	client, err := NewFileCoreClient(server.URL, time.Second)
+	client, err := NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	defer client.Close()
 	role := "content"

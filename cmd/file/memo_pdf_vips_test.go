@@ -53,8 +53,8 @@ func TestMemoImageTurnsUprightByItsEXIF(t *testing.T) {
 	require.NoError(t, jpeg.Encode(&plain, stored, &jpeg.Options{Quality: 95}))
 	const exif = "Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00" // Orientation 6
 	rotated := append(append([]byte{0xFF, 0xD8, 0xFF, 0xE1, 0, byte(len(exif) + 2)}, exif...), plain.Bytes()[2:]...)
-	id, size := uuid.New(), 0
-	upright, err := memoImage(t.Context(), memoTestFiles(map[uuid.UUID][]byte{id: rotated}), memoTestImaging(t), id, &size)
+	id := uuid.New()
+	upright, err := memoImage(t.Context(), memoTestFiles(map[uuid.UUID][]byte{id: rotated}), memoTestImaging(t), id)
 	require.NoError(t, err)
 	shown, err := jpeg.Decode(bytes.NewReader(upright))
 	require.NoError(t, err)

@@ -102,3 +102,39 @@ func TestHierarchyFreshMembershipNarrowsRowsEdgesAndRoot(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, domain.ErrNotFound, "an unavailable verdict fails the request; it is not a denial")
 }
+
+// A limit above the hierarchy maximum of 500 is served as a full page of 500 with a continuation anchor, never refused;
+// paging by the anchor reaches every room once (S23-LIST-PAGE-500).
+func TestHierarchyServesTheMaximumPageAndPagesThroughTheRest(t *testing.T) {
+	ctx := context.Background()
+	root := uuid.New()
+	at := time.Date(2026, 10, 22, 0, 0, 0, 0, time.UTC)
+	nodes := []app.ProjectedNode{{ID: root, EntityType: "space", Readable: true, Joined: true, CreatedAt: at}}
+	want := map[uuid.UUID]bool{root: true}
+	for i := 1; i <= 620; i++ {
+		id := uuid.New()
+		want[id] = true
+		nodes = append(nodes, app.ProjectedNode{ID: id, EntityType: "room", ProjectedParentID: &root, Readable: true, Joined: true, CreatedAt: at.Add(time.Duration(i) * time.Second)})
+	}
+	service := &app.NativeHierarchyService{Projection: snapshotProjection{nodes}, Membership: freshMembership{}}
+	seen := map[uuid.UUID]int{}
+	var after *uuid.UUID
+	var sizes []int
+	for {
+		page, err := service.Hierarchy(ctx, app.HierarchyQuery{ActorID: uuid.New(), RootID: root, MaxDepth: -1, Limit: 100000, After: after})
+		require.NoError(t, err)
+		sizes = append(sizes, len(page.Rooms))
+		for _, room := range page.Rooms {
+			seen[room.Node.ID]++
+		}
+		if page.Next == nil {
+			break
+		}
+		after = page.Next
+	}
+	require.Equal(t, []int{500, 121}, sizes)
+	require.Len(t, seen, len(want))
+	for id := range want {
+		require.Equal(t, 1, seen[id])
+	}
+}

@@ -7,10 +7,14 @@ import (
 	"github.com/google/uuid"
 )
 
+// Each Matrix list the client sizes names its own page maximum until release: 500 (S23-LIST-PAGE-500; the user, 2026-12-29). A
+// larger limit is a full page of 500 and the continuation token, never a refusal.
 const (
-	maxTimelineWindow = 100
-	// Synapse v1.132.0 caps /messages pagination at 1000 (synapse/streams/config.py:36,77-78).
-	maxRoomHistoryPage = 1000
+	syncTimelineLimit     = 500
+	threadTimelineLimit   = 500
+	relationTimelineLimit = 500
+	contextNeighborLimit  = 500
+	roomHistoryPageLimit  = 500
 )
 
 func timelineSenders(events []MessageView) []uuid.UUID {

@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -33,7 +32,7 @@ func TestFileCoreClientPropagatesSnapshotAndRenameTransportOutcomes(t *testing.T
 	}))
 	startCoreH2C(t, server)
 	t.Cleanup(server.Close)
-	client, err := NewFileCoreClient(server.URL, time.Second)
+	client, err := NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 	for _, tc := range []struct{ name, body string }{
@@ -77,7 +76,7 @@ func TestFileCoreClientCancelsAnInFlightSnapshot(t *testing.T) {
 	}))
 	startCoreH2C(t, server)
 	t.Cleanup(server.Close)
-	client, err := NewFileCoreClient(server.URL, 5*time.Second)
+	client, err := NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 	ctx, cancel := context.WithCancel(t.Context())

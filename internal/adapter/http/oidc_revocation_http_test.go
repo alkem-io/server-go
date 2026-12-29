@@ -25,6 +25,24 @@ func (failedIssuerGrantMark) MarkDeviceGrantRevoked(context.Context, app.DeviceG
 	return errors.New("native commit failed after issuer success")
 }
 
+// deadlineHydra records, per lookup and key removal, whether the call's context carries a deadline.
+type deadlineHydra struct {
+	app.HydraAdmin
+	deadlines []bool
+}
+
+func (d *deadlineHydra) Introspect(ctx context.Context, token string) (*app.HydraIntrospection, error) {
+	_, set := ctx.Deadline()
+	d.deadlines = append(d.deadlines, set)
+	return d.HydraAdmin.Introspect(ctx, token)
+}
+
+func (d *deadlineHydra) DeleteConsentSession(ctx context.Context, consentRequestID uuid.UUID) error {
+	_, set := ctx.Deadline()
+	d.deadlines = append(d.deadlines, set)
+	return d.HydraAdmin.DeleteConsentSession(ctx, consentRequestID)
+}
+
 func TestIssuerDeviceRevocationRetriesTheExactFamilyOverHTTP(t *testing.T) {
 	h := newOIDCHarness(t)
 	ctx := h.deviceContext(t.Context())
@@ -94,8 +112,13 @@ func TestIssuerDeviceRevocationRetriesTheExactFamilyOverHTTP(t *testing.T) {
 	active, err := h.svc.Authenticate(ctx, "survivor-access")
 	require.NoError(t, err)
 	require.Equal(t, survivor.ConsentRequestID, active.ConsentRequestID)
-	// A revocation completed here answers the browser itself, with the supplied cross-origin boundary.
+	// A revocation completed here answers the browser itself, with the supplied cross-origin boundary. The route sets
+	// no deadline of its own: every Hydra call runs on the caller's context, however long Hydra takes.
+	probe := &deadlineHydra{HydraAdmin: h.svc.Hydra}
+	h.svc.Hydra = probe
 	completed := call("element-web", "survivor-refresh")
+	require.NotEmpty(t, probe.deadlines)
+	require.NotContains(t, probe.deadlines, true, "no Hydra call of the revocation carries a deadline")
 	require.Equal(t, http.StatusOK, completed.Code)
 	require.Equal(t, "*", completed.Header().Get("Access-Control-Allow-Origin"))
 	require.Empty(t, completed.Header().Get("X-Example-Issuer"), "answered here, not forwarded")

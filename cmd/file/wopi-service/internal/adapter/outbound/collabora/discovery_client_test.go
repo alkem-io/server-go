@@ -107,48 +107,38 @@ func TestDiscoveryClient_FetchDiscovery_PlaceholderBody_Unreachable(t *testing.T
 	}
 }
 
-// The discovery body read is bounded (LimitReader) so a hung/oversized response
-// cannot blow the probe budget. The server writes exactly the cap's worth of
-// bytes and then holds the connection open WITHOUT closing it (no EOF). This is
-// what makes the test defend the invariant: a bounded read returns promptly once
-// the cap is reached (the all-"A" body fails XML parsing → error), whereas an
-// unbounded io.ReadAll would block waiting for EOF until the client timeout —
-// caught by the deadline below. (A server that wrote a finite body and closed
-// would let an unbounded read pass too, so it would NOT distinguish bounded from
-// unbounded.)
-func TestDiscoveryClient_FetchDiscovery_BoundedBody(t *testing.T) {
-	release := make(chan struct{})
-
+// A discovery document above the removed 1 MiB read cap is read whole and parsed.
+func TestDiscoveryClient_FetchDiscovery_LargeDocument(t *testing.T) {
+	padding := "<!--" + string(bytes.Repeat([]byte("A"), 2<<20)) + "-->"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			t.Error("test server ResponseWriter is not an http.Flusher")
-			return
-		}
+		_, _ = w.Write([]byte(testDiscoveryXML + padding))
+	}))
+	defer srv.Close()
+
+	data, err := NewDiscoveryClient(srv.URL).FetchDiscovery(context.Background())
+	if err != nil {
+		t.Fatalf("a 2 MiB discovery document must parse: %v", err)
+	}
+	if len(data.Actions) != 3 || data.ProofKey.Modulus != "abc" {
+		t.Errorf("parsed discovery = %+v", data)
+	}
+}
+
+// A Collabora that never finishes its answer holds the fetch until the caller's own deadline, not a private one.
+func TestDiscoveryClient_FetchDiscovery_CallerDeadline(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		// Exactly the cap: a bounded reader consumes all of it and stops (no
-		// extra bytes left for the server to block on); an unbounded reader
-		// consumes it and then blocks waiting for more.
-		_, _ = w.Write(bytes.Repeat([]byte("A"), maxDiscoveryBytes))
-		flusher.Flush()
+		w.(http.Flusher).Flush()
 		<-release // hold the connection open; never send EOF
 	}))
-	// Defer order matters: close(release) must run BEFORE srv.Close(), because
-	// httptest's Close() blocks until the in-flight handler returns and the
-	// handler is parked on <-release. LIFO ⇒ register srv.Close() first.
+	// close(release) must run before srv.Close(), which waits for the parked handler.
 	defer srv.Close()
 	defer close(release)
 
-	done := make(chan error, 1)
-	client := NewDiscoveryClient(srv.URL)
-	go func() { _, err := client.FetchDiscovery(context.Background()); done <- err }()
-
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("expected error for an all-'A' body read up to the cap")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("FetchDiscovery did not return promptly — body read is not bounded")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := NewDiscoveryClient(srv.URL).FetchDiscovery(ctx); err == nil || ctx.Err() == nil {
+		t.Fatalf("FetchDiscovery error = %v (caller context %v), want it ended by the caller's deadline", err, ctx.Err())
 	}
 }

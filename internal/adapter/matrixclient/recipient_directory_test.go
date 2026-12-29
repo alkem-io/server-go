@@ -71,7 +71,7 @@ func TestMatrixRecipientDirectoryNarrowsResultsToReadableProfiles(t *testing.T) 
 	require.JSONEq(t, `{"limited":true,"results":[{"display_name":"Visible","user_id":"`+ids.User(visible)+`","avatar_url":"`+ids.Media(avatar)+`"}]}`, result)
 	require.NotContains(t, result, ids.User(hidden))
 
-	const maxPage = 100
+	const maxPage = 500
 	fixture.rows = make([]app.DirectoryCursor, maxPage+1)
 	for i := range fixture.rows {
 		id := uuid.New()
@@ -82,7 +82,7 @@ func TestMatrixRecipientDirectoryNarrowsResultsToReadableProfiles(t *testing.T) 
 		Limited bool                `json:"limited"`
 		Results []map[string]string `json:"results"`
 	}
-	result = call(`{"search_term":"visitor","limit":101}`, true, http.StatusOK)
+	result = call(`{"search_term":"visitor","limit":1000}`, true, http.StatusOK)
 	require.NoError(t, json.Unmarshal([]byte(result), &page))
 	require.True(t, page.Limited)
 	require.Len(t, page.Results, maxPage)

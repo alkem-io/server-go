@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -18,18 +17,15 @@ import (
 
 func TestCoreOriginAndDownloadIdentity(t *testing.T) {
 	for _, origin := range []string{"%", "https://core.example", "http://user:secret@core.example", "http://core.example/private", "http://core.example?token=secret", "http://core.example#fragment", "http:"} {
-		client, err := NewFileCoreClient(origin, time.Second)
+		client, err := NewFileCoreClient(origin)
 		require.Error(t, err, origin)
 		require.Nil(t, client)
 	}
-	client, err := NewFileCoreClient("http://core.example", 0)
-	require.Error(t, err)
-	require.Nil(t, client)
 	var calls atomic.Int32
 	core := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusForbidden) }))
 	startCoreH2C(t, core)
 	defer core.Close()
-	client, err = NewFileCoreClient(core.URL, time.Second)
+	client, err := NewFileCoreClient(core.URL)
 	require.NoError(t, err)
 	defer client.Close()
 	verdicts, err := fileverdict.NewCoreVerdictClient(client)

@@ -88,7 +88,7 @@ func mcpFaceHeaders[T any](ctx context.Context, boot *BootService, selection Spa
 	for i, row := range rows {
 		ids[i] = id(row)
 	}
-	faces, err := boot.Reader.Page(ctx, SubtreeQuery{IDs: ids, Selection: selection, Keyed: keyed}, len(ids), nil)
+	faces, err := boot.Reader.Page(ctx, SubtreeQuery{IDs: ids, Selection: selection, Keyed: keyed}, len(ids), len(ids), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,7 @@ func (s MCPResourceService) WhiteboardPage(ctx context.Context, sortBy string, o
 		return MCPFacePage[MCPBoardCandidate]{}, domain.ErrInvalid
 	}
 	// Keep small pages small. Refill only when the verdicts leave the page short.
-	width := int32(min(limit+2, 101)) // #nosec G115 -- callListWhiteboards clamps limit to 1 through 100.
+	width := int32(limit + 2) // #nosec G115 -- callListWhiteboards clamps limit to 1 through its whiteboardListLimit.
 	boardID := func(row MCPBoardCandidate) uuid.UUID { return row.ID }
 	return readMCPFaces(ctx, s.Boot, SpaceSelection{Fields: []string{"id", "displayName", "about", "description", "url"}, Parents: true},
 		limit, []int32{width, 2 * width, 4 * width}, position, cursor != nil, func(ctx context.Context, key *uuid.UUID, sample int32) ([]MCPBoardCandidate, error) {
@@ -203,12 +203,21 @@ type mcpActivityPosition struct {
 	Roots map[uuid.UUID]mcpActivityAnchor `json:"r"`
 }
 
+// DaysBefore is the start of a window of days ending at now, held at year 1: nothing predates it, and an earlier time
+// overflows the microseconds of a cursor and of the database's timestamps (an MCP window has no upper bound, #237 A-O39).
+func DaysBefore(now time.Time, days int) time.Time {
+	if since := now.AddDate(0, 0, -days); since.After(time.Time{}) {
+		return since
+	}
+	return time.Time{}
+}
+
 func (s MCPResourceService) CommunityActivityPage(ctx context.Context, guard Guard, query MCPCommunityActivityQuery, days int, cursor *string) ([]MCPActivityGroup, *string, error) {
 	position, err := mcpPosition[mcpActivityPosition](ctx, s.CursorKey, cursor, []any{"community_activity_summary", days, query.Types})
 	if err != nil || cursor != nil && (position.After.Since == 0 || len(position.After.Roots) == 0) {
 		return nil, nil, domain.ErrInvalid
 	}
-	query.Since = time.Now().AddDate(0, 0, -days).Truncate(time.Microsecond)
+	query.Since = DaysBefore(time.Now(), days).Truncate(time.Microsecond)
 	if cursor != nil {
 		query.Since = time.UnixMicro(position.After.Since)
 	}
@@ -257,7 +266,7 @@ func (s MCPResourceService) activityRoots(ctx context.Context, after map[uuid.UU
 		return nil, nil
 	}
 	page, err := s.Boot.Reader.Page(ctx, SubtreeQuery{IDs: ids,
-		Selection: SpaceSelection{Fields: []string{"id", "displayName", "about"}}}, len(ids), nil)
+		Selection: SpaceSelection{Fields: []string{"id", "displayName", "about"}}}, len(ids), len(ids), nil)
 	if err != nil {
 		return nil, err
 	}

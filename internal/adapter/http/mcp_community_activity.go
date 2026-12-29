@@ -20,6 +20,10 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+// communityActivityLimit is community_activity_summary's page maximum per community (S23-LIST-PAGE-500; the user,
+// 2026-12-29): a larger limit is a full page of it and a cursor.
+const communityActivityLimit = 500
+
 func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
 	input := struct {
 		AnalysisType    string
@@ -36,7 +40,7 @@ func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.
 			return mcpToolFailure(w, "VALIDATION", mcpArguments)
 		}
 	}
-	query := app.MCPCommunityActivityQuery{PerRoot: min(max(input.Limit, 1), 100),
+	query := app.MCPCommunityActivityQuery{PerRoot: min(max(input.Limit, 1), communityActivityLimit),
 		WithExcerpts: input.AnalysisType != "summary"}
 	if len(input.Types) != 0 {
 		slices.Sort(input.Types)
@@ -48,7 +52,7 @@ func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.
 	var descriptions map[uuid.UUID]string
 	err := svc.Boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
 		var err error
-		groups, next, err = svc.CommunityActivityPage(ctx, edit.Guard, query, int(min(max(input.DaysBack, 1), 365)), input.Cursor)
+		groups, next, err = svc.CommunityActivityPage(ctx, edit.Guard, query, int(max(input.DaysBack, 1)), input.Cursor)
 		if err != nil || len(groups) == 0 || !query.WithExcerpts {
 			return err
 		}
@@ -88,7 +92,7 @@ func communityActivityDescriptions(ctx context.Context, svc app.MCPResourceServi
 	}
 	if len(subjects) != 0 {
 		page, err := svc.Boot.Reader.Page(ctx, app.SubtreeQuery{IDs: slices.Collect(maps.Keys(subjects)),
-			Selection: app.SpaceSelection{Fields: []string{"id", "displayName", "about", "description"}, Parents: true}}, len(subjects), nil)
+			Selection: app.SpaceSelection{Fields: []string{"id", "displayName", "about", "description"}, Parents: true}}, len(subjects), len(subjects), nil)
 		if err != nil {
 			return nil, err
 		}

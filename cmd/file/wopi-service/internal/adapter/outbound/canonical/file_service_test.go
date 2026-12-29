@@ -60,7 +60,7 @@ func newAdapter(t *testing.T) adapterFixture {
 	require.NoError(t, err)
 	store.SetRegistry(registry)
 	fixture := adapterFixture{pool: pool, store: store, system: system,
-		files: canonical.New(pool, download, ingest, system, 1<<20), ingest: ingest,
+		files: canonical.New(pool, download, ingest, system), ingest: ingest,
 		renames: &app.FileRenameService{Repository: store, Documents: store},
 		events:  &app.DocumentEventService{Transactor: store, Documents: store}}
 	require.NoError(t, pool.QueryRow(ctx, `SELECT entity_bucket(platform_id())`).Scan(&fixture.bucket))

@@ -624,7 +624,7 @@ func matrixMediaFileRouter(t *testing.T, pool *pgxpool.Pool, store *postgres.Sto
 	cache, err := storage.NewCache(ctx, t.TempDir(), 32<<20, cachePolicy, store)
 	require.NoError(t, err)
 	targets := map[string]app.BlobStorage{"matrix-media-test": target}
-	core, err := httpadapter.NewFileCoreClient(coreURL, time.Second)
+	core, err := httpadapter.NewFileCoreClient(coreURL)
 	require.NoError(t, err)
 	t.Cleanup(core.Close)
 	verdicts, err := fileverdict.NewCoreVerdictClient(core)

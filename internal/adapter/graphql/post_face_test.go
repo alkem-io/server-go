@@ -305,7 +305,7 @@ func TestPostRoomsPreservePageCursorsOverHTTP(t *testing.T) {
 		first      int
 	}{
 		{"subtree", `root:$root, types:["post"], maxDepth:1`, 500},
-		{"spacePosts", `space:$root`, 100},
+		{"spacePosts", `space:$root`, 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ask := func(fields string, after *string) (connection, int) {

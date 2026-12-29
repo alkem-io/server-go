@@ -135,7 +135,7 @@ func (c *fakeClient) Send(frame []byte) error {
 		var reply bytes.Buffer
 		if _, err := c.handler.HandleMessage(cp, &reply); err == nil && reply.Len() > 0 {
 			if c.session != nil {
-				c.session.Forward(reply.Bytes())
+				c.session.Forward(context.Background(), reply.Bytes())
 			} else {
 				c.staged = append(c.staged, append([]byte(nil), reply.Bytes()...))
 			}
@@ -186,7 +186,7 @@ func (c *fakeClient) joinExisting(m *Manager, id model.DocumentID, content model
 	}
 	c.installActivatedSession(session)
 	c.withDoc(func(doc *ycrdt.Doc) {
-		c.session.Forward(protocol.EncodeSyncStep1(doc))
+		c.session.Forward(context.Background(), protocol.EncodeSyncStep1(doc))
 	})
 }
 
@@ -224,7 +224,7 @@ func (c *fakeClient) join(m *Manager, id model.DocumentID, content model.Content
 	c.installActivatedSession(session)
 	// The client initiates its own sync so it receives the server's state.
 	c.withDoc(func(doc *ycrdt.Doc) {
-		c.session.Forward(protocol.EncodeSyncStep1(doc))
+		c.session.Forward(context.Background(), protocol.EncodeSyncStep1(doc))
 	})
 }
 
@@ -235,7 +235,7 @@ func (c *fakeClient) installActivatedSession(session *Session) {
 	c.staged = nil
 	c.mu.Unlock()
 	for _, reply := range staged {
-		session.Forward(reply)
+		session.Forward(context.Background(), reply)
 	}
 }
 
@@ -268,7 +268,7 @@ func (c *fakeClient) observeUpdates() {
 		if len(v) > 1 && v[1] == c.handler {
 			return
 		}
-		c.session.Forward(protocol.EncodeUpdate(update))
+		c.session.Forward(context.Background(), protocol.EncodeUpdate(update))
 	}))
 }
 

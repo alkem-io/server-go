@@ -81,7 +81,7 @@ func MembershipMemberCursor(member MembershipMember) string {
 	return encodeJSONCursor(membershipCursor{Unpromoted: member.Unpromoted, Name: member.DisplayName, ID: member.ActorID})
 }
 
-func membershipListCursor(in MembershipListInput, first, maxFirst int, after *string) (MembershipListInput, error) {
+func membershipListCursor(in MembershipListInput, first *int, maxFirst int, after *string) (MembershipListInput, error) {
 	limit, err := clampPage(first, maxFirst)
 	if err != nil {
 		return in, err
@@ -105,7 +105,7 @@ func decodeKeysetCursor(after string) (membershipCursor, error) {
 }
 
 func (s *MembershipService) Members(ctx context.Context, input MembershipListInput, first int, after *string, selection SpaceSelection) (*MembershipList, error) {
-	input, err := membershipListCursor(input, first, membersPageLimit, after)
+	input, err := membershipListCursor(input, &first, membersPageLimit, after)
 	if err != nil {
 		return nil, err
 	}

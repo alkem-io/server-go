@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -106,7 +107,7 @@ func (m MatrixIDs) createRoomInput(creator uuid.UUID, body []byte) (app.CreateCo
 	in.Direct, in.Invitees = wire.Direct, invitees
 	if !in.Direct {
 		if n := utf8.RuneCountInString(strings.TrimSpace(wire.Name)); n > 128 || n > 0 && n < 3 {
-			return in, InvalidParam("a group name is 3 to 128 characters")
+			return in, InvalidParam(fmt.Sprintf("a group name is 3 to 128 characters, this one has %d", n))
 		}
 		in.Name, in.Topic, in.AvatarLocator = wire.Name, wire.Topic, avatar
 	}
@@ -117,8 +118,13 @@ func (m MatrixIDs) createRoomInvitees(creator uuid.UUID, direct bool, users []st
 	if creator == uuid.Nil {
 		return nil, InvalidParam("invalid acting actor")
 	}
-	if len(users) == 0 || len(users) >= app.MaxConversationMembers || direct && len(users) != 1 {
-		return nil, InvalidParam("invalid invitation count")
+	switch {
+	case len(users) == 0:
+		return nil, InvalidParam("the room invites no one")
+	case direct && len(users) != 1:
+		return nil, InvalidParam(fmt.Sprintf("a direct room invites exactly one person, the request invites %d", len(users)))
+	case len(users) >= app.MaxConversationMembers:
+		return nil, InvalidParam(fmt.Sprintf("a group holds at most %d people, the request names %d", app.MaxConversationMembers, len(users)+1))
 	}
 	invitees := make([]uuid.UUID, 0, len(users))
 	seen := map[uuid.UUID]bool{creator: true}

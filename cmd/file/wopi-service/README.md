@@ -56,11 +56,8 @@ metadata, stream content, save, and lock the file.
 - **Editor URL building** — the discovery `urlsrc` has its Collabora-internal
   host swapped for `WOPI_BASE_URL`, WOPI template placeholders (`<ui=…&>`)
   stripped, and `WOPISrc` / `access_token` / `access_token_ttl` appended.
-- **Zombie-lock takeover** — a lock held by a *different* lockID past
-  `WOPI_MAX_LOCK_LIFETIME` (default 4h) can be atomically taken over by a new
-  session, defending against dead Collabora DocBrokers that refresh forever.
-  Same-lockID refreshes are never capped. Set to `0` to disable (legacy
-  unbounded behaviour).
+- **Lock refreshes** — same-lockID refreshes are never capped; a different
+  lockID meets a conflict until the lock is released or expires.
 - **Background cleanup** — a loop every 15 min deletes expired tokens and locks.
 
 > Locking, Collabora session behaviour, and dead-session / read-only recovery are
@@ -93,14 +90,12 @@ internal/
       fileservice/          file-service h2c client (metadata + content)
       authhttp/             authorization-evaluation-service over h2c (preferred)
       nats/                 authorization over NATS (legacy fallback)
-      authbreaker/          circuit breaker wrapping whichever auth transport
       collabora/            discovery XML client
 migrations/                 SQL schema source for sqlc (sqlc.yaml); no Go code embeds or applies it
 ```
 
 **Auth transport** is chosen at startup: h2c (`AUTH_SERVICE_URL`) is preferred,
-NATS (`NATS_URL`) is the fallback — at least one must be set. Either way the
-call is wrapped in a circuit breaker.
+NATS (`NATS_URL`) is the fallback — at least one must be set.
 
 ## Tech stack
 
@@ -178,8 +173,6 @@ All configuration is via environment variables. The essentials:
 | `WOPI_FRONTEND_ORIGIN` | embedding page origin → WOPI `PostMessageOrigin` | origin of `WOPI_BASE_URL` |
 | `WOPI_TOKEN_SECRET` | token signing secret (**required**) | — |
 | `WOPI_PROOF_VALIDATION` | enforce Collabora proof-key signatures | `true` |
-| `WOPI_MAX_LOCK_LIFETIME` | zombie-lock takeover threshold (`0` disables) | `4h` |
 | `WOPI_SERVER_PORT` | listen port | `8080` |
-| `AUTH_BREAKER_FAILURE_THRESHOLD` / `_TIMEOUT_SECONDS` / `_HALF_OPEN_MAX_REQUESTS` | auth circuit breaker tuning | `3` / `15` / `2` |
 
 See `internal/config/config.go` for the full list and validation rules.

@@ -33,7 +33,7 @@ type uploadHandler struct {
 	verifier app.UploadTokenVerifier
 	stall    time.Duration
 	logger   *zap.Logger
-	preview  func(uuid.UUID, uuid.UUID) bool
+	preview  func(uuid.UUID, uuid.UUID)
 }
 
 func uploadRoutes(r chi.Router, h *uploadHandler) {

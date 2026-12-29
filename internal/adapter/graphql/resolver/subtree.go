@@ -21,7 +21,7 @@ func (r *queryResolver) Subtree(ctx context.Context, root uuid.UUID, maxDepth in
 	if kindTypes != nil {
 		query.KindTypes = &kindTypes
 	}
-	return r.nodeConnection(ctx, query, maxDepth, first, after)
+	return r.nodeConnection(ctx, query, maxDepth, first, app.SubtreeListLimit, after)
 }
 
 func (r *queryResolver) Walk(ctx context.Context, root uuid.UUID, types []string, maxDepth, first *int, after *string) (*model.NodeConnection, error) {
@@ -29,14 +29,15 @@ func (r *queryResolver) Walk(ctx context.Context, root uuid.UUID, types []string
 	if maxDepth != nil {
 		depth = *maxDepth
 	}
-	return r.nodeConnection(ctx, app.SubtreeQuery{Root: root, RequireRoot: true, Types: types, WelcomeOnly: true}, depth, first, after)
+	return r.nodeConnection(ctx, app.SubtreeQuery{Root: root, RequireRoot: true, Types: types, WelcomeOnly: true}, depth, first, app.WalkListLimit, after)
 }
 
-func (r *queryResolver) nodeConnection(ctx context.Context, query app.SubtreeQuery, maxDepth int, first *int, after *string) (*model.NodeConnection, error) {
+// nodeConnection is a subtree or walk page of first rows, at most the list's own maximum.
+func (r *queryResolver) nodeConnection(ctx context.Context, query app.SubtreeQuery, maxDepth int, first *int, maxFirst int, after *string) (*model.NodeConnection, error) {
 	if maxDepth < 0 || maxDepth > 1<<31-1 {
 		return nil, domain.ErrInvalid
 	}
-	size := app.SpacesPageSize
+	size := maxFirst
 	if first != nil {
 		size = *first
 	}
@@ -51,7 +52,7 @@ func (r *queryResolver) nodeConnection(ctx context.Context, query app.SubtreeQue
 	if err := selectCardResponses(ctx, nodes, &query.Selection); err != nil {
 		return nil, err
 	}
-	page, err := r.Svc.Subtree.Page(ctx, query, size, after)
+	page, err := r.Svc.Subtree.Page(ctx, query, size, maxFirst, after)
 	if err != nil {
 		return nil, err
 	}
@@ -124,11 +125,11 @@ func spacesQuery(operation *graphql.OperationContext, parent uuid.UUID, account,
 }
 
 func (r *queryResolver) spacesList(ctx context.Context, query app.SubtreeQuery, first *int, after *string) (*model.SpaceConnection, error) {
-	size := app.SpacesPageSize
+	size := app.SpacesListLimit
 	if first != nil {
 		size = *first
 	}
-	page, err := r.Svc.Subtree.Page(ctx, query, size, after)
+	page, err := r.Svc.Subtree.Page(ctx, query, size, app.SpacesListLimit, after)
 	if err != nil {
 		return nil, err
 	}

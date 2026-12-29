@@ -72,7 +72,7 @@ type ActivityRead struct {
 
 // Page reads the authorized activity rows and faces their distinct references in one batch.
 func (s *ActivityRead) Page(ctx context.Context, q ActivityQuery, selection SpaceSelection, first int, after *string) (*ActivityPageResult, error) {
-	limit, err := clampFirst(first)
+	limit, err := clampPage(&first, activityPageLimit)
 	if err != nil {
 		return nil, err
 	}

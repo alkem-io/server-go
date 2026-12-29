@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -101,15 +100,13 @@ type ActorFact struct {
 
 // DirectCandidate is one actor of the DIRECT picker with the predicates setRoles would apply to it.
 type DirectCandidate struct {
-	ID                                                       uuid.UUID
-	DisplayName                                              string
-	GrantPrivilege                                           AuthorizationPrivilege
-	Active, Declared, Placement, EntryHeld, ParentHeld, Held bool
-	Unpromoted                                               bool // no true promote fact: listed after the promoted
+	ID          uuid.UUID
+	DisplayName string
+	Unpromoted  bool // no true promote fact: listed after the promoted
 }
 
 type DirectCandidateRepository interface {
-	DirectCandidates(ctx context.Context, resource uuid.UUID, role string, actorType, terms *string) ([]DirectCandidate, map[AuthorizationPrivilege]bool, error)
+	DirectCandidates(ctx context.Context, input MembershipListInput, limit int32) ([]DirectCandidate, map[AuthorizationPrivilege]bool, error)
 }
 
 type MembershipRoleService struct {
@@ -696,8 +693,9 @@ func memberJoinedFact(ctx context.Context, repo MembershipRoleRepository, resour
 }
 
 // DirectCandidates is candidates(entry: DIRECT): the actors setRoles would give the role to directly, as the
-// caller sees their faces, promoted first, then in (displayName, id) order, first per page. A caller holding none of the
-// role's grant privileges is refused.
+// caller sees their faces, promoted first (legacy virtual.contributor.lookup.service.ts:205-208 at 77fb57b60), then in
+// (displayName, id) order, first per page. A caller holding none of the role's grant privileges is refused. The candidates
+// are read in chunks of first+1 after the cursor, each twice the last, until first+1 faces are visible or none is left.
 func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input MembershipListInput, first int, after *string, selection SpaceSelection) (*MembershipList, error) {
 	if ActorFrom(ctx).Anonymous {
 		return nil, domain.ErrForbidden
@@ -705,60 +703,44 @@ func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input Memb
 	if input.Role == nil || *input.Role == "" {
 		return nil, domain.ErrInvalid
 	}
-	input, err := membershipListCursor(input, first, pageMax, after)
+	input, err := membershipListCursor(input, &first, membershipRolesPageLimit, after)
 	if err != nil {
 		return nil, err
 	}
-	rows, allowed, err := s.Candidates.DirectCandidates(ctx, input.Resource, *input.Role, input.ActorType, input.Terms)
-	if err != nil {
-		return nil, err
-	}
-	if !slices.Contains(slices.Collect(maps.Values(allowed)), true) {
-		return nil, domain.ErrForbidden
-	}
-	rows = assignableAfter(rows, allowed, input)
 	page := &MembershipList{HasPrevious: after != nil, Headers: map[uuid.UUID]*NodeHeader{}}
-	if len(rows) == 0 {
-		return page, nil
-	}
-	ids := make([]uuid.UUID, len(rows))
-	for i, c := range rows {
-		ids[i] = c.ID
-	}
-	listing, err := s.Reader.ReadSubtreePage(ctx, SubtreeQuery{Actors: ids, Selection: selection}, nil, nil, len(ids))
-	if err != nil {
-		return nil, err
-	}
-	page.Headers = listing.Headers
-	for _, c := range rows {
-		if len(page.Members) > first {
+	for chunk := input.First; len(page.Members) <= first; chunk *= 2 {
+		rows, allowed, err := s.Candidates.DirectCandidates(ctx, input, chunk)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(slices.Collect(maps.Values(allowed)), true) {
+			return nil, domain.ErrForbidden
+		}
+		if len(rows) == 0 {
 			break
 		}
-		if listing.Headers.Actor(c.ID).FaceVisible() {
-			page.Members = append(page.Members, MembershipMember{ActorID: c.ID, DisplayName: c.DisplayName, Unpromoted: c.Unpromoted})
+		ids := make([]uuid.UUID, len(rows))
+		for i, c := range rows {
+			ids[i] = c.ID
 		}
+		listing, err := s.Reader.ReadSubtreePage(ctx, SubtreeQuery{Actors: ids, Selection: selection}, nil, nil, len(ids))
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(page.Headers, listing.Headers)
+		for _, c := range rows {
+			if listing.Headers.Actor(c.ID).FaceVisible() {
+				page.Members = append(page.Members, MembershipMember{ActorID: c.ID, DisplayName: c.DisplayName, Unpromoted: c.Unpromoted})
+			}
+		}
+		if len(rows) < int(chunk) {
+			break
+		}
+		last := rows[len(rows)-1]
+		input.AfterID, input.AfterName, input.AfterUnpromoted = &last.ID, &last.DisplayName, &last.Unpromoted
 	}
 	if page.HasNext = len(page.Members) > first; page.HasNext {
 		page.Members = page.Members[:first]
 	}
 	return page, nil
-}
-
-// assignableAfter keeps the candidates setRoles would accept from this caller after the cursor, in page order.
-func assignableAfter(rows []DirectCandidate, allowed map[AuthorizationPrivilege]bool, input MembershipListInput) []DirectCandidate {
-	order := func(a, b DirectCandidate) int { // promoted first (legacy virtual.contributor.lookup.service.ts:205-208 at 77fb57b60)
-		switch {
-		case a.Unpromoted == b.Unpromoted:
-			return cmp.Or(cmp.Compare(a.DisplayName, b.DisplayName), bytes.Compare(a.ID[:], b.ID[:]))
-		case a.Unpromoted:
-			return 1
-		}
-		return -1
-	}
-	rows = slices.DeleteFunc(rows, func(c DirectCandidate) bool {
-		admitted := c.Active && c.Declared && c.Placement && c.EntryHeld && c.ParentHeld && !c.Held && allowed[c.GrantPrivilege]
-		return !admitted || input.AfterID != nil && order(c, DirectCandidate{ID: *input.AfterID, DisplayName: *input.AfterName, Unpromoted: *input.AfterUnpromoted}) <= 0
-	})
-	slices.SortFunc(rows, order)
-	return rows
 }

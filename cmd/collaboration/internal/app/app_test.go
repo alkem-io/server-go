@@ -28,8 +28,7 @@ func standaloneConfig() *config.Config {
 		AuthMode:        config.AuthModeOpen,
 		AuthZMode:       config.AuthZModeOpen,
 		Limits: config.LimitsConfig{
-			MaxDocBytes: 32 << 20, MaxConnsPerRoom: 50,
-			UpdateRatePerSec: 50, UpdateBurst: 50,
+			MaxDocBytes:               32 << 20,
 			ContributionWindowSeconds: 60,
 		},
 	}
@@ -154,17 +153,12 @@ func TestBuildRouterThreadsAuthTokenHeader(t *testing.T) {
 
 // TestNewAuthZEvalModeWires asserts header AuthN + authzeval AuthZ selects the
 // authzeval AuthZ adapter (buildAuthZ's non-open branch) and New still assembles —
-// the breaker is lazy, so no live auth-evaluation service is needed to wire it.
+// the client is lazy, so no live auth-evaluation service is needed to wire it.
 func TestNewAuthZEvalModeWires(t *testing.T) {
 	cfg := standaloneConfig()
 	cfg.AuthMode = config.AuthModeHeader
 	cfg.AuthZMode = config.AuthZModeEval
-	cfg.AuthZEval = config.AuthZEvalConfig{
-		ServiceURL:              "http://localhost:1",
-		BreakerFailureThreshold: 5,
-		BreakerTimeoutSeconds:   30,
-		BreakerHalfOpenMaxReqs:  1,
-	}
+	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: "http://localhost:1"}
 	application, err := New(t.Context(), cfg, zap.NewNop())
 	if err != nil {
 		t.Fatalf("New (authzeval) must wire without a live eval service: %v", err)

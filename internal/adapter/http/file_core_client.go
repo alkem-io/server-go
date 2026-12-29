@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -25,13 +24,11 @@ type FileCoreClient struct {
 	client *http.Client
 }
 
-func NewFileCoreClient(origin string, timeout time.Duration) (*FileCoreClient, error) {
+// NewFileCoreClient asks core at its in-cluster origin; each call ends with its caller's context.
+func NewFileCoreClient(origin string) (*FileCoreClient, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
 		return nil, errors.New("core internal origin must be an in-cluster http origin")
-	}
-	if timeout <= 0 {
-		return nil, errors.New("core internal client requires a positive timeout")
 	}
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
@@ -39,7 +36,6 @@ func NewFileCoreClient(origin string, timeout time.Duration) (*FileCoreClient, e
 		origin: strings.TrimRight(origin, "/"),
 		client: &http.Client{
 			Transport:     &http.Transport{Protocols: protocols},
-			Timeout:       timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil

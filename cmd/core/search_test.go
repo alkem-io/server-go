@@ -199,8 +199,10 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	refused := call(ctx, outsider, document, map[string]any{"input": params})
 	require.Equal(t, "VALIDATION", refused.Errors[0].Extensions["code"], "a category that is not seeded")
 	params["categories"] = []string{"SPACES"}
+	above := call(ctx, outsider, document, map[string]any{"input": map[string]any{"terms": []string{token}, "size": 5000}})
+	require.Empty(t, above.Errors, "a size above the bucket maximum is served, never refused (#237 A-L25)")
 	for _, invalid := range []map[string]any{
-		{"terms": []string{token}, "size": 41},
+		{"terms": []string{token}, "size": 0},
 		{"terms": []string{" "}},
 		{"terms": []string{token}, "cursors": "invalid"},
 		{"terms": []string{token}, "cursors": map[string]int{"SPACES": 1}},

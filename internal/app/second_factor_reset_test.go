@@ -116,9 +116,8 @@ func (f *resetFixture) ReplaceResetPassword(_ context.Context, id uuid.UUID) (bo
 }
 func (f *resetFixture) RevokeResetSessions(ctx context.Context, id uuid.UUID) (int, error) {
 	require.Equal(f.t, f.authID, id)
-	deadline, ok := ctx.Deadline()
-	require.True(f.t, ok)
-	require.LessOrEqual(f.t, time.Until(deadline), 5*time.Second)
+	_, ok := ctx.Deadline()
+	require.False(f.t, ok, "the revoke runs under the caller's context, no five seconds of its own (#237 A-O32)")
 	f.order = append(f.order, "Kratos sessions")
 	if f.providerFailure == "sessions" {
 		return 0, resetStatusError{}

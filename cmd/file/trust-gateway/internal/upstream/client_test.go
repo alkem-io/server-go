@@ -28,14 +28,16 @@ func TestRewrite(t *testing.T) {
 	}
 }
 
-func TestDoRejectsOversizedResponse(t *testing.T) {
+func TestDoReadsAResponseAboveTheRemovedCap(t *testing.T) {
+	large := strings.Repeat("x", 5<<20) // above the removed 4 MiB response cap
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, strings.Repeat("x", maxResponseBytes+1))
+		_, _ = io.WriteString(w, large)
 	}))
 	defer srv.Close()
 
-	if _, _, err := New("").Do(context.Background(), http.MethodGet, srv.URL, nil, nil); err == nil {
-		t.Fatal("Do() accepted an oversized upstream response")
+	status, body, err := New("").Do(context.Background(), http.MethodGet, srv.URL, nil, nil)
+	if err != nil || status != http.StatusOK || string(body) != large {
+		t.Fatalf("Do() of a 5 MiB response: status=%d len=%d err=%v", status, len(body), err)
 	}
 }
 

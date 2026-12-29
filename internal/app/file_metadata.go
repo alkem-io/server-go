@@ -84,15 +84,13 @@ func (s *FileRenameService) Rename(ctx context.Context, file uuid.UUID, name str
 }
 
 // validateDisplayName is file-service's validateDisplayName (document_handler.go:1187) with its validateStorableText: valid
-// UTF-8 without NUL, non-blank, at most 512 bytes, no path separator and no control character.
+// UTF-8 without NUL, non-blank, no path separator and no control character.
 func validateDisplayName(name string) error {
 	switch {
 	case !utf8.ValidString(name) || strings.ContainsRune(name, 0):
 		return fmt.Errorf("%w: displayName must be valid UTF-8 without NUL", domain.ErrInvalid)
 	case strings.TrimSpace(name) == "":
 		return fmt.Errorf("%w: displayName must not be empty or whitespace-only", domain.ErrInvalid)
-	case len(name) > 512:
-		return fmt.Errorf("%w: displayName exceeds maximum length of 512 bytes", domain.ErrInvalid)
 	case strings.ContainsAny(name, `/\`):
 		return fmt.Errorf("%w: displayName must not contain path separators", domain.ErrInvalid)
 	case strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }):

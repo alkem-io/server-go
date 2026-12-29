@@ -3,7 +3,6 @@
 package canonical
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -28,12 +27,11 @@ type FileService struct {
 	download *app.FileDownloadService
 	ingest   *app.FileIngestService
 	system   uuid.UUID
-	maxBytes int64
 	OnSave   func(uuid.UUID)
 }
 
-func New(pool *pgxpool.Pool, download *app.FileDownloadService, ingest *app.FileIngestService, system uuid.UUID, maxBytes int64) *FileService {
-	return &FileService{pool: pool, download: download, ingest: ingest, system: system, maxBytes: maxBytes}
+func New(pool *pgxpool.Pool, download *app.FileDownloadService, ingest *app.FileIngestService, system uuid.UUID) *FileService {
+	return &FileService{pool: pool, download: download, ingest: ingest, system: system}
 }
 
 func (s *FileService) FindByID(ctx context.Context, documentID string) (*model.Document, error) {
@@ -72,18 +70,15 @@ func (s *FileService) ReadFile(ctx context.Context, documentID string) (io.ReadC
 	if err != nil {
 		return nil, err
 	}
-	results := s.download.ReadContentBatch(s.asSystem(ctx), []uuid.UUID{id}, s.maxBytes)
-	if len(results) != 1 {
-		return nil, errors.New("file read answered no result")
+	_, content, err := s.download.OpenInternalFile(s.asSystem(ctx), id)
+	// The WOPI adapter classifies missing content separately from other read errors.
+	if errors.Is(err, domain.ErrNotFound) || errors.Is(err, app.ErrBlobMissing) {
+		return nil, fmt.Errorf("%w: %w", fs.ErrNotExist, err)
 	}
-	if !results[0].Found {
-		// The WOPI adapter classifies missing content separately from other read errors.
-		if errors.Is(results[0].Err, domain.ErrNotFound) || errors.Is(results[0].Err, app.ErrBlobMissing) {
-			return nil, fmt.Errorf("%w: %w", fs.ErrNotExist, results[0].Err)
-		}
-		return nil, results[0].Err
+	if err != nil {
+		return nil, err
 	}
-	return io.NopCloser(bytes.NewReader(results[0].Content)), nil
+	return content, nil
 }
 
 // WriteFile replaces the document's content file in place through the file container's content replace (the imported

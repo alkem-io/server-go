@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"html"
 	"regexp"
 	"slices"
@@ -13,12 +12,6 @@ import (
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 )
-
-// MemoHTMLLimit is legacy's memo PDF budget, on the editor content and on its rendered form (yjs.state.to.tiptap.html.ts:8-22).
-const MemoHTMLLimit = 1_000_000
-
-// ErrMemoTooLarge is legacy's refusal of a memo over that budget.
-var ErrMemoTooLarge = errors.New("memo PDF supports at most 1,000,000 bytes of memo editor content")
 
 // The tags legacy's Tiptap renderer gives each node and mark (memo.extensions.ts: StarterKit, Image, Link, Highlight, Iframe, Table);
 // marks nest in schema order, link (priority 1000) outermost.
@@ -35,9 +28,6 @@ var (
 // MemoHTML renders a memo's current content as legacy's Tiptap static renderer does: one walk, text and attributes escaped.
 func (m *Manager) MemoHTML(ctx context.Context, id model.DocumentID) ([]byte, error) {
 	_, update, err := m.current(ctx, id, model.ContentTypeMemo)
-	if err == nil && len(update) > MemoHTMLLimit {
-		err = ErrMemoTooLarge
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -82,9 +72,6 @@ func memoHTML(out *strings.Builder, nodes ycrdt.ArrayAny) error {
 			}
 		default:
 			return ErrSavedContent
-		}
-		if out.Len() > MemoHTMLLimit {
-			return ErrMemoTooLarge
 		}
 	}
 	return nil

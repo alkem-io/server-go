@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -148,7 +149,7 @@ func (h *legacyHandler) replaceContent(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "invalid document ID")
 		return
 	}
-	body := newProgressReader(w, r.Body, h.maxUploadSize, h.stall)
+	body := newProgressReader(w, r.Body, math.MaxInt64, h.stall) // no body cap
 	defer func() { _ = body.Close() }()
 	ctx := h.asSystem(r)
 	var input io.Reader = body

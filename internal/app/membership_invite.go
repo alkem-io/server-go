@@ -701,7 +701,7 @@ func (s *MembershipService) Candidates(ctx context.Context, input MembershipList
 	if err != nil {
 		return nil, err
 	}
-	if input, err = membershipListCursor(input, first, pageMax, after); err != nil {
+	if input, err = membershipListCursor(input, &first, membershipInvitesPageLimit, after); err != nil {
 		return nil, err
 	}
 	page := &MembershipList{Members: []MembershipMember{}, Headers: map[uuid.UUID]*NodeHeader{}, HasPrevious: after != nil}

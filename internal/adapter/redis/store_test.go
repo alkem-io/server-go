@@ -258,7 +258,8 @@ func (c *changeBefore) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook
 }
 
 // A record that changes between Update's read and its swap is read again: a Destroy in that gap still wins, another
-// Update in that gap is simply overwritten by the retry, and a record that never stops changing is an error, not a write.
+// Update in that gap is simply overwritten by the retry, and a record that never stops changing is read until the
+// caller's context ends, which is an error, not a write.
 func TestUpdateReadsAgainWhenTheRecordChangesBeforeTheSwap(t *testing.T) {
 	store, rdb := newTestStore(t, time.Minute)
 	ctx := context.Background()
@@ -302,20 +303,49 @@ func TestUpdateReadsAgainWhenTheRecordChangesBeforeTheSwap(t *testing.T) {
 		require.Equal(t, int64(3), got.LastRefreshedAt)
 	})
 
-	t.Run("a record that never settles is an error and is not overwritten", func(t *testing.T) {
+	t.Run("a record that never settles ends with the caller's context and is not overwritten", func(t *testing.T) {
 		sid, sess := newSession(t)
 		hook.swaps = 0
+		request, cancel := context.WithCancel(ctx)
+		defer cancel()
 		hook.before = func(attempt int) {
 			other := *sess
 			other.LastRefreshedAt = 100 + int64(attempt)
 			require.NoError(t, raw.Set(ctx, keyPrefix+sid, payload{&other}, time.Minute).Err())
+			if attempt == 10 {
+				cancel()
+			}
 		}
 		sess.LastRefreshedAt = 3
-		require.ErrorIs(t, store.Update(ctx, sid, sess), errUpdateContended)
+		require.ErrorIs(t, store.Update(request, sid, sess), context.Canceled)
+		require.GreaterOrEqual(t, hook.swaps, 10, "every lost swap is read again until the request ends")
 		got, err := store.Get(ctx, sid)
 		require.NoError(t, err)
 		require.NotEqual(t, int64(3), got.LastRefreshedAt, "an Update that lost every attempt wrote nothing")
 	})
+}
+
+// Concurrent renewals of one session, as from many tabs at once, all succeed: a lost swap reads again.
+func TestConcurrentRenewalsOfOneSessionAllSucceed(t *testing.T) {
+	store, rdb := newTestStore(t, time.Minute)
+	ctx := t.Context()
+	sid, err := store.Create(ctx, testSession(time.Hour))
+	require.NoError(t, err)
+	t.Cleanup(func() { rdb.Del(context.Background(), keyPrefix+sid) })
+	start := time.Now().Unix()
+	errs := make(chan error, 20)
+	var renewals sync.WaitGroup
+	for i := range 20 {
+		renewals.Go(func() { errs <- store.Renew(ctx, sid, start+int64(i)) })
+	}
+	renewals.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	got, err := store.Get(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, start+19, got.LastExtendedAt, "the latest activity wins whatever order the swaps landed in")
 }
 
 // failSwap makes the compare-and-swap command fail, as a Redis outage between Update's read and its swap would.

@@ -81,6 +81,44 @@ func TestJoinDoesNotHangWhenRoomTearsDownAfterEnqueue(t *testing.T) {
 	}
 }
 
+// TestJoinSurvivesThreeConsecutiveTeardowns: a join has no retry count. Each
+// acquired room tears down with the join still queued, three times in a row, and
+// the join is admitted by the fourth room.
+func TestJoinSurvivesThreeConsecutiveTeardowns(t *testing.T) {
+	m, deps := testManager(t, RoomConfig{SendBuffer: 16, SaveDebounce: time.Hour, IdleTimeout: time.Hour, BackendTimeout: 5 * time.Second})
+	id := model.DocumentID("doc-join-three-teardowns")
+	room := wedgeRoom(t, m, deps, id)
+	if err := m.PreRegister(context.Background(), model.Metadata{ID: id, ContentType: model.ContentTypeMemo}); err != nil {
+		t.Fatalf("pre-register: %v", err)
+	}
+	c := newFakeClient(t)
+	joinErr := make(chan error, 1)
+	go func() {
+		_, _, err := m.Join(context.Background(), JoinRequest{ID: id, Content: model.ContentTypeMemo, Identity: c.identity, Conn: c})
+		joinErr <- err
+	}()
+
+	for i := range 3 {
+		waitFor(t, "cmdJoin buffered in the wedged room", func() bool { return len(room.commands) == 1 })
+		dead := room
+		// The next wedged room is registered before this one tears down, so the
+		// join's retry acquires it; the last teardown leaves the registry empty.
+		if i < 2 {
+			room = wedgeRoom(t, m, deps, id)
+		}
+		dead.teardown(model.NewSessionEnd(model.CodeServerShutdown), nil)
+	}
+
+	select {
+	case err := <-joinErr:
+		if err != nil {
+			t.Fatalf("Join after three teardowns = %v, want admitted", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Join did not finish after the third teardown")
+	}
+}
+
 // TestCloseDeletedDoesNotHangWhenRoomTearsDownAfterEnqueue is the same race on
 // the lifecycle path: cmdCloseDeleted can land in a room that tears down without
 // running it, so the result channel is never written. CloseDeleted selects on
@@ -165,14 +203,13 @@ func TestCloseDeletedCommandBoundaries(t *testing.T) {
 		}
 	})
 
-	t.Run("room enqueue deadline is transient", func(t *testing.T) {
+	t.Run("a full room waits until the delivery ends", func(t *testing.T) {
 		m, room := newWedge(t, "enqueue-deadline-close")
 		fillCommands(room)
-		previous := enqueueDeadline
-		enqueueDeadline = time.Millisecond
-		defer func() { enqueueDeadline = previous }()
-		if err := m.CloseDeleted(context.Background(), room.id); !errors.Is(err, errRoomUnavailable) {
-			t.Fatalf("CloseDeleted = %v, want errRoomUnavailable", err)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		if err := m.CloseDeleted(ctx, room.id); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("CloseDeleted = %v, want the delivery's own deadline", err)
 		}
 	})
 }

@@ -138,7 +138,7 @@ func newNativeCollaborationFixture(t *testing.T) nativeCollaborationFixture {
 	cfg.FileService.BaseURL = "http://" + fileAddress
 	cfg.FileOrigin = "https://old.fixture"
 	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
-	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: core.URL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
+	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: core.URL}
 	cfg.Limits.SaveDebounceMillis, cfg.Limits.IdleReleaseSeconds = 20, 0
 	return nativeCollaborationFixture{pool: pool, cfg: cfg, fileAddress: fileAddress, actor: actor, space: space, document: document, board: board}
 }

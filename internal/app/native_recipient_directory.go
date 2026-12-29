@@ -22,12 +22,15 @@ type MatrixRecipientDirectory struct {
 	Profiles NativeSyncProfiles
 }
 
+// A Matrix user directory search names its own page maximum like the other lists: 500 results, more is a full page of 500.
+const recipientSearchLimit = 500
+
 func (d *MatrixRecipientDirectory) Search(ctx context.Context, actor uuid.UUID, term string, limit int32) ([]MatrixRecipient, bool, error) {
 	term = strings.TrimSpace(term)
 	if term == "" {
 		return nil, false, nil
 	}
-	limit = min(max(limit, 0), pageMax)
+	limit = min(max(limit, 0), recipientSearchLimit)
 	results := make([]MatrixRecipient, 0, limit)
 	var limited bool
 	err := d.Rows.WithReadScope(ctx, func(ctx context.Context) error {

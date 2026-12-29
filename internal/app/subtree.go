@@ -111,7 +111,7 @@ type SubtreeQuery struct {
 	Selection                SpaceSelection
 }
 
-// SpaceList is a spaces root list: ordered candidates decided by F1 in bounded chunks (top level by creation,
+// SpaceList is a spaces root list: ordered candidates decided by F1 in doubling chunks (top level by creation,
 // a space's children in its sort_mode); a face-only row is listed only when every FilterKeys entry is a declared
 // read_meta_filter.
 type SpaceList struct {
@@ -164,16 +164,18 @@ func (c pageCursor) encode() string {
 
 // CheckPage runs the page checks that read no data, so a preflight refuses the whole operation before any root runs.
 func CheckPage(ctx context.Context, query SubtreeQuery, first int, after *string) error {
-	_, _, err := pageStart(ctx, query, first, after)
+	_, _, err := pageStart(ctx, query, &first, first, after)
 	return err
 }
 
-// pageStart checks the page size and depth, binds the cursor to the request scope and, for a walk, to pre-order; a list
-// checks its order in the statement, against the parent's current one.
-func pageStart(ctx context.Context, query SubtreeQuery, first int, after *string) (string, *pageCursor, error) {
-	if query.MaxDepth < 0 || first < 1 || first > SpacesPageSize {
+// pageStart checks the page size and depth and holds the size to the list's maximum, a request above it being a full page
+// of the maximum; it binds the cursor to the request scope and, for a walk, to pre-order; a list checks its order in the
+// statement, against the parent's current one.
+func pageStart(ctx context.Context, query SubtreeQuery, first *int, maxFirst int, after *string) (string, *pageCursor, error) {
+	if query.MaxDepth < 0 || *first < 1 {
 		return "", nil, domain.ErrInvalid
 	}
+	*first = min(*first, maxFirst)
 	scope := subtreeScope(ctx, query)
 	position, err := pagePosition(after, scope)
 	if err == nil && position != nil && query.List == nil && position.Order != "preorder" {
@@ -210,13 +212,13 @@ func subtreeScope(ctx context.Context, query SubtreeQuery) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
-// Page validates the cursor before entering the actor read scope. The shared
-// tree statement and selected supplemental reads use that same scope.
-func (s *SubtreeService) Page(ctx context.Context, query SubtreeQuery, first int, after *string) (*SubtreePage, error) {
+// Page validates the cursor before entering the actor read scope, and reads at most maxFirst rows, the caller's list's own
+// maximum. The shared tree statement and selected supplemental reads use that same scope.
+func (s *SubtreeService) Page(ctx context.Context, query SubtreeQuery, first, maxFirst int, after *string) (*SubtreePage, error) {
 	if query.Root == entity.PlatformID {
 		query.RequireRoot = false // the platform node needs no visibility of its own: its readable spaces answer, anonymous too
 	}
-	cursorScope, position, err := pageStart(ctx, query, first, after)
+	cursorScope, position, err := pageStart(ctx, query, &first, maxFirst, after)
 	if err != nil {
 		return nil, err
 	}

@@ -47,7 +47,7 @@ type LibraryItemPage struct {
 // or a platform admin list of them (legacy platform.admin.resolver.fields.ts:105-150); an admin list row is served at its
 // own tiers, as the list privilege does not READ it.
 func (s *BootService) LibraryCatalogue(ctx context.Context, query LibraryCatalogueQuery, first int, after *string, selection SpaceSelection) (*LibraryItemPage, error) {
-	page, err := clampPage(first, 500) // the list's own limit until release
+	page, err := clampPage(&first, libraryPageLimit)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	ycrdt "github.com/antst/go-yjs/crdt"
+	"github.com/antst/go-yjs/protocol"
+
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 )
 
@@ -124,67 +127,75 @@ func TestAuthZErrorFailsClosed(t *testing.T) {
 	}
 }
 
-// TestMaxConnsPerRoomCap asserts a connection beyond the room cap is refused with
-// ErrRoomFull and existing members are unaffected.
-func TestMaxConnsPerRoomCap(t *testing.T) {
+// TestManyConnectionsJoinOneRoom: a room has no connection cap. Two hundred
+// connections to one document are all admitted, and an earlier member keeps
+// converging its own edits.
+func TestManyConnectionsJoinOneRoom(t *testing.T) {
 	cfg := fastConfig()
-	cfg.Limits.MaxConnsPerRoom = 1
-	cfg.Limits.UpdateRatePerSec = 0 // isolate the conn cap
 	deps := newTestDeps()
 	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
+	t.Cleanup(mgr.Close)
 
 	a := newFakeClient(t)
-	a.join(mgr, "capped", model.ContentTypeMemo)
+	a.join(mgr, "crowded", model.ContentTypeMemo)
 	a.observeUpdates()
 
-	// The second join exceeds the cap.
-	_, _, err := mgr.Join(context.Background(), JoinRequest{
-		ID: "capped", Content: model.ContentTypeMemo, Conn: &captureConn{},
-	})
-	if !errors.Is(err, ErrRoomFull) {
-		t.Fatalf("second join err = %v, want ErrRoomFull", err)
+	for i := range 200 {
+		if _, _, err := mgr.Join(context.Background(), JoinRequest{
+			ID: "crowded", Content: model.ContentTypeMemo, Conn: &captureConn{},
+		}); err != nil {
+			t.Fatalf("join %d refused: %v", i+1, err)
+		}
 	}
 
-	// The first member is unaffected — it still converges its own edits.
 	a.insertText("still-here ")
 	waitFor(t, "first member unaffected", func() bool { return contains(a.text(), "still-here") })
 }
 
-// TestUpdateRateLimitDisconnects asserts a connection that breaches the per-conn
-// update rate is disconnected with a session-end control, and other collaborators
-// keep working.
-func TestUpdateRateLimitDisconnects(t *testing.T) {
+// TestManyFramesFromOneConnectionAreAllAccepted: there is no per-connection
+// frame rate. Ten thousand edits sent as fast as one connection can send them
+// all land, and nobody is disconnected.
+func TestManyFramesFromOneConnectionAreAllAccepted(t *testing.T) {
 	cfg := fastConfig()
-	cfg.Limits.UpdateRatePerSec = 5
-	cfg.Limits.UpdateBurst = 2
 	deps := newTestDeps()
 	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
+	t.Cleanup(mgr.Close)
 
 	a := newFakeClient(t)
-	a.join(mgr, "rate", model.ContentTypeMemo)
-	a.observeUpdates()
-
+	a.join(mgr, "fast-typist", model.ContentTypeMemo)
 	b := newFakeClient(t)
-	b.join(mgr, "rate", model.ContentTypeMemo)
+	b.join(mgr, "fast-typist", model.ContentTypeMemo)
 	b.observeUpdates()
 
-	// Flood from A: many rapid edits exceed the 2-token burst at 5/s.
-	for i := 0; i < 30; i++ {
-		a.insertText("x")
+	// The edits come from a document only this goroutine touches and are
+	// forwarded outside every client lock, as a socket reader does: observeUpdates
+	// forwards under a.mu, which the room's Send to a needs while the queue is full.
+	src := ycrdt.NewDoc("guid")
+	var frames [][]byte
+	src.On("update", ycrdt.NewObserverHandler(func(v ...interface{}) {
+		if update, ok := v[0].([]uint8); ok {
+			frames = append(frames, protocol.EncodeUpdate(update))
+		}
+	}))
+	edit := func(s string) {
+		insertText(src, s)
+		for _, frame := range frames {
+			a.session.Forward(context.Background(), frame)
+		}
+		frames = frames[:0]
 	}
-
-	waitFor(t, "rate-limited client disconnected", func() bool {
-		for _, m := range controlMessages(a) {
-			if m.Kind == model.ControlSessionEnd && m.Code == model.CodeUpdateRateExceeded {
-				return true
+	for range 10_000 {
+		edit("x")
+	}
+	edit("last-frame")
+	waitFor(t, "every frame applied and broadcast", func() bool { return contains(b.text(), "last-frame") })
+	for _, c := range []*fakeClient{a, b} {
+		for _, m := range controlMessages(c) {
+			if m.Kind == model.ControlSessionEnd {
+				t.Fatalf("a connection was ended (%q) for the rate it sent at", m.Code)
 			}
 		}
-		return false
-	})
-
-	// B is unaffected — it can still edit and converge.
-	b.insertText("b-ok ")
-	waitFor(t, "other collaborator unaffected", func() bool { return contains(b.text(), "b-ok") })
+	}
 }
 
 // TestMaxDocSizeDisconnects asserts an update that pushes the encoded doc past
@@ -192,7 +203,6 @@ func TestUpdateRateLimitDisconnects(t *testing.T) {
 func TestMaxDocSizeDisconnects(t *testing.T) {
 	cfg := fastConfig()
 	cfg.Limits.MaxDocBytes = 256 // tiny, so a modest edit breaches it
-	cfg.Limits.UpdateRatePerSec = 0
 	deps := newTestDeps()
 	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
 
@@ -226,7 +236,6 @@ func TestMaxDocSizeDisconnects(t *testing.T) {
 func TestMaxDocSizeRejectsBeforeCommit(t *testing.T) {
 	cfg := fastConfig()
 	cfg.Limits.MaxDocBytes = 512 // tiny, so a modest edit breaches it
-	cfg.Limits.UpdateRatePerSec = 0
 	deps := newTestDeps()
 	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
 
@@ -272,7 +281,6 @@ func TestMaxDocSizeRejectsBeforeCommit(t *testing.T) {
 func TestMaxDocSizeDisabledAllowsAnySize(t *testing.T) {
 	cfg := fastConfig()
 	cfg.Limits.MaxDocBytes = 0 // disabled
-	cfg.Limits.UpdateRatePerSec = 0
 	deps := newTestDeps()
 	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
 

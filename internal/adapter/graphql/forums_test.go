@@ -194,7 +194,7 @@ func TestForumCategoryListsPastPageSize(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='forum_category' AND handle='other'`).Scan(&category))
 	_, err := f.pool.Exec(ctx, `INSERT INTO post(id,content_kind,published_at,published_by)
  SELECT create_entity_with_profile('post',$1,NULL,'Discussion '||g,NULL,NULL,$2),'text',now(),$2 FROM generate_series(1,$3::int) g`,
-		category, f.subject, app.SpacesPageSize+1)
+		category, f.subject, app.SpacesListLimit+1)
 	require.NoError(t, err)
 	answer, _ := f.ask(t, &f.subject, `query($id:UUID!){node(id:$id){... on ForumCategory{posts{id}}}}`, map[string]any{"id": category})
 	require.Empty(t, answer.Errors)
@@ -202,7 +202,7 @@ func TestForumCategoryListsPastPageSize(t *testing.T) {
 		Node struct{ Posts []struct{ ID uuid.UUID } }
 	}
 	require.NoError(t, json.Unmarshal(answer.Data, &data))
-	require.Len(t, data.Node.Posts, app.SpacesPageSize+1)
+	require.Len(t, data.Node.Posts, app.SpacesListLimit+1)
 }
 
 func assertForumPageProjection(t *testing.T, f *profileFixture, forum uuid.UUID) {

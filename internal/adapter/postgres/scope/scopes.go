@@ -101,10 +101,6 @@ func (s *Source) WithSession(ctx context.Context, lockTimeout time.Duration, use
 	if err != nil {
 		return err
 	}
-	defer func(ctx context.Context) {
-		closeContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		_ = connection.Close(closeContext)
-	}(ctx)
+	defer func(ctx context.Context) { _ = connection.Close(context.WithoutCancel(ctx)) }(ctx)
 	return use(ctx, &Session{connection: connection})
 }

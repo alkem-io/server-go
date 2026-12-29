@@ -6,14 +6,12 @@ package wopi
 import (
 	"context"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 
 	wopihttp "github.com/alkem-io/server-go/cmd/file/wopi-service/internal/adapter/inbound/http"
-	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/adapter/outbound/authbreaker"
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/adapter/outbound/canonical"
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/adapter/outbound/collabora"
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/adapter/outbound/coreauth"
@@ -34,9 +32,7 @@ type Deps struct {
 	Documents       app.ContentDocuments
 	Previews        app.OfficePreviewRepository
 	System          uuid.UUID
-	MaxFileBytes    int64
 	CoreInternalURL string
-	CoreTimeout     time.Duration
 	Logger          *zap.Logger
 }
 
@@ -48,7 +44,7 @@ type Service struct {
 	// Health is the imported readiness answer core's saveServiceAvailable asks (GET /internal/wopi/health), as legacy's
 	// server asked wopi-service's /health.
 	Health         http.Handler
-	previews       chan previewRequest
+	previews       *previewQueue
 	refreshPreview func(context.Context, previewRequest) error
 	logger         *zap.Logger
 	start          func(context.Context)
@@ -60,15 +56,13 @@ func (s *Service) Start(ctx context.Context) { s.start(ctx) }
 
 func New(d Deps) *Service {
 	cfg, logger := d.Config, d.Logger
-	coreClient, breaker := coreauth.New(d.CoreInternalURL, d.CoreTimeout, d.Documents, d.System), authbreaker.BreakerConfig{
-		FailureThreshold: 3, TimeoutSeconds: 15, HalfOpenMax: 2}
-	authSvc := authbreaker.Wrap(coreClient, breaker)
-	stored := *coreClient // re-checks a stored token: every answer is a fresh verdict
+	authSvc := coreauth.New(d.CoreInternalURL, d.Documents, d.System)
+	stored := *authSvc // re-checks a stored token: every answer is a fresh verdict
 	stored.FreshReads = true
 	tokenRepo := postgres.NewTokenRepository(d.Pool)
 	lockRepo := postgres.NewDocumentLockRepository(d.Pool)
-	svc := &Service{previews: make(chan previewRequest, cfg.PreviewQueueCapacity), logger: logger, collabora: collabora.NewThumbnailClient(cfg.CollaboraURL)}
-	fileSvc := canonical.New(d.Pool, d.Download, d.Ingest, d.System, d.MaxFileBytes)
+	svc := &Service{previews: newPreviewQueue(), logger: logger, collabora: collabora.NewThumbnailClient(cfg.CollaboraURL)}
+	fileSvc := canonical.New(d.Pool, d.Download, d.Ingest, d.System)
 	fileSvc.OnSave = func(id uuid.UUID) { svc.SchedulePreview(uuid.Nil, id) }
 	publisher := canonical.NewPublisher(fileSvc, d.Renames, d.Events)
 	discovery := service.NewDiscoveryService(collabora.NewDiscoveryClient(cfg.CollaboraURL), logger)
@@ -77,9 +71,9 @@ func New(d Deps) *Service {
 		callback = cfg.BaseURL
 	}
 	token := service.NewTokenService(tokenRepo, fileSvc, wopihttp.TokenIssueAuth{AuthService: authSvc},
-		authbreaker.Wrap(&stored, breaker), discovery,
+		&stored, discovery,
 		cfg.TokenSecret, cfg.BaseURL, callback, logger)
-	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, cfg.BaseURL, cfg.FrontendOrigin, cfg.MaxLockLifetime, logger)
+	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, cfg.BaseURL, cfg.FrontendOrigin, logger)
 	cleanup := service.NewCleanupService(tokenRepo, lockRepo, logger)
 	contribution := service.NewContributionWindow(publisher, cfg.ContributionWindow, logger)
 	health := wopihttp.NewHealthHandler(d.Pool, nil, discovery, logger)

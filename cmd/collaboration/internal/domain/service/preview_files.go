@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/google/uuid"
@@ -61,7 +62,8 @@ func (s previewFileSource) asset(ctx context.Context, locator string, maxBytes i
 		return previewAsset{}, logging.Diagnostic("look up stored whiteboard image").Wrap(err)
 	}
 	if file.Size > maxBytes {
-		return previewAsset{}, logging.Diagnostic("stored whiteboard image exceeds the 16 MiB byte limit").Annotate(whiteboardrender.ErrInvalidScene)
+		return previewAsset{}, logging.Diagnostic(fmt.Sprintf("stored whiteboard image %s of %d bytes exceeds maxSourceBytes %d",
+			id, file.Size, maxBytes)).Annotate(whiteboardrender.ErrInvalidScene)
 	}
 	if !eligiblePreviewAsset(file, id, s.bucket, maxBytes) {
 		return previewAsset{}, logging.Diagnostic("preview asset is not an eligible owned image").Annotate(whiteboardrender.ErrInvalidScene)

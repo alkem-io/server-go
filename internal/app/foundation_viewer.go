@@ -178,7 +178,7 @@ func (s *ViewerService) viewerFacePage(ctx context.Context, document *ViewerDocu
 			list.Selection.Platform = query.Selection.Platform && !cardSettings
 		}
 		var err error
-		document.Recent, err = s.Subtree.Page(ctx, list, recent.First, nil)
+		document.Recent, err = s.Subtree.Page(ctx, list, recent.First, RecentSpacesLimit, nil)
 		if err != nil {
 			return nil, err
 		}

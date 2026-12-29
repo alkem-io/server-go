@@ -5,11 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"net/mail"
 	"strings"
-	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -57,9 +54,6 @@ func newEmailCommand(subject uuid.UUID, email, reason string, approver EmailAppr
 	if !validEmail(email) || reason == "" || approver.Name == "" || approver.Role == "" {
 		return nil, domain.ErrInvalid
 	}
-	if utf8.RuneCountInString(reason) > 512 || utf8.RuneCountInString(approver.Name) > 128 || utf8.RuneCountInString(approver.Role) > 128 || approver.Organization != nil && utf8.RuneCountInString(*approver.Organization) > 128 {
-		return nil, domain.ErrInvalid
-	}
 	return &emailCommand{
 		details: EmailChangeDetails{NewEmail: email, Reason: reason, Approver: &approver},
 		entry:   &audit.Write{Category: audit.CategoryEmailChange, Action: "email_change", SubjectID: &subject, InitiatorRole: audit.InitiatorPlatformAdmin},
@@ -79,9 +73,7 @@ func (s *EmailChangeService) Change(ctx context.Context, subject uuid.UUID, emai
 	if err != nil {
 		return nil, err
 	}
-	providerContext, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	current := s.observeAuthority(providerContext, command)
+	current := s.observeAuthority(ctx, command)
 	if command.failure == nil && strings.EqualFold(current.Email, command.details.NewEmail) && current.EmailVerified {
 		command.details.OutcomeDetail = "no_change"
 		correlation := uuid.New()
@@ -100,7 +92,7 @@ func (s *EmailChangeService) Change(ctx context.Context, subject uuid.UUID, emai
 	if command.failure != nil {
 		command.entry.Outcome = audit.OutcomeFailed
 	} else {
-		observed, err = s.confirmAndObserve(providerContext, command, current)
+		observed, err = s.confirmAndObserve(ctx, command, current)
 		if err != nil {
 			return s.projectionFailure(ctx, command, err)
 		}
@@ -223,7 +215,7 @@ func (s *EmailChangeService) invalidateAndRecord(ctx context.Context, command *e
 		SubjectID:     command.entry.SubjectID,
 		InitiatorRole: command.entry.InitiatorRole, CorrelationID: command.entry.CorrelationID,
 		Outcome: audit.OutcomeCompleted, Payload: json.RawMessage(`{"reason_detail":"sessions_invalidated"}`)}
-	if err := s.invalidateSessions(ctx, command.identityID); err != nil {
+	if err := s.Identities.InvalidateSessions(ctx, command.identityID); err != nil { // one attempt: the provider declares no transient failure
 		session.Outcome = audit.OutcomeFailed
 		session.Payload = json.RawMessage(`{"reason_detail":"session_invalidation_failed"}`)
 	}
@@ -311,31 +303,4 @@ func (s *EmailChangeService) settle(ctx context.Context, id uuid.UUID, expected,
 		return nil, fmt.Errorf("identity changed during command: %w", domain.ErrConflict)
 	}
 	return nil, errEmailPending
-}
-
-// Legacy user.email.change.retry.util.ts:36-38 pins three attempts and these gaps.
-func (s *EmailChangeService) invalidateSessions(ctx context.Context, id uuid.UUID) error {
-	call, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var err error
-	for attempt := range 3 {
-		if call.Err() != nil {
-			return call.Err()
-		}
-		if err = s.Identities.InvalidateSessions(call, id); err == nil {
-			return nil
-		}
-		if attempt == 2 {
-			break
-		}
-		delay := []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}[attempt]
-		timer := time.NewTimer(time.Duration(float64(delay) * (0.8 + rand.Float64()*0.4))) //nolint:gosec // retry jitter is not a security token
-		select {
-		case <-call.Done():
-			timer.Stop()
-			return call.Err()
-		case <-timer.C:
-		}
-	}
-	return err
 }

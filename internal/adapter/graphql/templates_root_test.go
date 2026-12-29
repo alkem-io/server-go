@@ -654,14 +654,14 @@ func TestTemplateDocumentsSingleRootOverHTTP(t *testing.T) {
 	// the same template's cursor, including when containers occupy page rows.
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO document(id,doc_type,role)
  SELECT create_entity_with_profile('document',$1,NULL,'Walked document '||g.n,NULL,NULL,$2,'excalidraw'),
- 'excalidraw','standalone' FROM generate_series(1,$3) g(n)`, f.tile, f.owner.Effective, app.SpacesPageSize)
+ 'excalidraw','standalone' FROM generate_series(1,$3) g(n)`, f.tile, f.owner.Effective, app.SubtreeListLimit)
 	require.NoError(t, err)
 	before = f.trace.queries.Load()
 	result := f.request(t, f.owner, query, map[string]any{"id": f.spaceTemplate})
 	require.Empty(t, result.Errors)
 	var node struct{ Documents []struct{ ID uuid.UUID } }
 	require.NoError(t, json.Unmarshal(result.Data["node"], &node))
-	require.Len(t, node.Documents, app.SpacesPageSize+1)
+	require.Len(t, node.Documents, app.SubtreeListLimit+1)
 	seen := make(map[uuid.UUID]bool, len(node.Documents))
 	for _, document := range node.Documents {
 		require.False(t, seen[document.ID], "continuation repeated %v", document.ID)

@@ -82,9 +82,10 @@ type ActorAdminService struct {
 // ListActors requires every listed kind's declared platform question.
 // Email is populated per user only where the caller holds READ_USER_PII on that user.
 func (s *ActorAdminService) ListActors(ctx context.Context, filter ActorAdminFilter, first int, after *string, selection SpaceSelection) (*ActorAdminPage, error) {
-	if first < 1 || first > 100 {
+	if first < 1 {
 		return nil, domain.ErrInvalid
 	}
+	first = min(first, actorAdminPageLimit)
 	listable, err := s.Repo.ListableActorKinds(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listableActorKinds: %w", err)

@@ -13,7 +13,6 @@ type FileServe struct {
 	DB              DB
 	Port            int
 	CoreInternalURL string
-	CoreTimeout     time.Duration
 	CacheDirectory  string
 	CacheBytes      int64
 }
@@ -48,13 +47,9 @@ func loadFileServeFields(inputs *Inputs) (FileServe, error) {
 	if err != nil || cacheBytes <= 0 {
 		return FileServe{}, logging.Diagnostic("FILE_CACHE_BYTES must be positive")
 	}
-	timeout, err := positiveFileDuration(inputs, "FILE_CORE_TIMEOUT", "10s")
-	if err != nil {
-		return FileServe{}, logging.Diagnostic("FILE_CORE_TIMEOUT must be positive")
-	}
 	port, err := strconv.Atoi(inputs.String("FILE_PORT", "4003"))
 	if err != nil || port < 1 || port > 65535 {
 		return FileServe{}, logging.Diagnostic("FILE_PORT must be a valid port")
 	}
-	return FileServe{Port: port, CoreInternalURL: origin, CoreTimeout: timeout, CacheDirectory: cacheDirectory, CacheBytes: cacheBytes}, nil
+	return FileServe{Port: port, CoreInternalURL: origin, CacheDirectory: cacheDirectory, CacheBytes: cacheBytes}, nil
 }

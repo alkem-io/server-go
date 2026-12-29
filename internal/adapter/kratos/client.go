@@ -186,10 +186,14 @@ func (c *Client) Identities(ctx context.Context, token string) (identity.Page, e
 
 const identityProviderPage = 250
 
-// ListIdentities reads one provider page in the provider's order, each identity with legacy's admin fields: the first
-// verifiable address's value, status and verification (S:platform-admin/core/identity/admin.identity.service.ts:164-187).
-func (c *Client) ListIdentities(ctx context.Context, token string) ([]identity.ProviderIdentity, string, error) {
-	rows, next, err := c.list(ctx, token, url.Values{"page_size": {strconv.Itoa(identityProviderPage)}})
+// ListIdentities reads one provider page of size identities (identityProviderPage when size is 0 or above it) in the
+// provider's order, each identity with legacy's admin fields: the first verifiable address's value, status and verification
+// (S:platform-admin/core/identity/admin.identity.service.ts:164-187).
+func (c *Client) ListIdentities(ctx context.Context, token string, size int) ([]identity.ProviderIdentity, string, error) {
+	if size <= 0 || size > identityProviderPage {
+		size = identityProviderPage
+	}
+	rows, next, err := c.list(ctx, token, url.Values{"page_size": {strconv.Itoa(size)}})
 	if err != nil {
 		return nil, "", err
 	}

@@ -56,7 +56,7 @@ func (s *SubtreeService) loadTemplateDocuments(ctx context.Context, headers Boot
 	var documents []TemplateDocument
 	var after *string
 	for {
-		page, err := s.Page(ctx, query, SpacesPageSize, after)
+		page, err := s.Page(ctx, query, SubtreeListLimit, SubtreeListLimit, after)
 		if err != nil || page == nil {
 			return err
 		}
@@ -226,10 +226,12 @@ func (s *BootService) Templates(ctx context.Context, query TemplateQuery, first 
 		query.AfterAt, query.AfterID = &cursor.At, &cursor.ID
 	}
 	if first != nil {
-		if *first < 1 || *first > 100 {
+		if *first < 1 {
 			return nil, domain.ErrInvalid
 		}
-		n := int32(*first + 1)
+		size := min(*first, templatesPageLimit)
+		first = &size
+		n := int32(size + 1)
 		query.Page = &n
 	}
 	return readDocument(ctx, s.Repository, func(ctx context.Context) (*TemplatePage, error) {

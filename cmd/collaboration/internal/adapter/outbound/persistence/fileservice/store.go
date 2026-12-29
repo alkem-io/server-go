@@ -37,7 +37,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/antst/go-yjs/backend"
 	"github.com/antst/go-yjs/backend/persistence"
@@ -86,12 +85,11 @@ type Config struct {
 	Actor                  uuid.UUID
 	// BaseURL is the file-service root, e.g. http://file-service:4003.
 	BaseURL string
-	// MaxUploadSize caps a snapshot in bytes. It MUST stay below file-service's
-	// own request-body limit: a document sitting exactly on the limit encodes to
-	// slightly more once v2 framing is added, so it would pass our budget check
-	// and then be refused by the transport — accepted, and permanently unsaveable.
+	// MaxUploadSize caps a snapshot in bytes, written and read. It is the one
+	// stored-size limit of every Yjs document, MAX_DOC_BYTES; zero applies no cap.
 	MaxUploadSize int64
-	// HTTPClient overrides the default client (tests); nil uses a 30s client.
+	// HTTPClient overrides the default client (tests). Each call is bounded by its
+	// caller's context only.
 	HTTPClient *http.Client
 }
 
@@ -117,7 +115,7 @@ func New(cfg Config, resolver PointerResolver) (*Store, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{}
 	}
 	return &Store{cfg: cfg, client: client, pointers: resolver}, nil
 }
@@ -159,7 +157,7 @@ func (s *Store) SaveCheckpoint(ctx context.Context, req persistence.SaveCheckpoi
 			persistence.ErrUnsupportedEncoding, req.Encoding)
 	}
 	if limit := s.cfg.MaxUploadSize; limit > 0 && int64(len(req.Update)) > limit {
-		return 0, fmt.Errorf("snapshot %d bytes exceeds the configured limit %d", len(req.Update), limit)
+		return 0, fmt.Errorf("snapshot of %d bytes exceeds MAX_DOC_BYTES %d", len(req.Update), limit)
 	}
 
 	pointer, bucket, err := s.pointers.Pointer(ctx, req.DocumentID)
@@ -353,7 +351,7 @@ func createFile(ctx context.Context, client *http.Client, base, bucket string, a
 	var result struct {
 		ID uuid.UUID `json:"id"`
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&result)
+	err = json.NewDecoder(resp.Body).Decode(&result)
 	if err == nil && result.ID == uuid.Nil {
 		err = errors.New("create collaboration file returned no id")
 	}
@@ -395,8 +393,8 @@ func (s *Store) fetch(ctx context.Context, pointer string) ([]byte, error) {
 // enforces, and reports an oversize blob as an error naming the limit instead of
 // buffering it whole.
 //
-// The write path has always refused a snapshot above MaxUploadSize (SaveCheckpoint
-// below), so a stored blob past that limit is by definition one this service did
+// The write path refuses a snapshot above MaxUploadSize (SaveCheckpoint
+// above), so a stored blob past that limit is by definition one this service did
 // not write — a content migration, a hand-repaired file, or the wrong object
 // behind the pointer. Reading it with a bare io.ReadAll materialised the entire
 // body in memory before anything looked at its size, on the room-materialisation
@@ -417,7 +415,7 @@ func readBounded(body io.Reader, limit int64, pointer string) ([]byte, error) {
 	}
 	if int64(len(b)) > limit {
 		return nil, logging.Diagnostic("saved checkpoint exceeded byte limit").Annotate(
-			fmt.Errorf("%w: file %q behind the document pointer exceeds the %d-byte checkpoint limit", persistence.ErrCorrupt, pointer, limit))
+			fmt.Errorf("%w: file %q behind the document pointer holds more than MAX_DOC_BYTES %d", persistence.ErrCorrupt, pointer, limit))
 	}
 	return b, nil
 }

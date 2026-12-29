@@ -96,7 +96,8 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	req(candidate, http.MethodPut, namePath, `{"name":"Forbidden"}`, http.StatusForbidden)
 	req(member, http.MethodPut, namePath, `{"name":"Forbidden"}`, http.StatusForbidden)
 	req(admin, http.MethodPut, namePath, `{"name":null}`, http.StatusBadRequest)
-	req(admin, http.MethodPut, namePath, `{"name":"ab"}`, http.StatusBadRequest)
+	require.Contains(t, string(req(admin, http.MethodPut, namePath, `{"name":"ab"}`, http.StatusBadRequest)),
+		"a group name is 3 to 128 characters, this one has 2")
 	req(admin, http.MethodPut, roomPath(direct, "/state/m.room.name"), `{"name":"Direct name"}`, http.StatusForbidden)
 
 	const name = "Current group name"
@@ -451,6 +452,9 @@ func TestMatrixGroupInviteCountsAllLiveCredentialHoldersAtLimit(t *testing.T) {
 	require.NoError(t, err)
 	_, err = moderation.Update(acting, app.ConversationUpdate{Room: group, Change: app.ConversationInvite, Target: secondCandidate})
 	require.ErrorIs(t, err, domain.ErrInvalid)
+	var full *app.ValidationError
+	require.ErrorAs(t, err, &full)
+	require.Equal(t, "group is full: 100 people, maximum is 100", full.Message)
 	var members int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(DISTINCT actor_id) FROM credential WHERE resource_id=$1`, group).Scan(&members))
 	require.Equal(t, app.MaxConversationMembers, members)

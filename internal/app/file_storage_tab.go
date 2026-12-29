@@ -75,7 +75,7 @@ type FileStorageService struct {
 }
 
 func (s *FileStorageService) Files(ctx context.Context, resource uuid.UUID, includeSubspaces bool, first int, after *string) (*StoragePage, error) {
-	limit, err := clampFirst(first)
+	limit, err := clampPage(&first, filesPageLimit)
 	if err != nil {
 		return nil, err
 	}
