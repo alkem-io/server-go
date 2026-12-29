@@ -52,7 +52,7 @@ func routeHeaderSelection(operation *graphql.OperationContext, selections ast.Se
 }
 
 func collectBootFields(ctx context.Context, selections ast.SelectionSet) (app.BootFields, error) {
-	posts, err := postSelections(ctx, selections)
+	posts, err := postSelections(ctx, graphql.CollectFields(graphql.GetOperationContext(ctx), selections, nil))
 	if err != nil {
 		return app.BootFields{}, err
 	}

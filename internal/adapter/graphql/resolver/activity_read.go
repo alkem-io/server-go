@@ -26,9 +26,9 @@ func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQu
 		return nil, err
 	}
 	operation, nodes := graphql.GetOperationContext(ctx), connectionNodes(ctx)
-	q.Total = selectsField(operation, graphql.GetFieldContext(ctx).Field.Selections, "totalCount")
-	q.MessageText = selectsField(operation, nodes, "messageText")
-	page, err := r.Svc.ActivityRead.Page(ctx, q, referenceSelection(ctx, nodes, "Activity"), firstOr(first), after)
+	q.Total = selectsField(operation, "totalCount", graphql.GetFieldContext(ctx).Field.Selections)
+	q.MessageText = selectsField(operation, "messageText", nodes...)
+	page, err := r.Svc.ActivityRead.Page(ctx, q, referenceSelection(ctx, "Activity", nodes...), firstOr(first), after)
 	if err != nil {
 		return nil, err
 	}
@@ -45,23 +45,23 @@ func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQu
 }
 
 // referenceSelection is what the actor, space, subject and parentPost fields of an Activity or Notification select.
-func referenceSelection(ctx context.Context, nodes ast.SelectionSet, typeName string) app.SpaceSelection {
+func referenceSelection(ctx context.Context, typeName string, nodes ...ast.SelectionSet) app.SpaceSelection {
 	operation := graphql.GetOperationContext(ctx)
-	var references ast.SelectionSet
+	var references []ast.SelectionSet
 	parentPost := false
-	for _, field := range graphql.CollectFields(operation, nodes, []string{typeName}) {
+	for _, field := range collectParts(operation, nodes, []string{typeName}) {
 		switch field.Name {
 		case "actor", "space", "subject":
-			references = append(references, field.Selections...)
+			references = append(references, field.Selections)
 		case "parentPost":
-			references = append(references, field.Selections...)
+			references = append(references, field.Selections)
 			parentPost = true
 		}
 	}
 	if len(references) == 0 {
 		return app.SpaceSelection{}
 	}
-	selection := nodeSelection(operation, references)
+	selection := nodeSelection(operation, references...)
 	selection.Parents = selection.Parents || parentPost // the subject document's post is its parent
 	return selection
 }
