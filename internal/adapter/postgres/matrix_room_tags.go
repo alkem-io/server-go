@@ -34,19 +34,17 @@ func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.Ra
 	})
 }
 
-// wireRoomTags is a room's tags as clients see them: without the internal notification-level tags, the mute and
-// mentions-only, which reach the wire only as their push rules (#375, seed decision 2026-12-29).
+// wireRoomTags is a room's tags as clients see them: without the mentions-only tag, which reaches the wire only as its
+// room rule (#375). The mute tag stays visible while the shipped client-web reads its mute from it (seed decision
+// 2026-12-29, option A); it leaves the wire once client-web reads the override rule.
 func wireRoomTags(stored json.RawMessage) (json.RawMessage, error) {
 	tags, err := decodeMatrixRoomTags(stored)
 	if err != nil {
 		return nil, err
 	}
-	_, muted := tags.Tags[app.MatrixMutedTag]
-	_, mentionsOnly := tags.Tags[app.MatrixMentionsOnlyTag]
-	if !muted && !mentionsOnly {
+	if _, internal := tags.Tags[app.MatrixMentionsOnlyTag]; !internal {
 		return stored, nil
 	}
-	delete(tags.Tags, app.MatrixMutedTag)
 	delete(tags.Tags, app.MatrixMentionsOnlyTag)
 	return json.Marshal(tags)
 }

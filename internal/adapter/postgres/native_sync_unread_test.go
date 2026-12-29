@@ -258,8 +258,8 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 	both(unmuted, "unmuting restores the counts")
 
 	// Syncs already holding the room hear of a mute set through the room override push rule. Classic sends the room's
-	// zero at once. Sliding sends the mute at once as its push rule, never as the internal tag; the room's zero comes
-	// with its next update, as a sliding connection keeps no counts to compare.
+	// zero at once. Sliding sends the mute at once as the room's tags; the room's zero comes with its next update, as
+	// a sliding connection keeps no counts to compare.
 	var position struct {
 		NextBatch string `json:"next_batch"`
 	}
@@ -286,19 +286,12 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 		Pos        string `json:"pos"`
 		Rooms      map[string]*app.ConversationUnread
 		Extensions struct {
-			AccountData struct {
-				Global []json.RawMessage
-				Rooms  map[string][]json.RawMessage
-			} `json:"account_data"`
+			AccountData struct{ Rooms map[string][]json.RawMessage } `json:"account_data"`
 		}
 	}
 	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(connection.Pos), live), &window))
-	global, err := json.Marshal(window.Extensions.AccountData.Global)
-	require.NoError(t, err)
-	require.Contains(t, string(global), `"rule_id":"`+roomID+`"`, "sliding sends the mute at once, as its rule")
-	for _, data := range window.Extensions.AccountData.Rooms[roomID] {
-		require.NotContains(t, string(data), app.MatrixMutedTag, "the internal tag stays off the wire")
-	}
+	require.Len(t, window.Extensions.AccountData.Rooms[roomID], 1)
+	require.Contains(t, string(window.Extensions.AccountData.Rooms[roomID][0]), app.MatrixMutedTag, "sliding sends the mute at once")
 	mention(2)
 	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(window.Pos), live), &window))
 	require.Equal(t, &app.ConversationUnread{}, window.Rooms[roomID], "the room's next sliding update counts nothing")
