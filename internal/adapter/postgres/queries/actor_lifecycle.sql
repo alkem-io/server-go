@@ -83,7 +83,8 @@ WHERE a.category='actor_parked' AND a.outcome='requested' AND a.payload->>'mode'
  );
 
 -- name: RetireParkedIdentity :exec
-UPDATE identity_binding SET state='deleted',deleted_at=now(),provider_confirmed=false,credential_types=NULL,oidc_providers=NULL
+UPDATE identity_binding SET state='deleted',deleted_at=now(),provider_confirmed=false,credential_types=NULL,oidc_providers=NULL,
+ second_factors=NULL
 WHERE actor_id=sqlc.arg(actor)::uuid AND state<>'deleted';
 
 -- name: RevokeParkedActorSessions :exec

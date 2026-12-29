@@ -113,8 +113,8 @@ func TestActorLifecycleKeptUserSignsUpAgain(t *testing.T) {
 	require.NoError(t, capture.Install(ctx))
 	const email = "lifecycle-kept@example.test"
 	id := runtimeProviderIdentity(t, capture.AdminURL, email)
-	_, err := f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
- VALUES($1,'kratos',$2,'bound',now())`, f.outsider, id.String())
+	_, err := f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at,second_factors)
+ VALUES($1,'kratos',$2,'bound',now(),'{totp:2026-12-29T08:00:00Z}')`, f.outsider, id.String())
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
  VALUES ($1,platform_id(),'users-admin'),($2,$3,'member')`, f.admin, f.outsider, f.space)
@@ -184,9 +184,12 @@ func TestActorLifecycleKeptUserSignsUpAgain(t *testing.T) {
 	vars := map[string]any{"id": f.outsider}
 	require.Equal(t, []string{"RESTORE_NOT_AVAILABLE"}, f.call(t, f.admin, restore, vars, nil))
 	var binding, oldEmail string
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT b.state,p.retained->>'email' FROM identity_binding b
- JOIN parked_actor p ON p.id=b.actor_id WHERE b.actor_id=$1 AND p.mode='kept'`, f.outsider).Scan(&binding, &oldEmail))
+	var cleared bool
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT b.state,p.retained->>'email',
+ b.credential_types IS NULL AND b.oidc_providers IS NULL AND b.second_factors IS NULL FROM identity_binding b
+ JOIN parked_actor p ON p.id=b.actor_id WHERE b.actor_id=$1 AND p.mode='kept'`, f.outsider).Scan(&binding, &oldEmail, &cleared))
 	require.Equal(t, "deleted", binding)
+	require.True(t, cleared, "a retired binding keeps none of the identity's methods")
 	require.Equal(t, email, oldEmail)
 	var body string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload->>'body' FROM message WHERE id=$1`, messageID).Scan(&body))

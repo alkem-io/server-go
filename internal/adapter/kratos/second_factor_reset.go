@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 	"time"
 
@@ -17,13 +16,12 @@ import (
 	"github.com/alkem-io/server-go/internal/identity"
 )
 
-// RemoveSecondFactors removes TOTP, the recovery codes and every WebAuthn key that is not a passkey in one admin PATCH,
-// so Kratos stores the reset as one change and the capture tells the person once (the user, 2026-12-29). It removes
-// what Kratos's own credential delete removes (identity/identity.go deleteCredentialWebAuthFromIdentity): the WebAuthn
-// credential as a whole when no passkey is left, else only its other keys, by index from the read just before. Kratos
-// has no conditional write and refuses the JSON Patch test operation, so a WebAuthn key the person adds or removes
-// between the read and the PATCH can put a passkey under a removed index or path, where that delete reads in its own
-// request; the person would need a settings session at their highest sign-in level within those milliseconds.
+// RemoveSecondFactors removes TOTP, the recovery codes and the WebAuthn keys in one admin PATCH, so Kratos stores the
+// reset as one change and the capture tells the person once (the user, 2026-12-29). Every WebAuthn key is a second
+// factor: Kratos runs WebAuthn with passwordless: false (deploy/dev/kratos/kratos.yml and the deployed values, as legacy's
+// 29f3090c8 .build/ory/kratos/kratos.yml:71-75), passkeys are their own method, which the PATCH leaves alone, and the
+// anonymized production copy holds no passwordless WebAuthn key. A WebAuthn credential without a key, the schema's
+// e-mail identifier entry, holds no factor and stays.
 func (c *Client) RemoveSecondFactors(ctx context.Context, id uuid.UUID) ([]identity.SecondFactorCredential, error) {
 	raw, err := c.resetAdmin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -39,22 +37,13 @@ func (c *Client) RemoveSecondFactors(ctx context.Context, id uuid.UUID) ([]ident
 	var removed []identity.SecondFactorCredential
 	var patch []map[string]string
 	remove := func(factor identity.SecondFactorCredential, path string) {
-		if !slices.Contains(removed, factor) {
-			removed = append(removed, factor)
-		}
-		patch = append(patch, map[string]string{"op": "remove", "path": path})
+		removed, patch = append(removed, factor), append(patch, map[string]string{"op": "remove", "path": path})
 	}
 	if current.Credentials.TOTP != nil {
 		remove(identity.SecondFactorTOTP, "/credentials/totp")
 	}
-	if keys := current.Credentials.WebAuthn; keys != nil && len(keys.secondFactors()) == len(keys.Config.Credentials) {
+	if keys := current.Credentials.WebAuthn; keys != nil && len(keys.secondFactors()) > 0 {
 		remove(identity.SecondFactorWebAuthn, "/credentials/webauthn")
-	} else if keys != nil {
-		for i := len(keys.Config.Credentials) - 1; i >= 0; i-- { // from the end, so each index still names its key
-			if !keys.Config.Credentials[i].Passwordless {
-				remove(identity.SecondFactorWebAuthn, "/credentials/webauthn/config/credentials/"+strconv.Itoa(i))
-			}
-		}
 	}
 	if current.Credentials.Recovery != nil {
 		remove(identity.SecondFactorRecovery, "/credentials/lookup_secret")

@@ -302,7 +302,7 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, login.Skip)
 	require.Equal(t, new(2), result.AdminResetUserSecondFactor.SessionsRevoked)
-	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorTOTP, identity.SecondFactorWebAuthn}, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
+	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorTOTP}, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
 	require.False(t, result.AdminResetUserSecondFactor.PasswordInvalidated)
 	for _, token := range sessions {
 		do(http.MethodGet, provider.PublicURL+"/sessions/whoami", "", token, http.StatusUnauthorized, nil)
@@ -321,7 +321,7 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 		require.NoError(t, rows.Scan(&action, &outcome, &correlation, &initiator, &removed))
 		require.Equal(t, f.admin, initiator)
 		if outcome == "completed" {
-			require.JSONEq(t, `["totp","webauthn"]`, string(removed))
+			require.JSONEq(t, `["totp"]`, string(removed))
 		}
 		actions, outcomes, correlations = append(actions, action), append(outcomes, outcome), append(correlations, correlation)
 	}
@@ -342,19 +342,19 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 	require.Equal(t, []string{"totp"}, observed, "the capture audits the factor it saw go, as the system; the key-less identifier entry is none")
 	assertSecondFactorNoticeSent(t, f.pool, f.store, f.member, told[0])
 
-	// Kratos accepts deletion of the keyless WebAuthn entry on a later reset.
+	// A later reset finds no second factor: the key-less WebAuthn identifier entry is none, so it stays and nobody is told.
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, f.outsider)
 	require.NoError(t, err)
 	args["replace"] = true
 	require.Empty(t, f.call(t, f.outsider, query, args, &result))
-	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorWebAuthn}, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
+	require.Empty(t, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
 	require.True(t, result.AdminResetUserSecondFactor.PasswordInvalidated)
 	require.Equal(t, new(0), result.AdminResetUserSecondFactor.SessionsRevoked)
 	var removed []byte
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload->'removedCredentialTypes' FROM audit_entry
  WHERE subject_id=$1 AND category='authentication' AND outcome='completed' AND initiator_id=$2`, f.member, f.outsider).Scan(&removed))
-	require.JSONEq(t, `["webauthn"]`, string(removed))
-	require.Len(t, notices(), 1, "removing the key-less identifier entry changes no second factor, so nobody is told")
+	require.JSONEq(t, `[]`, string(removed))
+	require.Len(t, notices(), 1, "a reset that removes no second factor tells nobody")
 	var flow struct{ ID uuid.UUID }
 	do(http.MethodGet, provider.PublicURL+"/self-service/login/api", "", "", http.StatusOK, &flow)
 	do(http.MethodPost, provider.PublicURL+"/self-service/login?flow="+flow.ID.String(),

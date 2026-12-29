@@ -58,9 +58,9 @@ func TestKratosSupportResetOnNativeProvider(t *testing.T) {
 	}
 	login(http.StatusOK)
 
-	// The one PATCH removes second-factor WebAuthn keys and preserves passwordless ones.
+	// The one PATCH removes the WebAuthn keys, every one a second factor, and leaves the passkey method alone.
 	tag, err := f.Owner.Exec(ctx, `UPDATE identity_credentials c
- SET config='{"credentials":[{"is_passwordless":true},{"is_passwordless":false}]}'::jsonb
+ SET config='{"credentials":[{"is_passwordless":false},{"is_passwordless":false}]}'::jsonb
  FROM identity_credential_types t
  WHERE c.identity_credential_type_id=t.id AND c.identity_id=$1 AND t.name='webauthn'`, member.ID)
 	require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestKratosSupportResetOnNativeProvider(t *testing.T) {
 	require.Equal(t, 1, transactions, "the reset is one Kratos transaction, so the capture tells the person once")
 	removed, err = provider.RemoveSecondFactors(ctx, member.ID)
 	require.NoError(t, err)
-	require.Empty(t, removed, "a passkey is left, and nothing else to remove")
+	require.Empty(t, removed, "the passkey and a key-less identifier entry are no second factor, so nothing is left to remove")
 	replaced, changedAt, err := provider.ReplaceResetPassword(ctx, member.ID)
 	require.NoError(t, err)
 	require.True(t, replaced)
@@ -113,18 +113,14 @@ func TestKratosSupportResetOnNativeProvider(t *testing.T) {
 		kinds = append(kinds, name)
 	}
 	require.NoError(t, rows.Err())
-	require.Equal(t, []string{"oidc", "passkey", "password", "webauthn"}, kinds)
-	var webauthn []byte
-	require.NoError(t, f.Owner.QueryRow(ctx, `SELECT c.config FROM identity_credentials c JOIN identity_credential_types t
- ON t.id=c.identity_credential_type_id WHERE c.identity_id=$1 AND t.name='webauthn'`, member.ID).Scan(&webauthn))
-	var saved struct {
-		Credentials []struct {
-			Passwordless bool `json:"is_passwordless"`
-		}
-	}
-	require.NoError(t, json.Unmarshal(webauthn, &saved))
-	require.Len(t, saved.Credentials, 1)
-	require.True(t, saved.Credentials[0].Passwordless)
+	require.Subset(t, kinds, []string{"oidc", "passkey", "password"})
+	require.NotContains(t, kinds, "totp")
+	require.NotContains(t, kinds, "lookup_secret")
+	var keys int
+	require.NoError(t, f.Owner.QueryRow(ctx, `SELECT COALESCE(sum(jsonb_array_length(COALESCE(c.config->'credentials','[]'::jsonb))),0)
+ FROM identity_credentials c JOIN identity_credential_types t ON t.id=c.identity_credential_type_id
+ WHERE c.identity_id=$1 AND t.name='webauthn'`, member.ID).Scan(&keys))
+	require.Zero(t, keys, "no WebAuthn key is left")
 	login(http.StatusBadRequest)
 	_, err = f.Owner.Exec(ctx, `DELETE FROM identity_credentials c USING identity_credential_types t
  WHERE c.identity_id=$1 AND c.identity_credential_type_id=t.id AND t.name='password'`, member.ID)
@@ -156,21 +152,18 @@ func TestKratosSupportResetUsesFiveSecondRequestDeadline(t *testing.T) {
 	require.InDelta(t, 5, time.Since(begin).Seconds(), 0.9)
 }
 
-// The reset's one PATCH removes what Kratos's own credential delete removes: the WebAuthn credential as a whole when no
-// passkey is left (the key-less identifier entry included), else only its other keys, from the end.
-func TestKratosSupportResetPatchesWhatTheCredentialDeleteRemoves(t *testing.T) {
+// The reset's one PATCH removes TOTP, the recovery codes and the WebAuthn credential when it holds a key; a credential
+// without a key, the e-mail identifier entry, holds no factor and stays, and a passkey is its own method.
+func TestKratosSupportResetPatchesTheSecondFactors(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, credentials, patch string
 		removed                  []identity.SecondFactorCredential
 	}{
-		{"every factor, a passkey kept", `"totp":{},"lookup_secret":{},"webauthn":{"config":{"credentials":[{"is_passwordless":false},{"is_passwordless":true},{"is_passwordless":false}]}}`,
-			`[{"op":"remove","path":"/credentials/totp"},{"op":"remove","path":"/credentials/webauthn/config/credentials/2"},{"op":"remove","path":"/credentials/webauthn/config/credentials/0"},{"op":"remove","path":"/credentials/lookup_secret"}]`,
+		{"every factor", `"totp":{},"lookup_secret":{},"passkey":{},"webauthn":{"config":{"credentials":[{"is_passwordless":false},{"is_passwordless":false}]}}`,
+			`[{"op":"remove","path":"/credentials/totp"},{"op":"remove","path":"/credentials/webauthn"},{"op":"remove","path":"/credentials/lookup_secret"}]`,
 			[]identity.SecondFactorCredential{identity.SecondFactorTOTP, identity.SecondFactorWebAuthn, identity.SecondFactorRecovery}},
-		{"no passkey left", `"webauthn":{"config":{"credentials":[{"is_passwordless":false}]}}`,
-			`[{"op":"remove","path":"/credentials/webauthn"}]`, []identity.SecondFactorCredential{identity.SecondFactorWebAuthn}},
-		{"identifier entry only", `"webauthn":{"identifiers":["person@example.test"],"config":{"credentials":[]}}`,
-			`[{"op":"remove","path":"/credentials/webauthn"}]`, []identity.SecondFactorCredential{identity.SecondFactorWebAuthn}},
+		{"identifier entry only", `"webauthn":{"identifiers":["person@example.test"],"config":{"credentials":[]}}`, "", nil},
 		{"passkeys only", `"webauthn":{"config":{"credentials":[{"is_passwordless":true}]}},"passkey":{}`, "", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
