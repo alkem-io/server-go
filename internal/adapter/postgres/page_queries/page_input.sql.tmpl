@@ -1,5 +1,5 @@
-WITH RECURSIVE route AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
- SELECT p.id,p.depth FROM public.entity_by_path(sqlc.narg(handles)::text[]) p(id,entity_type,handle,depth) ORDER BY p.depth DESC LIMIT 1{{template "off_tail.sql.tmpl" .}}
+WITH RECURSIVE route AS MATERIALIZED (
+ SELECT p.id,p.depth FROM public.entity_by_path(sqlc.narg(handles)::text[]) p(id,entity_type,handle,depth) ORDER BY p.depth DESC LIMIT 1
 ), input AS MATERIALIZED (
  SELECT COALESCE(sqlc.narg(root)::uuid,(SELECT r.id FROM route r)) AS root,sqlc.arg(require_root)::boolean AS require_root,
   -- a node document's lists walk, to their own bound, below a root of the type declaring them (010 R42, R45), never another

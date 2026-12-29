@@ -1,20 +1,4 @@
-{{template "face_declarations.sql.tmpl" .}}), selected_can_rules AS MATERIALIZED (
- -- Match only requested rules before expanding their operands.
- SELECT c.entity_type,c.rule,
-  'Node'=ANY((c.rule).contexts) AND (c.rule).name::text=ANY(i.can) AS node_selected,
-  'Actor'=ANY((c.rule).contexts) AND (c.rule).name::text=ANY(i.actor_fields::text[]) AS actor_selected
- FROM input i,(SELECT d.entity_type,unnest(d.read_can_rules) AS rule FROM face_declaration d) c
- WHERE c.entity_type IN (SELECT k.entity_type FROM face_types k WHERE NOT k.actor OR i.actor_fields IS NOT NULL)
-  AND (('Node'=ANY((c.rule).contexts) AND (c.rule).name::text=ANY(i.can))
-   OR ('Actor'=ANY((c.rule).contexts) AND (c.rule).name::text=ANY(i.actor_fields::text[])))
-), type_rule AS MATERIALIZED (
- SELECT m.entity_type,(m.rule).name AS name,COALESCE((m.required).resource,'self') AS resource,
-  COALESCE((m.required).privilege,m.optional) AS privilege,(m.required).privilege IS NULL AS any_of,m.node_selected,m.actor_selected
- FROM (SELECT r.*,unnest(CASE WHEN (r.required).resource IS NULL AND cardinality((r.rule).any_of)>0
-  THEN (r.rule).any_of ELSE ARRAY[NULL::public.authz_privilege] END) AS optional
- FROM (SELECT r.*,unnest(CASE WHEN cardinality((r.rule).all_of)>0 THEN (r.rule).all_of
-  ELSE ARRAY[NULL::public.authz_read_can_operand] END) AS required FROM selected_can_rules r) r) m
-{{template "read_field_type.sql.tmpl"}}{{template "meta_tier.sql.tmpl"}}), operand AS MATERIALIZED (
+{{template "face_declarations.sql.tmpl" .}}{{template "can_rules.sql.tmpl"}}{{template "read_field_type.sql.tmpl"}}{{template "meta_tier.sql.tmpl"}}), operand AS MATERIALIZED (
  SELECT p.id,r.name,r.resource,r.privilege,
   -- the read resources as db/seed/types/vocab-authz_read_resource.tsv defines them: source is the owner and destination the
   -- furthest space. The containing space and the comments room are optional; responses are decided on the post itself.

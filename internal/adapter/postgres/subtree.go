@@ -59,7 +59,7 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		switch {
 		case query.Keyed && cardFaces(params):
 			var cards []sqlc.ReadCardFacesRow
-			cards, err = bound.q.ReadCardFaces(ctx, sqlc.ReadCardFacesParams(params))
+			cards, err = bound.q.ReadCardFaces(ctx, cardFacesParams(params))
 			rows = make([]sqlc.ReadSubtreePageRow, len(cards))
 			for i, row := range cards {
 				rows[i] = sqlc.ReadSubtreePageRow(row)
@@ -104,8 +104,8 @@ var (
 
 // cardFaces reports a keyed read inside the card envelope: its selection is within the card inbox's own lists and it sets
 // no parameter beyond those a card read sets (its keys, row bound, selection and the registry's meta and reference
-// declarations). ReadCardFaces compiles out the arms such a read leaves empty; any other read, including one that sets a
-// parameter or selects a field added later, stays on ReadKeyedFaces.
+// declarations). ReadCardFaces plans only what such a read can fill, sized for a card page (#451); any other read, including
+// one that sets a parameter or selects a field added later, stays on ReadKeyedFaces.
 func cardFaces(p sqlc.ReadSubtreePageParams) bool {
 	within := func(have, allowed []string) bool {
 		return !slices.ContainsFunc(have, func(name string) bool { return !slices.Contains(allowed, name) })
@@ -119,6 +119,14 @@ func cardFaces(p sqlc.ReadSubtreePageParams) bool {
 	rest.MetaSections, rest.MetaChoices, rest.MetaLinks, rest.VideoCallBaseUrl = nil, nil, nil, ""
 	set, err := json.Marshal(rest)
 	return err == nil && string(set) == string(noPageParams)
+}
+
+// cardFacesParams are a card read's parameters: the only ones cardFaces lets a read inside the envelope set that its
+// fields can use.
+func cardFacesParams(p sqlc.ReadSubtreePageParams) sqlc.ReadCardFacesParams {
+	return sqlc.ReadCardFacesParams{Fields: p.Fields, Can: p.Can, ActorFields: p.ActorFields, Parents: p.Parents,
+		CommentRooms: p.CommentRooms, MetaTiers: p.MetaTiers, MetaChoiceTypes: p.MetaChoiceTypes, MetaLinkTiers: p.MetaLinkTiers,
+		MetaSections: p.MetaSections, MetaChoices: p.MetaChoices, MetaLinks: p.MetaLinks, Ids: p.Ids, First: p.First}
 }
 
 func viewerFaceQuery(query app.SubtreeQuery, after *uuid.UUID, actor uuid.UUID) bool {
