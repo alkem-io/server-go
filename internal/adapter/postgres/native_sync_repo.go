@@ -155,29 +155,12 @@ func (n NativeSyncSnapshots) Snapshot(ctx context.Context, fn func(context.Conte
 	})
 }
 
-// WithSyncSlots lets at most n sync reads hold a database connection at once (MATRIX_SYNC_DB_SLOTS, user 2026-12-29):
-// a read waits for a slot before its transaction, for as long as its request lasts, and gives it back when the
-// transaction ends, so a wake burst always leaves the rest of Core a connection.
-func (s *Store) WithSyncSlots(n int) *Store {
-	configured := *s
-	configured.syncSlots = make(chan struct{}, n)
-	return &configured
-}
-
 // ReadConversationSync takes the next sync token and all returned data from one authorized read snapshot.
 func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSyncRead) (app.ConversationSyncPage, error) {
 	var page app.ConversationSyncPage
 	limit := req.TimelineLimit()
 	if limit < 0 {
 		return page, domain.ErrInvalid
-	}
-	if s.syncSlots != nil {
-		select {
-		case s.syncSlots <- struct{}{}:
-			defer func() { <-s.syncSlots }()
-		case <-ctx.Done():
-			return page, ctx.Err()
-		}
 	}
 	err := s.WithReadTransactionOptions(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, bound *BoundStore) error {
 		if !req.OmitPosition || req.Since != nil {

@@ -44,9 +44,10 @@ type MatrixSync struct {
 	// TypingHorizon (MATRIX_SYNC_TYPING_HORIZON) is parsed and validated but read nowhere else, and stays for the same
 	// reason; Core keeps a room's typing entries for MaxWait past their expiry (cmd/core/main.go, redisadapter.NewTyping).
 	TypingHorizon time.Duration
-	// DBSlots (MATRIX_SYNC_DB_SLOTS) is how many sync reads may hold a database connection at once: from half of
-	// DATABASE_POOL_MAX, rounded up, to one less than it, or 1 for a pool of 1 (user, 2026-12-29). A wake burst never
-	// takes the last connection from the rest of Core. The upper bound by default.
+	// DBSlots (MATRIX_SYNC_DB_SLOTS) is how many requests reading the conversation snapshot, syncs first, may work at
+	// once, each holding at most one database connection: from half of DATABASE_POOL_MAX, rounded up, to one less than
+	// it, or 1 for a pool of 1 (user, 2026-12-29). A wake burst never takes the last connection from the rest of Core.
+	// The upper bound by default.
 	DBSlots int
 }
 

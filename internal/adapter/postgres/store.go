@@ -40,7 +40,6 @@ type Store struct {
 	meta                *metaCatalog        // set at startup from registry (ReadMeta's definitions); nil = every meta read fails closed
 	transactionBound    time.Duration
 	nativeRosterHolders NativeRosterHolders
-	syncSlots           chan struct{} // the sync reads holding a connection (MATRIX_SYNC_DB_SLOTS); nil bounds none
 	matrixCalls         bool
 	live                app.LiveEvents
 }
