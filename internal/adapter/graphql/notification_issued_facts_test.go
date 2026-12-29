@@ -191,7 +191,7 @@ CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.name='platform_admin_
 	inbox := app.NotificationService{Repo: store.Notifications()}
 	for _, recipient := range []uuid.UUID{f.eco1Admin, f.outsider} {
 		viewer := app.WithActor(ctx, app.ActorContext{Requester: recipient, Effective: recipient})
-		page, err := inbox.Notifications(viewer, 10, nil, app.NotificationInboxQuery{Payload: true})
+		page, err := inbox.Notifications(viewer, 10, nil, app.NotificationInboxQuery{Payload: true}, app.SpaceSelection{})
 		require.NoError(t, err)
 		require.Len(t, page.Rows, 1)
 		require.Equal(t, "platform_admin_space_created", page.Rows[0].Type)

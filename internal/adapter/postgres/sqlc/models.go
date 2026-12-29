@@ -2239,6 +2239,7 @@ const (
 	AuthzReadFieldCorelinkRolereference                                  AuthzReadField = "core.link_role.reference"
 	AuthzReadFieldCorelinkRolewebsite                                    AuthzReadField = "core.link_role.website"
 	AuthzReadFieldCoreclassification                                     AuthzReadField = "core.classification"
+	AuthzReadFieldLastActivityAt                                         AuthzReadField = "lastActivityAt"
 )
 
 func (e *AuthzReadField) Scan(src interface{}) error {
