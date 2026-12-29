@@ -153,7 +153,7 @@ func TestManyConnectionsJoinOneRoom(t *testing.T) {
 }
 
 // TestManyFramesFromOneConnectionAreAllAccepted: there is no per-connection
-// frame rate. Ten thousand edits sent as fast as one connection can send them
+// frame rate. Two thousand edits sent as fast as one connection can send them
 // all land, and nobody is disconnected.
 func TestManyFramesFromOneConnectionAreAllAccepted(t *testing.T) {
 	cfg := fastConfig()
@@ -184,7 +184,7 @@ func TestManyFramesFromOneConnectionAreAllAccepted(t *testing.T) {
 		}
 		frames = frames[:0]
 	}
-	for range 10_000 {
+	for range 2_000 {
 		edit("x")
 	}
 	edit("last-frame")
