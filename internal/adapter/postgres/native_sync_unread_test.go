@@ -528,6 +528,8 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 		"room ring, admin":         room([3]string{"call_notify", "admin", ring(`{"room":true}`)}),
 		"room ring, member":        room([3]string{"call_notify", "member", ring(`{"room":true}`)}),
 		"ring naming the viewer":   room([3]string{"call_notify", "member", ring(fmt.Sprintf(`{"user_ids":[%q]}`, ids.User(viewer)))}),
+		"ring naming another":      room([3]string{"call_notify", "member", ring(fmt.Sprintf(`{"user_ids":[%q]}`, ids.User(admin)))}),
+		"ring without m.mentions":  room([3]string{"call_notify", "member", `{"type":"org.matrix.msc4075.rtc.notification","content":{"notification_type":"ring"},` + refs + `}`}),
 		"keyword":                  room([3]string{"text", "member", text("the Plain-Words.", "")}),
 		"keyword across lines":     room([3]string{"text", "member", text("the plain\nwords", "")}),
 		"keyword inside a word":    room([3]string{"text", "member", text("plain-wordsé", "")}),
@@ -562,8 +564,9 @@ func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
 		"display name": highlight, "display name, m.mentions": notify, "display name as a glob": notify, "user name": highlight,
 		"@room, admin": highlight, "@room, member": notify, "room mention, admin": highlight, "room mention, member": notify,
 		"notice": {}, "edit mentioning": {Notifications: 2, Highlights: 1}, "edit": notify, "reaction": notify, "member event": {},
-		"room ring, admin": notify, "room ring, member": notify, "ring naming the viewer": notify,
-		"keyword": highlight, "keyword across lines": notify, "keyword inside a word": notify, "keyword by case folding": highlight, "silent keyword": {},
+		"room ring, admin": notify, "room ring, member": notify, "ring naming the viewer": notify, "ring naming another": notify,
+		"ring without m.mentions": notify,
+		"keyword":                 highlight, "keyword across lines": notify, "keyword inside a word": notify, "keyword by case folding": highlight, "silent keyword": {},
 	}
 	check(want, "the default rules")
 	for path, actions := range map[string]string{
