@@ -76,6 +76,8 @@ internal/config/document_open.go:CollabSessions.KeyID
 # Reason: Apple Developer key id and team id, ten-character labels Apple assigns to an APNs signing key and its team (#264); not entity UUIDs.
 internal/config/notification.go:PushApp.KeyID
 internal/config/notification.go:PushApp.TeamID
+# Reason: a push app's id is the deployment-chosen app name keying push_apps (pusher-style app id, #264), not an entity UUID.
+internal/config/notification.go:PushApp.admit.id
 # Reason: OAuth client_id is an opaque protocol identifier returned by Hydra introspection.
 internal/app/oidc_matrix_auth.go:HydraIntrospection.ClientID
 # Reason: OAuth client_id is an opaque protocol identifier retained in a verified grant.
