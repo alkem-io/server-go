@@ -95,8 +95,11 @@ WHERE e.id=ANY(sqlc.arg(ids)::uuid[]);
 -- name: DirectCandidates :many
 -- Actors setRoles could add the role to directly. Every direct grant needs a held entry role, the same role on the
 -- parent, or a host account (placement same_account_at_root), so the sources are those holders and that account's actors.
+-- The caller has read the role's declarations on the resource (RoleGrantPrivileges), so the role name is a role.
 WITH resource AS MATERIALIZED (
- SELECT r.id,r.parent_id,s.account_id FROM entity r LEFT JOIN space s ON s.id=r.id WHERE r.id=sqlc.arg(resource)::uuid
+ SELECT r.id,r.parent_id,s.account_id,rc.direct_grant_existing_role
+ FROM entity r JOIN entity_type_config rc ON rc.entity_type=r.entity_type LEFT JOIN space s ON s.id=r.id
+ WHERE r.id=sqlc.arg(resource)::uuid
 ), sources AS (
  SELECT c.actor_id AS id FROM credential c JOIN resource r ON c.resource_id IN (r.id,r.parent_id)
  UNION SELECT e.id FROM entity e JOIN resource r ON e.parent_id=r.account_id
@@ -111,8 +114,9 @@ WITH resource AS MATERIALIZED (
   (k.policy).direct_grant_new_holder AS direct_grant_new_holder,(k.policy).requires_entry_role AS requires_entry_role,
   (k.policy).requires_same_role_in_parent AS requires_same_role_in_parent,(k.policy).role AS role
  FROM authz_credential_role_selection(ARRAY(
-  SELECT DISTINCT ROW(sqlc.arg(resource)::uuid,d.role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
-  FROM actors a CROSS JOIN (SELECT DISTINCT role FROM credential_allowed_role WHERE role::text=sqlc.arg(role)::text) d
+  SELECT DISTINCT ROW(sqlc.arg(resource)::uuid,sqlc.arg(role)::text::public.authz_credential_role,
+   ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM actors a
  ),false) AS k(demand,policy,admits)
 )
 SELECT a.id,a.display_name,k.grant_privilege::text AS grant_privilege,
@@ -120,21 +124,24 @@ SELECT a.id,a.display_name,k.grant_privilege::text AS grant_privilege,
  public.actor_active(a.id)::boolean AS active,
  k.admits::boolean AS declared,
  (public.membership_direct_grant_placement_allowed(r.id,a.id,k.direct_grant_new_holder)
-  OR EXISTS(SELECT FROM credential c JOIN entity_type_config rc ON rc.entity_type=re.entity_type
-   WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::text=rc.direct_grant_existing_role::text))::boolean AS placement,
+  OR EXISTS(SELECT FROM credential c WHERE c.actor_id=a.id AND c.resource_id=r.id
+   AND c.role::public.authz_relation=r.direct_grant_existing_role::public.authz_relation))::boolean AS placement,
  (k.requires_entry_role IS NULL OR EXISTS(SELECT FROM credential c
-   WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::text=k.requires_entry_role::text))::boolean AS entry_held,
+   WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::public.authz_relation=k.requires_entry_role))::boolean AS entry_held,
  (NOT k.requires_same_role_in_parent OR EXISTS(SELECT FROM credential c
-   WHERE c.actor_id=a.id AND c.resource_id=r.parent_id AND c.role::text=k.role::text))::boolean AS parent_held,
- EXISTS(SELECT FROM credential c WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::text=k.role::text)::boolean AS held
-FROM actors a JOIN rules k ON k.entity_type=a.entity_type
-CROSS JOIN resource r JOIN entity re ON re.id=r.id JOIN entity pr ON pr.id=r.parent_id;
+   WHERE c.actor_id=a.id AND c.resource_id=r.parent_id AND c.role::public.authz_relation=k.role::public.authz_relation))::boolean AS parent_held,
+ EXISTS(SELECT FROM credential c WHERE c.actor_id=a.id AND c.resource_id=r.id
+  AND c.role::public.authz_relation=k.role::public.authz_relation)::boolean AS held
+FROM actors a JOIN rules k ON k.entity_type=a.entity_type CROSS JOIN resource r;
 
 -- name: RoleGrantPrivileges :many
 -- The picker's gate: the grant privileges the role's declarations on the resource name, read even for an empty picker.
 SELECT DISTINCT d.grant_privilege::text AS grant_privilege
-FROM credential_allowed_role d JOIN entity r ON r.id=sqlc.arg(resource)::uuid
-WHERE d.resource_type=r.entity_type AND (d.resource_id IS NULL OR d.resource_id=r.id) AND d.role::text=sqlc.arg(role)::text;
+FROM entity r CROSS JOIN LATERAL (SELECT d.grant_privilege FROM credential_allowed_role d
+ WHERE d.resource_type=r.entity_type AND (d.resource_id IS NULL OR d.resource_id=r.id)
+  AND d.role::public.authz_relation=CASE WHEN pg_input_is_valid(sqlc.arg(role)::text,'public.authz_relation')
+   THEN sqlc.arg(role)::text::public.authz_relation END OFFSET 0) d
+WHERE r.id=sqlc.arg(resource)::uuid;
 
 -- name: DropUnreadableOrganizationNotices :exec
 -- The target's stored organisation admin notices (source_privilege GRANT) go once it no longer holds GRANT on the

@@ -15,9 +15,10 @@ func readValue[T any](ctx context.Context, s *Store, read func(context.Context, 
 	var value T
 	err := s.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
 		scoped := context.WithValue(ctx, readScopeKey{}, readScope{source: s.source, store: bound})
-		var err error
-		value, err = read(scoped, bound)
-		return err
+		return withStandingBatch(scoped, bound, func(ctx context.Context) (err error) {
+			value, err = read(ctx, bound)
+			return err
+		})
 	})
 	return value, err
 }

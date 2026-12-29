@@ -369,6 +369,8 @@ Nothing is deleted: posts, documents and files stay in place with their ids. The
 
 `deletePreflight(id)` answers whether a delete is allowed and what blocks it (`internal/app/delete_preflight.go`). Blocker kinds are data (`db/seed/types/delete_blocker_kind.tsv`): `CHILD_SPACES` (a space that still contains child spaces), `HOSTED` (an owner that still hosts spaces, virtual contributors, packs or hubs), `LAST_HOLDER` and `KNOWLEDGE_USERS` (a virtual contributor that uses the space as its knowledge source). The response gives a count per kind and a bounded sample of the blocking nodes, each with whether the caller can resolve it. The same decision is run again inside the write transaction of the delete, so a preview cannot go stale into a wrong delete.
 
+A membership request is not removed by a generic delete: it ends through its lifecycle's `CANCEL` edge, which exists only in some states (`db/seed/attributes/lifecycle_transition.tsv`). For a request, `deletePreflight` answers `allowed: true` exactly while that edge is available, under the privilege the edge declares (`DELETE` today), the same check `respondToRequest(CANCEL)` makes. An accepted, rejected or archived invitation answers `allowed: false`, though its organization's admin holds the raw `DELETE` privilege, which `GenericNode.privileges` keeps listing.
+
 ## Reading through GraphQL
 
 ### Read tiers

@@ -20,7 +20,7 @@ func (s *BoundStore) readDeleteBlockers(ctx context.Context, params sqlc.DeleteP
 	if err != nil || len(rows) == 0 {
 		return app.DeleteBlockerRows{}, mapErr(err)
 	}
-	result := app.DeleteBlockerRows{Readable: rows[0].Readable, Admitted: rows[0].Admitted,
+	result := app.DeleteBlockerRows{Readable: rows[0].Readable, Admitted: rows[0].Admitted, Operable: rows[0].Operable,
 		SubscriptionLinked: rows[0].SubscriptionLinked, Parent: rows[0].ParentID}
 	for _, row := range rows {
 		if row.Kind == nil {

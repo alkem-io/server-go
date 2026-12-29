@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -84,7 +85,8 @@ func assertCoreCredentialRevocation(t *testing.T, pool *pgxpool.Pool, kratos *te
 	revocationRequest(t, client, http.MethodGet, core+"/api/auth/oidc/id-token-hint", "", nil, second, http.StatusOK, nil)
 
 	matrix := gateway + "/_matrix/client/v3/account/whoami"
-	matrixHeaders := map[string]string{"X-Alkemio-Client": "web"}
+	// The browser is on the platform's address, Core's own here; the edge names it to Core, which admits it there (#327).
+	matrixHeaders := map[string]string{"X-Alkemio-Client": "web", "Host": strings.TrimPrefix(core, "http://")}
 	revocationRequest(t, client, http.MethodGet, matrix, "", matrixHeaders, second, http.StatusOK, nil)
 
 	graphql := gateway + "/graphql"
@@ -159,6 +161,7 @@ func revocationRequest(t *testing.T, client *http.Client, method, endpoint, body
 	for name, value := range headers {
 		request.Header.Set(name, value)
 	}
+	request.Host = cmp.Or(request.Header.Get("Host"), request.Host) // net/http sends Request.Host, never a Host header
 	if cookie != nil {
 		request.AddCookie(cookie)
 	}

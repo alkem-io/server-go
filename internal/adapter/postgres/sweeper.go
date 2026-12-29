@@ -25,11 +25,7 @@ func NewSweeper(store *Store, logger *zap.Logger) *Sweeper {
 // EnsurePartitions blocks on concurrent maintenance before startup opens ingress.
 // Each call is its own transaction; a busy sweeper is never mistaken for readiness.
 func (s *Sweeper) EnsurePartitions(ctx context.Context) error {
-	q := unboundQueries(s.store.source)
-	if err := q.SweepActivityPartitions(ctx); err != nil {
-		return fmt.Errorf("prepare activity partitions: %w", err)
-	}
-	if err := q.SweepNotificationPartitions(ctx); err != nil {
+	if err := unboundQueries(s.store.source).SweepNotificationPartitions(ctx); err != nil {
 		return fmt.Errorf("prepare notification partitions: %w", err)
 	}
 	return nil
@@ -43,7 +39,6 @@ func (s *Sweeper) Run(ctx context.Context) error {
 		name string
 		run  func(context.Context, *BoundStore) error
 	}{
-		{"sweeper:activity-partitions", func(ctx context.Context, b *BoundStore) error { return b.q.SweepActivityPartitions(ctx) }},
 		{"sweeper:notification-partitions", func(ctx context.Context, b *BoundStore) error { return b.q.SweepNotificationPartitions(ctx) }},
 	}
 	var deferred error

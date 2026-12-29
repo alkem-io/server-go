@@ -42,37 +42,37 @@ type SubtreeService struct {
 // SpaceSelection is what a read selects: each listed space's Space and About field names and SpaceCan flags, whether its leads
 // and parents are read, and the Actor fields of every actor face. The two facet sets follow their respective field sets.
 type SpaceSelection struct {
-	CommentRoom                              *SpaceSelection `json:"-"` // nested face only; never controls the ranked page
-	Fields, Can, ActorFields                 []string
-	UserCredentialFields                     []string            `json:"-"` // The direct User selection on Query.node, never a list demand.
-	ActorSettingsInternal                    bool                `json:"-"` // viewer helpers need base settings without the Actor.settings view
-	SummaryFields                            map[string][]string `json:"-"` // typed selections already represented in Fields for cursor binding
-	Facets, ActorFacets                      FacetFilters        `json:",omitempty"`
-	ProjectedFacets                          FacetFilters        `json:",omitempty"`
-	ReferencePaths                           []string            `json:"-"` // nested face selection only; list order and visibility do not use it
-	Leads, Parents                           bool
-	Issuers, Payloads                        bool                       `json:"-"` // Document.attestations selects issuer (one read of their faces once the batch names them) or payloadFile
-	Account                                  bool                       // the viewer's account summary (Viewer.account)
-	Platform                                 bool                       // the viewer's platform roles and privileges (Viewer.platformRoles, platformPrivileges)
-	Hosted                                   *SpaceSelection            // Viewer.account.hosted's rows, when selected
-	AccountPlans                             bool                       // AccountSummary.planAssignments is selected
-	AccountHost                              bool                       `json:",omitempty"` // AccountSummary.host is selected
-	AccountDetails                           bool                       `json:",omitempty"` // AccountSummary selects plans, creation or transfer details.
-	AccountID                                bool                       `json:",omitempty"` // Actor.account{id} alone: read where no declared reference answers it
-	PlatformFields                           *PlatformSelection         // the actor fields declared at the platform, when selected
-	Host                                     bool                       // Space.host: the hosting account's owner, an actor face like a lead
-	HubCurated                               bool                       `json:",omitempty"` // InnovationHub.curated is separate from Space.curated.
-	ChildDepths                              map[string]int32           `json:",omitempty"` // the walk below a root of each type a node document's lists declare: a forum's categories 1 (their posts 2), a category's posts 1
-	OwnerAccounts                            map[string]*SpaceSelection // each actor field's Actor.account of the faces only the page names
-	HostedDepth                              int                        `json:",omitempty"` // how deep Account.hosted and AccountSummary.host nest under the accounts selected here: the rounds of late rows their placement reads
-	SubspaceDepth                            int                        `json:",omitempty"` // how deep Space.subspaces nests: the rounds of child faces completeFaces reads
-	Total                                    bool                       // SpaceConnection.totalCount: exact for a PLATFORM_LIST_SPACES holder, else null
-	PostFields                               PostReadFields             `json:",omitzero"` // keyed post extras prepared from the request's selection
-	PostResponses                            []PostSelection            `json:"-"`
-	ResponseFields                           PostReadFields             `json:"-"`
-	TemplateDocuments                        *SpaceSelection            `json:",omitempty"` // the separate document projection of one template
-	MembershipStatus, ParentMembershipStatus bool                       `json:",omitempty"`
-	MembershipRequestFields                  []string                   `json:",omitempty"` // nil when the request summary is not selected
+	CommentRoom              *SpaceSelection `json:"-"` // nested face only; never controls the ranked page
+	Fields, Can, ActorFields []string
+	UserCredentialFields     []string            `json:"-"` // The direct User selection on Query.node, never a list demand.
+	ActorSettingsInternal    bool                `json:"-"` // viewer helpers need base settings without the Actor.settings view
+	SummaryFields            map[string][]string `json:"-"` // typed selections already represented in Fields for cursor binding
+	Facets, ActorFacets      FacetFilters        `json:",omitempty"`
+	ProjectedFacets          FacetFilters        `json:",omitempty"`
+	ReferencePaths           []string            `json:"-"` // nested face selection only; list order and visibility do not use it
+	Leads, Parents           bool
+	Issuers, Payloads        bool                       `json:"-"` // Document.attestations selects issuer (one read of their faces once the batch names them) or payloadFile
+	Account                  bool                       // the viewer's account summary (Viewer.account)
+	Platform                 bool                       // the viewer's platform roles and privileges (Viewer.platformRoles, platformPrivileges)
+	Hosted                   *SpaceSelection            // Viewer.account.hosted's rows, when selected
+	AccountPlans             bool                       // AccountSummary.planAssignments is selected
+	AccountHost              bool                       `json:",omitempty"` // AccountSummary.host is selected
+	AccountDetails           bool                       `json:",omitempty"` // AccountSummary selects plans, creation or transfer details.
+	AccountID                bool                       `json:",omitempty"` // Actor.account{id} alone: read where no declared reference answers it
+	PlatformFields           *PlatformSelection         // the actor fields declared at the platform, when selected
+	Host                     bool                       // Space.host: the hosting account's owner, an actor face like a lead
+	HubCurated               bool                       `json:",omitempty"` // InnovationHub.curated is separate from Space.curated.
+	ChildDepths              map[string]int32           `json:",omitempty"` // the walk below a root of each type a node document's lists declare: a forum's categories 1 (their posts 2), a category's posts 1
+	OwnerAccounts            map[string]*SpaceSelection // each actor field's Actor.account of the faces only the page names
+	HostedDepth              int                        `json:",omitempty"` // how deep Account.hosted and AccountSummary.host nest under the accounts selected here: the rounds of late rows their placement reads
+	SubspaceDepth            int                        `json:",omitempty"` // how deep Space.subspaces nests: the rounds of child faces completeFaces reads
+	Total                    bool                       // SpaceConnection.totalCount: exact for a PLATFORM_LIST_SPACES holder, else null
+	PostFields               PostReadFields             `json:",omitzero"` // keyed post extras prepared from the request's selection
+	PostResponses            []PostSelection            `json:"-"`
+	ResponseFields           PostReadFields             `json:"-"`
+	TemplateDocuments        *SpaceSelection            `json:",omitempty"` // the separate document projection of one template
+	MembershipStatus         bool                       `json:",omitempty"` // a space face the page resolves selects the viewer's standing (a status, request, joining preview, or a join or apply flag): the page reads it once, keyed by the id of every space face it resolves
+	MembershipRequestFields  []string                   `json:",omitempty"` // nil when the request summary is not selected
 }
 
 // MetaSelection includes facets used by typed fields while preserving the
@@ -304,4 +304,24 @@ func (s *SubtreeService) page(ctx context.Context, query SubtreeQuery, first int
 		page.Rows = append(page.Rows, SubtreeRow{ID: id, Cursor: pageCursor{Version: 1, ID: id, Scope: scope, Order: orderName}.encode()})
 	}
 	return page, nil
+}
+
+// AsksSpaceStanding is whether a space face of the document selects the viewer's standing (a status, a request, a joining
+// preview, or a join or apply flag): in the selection itself, or in one nested in it, whose faces the document reads late (an
+// account's hosted spaces, the spaces of an owner's account, a template's documents, a comment room).
+func (s SpaceSelection) AsksSpaceStanding() bool {
+	if s.MembershipStatus {
+		return true
+	}
+	nested := []*SpaceSelection{s.Hosted, s.TemplateDocuments, s.CommentRoom}
+	for _, owner := range s.OwnerAccounts {
+		nested = append(nested, owner)
+	}
+	return slices.ContainsFunc(nested, func(selection *SpaceSelection) bool { return selection != nil && selection.AsksSpaceStanding() })
+}
+
+// AsksStanding is whether a face of the document selects the viewer's standing: a space face, or an actor face that selects its
+// membership.
+func (s SpaceSelection) AsksStanding() bool {
+	return s.AsksSpaceStanding() || slices.Contains(s.ActorFields, "membership")
 }

@@ -107,8 +107,8 @@ func readConfirmedEmailCompletion(ctx context.Context, read func(context.Context
 	if err != nil {
 		return nil, err
 	}
-	if observed == nil || observed.Email != email {
-		return nil, fmt.Errorf("email completion is not confirmed: %w", domain.ErrConflict)
+	if observed == nil || observed.Email != email || !observed.EmailVerified {
+		return nil, fmt.Errorf("email completion is not confirmed: %w", domain.ErrConflict) // an address the provider holds unverified is not the person's yet
 	}
 	return observed, nil
 }

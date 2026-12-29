@@ -199,6 +199,36 @@ func (q *Queries) AuditHeldPlatformRole(ctx context.Context, arg AuditHeldPlatfo
 	return role, err
 }
 
+const AuditLatestEmailChangeSettlement = `-- name: AuditLatestEmailChangeSettlement :one
+SELECT recorded_tx, id, category, action, initiator_id, initiator_role, effective_actor_id, subject_id, correlation_id, outcome, payload, created_at
+FROM audit_entry
+WHERE subject_id = $1 AND category = 'email_change' AND action = 'email_change'
+  AND (outcome = 'completed' OR outcome = 'failed' AND payload->>'outcome_detail' = 'provider_address_unverified')
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+// the subject's newest email change that completed, or that failed with the provider holding the new address unverified
+func (q *Queries) AuditLatestEmailChangeSettlement(ctx context.Context, subject *uuid.UUID) (AuditEntry, error) {
+	row := q.db.QueryRow(ctx, AuditLatestEmailChangeSettlement, subject)
+	var i AuditEntry
+	err := row.Scan(
+		&i.RecordedTx,
+		&i.ID,
+		&i.Category,
+		&i.Action,
+		&i.InitiatorID,
+		&i.InitiatorRole,
+		&i.EffectiveActorID,
+		&i.SubjectID,
+		&i.CorrelationID,
+		&i.Outcome,
+		&i.Payload,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const BeginAuditIntent = `-- name: BeginAuditIntent :one
 WITH identity AS MATERIALIZED (SELECT uuidv7() AS id)
 INSERT INTO audit_entry (id, category, action, subject_id, initiator_id, effective_actor_id, initiator_role, outcome, correlation_id, payload)

@@ -53,6 +53,9 @@ type Session struct {
 	EmailVerified   bool
 }
 
+// ErrEmailUnverified is an address change after which the provider holds the new address unverified.
+var ErrEmailUnverified = errors.New("provider left the new email address unverified")
+
 // ErrSecondFactorOwed is a live session that still owes its second step; a login redirect must ask for it or it loops.
 var ErrSecondFactorOwed = errors.New("session owes its second factor")
 

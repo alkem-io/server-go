@@ -36,13 +36,15 @@ type DeletePreflight struct {
 	Headers            BootDocument
 }
 
-// DeleteBlockerRows is READ on the node (masking), the delete's gate, an actor's subscription link and the blocker groups.
+// DeleteBlockerRows is READ on the node (masking), the delete's gate, whether an operation can remove the node in its
+// current state (a membership request ends through its lifecycle's CANCEL, available only in some states), an actor's
+// subscription link and the blocker groups.
 type DeleteBlockerRows struct {
-	Readable, Admitted bool
-	SubscriptionLinked *bool
-	Groups             []DeleteBlockerGroup
-	Parent             *uuid.UUID
-	KnowledgeUsers     []uuid.UUID
+	Readable, Admitted, Operable bool
+	SubscriptionLinked           *bool
+	Groups                       []DeleteBlockerGroup
+	Parent                       *uuid.UUID
+	KnowledgeUsers               []uuid.UUID
 }
 
 type DeletePreflightRows interface {
@@ -73,7 +75,7 @@ func checkedDeleteBlockers(read DeleteBlockerRows, err error) (*DeletePreflight,
 	case !read.Admitted:
 		return nil, domain.ErrForbidden
 	}
-	result := &DeletePreflight{Allowed: true, SubscriptionLinked: read.SubscriptionLinked, Blockers: read.Groups, Headers: BootDocument{}}
+	result := &DeletePreflight{Allowed: read.Operable, SubscriptionLinked: read.SubscriptionLinked, Blockers: read.Groups, Headers: BootDocument{}}
 	for _, g := range read.Groups { // a confirmed delete resolves each knowledge user its deleter may delete
 		result.Allowed = result.Allowed && (g.Total == 0 || g.Kind == "KNOWLEDGE_USERS" && g.Unresolvable == 0)
 	}

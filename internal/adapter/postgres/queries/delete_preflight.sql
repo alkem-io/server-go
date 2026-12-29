@@ -9,10 +9,15 @@ WITH node AS MATERIALIZED (
    (c.options->'authority'->COALESCE(p.parked_from,e.entity_type)::text->>'admin')::public.authz_privilege
  WHEN c.options->'modes' ? e.entity_type::text THEN
    (c.options->'authority'->e.entity_type::text->>'scrub')::public.authz_privilege
- ELSE 'DELETE'::public.authz_privilege END AS gate,
+ ELSE COALESCE(cancel.privilege,'DELETE'::public.authz_privilege) END AS gate,
  CASE WHEN sqlc.arg(platform_parking_admin)::boolean THEN platform_id() ELSE e.id END AS gate_target,
- sqlc.arg(platform_parking_admin)::boolean AND e.entity_type='parked_actor' AS parked_admin
+ sqlc.arg(platform_parking_admin)::boolean AND e.entity_type='parked_actor' AS parked_admin,
+ -- a request is not removed by a generic delete: it ends through its lifecycle's CANCEL, available only in the states
+ -- that declare it, under the privilege that edge declares
+ (mr.id IS NULL OR cancel.kind IS NOT NULL) AS operable
  FROM entity e LEFT JOIN parked_actor p ON p.id=e.id
+ LEFT JOIN membership_request mr ON mr.id=e.id
+ LEFT JOIN lifecycle_transition cancel ON cancel.kind=mr.machine AND cancel.from_state=mr.state AND cancel.event='CANCEL' AND cancel.control='privilege'
  JOIN entity_type_config c ON c.entity_type='parked_actor'
  WHERE e.id=sqlc.arg(node)::uuid
   AND (NOT sqlc.arg(space_retirement)::boolean OR (e.entity_type='space' AND e.authoring_scope_id IS NULL))
@@ -80,7 +85,7 @@ WITH node AS MATERIALIZED (
  SELECT EXISTS(SELECT FROM plan_assignment p WHERE p.target_entity_id=a.id AND p.external_ref IS NOT NULL) AS linked
  FROM node n JOIN entity a ON a.parent_id=n.id AND a.id<>n.id AND a.entity_type='account'
 )
-SELECT gate.readable::boolean AS readable,gate.admitted::boolean AS admitted,n.parent_id,owned.linked AS subscription_linked,g.kind,g.target_type AS resource_kind,g.total,
+SELECT gate.readable::boolean AS readable,gate.admitted::boolean AS admitted,COALESCE(n.operable,true)::boolean AS operable,n.parent_id,owned.linked AS subscription_linked,g.kind,g.target_type AS resource_kind,g.total,
  g.unresolvable,s.target AS sample,s.deletable,s.actor
 FROM gate LEFT JOIN node n ON true LEFT JOIN owned ON true LEFT JOIN groups g ON gate.admitted
 LEFT JOIN samples s ON s.kind=g.kind AND s.target_type=g.target_type

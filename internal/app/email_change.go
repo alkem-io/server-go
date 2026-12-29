@@ -44,6 +44,7 @@ type emailCommand struct {
 	result     EmailChangeResult
 	identityID uuid.UUID
 	failure    error
+	basis      uuid.UUID // the settlement the starting address was taken from, uuid.Nil when it is the provider's own
 }
 
 func validEmail(email string) bool {
@@ -81,7 +82,7 @@ func (s *EmailChangeService) Change(ctx context.Context, subject uuid.UUID, emai
 	providerContext, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	current := s.observeAuthority(providerContext, command)
-	if command.failure == nil && strings.EqualFold(current.Email, command.details.NewEmail) {
+	if command.failure == nil && strings.EqualFold(current.Email, command.details.NewEmail) && current.EmailVerified {
 		command.details.OutcomeDetail = "no_change"
 		correlation := uuid.New()
 		command.entry.CorrelationID = &correlation
@@ -121,12 +122,36 @@ func (s *EmailChangeService) observeAuthority(ctx context.Context, command *emai
 	if err == nil && (current == nil || current.Email == "") {
 		err = domain.ErrInvalid
 	}
+	if err == nil {
+		command.details.OldEmail, command.basis, err = s.startingAddress(ctx, *command.entry.SubjectID, current)
+	}
 	if err != nil {
 		command.failure, command.details.OutcomeDetail = err, "identity_unavailable"
-	} else {
-		command.details.OldEmail = current.Email
 	}
 	return current
+}
+
+// startingAddress is the address the change starts from: the provider's, unless an earlier attempt left its new address
+// there unverified. That attempt took the original address with it, and its failed outcome, the subject's newest
+// settlement of an email change, names it; the settlement is returned with the address, for begin to check it still is the
+// newest inside its own transaction.
+func (s *EmailChangeService) startingAddress(ctx context.Context, subject uuid.UUID, current *identity.Identity) (string, uuid.UUID, error) {
+	if current.EmailVerified {
+		return current.Email, uuid.Nil, nil
+	}
+	settled, err := s.Audit.FindLatestEmailChangeSettlement(ctx, subject)
+	if errors.Is(err, domain.ErrNotFound) {
+		return current.Email, uuid.Nil, nil
+	}
+	if err != nil {
+		return "", uuid.Nil, err
+	}
+	var details EmailChangeDetails
+	if settled.Outcome == audit.OutcomeFailed && json.Unmarshal(settled.Payload, &details) == nil &&
+		details.NewEmail == current.Email && details.OldEmail != "" {
+		return details.OldEmail, settled.ID, nil
+	}
+	return current.Email, uuid.Nil, nil // the newest settlement completed a change: the provider's address is confirmed
 }
 
 func (s *EmailChangeService) begin(ctx context.Context, subject uuid.UUID, command *emailCommand) error {
@@ -149,6 +174,15 @@ func (s *EmailChangeService) begin(ctx context.Context, subject uuid.UUID, comma
 		}
 		if unfinished != nil {
 			return fmt.Errorf("an email change is already unfinished: %w", domain.ErrConflict)
+		}
+		if command.basis != uuid.Nil { // the starting address came from a settlement: another change that settled since makes it stale
+			latest, err := tx.Audit().FindLatestEmailChangeSettlement(ctx, subject)
+			if err != nil {
+				return err
+			}
+			if latest.ID != command.basis {
+				return fmt.Errorf("the email change this one continues was settled meanwhile: %w", domain.ErrConflict)
+			}
 		}
 		return tx.Audit().BeginIntent(ctx, command.entry)
 	})
@@ -212,14 +246,17 @@ func emailChangeIdentity(ctx context.Context, tx IdentityProjectionTx) (uuid.UUI
 }
 
 func (s *EmailChangeService) confirmAndObserve(ctx context.Context, c *emailCommand, current *identity.Identity) (*identity.Identity, error) {
-	if current.Email != c.details.NewEmail {
-		current, c.failure = s.Identities.ChangeEmail(ctx, c.identityID, c.details.OldEmail, c.details.NewEmail)
+	if held := current.Email; held != c.details.NewEmail || !current.EmailVerified { // an address the provider holds unverified is written again
+		current, c.failure = s.Identities.ChangeEmail(ctx, c.identityID, held, c.details.NewEmail)
 		if c.failure != nil {
-			current, c.failure = s.settle(ctx, c.identityID, c.details.OldEmail, c.details.NewEmail, c.failure)
+			current, c.failure = s.settle(ctx, c.identityID, held, c.details.NewEmail, c.failure)
 		}
 	}
 	if c.failure != nil {
 		c.entry.Outcome, c.details.OutcomeDetail = audit.OutcomeFailed, "provider_write_failed"
+		if errors.Is(c.failure, identity.ErrEmailUnverified) {
+			c.details.OutcomeDetail = "provider_address_unverified" // the provider holds the new address, unverified, and a retry writes it again
+		}
 		if errors.Is(c.failure, errEmailPending) {
 			c.result.Pending, c.failure = true, nil
 			c.entry.Outcome, c.details.OutcomeDetail = audit.OutcomePending, "provider_outcome_unknown"
@@ -228,7 +265,7 @@ func (s *EmailChangeService) confirmAndObserve(ctx context.Context, c *emailComm
 		c.entry.Payload, err = json.Marshal(c.details)
 		return nil, err
 	}
-	if current == nil || current.Email != c.details.NewEmail {
+	if current == nil || current.Email != c.details.NewEmail || !current.EmailVerified {
 		return nil, fmt.Errorf("identity result unconfirmed: %w", domain.ErrConflict)
 	}
 	c.result.Email = current.Email
@@ -264,7 +301,7 @@ var errEmailPending = errors.New("identity email outcome pending")
 
 func (s *EmailChangeService) settle(ctx context.Context, id uuid.UUID, expected, desired string, writeErr error) (*identity.Identity, error) {
 	observed, err := s.Identities.Identity(ctx, id)
-	if err == nil && observed != nil && observed.Email == desired {
+	if err == nil && observed != nil && observed.Email == desired && observed.EmailVerified {
 		return observed, nil
 	}
 	if errors.Is(writeErr, domain.ErrConflict) || errors.Is(writeErr, domain.ErrNotFound) || errors.Is(writeErr, domain.ErrInvalid) {

@@ -2,6 +2,8 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
@@ -250,15 +252,14 @@ func TestReadSubtreePageGenericPlanReadsEntitiesByKey(t *testing.T) {
 	require.Len(t, recent, 2, "the participation date bound identifies the recent parameter")
 	_, underFilter, found := strings.Cut(participation, "One-Time Filter: "+recent[1]+"\n")
 	require.True(t, found, "participation is gated by the recent parameter")
-	require.Regexp(t, `Scan (?:using \S+ )?on activity_default\b`, underFilter, "the gate precedes the default partition scan")
+	require.Regexp(t, `Scan (?:using \S+ )?on activity\b`, underFilter, "the gate precedes the activity scan")
 }
 
-// A page space's activity score counts its events over the platform policy's 7-day window, and reads only the
-// activity partitions that window reaches: the acceptance copy's monthly partitions were each read whole or by scope
-// for a score the window had already bounded (V2DashboardHostedResources). Under the
-// generic plan the core serves, the policy row's window prunes the partitions while executing: an old month stays
-// unread in the statement's own transaction counters, the window's month is read, and the score counts its events.
-func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) {
+// A page space's activity score counts its events over the platform policy's 7-day window, and reads only the events
+// that window holds: on the acceptance copy a score the window had already bounded once read every month's events whole
+// or by scope (V2DashboardHostedResources). Under the generic plan the core serves, the scope index
+// gives the window's entries alone: the space's older events are never read, and the score counts its events.
+func TestReadSubtreePageActivityScoreReadsOnlyTheWindowEvents(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	owner := testkit.RegistryDatabase(t)
@@ -272,8 +273,6 @@ func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) 
  '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
  $2,$3)`, "window-"+uuid.NewString(), account, creator).Scan(&space))
 	for _, step := range []string{
-		`CREATE TABLE activity_witness_old PARTITION OF activity FOR VALUES FROM (now()-interval '400 days') TO (now()-interval '30 days')`,
-		`CREATE TABLE activity_witness_window PARTITION OF activity FOR VALUES FROM (now()-interval '30 days') TO (now()+interval '30 days')`,
 		`INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
  SELECT 'callout-published',$2,$1,$1,$1,now()-interval '1 day' FROM generate_series(1,3)`,
 		`INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
@@ -294,15 +293,12 @@ func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) 
  set_config('app.actor',$1,true)`, creator.String())
 	require.NoError(t, err)
 	// the backend's pending counters may still hold the setup's scans: the read is measured as its own difference
-	scans := func(partition string) (n int64) {
-		require.NoError(t, read.QueryRow(ctx, `SELECT COALESCE(sum(seq_scan+COALESCE(idx_scan,0)),0)::bigint FROM pg_stat_xact_user_tables
- WHERE relname=$1`, partition).Scan(&n))
-		return n
-	}
-	old, window := scans("activity_witness_old"), scans("activity_witness_window")
-	rows, err := sqlc.New(read).ReadSubtreePage(ctx, sqlc.ReadSubtreePageParams{Root: &space, RequireRoot: true, IncludeRoot: true,
-		First: 1, Fields: []string{"activityScore"}})
-	require.NoError(t, err)
+	var rows []sqlc.ReadSubtreePageRow
+	steps, entries, _ := postgres.ActivitySteps(t, read, func() {
+		rows, err = sqlc.New(read).ReadSubtreePage(ctx, sqlc.ReadSubtreePageParams{Root: &space, RequireRoot: true, IncludeRoot: true,
+			First: 1, Fields: []string{"activityScore"}})
+		require.NoError(t, err)
+	})
 	var scored []int64
 	for _, row := range rows {
 		if row.ID != nil && *row.ID == space && row.ActivityScore != nil {
@@ -310,6 +306,181 @@ func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) 
 		}
 	}
 	require.Equal(t, []int64{3}, scored, "the window's events only")
-	require.Greater(t, scans("activity_witness_window"), window, "the window's partition is read")
-	require.Equal(t, old, scans("activity_witness_old"), "a partition outside the window is never read")
+	require.Equal(t, int64(3), entries, "the window's three entries are read, the four older events never")
+	require.Zero(t, steps["heap"][1], "no sequential scan of activity")
+}
+
+// Space.lastActivityAt reads each space's newest events below its bound in one probe of the scope index, at most take of
+// them: under the generic plan the core serves, a space reads its own entries only, newest first, and a space without
+// events reads none; no round scans activity. Like the feed, it answers only an event whose subject the reader may READ:
+// a round whose candidates are all unreadable names their subjects and the bound below them, and the next round reads on
+// from that bound without them, never again above it, gathering twice the candidates of the round before. The page
+// statement only decides the field's own read label and reads no activity for it; the score is counted only when
+// activityScore is selected.
+func TestReadLastVisibleActivityWalksBackToTheReadableEvent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	owner := testkit.RegistryDatabase(t)
+	tx, err := owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	user := func(name string) (id, account uuid.UUID) {
+		require.NoError(t, tx.QueryRow(ctx, `SELECT (g->>'user_id')::uuid,(g->>'account_id')::uuid FROM
+ (SELECT create_user_graph(NULL,$1,'Last',$2,$2) g) x`, uuid.NewString()+"@example.test", name).Scan(&id, &account))
+		return id, account
+	}
+	space := func(account, creator uuid.UUID, rights string) (id uuid.UUID) {
+		require.NoError(t, tx.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Last',
+ jsonb_build_object('allow_subspaces',false,'allow_callouts',false,'inherit_membership',false,'subspace_invites',false,
+  'parent_rights_policy',$4::text,'allow_platform_support_as_admin',false,'visibility','active'),$2,$3)`,
+			"last-"+uuid.NewString(), account, creator, rights).Scan(&id))
+		return id
+	}
+	creator, account := user("Creator")
+	stranger, strangerAccount := user("Stranger")
+	active, quiet, never, screened := space(account, creator, "inherit"), space(account, creator, "inherit"),
+		space(account, creator, "inherit"), space(account, creator, "inherit")
+	crowded := space(account, creator, "inherit")
+	hidden := space(strangerAccount, stranger, "closed") // a subject the creator may not READ
+	event := func(scope, subject uuid.UUID, kind, at string) (created time.Time) {
+		require.NoError(t, tx.QueryRow(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+ VALUES($3,$4,$2,$1,$1,`+at+`) RETURNING created_at`, scope, subject, kind, creator).Scan(&created))
+		return created
+	}
+	activeAt := event(active, active, "callout-published", "now()")
+	event(active, active, "callout-published", "date_trunc('month',now())-interval '1 year'")
+	quietAt := event(quiet, quiet, "callout-published", "date_trunc('month',now())-interval '2 months'+interval '1 day'")
+	event(quiet, quiet, "whiteboard-content-modified", "now()") // excluded by the platform policy
+	screenedAt := event(screened, screened, "callout-published", "date_trunc('month',now())-interval '1 year'")
+	hiddenAt := make([]time.Time, 0, 9) // newer events on content the creator may not open, more than one round's candidates
+	for hours := range cap(hiddenAt) {
+		hiddenAt = append(hiddenAt, event(screened, hidden, "callout-published",
+			fmt.Sprintf("date_trunc('month',now())-interval '2 months'+interval '%d hours'", hours+1)))
+	}
+	// 50 newer events, each on its own post in the stranger's closed space: more than the first two rounds take (8 + 16)
+	crowdedAt := event(crowded, crowded, "callout-published", "date_trunc('month',now())-interval '1 year'")
+	_, err = tx.Exec(ctx, `WITH posts AS (SELECT n,create_entity_with_profile('post',$2,NULL,'Hidden',NULL,NULL,$3) AS id FROM generate_series(1,50) n),
+ typed AS (INSERT INTO post(id,content_kind) SELECT id,'text' FROM posts)
+ INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at) SELECT 'post-created',$3,p.id,$1,$1,now()-p.n*interval '1 minute' FROM posts p`,
+		crowded, hidden, stranger)
+	require.NoError(t, err)
+	// a year of other spaces' history, 40 events in each of 100 spaces: the reads below are planned with the statistics of a
+	// table they must not scan, gathered as autovacuum would gather them after this commit, so every run plans with them
+	others := make([]uuid.UUID, 100)
+	for i := range others {
+		others[i] = space(account, creator, "inherit")
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+ SELECT 'callout-published',$2,s,s,s,now()-n*interval '9 days' FROM unnest($1::uuid[]) s CROSS JOIN generate_series(1,40) n`, others, creator)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+	_, err = owner.Exec(ctx, "ANALYZE activity")
+	require.NoError(t, err)
+	// each space's candidates are one probe of the scope index below its bound, and the candidates meet the readable
+	// subjects in one hash join on the subject, not an array search for each candidate
+	explainConn, err := owner.Acquire(ctx)
+	require.NoError(t, err)
+	explained, err := explainConn.Conn().PgConn().Exec(ctx,
+		"SET plan_cache_mode=force_generic_plan; EXPLAIN (GENERIC_PLAN, COSTS OFF) "+sqlc.ReadLastVisibleActivity).ReadAll()
+	explainConn.Release()
+	require.NoError(t, err)
+	require.Len(t, explained, 2)
+	var shape strings.Builder
+	for _, line := range explained[1].Rows {
+		shape.Write(line[0])
+		shape.WriteByte('\n')
+	}
+	require.Regexp(t, `Index (?:Only )?Scan using idx_activity_scope_time on activity a\n\s+Index Cond: \(\(scope_id = s\.id\) AND \(created_at < `,
+		shape.String())
+	require.NotContains(t, shape.String(), "Seq Scan on activity")
+	require.Regexp(t, `Hash (?:Left|Right) Join\n\s+Hash Cond: \((?:c\.subject_id = r\.id|r\.id = c\.subject_id)\)`, shape.String())
+	require.Contains(t, shape.String(), "CTE Scan on readable r")
+
+	read, err := owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = read.Rollback(context.WithoutCancel(ctx)) })
+	_, err = read.Exec(ctx, `SELECT set_config('plan_cache_mode','force_generic_plan',true),set_config('app.requester',$1,true),
+ set_config('app.actor',$1,true)`, creator.String())
+	require.NoError(t, err)
+	// what one read takes from activity: its index entries, and no sequential scan
+	lastActivity := func(space uuid.UUID, take int32, bound []time.Time, unreadable ...uuid.UUID) (row sqlc.ReadLastVisibleActivityRow, entries int64) {
+		steps, entries, _ := postgres.ActivitySteps(t, read, func() {
+			rows, err := sqlc.New(read).ReadLastVisibleActivity(ctx, sqlc.ReadLastVisibleActivityParams{Spaces: []uuid.UUID{space},
+				Before: bound, Unreadable: unreadable, Take: take})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			row = rows[0]
+		})
+		require.Zero(t, steps["heap"][1], "no sequential scan of activity")
+		return row, entries
+	}
+	row, entries := lastActivity(active, 8, nil)
+	require.True(t, row.Found)
+	require.True(t, activeAt.Equal(row.LastActivityAt))
+	require.Equal(t, int64(2), entries, "a space reads its own two events, none of the other spaces' 4063")
+	row, entries = lastActivity(quiet, 8, nil)
+	require.True(t, row.Found)
+	require.True(t, quietAt.Equal(row.LastActivityAt), "the excluded newer event is skipped")
+	require.Equal(t, int64(2), entries)
+	row, entries = lastActivity(never, 8, nil)
+	require.False(t, row.Found)
+	require.Empty(t, row.Unreadable, "nothing to ask again")
+	require.False(t, row.More, "no events at all")
+	require.Zero(t, entries, "a space without events reads no entry")
+	row, entries = lastActivity(screened, 8, nil)
+	require.False(t, row.Found, "the newest candidates are all on content the reader may not open")
+	require.Equal(t, []uuid.UUID{hidden}, row.Unreadable)
+	require.True(t, row.More, "eight candidates, so older events may remain")
+	require.True(t, hiddenAt[1].Add(time.Microsecond).Equal(row.ResumeBefore), "the bound takes in the oldest candidate")
+	require.Equal(t, int64(8), entries, "the first round stops at take: the newest eight of its ten events")
+	row, entries = lastActivity(screened, 16, []time.Time{row.ResumeBefore}, row.Unreadable...)
+	require.True(t, row.Found, "below the bound and without them the read reaches the readable event")
+	require.True(t, screenedAt.Equal(row.LastActivityAt))
+	require.Equal(t, int64(3), entries, "the next round reads on from the bound, not again from now: the oldest candidate, the one below it and the readable event")
+	// the rounds as the core runs them, each gathering twice the candidates of the one before: E=50 unreadable subjects in
+	// front take three, within 1+log2(E/8+1)
+	var unreadable []uuid.UUID
+	var bound []time.Time
+	rounds := 0
+	for take := int32(8); rounds < 10; take *= 2 {
+		rounds++
+		row, entries = lastActivity(crowded, take, bound, unreadable...)
+		// at most take entries below the bound, and the oldest candidate of the round before, which it skips
+		require.LessOrEqual(t, entries, int64(take)+1, "round %d", rounds)
+		if row.Found {
+			break
+		}
+		require.True(t, row.More, "round %d", rounds)
+		require.Len(t, row.Unreadable, int(take), "round %d gathers its take", rounds)
+		unreadable, bound = append(unreadable, row.Unreadable...), []time.Time{row.ResumeBefore}
+	}
+	require.True(t, row.Found, "the rounds reach the readable event")
+	require.Equal(t, 3, rounds)
+	require.LessOrEqual(t, float64(rounds), 1+math.Log2(50.0/8+1))
+	require.True(t, crowdedAt.Equal(row.LastActivityAt))
+
+	page := func(space uuid.UUID, fields ...string) (face sqlc.ReadSubtreePageRow, entries int64) {
+		steps, entries, _ := postgres.ActivitySteps(t, read, func() {
+			rows, err := sqlc.New(read).ReadSubtreePage(ctx, sqlc.ReadSubtreePageParams{Root: &space, RequireRoot: true, IncludeRoot: true,
+				First: 1, Fields: fields})
+			require.NoError(t, err)
+			for _, row := range rows {
+				if row.ID != nil && *row.ID == space {
+					face = row
+				}
+			}
+		})
+		require.NotNil(t, face.ID, "no row for %s", space)
+		require.Zero(t, steps["heap"][1], "no sequential scan of activity")
+		return face, entries
+	}
+	face, entries := page(quiet, "lastActivityAt")
+	require.Contains(t, face.AllowedFields, "lastActivityAt", "the page decides the field's own label")
+	require.Nil(t, face.ActivityScore, "and counts no score")
+	require.Zero(t, entries, "the page reads no activity for it")
+	face, entries = page(quiet, "activityScore")
+	require.NotNil(t, face.ActivityScore)
+	require.Equal(t, int64(1), entries, "the score alone reads its seven days only: the newer event, not the older one")
+	_, entries = page(active, "handle")
+	require.Zero(t, entries, "an unselected field reads no activity")
 }

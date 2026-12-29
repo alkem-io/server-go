@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/validator/rules"
@@ -43,7 +44,12 @@ func TestJoinNamesItsActor(t *testing.T) {
 
 func membershipSpaceFacts(t *testing.T, f *inviteFixture, space uuid.UUID, facts string) {
 	t.Helper()
-	_, err := f.pool.Exec(t.Context(), setRolesSpaceFacts+` ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=excluded.value`, space, facts)
+	setSpaceFacts(t, f.pool, space, facts)
+}
+
+func setSpaceFacts(t *testing.T, pool *pgxpool.Pool, space uuid.UUID, facts string) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), setRolesSpaceFacts+` ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=excluded.value`, space, facts)
 	require.NoError(t, err)
 }
 
@@ -422,7 +428,7 @@ func TestOrganizationDomainEntries(t *testing.T) {
 	require.Zero(t, associates(), "an unverified address joins nothing")
 	_, err = f.pool.Exec(t.Context(), `UPDATE "user" SET email_verified=true WHERE id=$1`, late)
 	require.NoError(t, err)
-	require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: late}))
+	require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: late, Payload: firstVerification}))
 	require.Equal(t, 2, associates())
 }
 
@@ -880,6 +886,30 @@ func TestOrganizationEligibilityOverHTTP(t *testing.T) {
 		}
 		require.LessOrEqual(t, page.Extensions.SQLQueries, testkit.Budget(t, directory).MaxSQL)
 	}
+	// a list's membership status takes the page's one read of the viewer's standing, with no operation-level service behind it
+	const statuses = `query($ids:[UUID!]!){actors(filter:{ids:$ids}){edges{node{id ... on Organization{membership{status}}}}}}`
+	standings := &statementCounter{names: map[string]int{}}
+	f.tracer.delegate = standings
+	listed := f.do(t, user, statuses, map[string]any{"ids": []uuid.UUID{org, anotherOrganization}})
+	f.tracer.delegate = nil
+	require.Empty(t, listed.Errors, "%+v", listed.Errors)
+	require.Equal(t, 1, standings.names["ViewerOpenRequests"])
+	var directoryStatuses struct {
+		Actors struct {
+			Edges []struct {
+				Node struct {
+					ID         uuid.UUID
+					Membership struct{ Status string }
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(listed.Data, &directoryStatuses))
+	byID := map[uuid.UUID]string{}
+	for _, edge := range directoryStatuses.Actors.Edges {
+		byID[edge.Node.ID] = edge.Node.Membership.Status
+	}
+	require.Equal(t, map[uuid.UUID]string{org: "MEMBER", anotherOrganization: "NONE"}, byID)
 
 	// The seed grants a public organization face. Remove the audience grants in this clone to exercise refusal.
 	_, err = f.pool.Exec(t.Context(), `DELETE FROM grant_rule g USING criterion c

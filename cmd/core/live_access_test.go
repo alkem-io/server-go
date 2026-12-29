@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,13 +47,18 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 		t.Helper()
 		got, err := client.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: pairs})
 		require.NoError(t, err)
-		documents := map[uuid.UUID]bool{}
+		asked := map[uuid.UUID][]string{} // each document's actors
 		for _, pair := range pairs {
-			documents[pair.Document] = true
+			asked[pair.Document] = append(asked[pair.Document], pair.Actor.String())
+		}
+		groups := map[string]bool{} // documents asked about the same actors share a statement
+		for _, actors := range asked {
+			slices.Sort(actors)
+			groups[strings.Join(slices.Compact(actors), ",")] = true
 		}
 		select {
 		case count := <-counts:
-			require.Equal(t, 2*len(documents), count, "the identity bind and one verdict statement for each document")
+			require.Equal(t, 2*len(groups), count, "the identity bind and one verdict statement for each group of documents asked about the same actors")
 		case <-time.After(time.Second):
 			t.Fatal("missing statement count")
 		}

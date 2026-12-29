@@ -105,8 +105,10 @@ type NodeDetails struct {
 	PollBallots                 *PollBallots
 	HubSelection                *CatalogueSelection
 	CanJoinActor, CanApplyActor bool
-	SelectedReferences          map[string]*uuid.UUID `json:"-"` // nil value is a projected but masked identity
-	PageMembership              *PageMembership       `json:"-"`
+	// Ref is how the page reached the face: its own page, a row beneath it, an actor, or the chain of ancestors above it.
+	Ref                string                `json:"-"`
+	SelectedReferences map[string]*uuid.UUID `json:"-"` // nil value is a projected but masked identity
+	PageMembership     *PageMembership       `json:"-"`
 	// ActorFace is the id's actor face when the page read it as a node and as an actor (BootDocument.Actor)
 	ActorFace *NodeHeader `json:"-"`
 	// AccountRead marks a root actor whose root read the accounts (D0 step 2); Account is its account, nil when unreadable
@@ -160,6 +162,7 @@ type NodeDetails struct {
 	StagePolicy          *StagePolicy      `json:"-"`
 	MemberCount          int               `json:"memberCount"`
 	ActivityScore        *int              `json:"activityScore"`
+	LastActivityAt       *time.Time        `json:"lastActivityAt"`     // a space's newest event its feed shows the reader, at any age
 	LastParticipatedAt   *time.Time        `json:"lastParticipatedAt"` // a recent list's row: the actor's latest activity there
 	Roles                []string          `json:"roles"`
 	HostID               *uuid.UUID        `json:"hostId"`

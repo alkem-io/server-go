@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/identity"
@@ -23,13 +21,20 @@ func (c *Client) ChangeEmail(ctx context.Context, id uuid.UUID, expected, email 
 	if err != nil {
 		return nil, err
 	}
-	if current.Email == email {
+	if current.Email == email && current.EmailVerified {
 		return current, nil
 	}
-	if current.Email != expected {
+	// An address the provider already holds unverified, left so by an earlier attempt, is written again with its verification.
+	if current.Email != expected && current.Email != email {
 		return nil, domain.ErrConflict
 	}
-	body, err := json.Marshal([]map[string]any{{"op": "replace", "path": "/traits/email", "value": email}})
+	// One provider write sets the address and its verification: an address that is written first and verified after
+	// would be seen unverified in between, and its later verification would run the domain rule again.
+	body, err := json.Marshal([]map[string]any{
+		{"op": "replace", "path": "/traits/email", "value": email},
+		{"op": "replace", "path": "/verifiable_addresses", "value": []map[string]any{{"value": email, "via": "email", "verified": true,
+			"status": "completed", "verified_at": time.Now().UTC().Format(time.RFC3339Nano)}}},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("kratos email patch: %w", err)
 	}
@@ -44,33 +49,10 @@ func (c *Client) ChangeEmail(ctx context.Context, id uuid.UUID, expected, email 
 	if updated.ID != id || updated.Traits.Email != email {
 		return nil, fmt.Errorf("kratos email update not confirmed: %w", domain.ErrConflict)
 	}
-	if err := c.verifyChangedEmail(ctx, id, email, &updated); err != nil {
-		c.Logger.Warn("identity email verification failed", zap.String("identityID", id.String()), zap.Error(err))
+	if !updated.toIdentity(c.providers).EmailVerified {
+		return nil, fmt.Errorf("kratos email update: %w: %w", identity.ErrEmailUnverified, domain.ErrConflict)
 	}
 	return updated.toIdentity(c.providers), nil
-}
-
-func (c *Client) verifyChangedEmail(ctx context.Context, id uuid.UUID, email string, updated *kratosIdentity) error {
-	for index, address := range updated.VerifiableAddresses {
-		if !strings.EqualFold(address.Value, email) {
-			continue
-		}
-		base := fmt.Sprintf("/verifiable_addresses/%d/", index)
-		patch, err := json.Marshal([]map[string]any{
-			{"op": "add", "path": base + "verified", "value": true},
-			{"op": "add", "path": base + "status", "value": "completed"},
-			{"op": "add", "path": base + "verified_at", "value": time.Now().UTC().Format(time.RFC3339Nano)},
-		})
-		if err != nil {
-			return fmt.Errorf("kratos email verification patch: %w", err)
-		}
-		if _, _, err := c.admin(ctx, http.MethodPatch, "/"+id.String(), patch); err != nil {
-			return err
-		}
-		return nil
-	}
-	c.Logger.Warn("identity email has no verifiable address", zap.String("identityID", id.String()))
-	return nil
 }
 
 func (c *Client) InvalidateSessions(ctx context.Context, id uuid.UUID) error {

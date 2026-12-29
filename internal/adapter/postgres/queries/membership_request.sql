@@ -161,7 +161,7 @@ SELECT create_membership_request(sqlc.arg(id)::uuid,sqlc.arg(resource)::uuid,sql
 -- name: MembershipRequestRows :many
 WITH viewer_accounts AS MATERIALIZED (
  SELECT account.id,account.parent_id FROM credential c JOIN entity account ON account.id=c.resource_id
- WHERE c.actor_id=sqlc.narg(viewer)::uuid AND c.role::text='admin' AND c.resource_type='account' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
+ WHERE c.actor_id=sqlc.narg(viewer)::uuid AND c.role::public.authz_relation='admin' AND c.resource_type='account' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
 ), viewer_addressees AS (
  SELECT parent_id AS id FROM viewer_accounts
  UNION
@@ -237,18 +237,6 @@ LEFT JOIN LATERAL (
  WHERE sqlc.arg(include_path)::boolean AND er.id=a.id OFFSET 0
 ) e ON true
 WHERE sqlc.arg(include_path)::boolean OR h.id IS NULL
-ORDER BY a.depth DESC;
-
--- name: MembershipMissingJoinAncestors :many
--- Each parent and its ancestor spaces where the actor holds no live entry role: the spaces a self-join of any of its
--- children would also join.
-SELECT p.id::uuid AS parent,a.id::uuid AS ancestor
-FROM unnest(sqlc.arg(parents)::uuid[]) p(id)
-CROSS JOIN LATERAL entity_ancestors(p.id) a(id,entity_type,depth)
-JOIN entity_type_config cfg ON cfg.entity_type=a.entity_type
-WHERE a.entity_type='space' AND NOT EXISTS (
- SELECT FROM credential c WHERE c.resource_id=a.id AND c.actor_id=sqlc.arg(actor)::uuid
-  AND c.role::public.authz_relation=cfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))
 ORDER BY a.depth DESC;
 
 -- name: HeldRoles :many
@@ -403,13 +391,13 @@ WITH RECURSIVE requests AS MATERIALIZED (
 )
 SELECT a.request::uuid AS request,a.id::uuid AS space,COALESCE(a.handle,'')::text AS handle,p.display_name::text AS display_name,
  (a.depth=0 OR (COALESCE(r.invited_to_parent,false) AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=r.actor_id
-   AND c.resource_id=a.id AND c.role::text=r.membership_entry_role::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))))::boolean AS joining
+   AND c.resource_id=a.id AND c.role::public.authz_relation=r.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))))::boolean AS joining
 FROM spaces a JOIN requests r ON r.id=a.request JOIN names p ON p.entity_id=a.id
 ORDER BY a.request,a.depth DESC;
 
 -- name: MembershipInviteDirectory :many
--- Active actors of the principal-capable kinds an invitation to the role admits (an invitee answers as itself, so a kind
--- that cannot act, such as an account, is never listed), not yet holding the resource's entry role, by name
+-- Active actors of the given principal-capable kinds (the caller's registry) an invitation to the role admits (an invitee
+-- answers as itself, so a kind that cannot act, such as an account, is never listed), not yet holding the resource's entry role, by name
 -- after the cursor, with the facts their invite outcomes read; the outcome and the face verdict decide the listing.
 -- Promoted actors first (legacy library.service.ts:65-72 at 77fb57b60), then by name.
 WITH target AS MATERIALIZED (
@@ -426,38 +414,44 @@ WITH target AS MATERIALIZED (
  SELECT ((k.demand).actor_type).entity_type AS entity_type,k.policy AS rule,k.admits
  FROM authz_credential_role_selection(ARRAY(
   SELECT ROW(sqlc.arg(resource)::uuid,sqlc.arg(role)::text::public.authz_credential_role,
-   ROW('exact',cfg.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
-  FROM entity_type_config cfg WHERE cfg.is_actor AND cfg.principal_capable
-   AND (sqlc.narg(actor_type)::text IS NULL OR cfg.entity_type::text=sqlc.narg(actor_type)::text)),false) AS k(demand,policy,admits)
-), page AS MATERIALIZED (
+   ROW('exact',kind::public.authz_entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM unnest(sqlc.arg(actor_kinds)::text[]) kind),false) AS k(demand,policy,admits)
+), candidates AS (
+ -- Sorted on the reads the order needs; the activity and entry-role checks run only on the rows the page takes.
  SELECT e.id,e.entity_type,p.display_name,(f.entity_id IS NULL) AS unpromoted,
-  t.parent_id,t.settings_type,t.default_value,COALESCE(t.account_id=e.parent_id,false) AS same_account
+  t.id AS resource,t.parent_id,t.settings_type,t.default_value,COALESCE(t.account_id=e.parent_id,false) AS same_account
  FROM target t CROSS JOIN roles k
- JOIN LATERAL (SELECT id,entity_type,parent_id FROM entity e WHERE e.entity_type=k.entity_type AND actor_active(e.id) OFFSET 0) e ON true
+ JOIN LATERAL (SELECT id,entity_type,parent_id FROM entity e WHERE e.entity_type=k.entity_type OFFSET 0) e ON true
  JOIN LATERAL (SELECT display_name FROM profile p WHERE p.entity_id=e.id
   AND (sqlc.narg(terms)::text IS NULL OR p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%') OFFSET 0) p ON true
  LEFT JOIN LATERAL (SELECT entity_id FROM entity_fact f WHERE f.entity_id=e.id AND f.fact_id='promote' AND (f.value).boolean_value OFFSET 0) f ON true
- LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=e.id AND c.resource_id=t.id
-  AND c.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) OFFSET 0) member ON true
  WHERE 'invite'=ANY((k.rule).entry_modes) AND k.admits
-  AND member.actor_id IS NULL
   AND (f.entity_id IS NULL,p.display_name,e.id)>(COALESCE(sqlc.narg(after_unpromoted)::boolean,false),
    COALESCE(sqlc.narg(after_name)::text,''),COALESCE(sqlc.narg(after_id)::uuid,'00000000-0000-0000-0000-000000000000'::uuid))
- ORDER BY unpromoted,p.display_name,e.id LIMIT sqlc.arg(page_size)::integer
-), pending AS (
- SELECT r.actor_id,bool_or(r.kind='membership_invitation') AS invited,bool_or(r.kind='membership_application') AS applied
- FROM membership_request r JOIN LATERAL (SELECT parent_id FROM entity re WHERE re.id=r.id OFFSET 0) re ON true
- WHERE r.actor_id=ANY(ARRAY(SELECT id FROM page)) AND re.parent_id=sqlc.arg(resource)::uuid
-  AND ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
-    OR (r.kind='membership_application' AND r.state IN ('new','approving')))
- GROUP BY r.actor_id
+ ORDER BY unpromoted,p.display_name,e.id OFFSET 0
+), page AS MATERIALIZED (
+ SELECT c.id,c.entity_type,c.display_name,c.unpromoted,c.parent_id,c.settings_type,c.default_value,c.same_account
+ FROM candidates c
+ WHERE actor_active(c.id) AND NOT EXISTS(SELECT FROM credential m WHERE m.actor_id=c.id AND m.resource_id=c.resource
+  AND m.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation
+  AND (m.expires_at IS NULL OR m.expires_at>transaction_timestamp()))
+ ORDER BY c.unpromoted,c.display_name,c.id LIMIT sqlc.arg(page_size)::integer
+
 )
 SELECT p.id,p.display_name::text AS display_name,p.unpromoted::boolean AS unpromoted,p.entity_type::text AS actor_type,
  (parent_member.actor_id IS NOT NULL)::boolean AS parent_member,
  COALESCE(pending.invited,false)::boolean AS invited,COALESCE(pending.applied,false)::boolean AS applied,
  COALESCE(COALESCE(setting.value#>>'{membership,allow_space_invitations}',p.default_value)::boolean,false)::boolean AS accepts_space_invitations,
  (admin.resource_id IS NOT NULL)::boolean AS has_admin,p.same_account::boolean AS same_account
-FROM page p LEFT JOIN pending ON pending.actor_id=p.id
+FROM page p
+-- each page row's own open requests on the resource, by the actor's key
+LEFT JOIN LATERAL (
+ SELECT bool_or(r.kind='membership_invitation') AS invited,bool_or(r.kind='membership_application') AS applied
+ FROM membership_request r JOIN LATERAL (SELECT parent_id FROM entity re WHERE re.id=r.id OFFSET 0) re ON true
+ WHERE r.actor_id=p.id AND re.parent_id=sqlc.arg(resource)::uuid
+  AND ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
+    OR (r.kind='membership_application' AND r.state IN ('new','approving')))
+) pending ON true
 LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=p.id AND c.resource_id=p.parent_id
  AND c.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) OFFSET 0) parent_member ON true
 LEFT JOIN LATERAL (SELECT value FROM entity_attribute a
@@ -468,9 +462,15 @@ ORDER BY p.unpromoted,p.display_name,p.id;
 
 -- name: ViewerOpenRequests :many
 -- One newest open request per resource. A point page limits standing to its own resources and selects only its request fields.
+-- The self-join's ancestor check is the same statement's second arm (join_parents): each parent and its ancestor spaces where the
+-- viewer holds no live entry role, the spaces a self-join of any of its children would also join, top-down (join_depth), with the
+-- viewer's own JOIN verdict on each. A document that asks the join and apply flags, the join preview and joinSpace pass the
+-- parents; the standing read of a document that asks only the status or the request passes none, and the arm returns no row.
 WITH scoped AS MATERIALIZED (
- SELECT id FROM unnest(COALESCE(sqlc.narg(scope_ids)::uuid[],ARRAY[sqlc.narg(scope_id)::uuid])) s(id)
- UNION SELECT e.parent_id FROM entity e WHERE e.id=sqlc.narg(scope_id)::uuid AND sqlc.arg(with_parent)::boolean
+ -- the caller that holds the faces names their types (scope_types, parallel to scope_ids), so a key costs no lookup of its own
+ SELECT s.id,(sqlc.narg(scope_types)::text[])[s.n]::text AS entity_type
+ FROM unnest(COALESCE(sqlc.narg(scope_ids)::uuid[],ARRAY[sqlc.narg(scope_id)::uuid])) WITH ORDINALITY s(id,n)
+ UNION SELECT e.parent_id,NULL::text FROM entity e WHERE e.id=sqlc.narg(scope_id)::uuid AND sqlc.arg(with_parent)::boolean
 ), opened AS MATERIALIZED (
  SELECT DISTINCT ON (re.parent_id) r.id,re.parent_id AS resource,r.kind::text AS kind,
   (CASE WHEN (re.parent_id=sqlc.narg(scope_id)::uuid OR re.parent_id=ANY(sqlc.narg(scope_ids)::uuid[])) AND 'state'=ANY(sqlc.arg(fields)::text[]) THEN r.state::text END)::text AS state,
@@ -483,17 +483,44 @@ WITH scoped AS MATERIALIZED (
   OR (r.kind='membership_application' AND r.state IN ('new','approving')))
  AND EXISTS(SELECT FROM scoped s WHERE s.id IS NULL OR s.id=re.parent_id)
  ORDER BY re.parent_id,re.created_at DESC,r.id DESC
+), held AS MATERIALIZED (
+ -- the roles the viewer holds on the scoped ids, once for all of them (only for a list of ids)
+ SELECT c.resource_id,array_agg(c.role::text ORDER BY c.role::text) AS roles FROM credential c
+ WHERE sqlc.narg(scope_ids)::uuid[] IS NOT NULL AND c.actor_id=sqlc.arg(viewer)::uuid AND c.resource_id=ANY(sqlc.narg(scope_ids)::uuid[])
+  AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
+ GROUP BY c.resource_id
 ), admitted AS MATERIALIZED (
  SELECT a.target,a.allowed
  FROM (SELECT array_agg(ROW(o.id,sqlc.narg(summary_privilege)::public.authz_privilege)::public.authz_demand) AS asks
   FROM opened o WHERE (o.resource=sqlc.narg(scope_id)::uuid OR o.resource=ANY(sqlc.narg(scope_ids)::uuid[])) AND sqlc.narg(summary_privilege)::public.authz_privilege IS NOT NULL HAVING count(*)>0) d
  CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) a(target,privilege,allowed,proofs)
+), missing AS MATERIALIZED (
+ SELECT p.id::uuid AS parent,a.id::uuid AS ancestor,a.depth::int AS depth
+ FROM unnest(COALESCE(sqlc.narg(join_parents)::uuid[],'{}'::uuid[])) p(id)
+ CROSS JOIN LATERAL entity_ancestors(p.id) a(id,entity_type,depth)
+ JOIN entity_type_config acfg ON acfg.entity_type=a.entity_type
+ WHERE a.entity_type='space' AND NOT EXISTS (
+  SELECT FROM credential c WHERE c.resource_id=a.id AND c.actor_id=sqlc.arg(viewer)::uuid
+   AND c.role::public.authz_relation=acfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))
+), verdicts AS MATERIALIZED (
+ SELECT v.target,v.allowed
+ FROM public.authz_evaluate(ARRAY(SELECT DISTINCT ROW(m.ancestor,'JOIN'::public.authz_privilege)::public.authz_demand FROM missing m),false)
+  v(target,privilege,allowed,proofs)
 )
 SELECT COALESCE(cfg.membership_entry_role::text,'')::text AS entry_role,o.id,COALESCE(o.resource,s.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS resource,COALESCE(o.kind,'')::text AS kind,
  COALESCE(a.allowed,false)::boolean AS readable,o.state,o.message,o.created_at,o.created_by,o.request_roles,
- ARRAY(SELECT c.role::text FROM credential c WHERE c.resource_id=s.id AND c.actor_id=sqlc.arg(viewer)::uuid
-  AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) AND sqlc.narg(scope_ids)::uuid[] IS NOT NULL ORDER BY 1)::text[] AS held_roles
--- each scoped id's type by key: a join let the NULL scope plan a hash over the whole entity table
-FROM scoped s LEFT JOIN LATERAL (SELECT e.entity_type FROM entity e WHERE e.id=s.id OFFSET 0) e ON true
+ COALESCE(h.roles,'{}')::text[] AS held_roles,
+ NULL::uuid AS join_parent,NULL::uuid AS join_ancestor,NULL::boolean AS join_allowed,NULL::int AS join_depth
+-- an id whose type the caller named has it from the caller; one it did not name has its type by key: a join let the NULL scope
+-- plan a hash over the whole entity table
+FROM scoped s LEFT JOIN LATERAL (
+ SELECT e.entity_type FROM entity e WHERE e.id=s.id AND s.entity_type IS NULL
+ UNION ALL SELECT s.entity_type::public.authz_entity_type WHERE s.entity_type IS NOT NULL OFFSET 0) e ON true
 JOIN entity_type_config cfg ON cfg.entity_type=COALESCE(e.entity_type,'space')
-LEFT JOIN opened o ON s.id IS NULL OR s.id=o.resource LEFT JOIN admitted a ON a.target=o.id;
+LEFT JOIN held h ON h.resource_id=s.id
+LEFT JOIN opened o ON s.id IS NULL OR s.id=o.resource LEFT JOIN admitted a ON a.target=o.id
+UNION ALL
+SELECT ''::text,NULL::uuid,'00000000-0000-0000-0000-000000000000'::uuid,''::text,false,NULL::text,NULL::text,NULL::timestamptz,NULL::uuid,
+ NULL::text[],'{}'::text[],m.parent,m.ancestor,COALESCE(v.allowed,false)::boolean,m.depth
+FROM missing m LEFT JOIN verdicts v ON v.target=m.ancestor
+ORDER BY join_depth DESC NULLS LAST;

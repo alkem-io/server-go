@@ -1841,8 +1841,12 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 			require.NotNil(t, sub.Node.Parent)
 			require.Equal(t, f.targets["L0 space"], sub.Node.Parent.ID)
 			require.NotNil(t, sub.Node.Parent.Can)
-			require.Equal(t, f.answered(t, actor, f.targets["L0 space"], "JOIN"), sub.Node.Parent.Can.Join)
-			require.Equal(t, f.answered(t, actor, f.targets["L0 space"], "APPLY"), sub.Node.Parent.Can.Apply)
+			// the flags are the verdicts for a viewer with no standing; a member is offered neither action (server-go#285)
+			var member bool
+			require.NoError(t, f.runtime.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM credential WHERE actor_id=$1 AND resource_id=$2
+ AND role::text='member' AND (expires_at IS NULL OR expires_at>now()))`, actor.Effective, f.targets["L0 space"]).Scan(&member))
+			require.Equal(t, f.answered(t, actor, f.targets["L0 space"], "JOIN") && !member, sub.Node.Parent.Can.Join)
+			require.Equal(t, f.answered(t, actor, f.targets["L0 space"], "APPLY") && !member, sub.Node.Parent.Can.Apply)
 			seen["join"][sub.Node.Parent.Can.Join] = true
 
 			codes, data = read(t, actor, `query($id:UUID!){node(id:$id){id ... on Post{space{id}}}}`, map[string]any{"id": f.targets["L1 post"]})
