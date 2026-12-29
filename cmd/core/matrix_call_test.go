@@ -23,7 +23,7 @@ func testMountedMatrixCall(t *testing.T, pool *pgxpool.Pool, handler http.Handle
 ) {
 	t.Helper()
 	call := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
-		request := httptest.NewRequestWithContext(t.Context(), method, "/_matrix/client"+path, strings.NewReader(body))
+		request := httptest.NewRequestWithContext(t.Context(), method, "https://platform.test/_matrix/client"+path, strings.NewReader(body))
 		request.Header.Set("X-Alkemio-Client", "web")
 		request.AddCookie(cookie)
 		response := httptest.NewRecorder()

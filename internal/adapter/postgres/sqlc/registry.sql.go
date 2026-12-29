@@ -245,14 +245,14 @@ func (q *Queries) LoadRegistryOutboxKinds(ctx context.Context) ([]LoadRegistryOu
 }
 
 const LoadRegistryTypeOptions = `-- name: LoadRegistryTypeOptions :many
-SELECT entity_type,is_actor,options,admin_list_privilege,
+SELECT entity_type,is_actor,(is_actor AND principal_capable)::boolean AS invitee,options,admin_list_privilege,
  (CASE WHEN entity_type::text=ANY($1::text[]) THEN read_meta_fields END)::text[] AS read_meta_fields,
  ''::text AS field,''::text AS privilege,
  ((options#>'{messaging,matrix_space}'='true'::jsonb) IS TRUE)::boolean AS matrix_space,
  EXISTS(SELECT FROM credential_allowed_role r WHERE r.resource_type=c.entity_type AND r.acts_for)::boolean AS can_lend
 FROM entity_type_config c
 UNION ALL
-SELECT c.entity_type,c.is_actor,NULL,NULL,NULL,r.field::text,r.privilege::text,
+SELECT c.entity_type,c.is_actor,false,NULL,NULL,NULL,r.field::text,r.privilege::text,
  ((c.options#>'{messaging,matrix_space}'='true'::jsonb) IS TRUE)::boolean,false
 FROM entity_type_config c CROSS JOIN unnest(c.read_field_privileges) r(field,privilege)
 WHERE c.entity_type::text=ANY($1::text[])
@@ -262,6 +262,7 @@ WHERE c.entity_type::text=ANY($1::text[])
 type LoadRegistryTypeOptionsRow struct {
 	EntityType         AuthzEntityType
 	IsActor            bool
+	Invitee            bool
 	Options            []byte
 	AdminListPrivilege NullAuthzPrivilege
 	ReadMetaFields     []string
@@ -283,6 +284,7 @@ func (q *Queries) LoadRegistryTypeOptions(ctx context.Context, fieldPolicyTypes 
 		if err := rows.Scan(
 			&i.EntityType,
 			&i.IsActor,
+			&i.Invitee,
 			&i.Options,
 			&i.AdminListPrivilege,
 			&i.ReadMetaFields,

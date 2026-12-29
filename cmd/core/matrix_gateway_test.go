@@ -15,9 +15,14 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 )
 
+// noHubOrigins is a deployment without innovation hubs: the platform origin alone carries the browser chat.
+type noHubOrigins struct{}
+
+func (noHubOrigins) IsHubOrigin(context.Context, string) (bool, error) { return false, nil }
+
 func TestMatrixGatewayKeepsQueryCredentialsOffFileRequests(t *testing.T) {
 	t.Parallel()
-	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test")
+	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test", noHubOrigins{})
 	require.NoError(t, err)
 	runtime := &matrixRuntime{gateway: gateway, routes: func(chi.Router) {}, peek: func(chi.Router) {}}
 	router := chi.NewRouter()
