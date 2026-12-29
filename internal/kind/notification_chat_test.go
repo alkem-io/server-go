@@ -33,6 +33,25 @@ func TestChatMentionRecipients(t *testing.T) {
 	}
 }
 
+// A ring rings the other members of a direct or group room, silenced by the room's mute and never by mentions-only
+// (#265); a ring signal in any other room rings no one.
+func TestCallRecipients(t *testing.T) {
+	author := uuid.New()
+	fact := ChatNotificationFact{Room: uuid.New()}
+	for _, roomKind := range []string{"direct", "group", "comments", "updates"} {
+		audience := callRecipients(fact, ChatNotificationSource{Kind: roomKind, Author: author, AuthorType: "user"}, ContentNotificationSource{})
+		if roomKind != "direct" && roomKind != "group" {
+			require.False(t, audience.hasRecipients(), roomKind)
+			continue
+		}
+		require.Equal(t, &fact.Room, audience.ResourceID, roomKind)
+		require.Equal(t, "user", audience.ActorType, roomKind)
+		require.Equal(t, &author, audience.Exclude, "the caller is not rung")
+		require.Equal(t, fact.Room, audience.MuteRoom, "a muted room does not ring")
+		require.Nil(t, audience.Mentioned, "a ring passes mentions-only")
+	}
+}
+
 func TestGroupChatMentionReplacesTheDigestForTheMentioned(t *testing.T) {
 	room, parent, author, mentioned, message := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	resolve := func(purpose, roomKind, roomName string, mentions ...uuid.UUID) (NotificationAudience, NotificationRenderer) {
