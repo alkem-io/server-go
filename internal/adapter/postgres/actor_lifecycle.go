@@ -167,8 +167,12 @@ func (t *transaction) parkLiveActors(ctx context.Context, ids []uuid.UUID, from 
 	if err := t.q.DropParkedActorRows(ctx, ids); err != nil {
 		return err
 	}
-	// Parking retires credentials on and held by the actor.
-	t.recordAccessChange(accessSubtree, entity.PlatformID)
+	// Parking retires the credentials the actors hold and the credentials on them. What changes is each actor's own access
+	// and the access under it, so the facts name them; a type whose credentials lend reach to others names the platform.
+	for _, id := range ids {
+		t.recordCredentialLoss(id, string(from))
+		t.recordAccessChange(accessSubtree, id)
+	}
 	if from == "virtual_contributor" {
 		rows, err := t.q.DeleteParkedVCAgents(ctx, sqlc.DeleteParkedVCAgentsParams{Actors: ids, ExpectedSource: expectedSource})
 		return lifecycleRowsChanged(rows, len(ids), err)
