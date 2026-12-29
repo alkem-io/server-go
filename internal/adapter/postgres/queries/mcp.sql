@@ -182,27 +182,38 @@ WHERE s.id=r.id OR v.target IS NOT NULL
 ORDER BY r.id,s.id;
 
 -- name: ListMCPCommunityActivity :many
--- The admitted scope pairs apply to both equally sized windows.
+-- The admitted scope pairs apply to both equally sized windows. Each pair is read once: its scope's newest per_root rows
+-- below its root's cursor, from the scope index, then ranked within the root, so a busy scope costs the page, not its
+-- window, and no root reads another's pairs.
 WITH roots AS (
  SELECT id,(sqlc.arg(after_at)::timestamptz[])[ord] AS after_at,(sqlc.arg(after_row)::bigint[])[ord] AS after_row
  FROM unnest(sqlc.arg(roots)::uuid[]) WITH ORDINALITY r(id,ord)
 ), scopes AS (
  SELECT s.root_id,(sqlc.arg(scope_ids)::uuid[])[s.ord] AS id
  FROM unnest(sqlc.arg(scope_roots)::uuid[]) WITH ORDINALITY s(root_id,ord)
+), newest AS (
+ SELECT r.id AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload,
+  row_number() OVER (PARTITION BY r.id ORDER BY a.created_at DESC,a.row_id DESC) AS position
+ FROM scopes s JOIN roots r ON r.id=s.root_id
+ CROSS JOIN LATERAL (
+  SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload FROM activity a
+  WHERE a.scope_id=s.id AND a.visibility AND a.created_at>=sqlc.arg(since)::timestamptz
+   AND (sqlc.narg(types)::text[] IS NULL OR a.type=ANY(sqlc.narg(types)::text[]))
+   AND (r.after_at IS NULL OR (a.created_at,a.row_id)<(r.after_at,r.after_row))
+  ORDER BY a.created_at DESC,a.row_id DESC LIMIT sqlc.arg(per_root)::integer
+ ) a
+), page AS MATERIALIZED (
+ SELECT * FROM newest WHERE position<=sqlc.arg(per_root)::integer
+), excerpts AS MATERIALIZED (
+ -- the page rows' excerpt messages by their keys, only when excerpts are asked
+ SELECT DISTINCT m.id,m.scope_id FROM page a
+ CROSS JOIN LATERAL (SELECT m.id,m.scope_id FROM message m
+  WHERE sqlc.arg(with_excerpts)::bool AND m.id=(a.payload->>'message_id')::uuid OFFSET 0) m
 )
-SELECT r.id::uuid AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,
+SELECT a.root_id::uuid AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,
        m.scope_id AS message_room_id,m.id AS message_id
-FROM roots r
-CROSS JOIN LATERAL (
- SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
- FROM scopes s JOIN activity a ON a.scope_id=s.id
- WHERE s.root_id=r.id AND a.visibility AND a.created_at>=sqlc.arg(since)::timestamptz
-  AND (sqlc.narg(types)::text[] IS NULL OR a.type=ANY(sqlc.narg(types)::text[]))
-  AND (r.after_at IS NULL OR (a.created_at,a.row_id)<(r.after_at,r.after_row))
- ORDER BY a.created_at DESC,a.row_id DESC LIMIT sqlc.arg(per_root)::integer
-) a
-LEFT JOIN message m ON sqlc.arg(with_excerpts)::bool AND m.id=(a.payload->>'message_id')::uuid
-ORDER BY r.id,a.created_at DESC,a.row_id DESC;
+FROM page a LEFT JOIN excerpts m ON m.id=(a.payload->>'message_id')::uuid
+ORDER BY a.root_id,a.created_at DESC,a.row_id DESC;
 
 -- name: ListMCPTemplateCandidates :many
 -- Listed packs are seen even when outside public discovery. The shared page decides both pack and template READ.
