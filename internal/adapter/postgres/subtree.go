@@ -667,7 +667,10 @@ func (s *Store) foldPageFields(header *app.NodeHeader, values []metaValue, heade
 	slices.SortFunc(header.Details.Curated, func(a, b app.BootReference) int {
 		return cmp.Or(cmp.Compare(a.Role, b.Role), cmp.Compare(a.SortOrder, b.SortOrder), slices.Compare(a.TargetID[:], b.TargetID[:]))
 	})
-	if !header.Details.IsActor || !header.Details.ReadFieldVerdicts["notificationPrefs"] {
+	// the preferences belong to the actor face: the header itself, or the one its node face carries when the page reached
+	// the id both ways (BootDocument.Place)
+	actor := headers.Actor(header.ID)
+	if actor == nil || !actor.Details.ReadFieldVerdicts["notificationPrefs"] {
 		return
 	}
 	for _, purpose := range s.registry.notificationPurposes {
@@ -676,10 +679,10 @@ func (s *Store) foldPageFields(header *app.NodeHeader, values []metaValue, heade
 			channels = map[string]*bool{"inapp": &flags[0], "email": &flags[1], "push": &flags[2]}
 		}
 		if effective := purpose.EffectiveChannels(channels); len(effective) != 0 {
-			if header.Details.NotificationPrefs == nil {
-				header.Details.NotificationPrefs = map[string]any{}
+			if actor.Details.NotificationPrefs == nil {
+				actor.Details.NotificationPrefs = map[string]any{}
 			}
-			header.Details.NotificationPrefs[purpose.Name] = effective
+			actor.Details.NotificationPrefs[purpose.Name] = effective
 		}
 	}
 }
@@ -794,12 +797,11 @@ func decodeSpaceSettings(header *app.NodeHeader, settings []byte, sidebar subspa
 	if settings == nil || !header.Details.ReadFieldVerdicts["settings"] {
 		return nil
 	}
-	settings, err := sidebar.apply(settings)
-	if err != nil {
-		return err
-	}
 	if err := json.Unmarshal(settings, &header.Details.Settings); err != nil {
 		return fmt.Errorf("space settings: %w", err)
+	}
+	if err := sidebar.apply(header.Details.Settings); err != nil {
+		return err
 	}
 	return facts.MergeInto(header.Details.Settings)
 }
@@ -982,31 +984,28 @@ func pageSidebar(row sqlc.ReadSubtreePageRow) subspaceSidebar {
 	return subspaceSidebar{row.SubspaceSidebarPhase != nil && *row.SubspaceSidebarPhase, row.SubspaceSidebar}
 }
 
-// apply serves the sidebar as settings.subspace_sidebar, or drops the key when the first phase has none.
-func (s subspaceSidebar) apply(settings []byte) ([]byte, error) {
+// apply serves the sidebar as settings.subspace_sidebar on the decoded settings, or drops the key when the first phase
+// has none.
+func (s subspaceSidebar) apply(settings map[string]any) error {
 	if !s.phase || settings == nil {
-		return settings, nil
+		return nil
 	}
-	values := map[string]json.RawMessage{}
-	if err := json.Unmarshal(settings, &values); err != nil {
-		return nil, fmt.Errorf("space settings: %w", err)
+	if s.value == nil {
+		delete(settings, "subspace_sidebar")
+		return nil
 	}
-	if s.value != nil {
-		values["subspace_sidebar"] = s.value
-	} else {
-		delete(values, "subspace_sidebar")
+	var sidebar any
+	if err := json.Unmarshal(s.value, &sidebar); err != nil {
+		return fmt.Errorf("subspace sidebar: %w", err)
 	}
-	return json.Marshal(values)
+	settings["subspace_sidebar"] = sidebar
+	return nil
 }
 
 func decodeActorSettings(h *app.NodeHeader, value []byte, sidebar subspaceSidebar, masked, allowed []string, schemas *kind.Schemas) error {
 	selected, canApply := slices.Contains(allowed, "settings"), h.Details.ReadFieldVerdicts["can.apply"]
 	if !selected && !canApply {
 		return nil
-	}
-	value, err := sidebar.apply(value)
-	if err != nil {
-		return err
 	}
 	switch h.Type {
 	case "user", "organization":
@@ -1029,6 +1028,9 @@ func decodeActorSettings(h *app.NodeHeader, value []byte, sidebar subspaceSideba
 	var settings map[string]any
 	if err := json.Unmarshal(value, &settings); err != nil {
 		return fmt.Errorf("actor settings: %w", err)
+	}
+	if err := sidebar.apply(settings); err != nil {
+		return err
 	}
 	enabled, _ := settings["allow_applications"].(bool)
 	h.Details.CanApplyActor = canApply && enabled

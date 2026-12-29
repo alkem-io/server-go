@@ -67,16 +67,21 @@
  -- discloses only on READ; a node face that another reference also reached discloses on READ_META as that one does
  SELECT n.* FROM face_row n WHERE n.ref='page' OR 'READ'=ANY(n.privileges)
   OR (n.ref='actor' OR NOT n.roles<@'{child,actor}'::text[]) AND 'READ_META'=ANY(n.privileges)
-{{template "tiers.sql.tmpl" "face_row"}}{{if ne . "cards"}}), tag_label AS MATERIALIZED (
+{{template "tiers.sql.tmpl" "face_row"}}{{if ne . "cards"}}), tag_face AS MATERIALIZED (
  -- Only disclosed faces with a selected label field supply owner keys for the label read. The tiers that allow one are
  -- read once for the statement, and each face joins its tier.
- SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
+ SELECT h.id AS entity_id,a.allowed_fields,h.ref='actor' AS profile
  FROM (SELECT DISTINCT h.id,h.ref,h.entity_type,h.privileges FROM faces h) h
  JOIN (SELECT DISTINCT a.lead,a.entity_type,a.privileges,a.allowed_fields FROM tier a WHERE a.privileges IS NOT NULL
     AND ('tags'=ANY(a.allowed_fields) OR a.lead AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[])) a
   ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
- CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR sqlc.narg(profile_label_names)::text[] IS NOT NULL FROM input i)
+), tag_label AS MATERIALIZED (
+ -- each owner's labels are read once by its key, whichever of its faces allow them, and each face keeps its own fields
+ SELECT f.entity_id,l.value_id,l.sort_order,l.actor_id,f.allowed_fields,f.profile
+ FROM (SELECT DISTINCT f.entity_id FROM tag_face f) k
+ CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=k.entity_id OFFSET 0) l
+ JOIN (SELECT DISTINCT f.entity_id,f.allowed_fields,f.profile FROM tag_face f) f ON f.entity_id=k.entity_id
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))

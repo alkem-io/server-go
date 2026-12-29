@@ -50,7 +50,8 @@ func TestAnIDReachedAsActorAndParentAnswersBothFaces(t *testing.T) {
 // reference alone discloses only on READ; a node another reference also reached discloses on READ_META, as that reference
 // does (the authorization ruling for #452: a field's verdict is the node's tier, not the path that reached it). A viewer
 // holding READ_META but not READ on the task, built here with targeted grants, gets the task's READ_META fields on its one
-// face, none of its READ fields, and no board-child extras. An outsider gets its identity only.
+// face, none of its READ fields, and no board-child extras; reached only as the board's child, the task gives that viewer
+// its identity alone. An outsider gets its identity only.
 func TestABoardTaskReachedAsChildAndParentAnswersOneFace(t *testing.T) {
 	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
@@ -123,6 +124,25 @@ func TestABoardTaskReachedAsChildAndParentAnswersOneFace(t *testing.T) {
 	require.False(t, header.Details.ReadFieldVerdicts["displayName"], "a READ field is refused")
 	require.Nil(t, header.DisplayName)
 	require.Nil(t, header.PostExtras, "no board-child extras without READ")
+	// reached only as the board's child, the task discloses only on READ: the viewer gets its identity alone
+	childOnly := query
+	childOnly.IDs = []uuid.UUID{board}
+	childParams, _ := store.fullPageParams(&childOnly, nil, nil, 1)
+	bound := app.WithActor(ctx, app.ActorContext{Requester: viewer, Effective: viewer})
+	var childRows []sqlc.ReadKeyedFacesRow
+	require.NoError(t, store.WithReadTransaction(bound, func(ctx context.Context, b *BoundStore) error {
+		keyed, err := b.q.ReadKeyedFaces(ctx, sqlc.ReadKeyedFacesParams(childParams))
+		for _, r := range keyed {
+			if r.ID != nil && *r.ID == task {
+				childRows = append(childRows, r)
+			}
+		}
+		return err
+	}))
+	require.NotEmpty(t, childRows, "the board's child reaches the task")
+	for _, r := range childRows {
+		require.Nil(t, r.Ref, "a child reference alone discloses only on READ")
+	}
 	page, rows = read(outsider)
 	require.LessOrEqual(t, len(rows), 1, "the task answers at most one row")
 	for _, r := range rows {
