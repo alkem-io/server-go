@@ -203,6 +203,35 @@ func TestSecondFactorNoticeFromTheCapture(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT second_factors FROM identity_binding WHERE actor_id=$1`, f.member).Scan(&stored))
 	require.Len(t, stored, 1, "the binding keeps the factors Kratos holds now: the recovery codes")
 
+	// A capture shape upgrade, as this change's deploy installs v2 over v1: the outbox and its ids stay, so after the walk
+	// the installation starts, the next change is told past the cursor the binding kept.
+	stopWorker()
+	require.ErrorIs(t, <-worker, context.Canceled)
+	var kept, cursor int64
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT capture_cursor FROM identity_binding WHERE actor_id=$1`, f.member).Scan(&kept))
+	_, err = provider.Owner.Exec(ctx, `ALTER TABLE kratos_outbox DROP COLUMN tx, DROP COLUMN credential_type, DROP COLUMN old_created_at,
+ DROP COLUMN new_created_at, DROP COLUMN old_keys, DROP COLUMN new_keys;
+CREATE OR REPLACE FUNCTION public.capture_identity_change() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    captured_id uuid;
+BEGIN
+    IF TG_TABLE_NAME = 'identities' THEN
+        IF TG_OP = 'DELETE' THEN captured_id := OLD.id; ELSE captured_id := NEW.id; END IF;
+    ELSE
+        IF TG_OP = 'DELETE' THEN captured_id := OLD.identity_id; ELSE captured_id := NEW.identity_id; END IF;
+    END IF;
+    INSERT INTO public.kratos_outbox(identity_id, source, op) VALUES (captured_id, TG_TABLE_NAME, TG_OP);
+    PERFORM pg_notify('kratos_capture', '');
+    RETURN NULL;
+END $$`)
+	require.NoError(t, err)
+	require.NoError(t, provider.Install(ctx))
+	stopWorker, worker = startWorker()
+	settings("totp_secret_key", `{"method":"totp","totp_code":%q}`)
+	settle(9, "the first change after a shape upgrade is told")
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT capture_cursor FROM identity_binding WHERE actor_id=$1`, f.member).Scan(&cursor))
+	require.Greater(t, cursor, kept, "the notice ids go on past the cursor kept from before the upgrade")
+
 	stopWorker()
 	require.ErrorIs(t, <-worker, context.Canceled)
 	assertSecondFactorNoticeSent(t, f.pool, f.store, f.member, notices()[0])
