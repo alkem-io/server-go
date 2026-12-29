@@ -98,21 +98,14 @@ func (s *BoundStore) writeFileAttachment(ctx context.Context, attachment app.Fil
 		if err := s.setProfileSlot(ctx, attachment.Owner, attachment.Destination, attachment.File, attachment.Alt); err != nil {
 			return err
 		}
-		if aspect == nil {
-			return nil
+		if aspect != nil {
+			ratio, err := json.Marshal(map[string]float64{"imageAspectRatio": *aspect})
+			if err != nil {
+				return err
+			}
+			return s.q.SetImageAspectRatio(ctx, sqlc.SetImageAspectRatioParams{File: attachment.File, AspectRatio: ratio})
 		}
-		ratio, err := json.Marshal(*aspect)
-		if err != nil {
-			return err
-		}
-		_, err = rewriteStoredJSONRow(ctx, func(ctx context.Context) ([]byte, error) { return s.q.FileContentMetadata(ctx, attachment.File) },
-			func(metadata map[string]json.RawMessage) (bool, error) {
-				metadata["imageAspectRatio"] = ratio
-				return true, nil
-			}, func(ctx context.Context, observed, next []byte) (int64, error) {
-				return s.q.SetImageAspectRatio(ctx, sqlc.SetImageAspectRatioParams{File: attachment.File, Observed: observed, Metadata: next})
-			})
-		return err
+		return nil
 	}
 }
 

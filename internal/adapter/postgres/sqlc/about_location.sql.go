@@ -103,17 +103,17 @@ func (q *Queries) ProfileLocation(ctx context.Context, id uuid.UUID) ([]byte, er
 }
 
 const StoreAboutCoordinates = `-- name: StoreAboutCoordinates :exec
-UPDATE profile SET location=$1::jsonb,updated_at=now()
+UPDATE profile SET location=location || $1::jsonb,updated_at=now()
 WHERE entity_id=$2::uuid AND location=$3::jsonb
 `
 
 type StoreAboutCoordinatesParams struct {
-	Location         []byte
+	Coordinates      []byte
 	ID               uuid.UUID
 	ObservedLocation []byte
 }
 
 func (q *Queries) StoreAboutCoordinates(ctx context.Context, arg StoreAboutCoordinatesParams) error {
-	_, err := q.db.Exec(ctx, StoreAboutCoordinates, arg.Location, arg.ID, arg.ObservedLocation)
+	_, err := q.db.Exec(ctx, StoreAboutCoordinates, arg.Coordinates, arg.ID, arg.ObservedLocation)
 	return err
 }

@@ -21,7 +21,7 @@ WHERE p.entity_id>sqlc.arg(after_id)::uuid AND e.id>sqlc.arg(after_id)::uuid
 ORDER BY p.entity_id LIMIT sqlc.arg(page_size)::int;
 
 -- name: StoreAboutCoordinates :exec
-UPDATE profile SET location=sqlc.arg(location)::jsonb,updated_at=now()
+UPDATE profile SET location=location || sqlc.arg(coordinates)::jsonb,updated_at=now()
 WHERE entity_id=sqlc.arg(id)::uuid AND location=sqlc.arg(observed_location)::jsonb;
 
 -- name: ProfileLocation :one

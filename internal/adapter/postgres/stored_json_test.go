@@ -348,10 +348,6 @@ func TestRewrittenStatementsPlanAsKeyedReads(t *testing.T) {
 		_, err = q.RemoveChatNotificationRows(ctx, sqlc.RemoveChatNotificationRowsParams{MessageID: absent,
 			SourceKinds: []string{"absent"}, SenderRefs: refs[0]})
 		require.NoError(t, err)
-		_, err = q.FileContentMetadata(ctx, absent)
-		require.ErrorIs(t, err, pgx.ErrNoRows)
-		_, err = q.SetImageAspectRatio(ctx, sqlc.SetImageAspectRatioParams{File: absent, Observed: object[0], Metadata: object[0]})
-		require.NoError(t, err)
 		require.NoError(t, q.ReorderWriteChoices(ctx, sqlc.ReorderWriteChoicesParams{SetID: absent, Ids: []uuid.UUID{absent}}))
 		_, err = q.WriteChoiceSettings(ctx, sqlc.WriteChoiceSettingsParams{SetID: absent, Ids: []uuid.UUID{absent}})
 		require.NoError(t, err)

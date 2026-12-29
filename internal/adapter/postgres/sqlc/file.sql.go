@@ -737,17 +737,6 @@ func (q *Queries) FileBucketQuota(ctx context.Context, bucket uuid.UUID) (FileBu
 	return i, err
 }
 
-const FileContentMetadata = `-- name: FileContentMetadata :one
-SELECT content_metadata FROM file WHERE id=$1::uuid
-`
-
-func (q *Queries) FileContentMetadata(ctx context.Context, file uuid.UUID) ([]byte, error) {
-	row := q.db.QueryRow(ctx, FileContentMetadata, file)
-	var content_metadata []byte
-	err := row.Scan(&content_metadata)
-	return content_metadata, err
-}
-
 const FileRepairSnapshots = `-- name: FileRepairSnapshots :many
 SELECT d.id AS owner,d.doc_type::text AS kind,d.content_version,f.id AS file,f.bucket_id AS bucket,
  f.content_hash AS hash,f.size,f.name,f.mime
@@ -1958,25 +1947,21 @@ func (q *Queries) SetGalleryItem(ctx context.Context, arg SetGalleryItemParams) 
 	return items, nil
 }
 
-const SetImageAspectRatio = `-- name: SetImageAspectRatio :execrows
-UPDATE file SET content_metadata=$1::jsonb
-WHERE id=$2::uuid AND content_metadata=$3::jsonb
+const SetImageAspectRatio = `-- name: SetImageAspectRatio :exec
+UPDATE file SET content_metadata=content_metadata||$1::jsonb
+WHERE id=$2::uuid
 `
 
 type SetImageAspectRatioParams struct {
-	Metadata []byte
-	File     uuid.UUID
-	Observed []byte
+	AspectRatio []byte
+	File        uuid.UUID
 }
 
 // A profile image's display aspect ratio is its file's imageAspectRatio, as the importer carries legacy visual.aspectRatio and
 // every reader of the slots reads it (file references contract (a)).
-func (q *Queries) SetImageAspectRatio(ctx context.Context, arg SetImageAspectRatioParams) (int64, error) {
-	result, err := q.db.Exec(ctx, SetImageAspectRatio, arg.Metadata, arg.File, arg.Observed)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) SetImageAspectRatio(ctx context.Context, arg SetImageAspectRatioParams) error {
+	_, err := q.db.Exec(ctx, SetImageAspectRatio, arg.AspectRatio, arg.File)
+	return err
 }
 
 const SetOfficePreview = `-- name: SetOfficePreview :execrows
