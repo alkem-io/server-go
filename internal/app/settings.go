@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
@@ -88,7 +89,8 @@ func (s *SettingsService) serviceProfile(ctx context.Context, id uuid.UUID, valu
 }
 
 // refusedServiceProfile audits a forbidden marker change under the rule that refused it, and returns the refusal. An
-// update without a marker, or one that failed otherwise, is returned as it is.
+// update without a marker, or one that failed otherwise, is returned as it is. The caller is refused whether or not the
+// record of the refusal is written: a failed audit write is reported in the log and does not replace the answer.
 func (s *SettingsService) refusedServiceProfile(ctx context.Context, id uuid.UUID, value json.RawMessage, rule string, refusal error) error {
 	if value == nil || !errors.Is(refusal, domain.ErrForbidden) {
 		return refusal
@@ -96,7 +98,7 @@ func (s *SettingsService) refusedServiceProfile(ctx context.Context, id uuid.UUI
 	if failed := s.Tx.WithSettings(ctx, func(ctx context.Context, tx SettingsTx) error {
 		return tx.Audit().Append(ctx, serviceProfileEntry(id, audit.OutcomeRefused, map[string]any{"rejected_rule": rule, "service_profile": value}))
 	}); failed != nil {
-		return failed
+		RequestLogger(ctx).Error("audit of a refused service profile change failed", zap.Stringer("user", id), zap.String("rejected_rule", rule), zap.Error(failed))
 	}
 	return refusal
 }

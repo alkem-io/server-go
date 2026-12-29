@@ -146,3 +146,16 @@ func TestServiceProfileMarkerNamedTwiceOverHTTP(t *testing.T) {
 	require.Nil(t, marker)
 	require.Equal(t, before, name)
 }
+
+// A refused marker change is answered with the refusal when the record of it cannot be written: the caller is told they
+// may not, not that the platform failed, and the lost record is reported in the log.
+func TestServiceProfileRefusalIsAnsweredWhenItsAuditCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	_, err := f.pool.Exec(t.Context(), `ALTER TABLE audit_entry RENAME TO audit_entry_unavailable`)
+	require.NoError(t, err)
+	const settings = `mutation($user:UUID!,$value:JSON!){setSettings(id:$user,namespace:"core",name:"service_profile",value:$value){id}}`
+	var data any
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.member, settings, map[string]any{"user": f.member, "value": true}, &data))
+}
