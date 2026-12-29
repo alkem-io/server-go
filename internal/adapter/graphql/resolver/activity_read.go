@@ -48,7 +48,7 @@ func activitySelection(ctx context.Context, nodes ast.SelectionSet) app.SpaceSel
 	operation := graphql.GetOperationContext(ctx)
 	var references ast.SelectionSet
 	parentPost := false
-	for _, field := range graphql.CollectFields(operation, nodes, []string{"Activity"}) {
+	for _, field := range collectFields(operation, nodes, []string{"Activity"}) {
 		switch field.Name {
 		case "actor", "space", "subject":
 			references = append(references, field.Selections...)

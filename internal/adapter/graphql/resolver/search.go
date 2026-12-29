@@ -18,7 +18,7 @@ func (r *queryResolver) Search(ctx context.Context, input model.SearchInput) ([]
 	}
 	// One request ranks up to five buckets: an operation may not multiply that by aliasing the root.
 	searches, operation := 0, graphql.GetOperationContext(ctx)
-	for _, field := range graphql.CollectFields(operation, operation.Operation.SelectionSet, []string{"Query"}) {
+	for _, field := range collectFields(operation, operation.Operation.SelectionSet, []string{"Query"}) {
 		if field.Name == "search" {
 			searches++
 		}
@@ -62,7 +62,7 @@ func searchSelection(ctx context.Context) (app.SpaceSelection, bool) {
 		if field.Name != "hits" {
 			continue
 		}
-		for _, child := range graphql.CollectFields(operation, field.Selections, nil) {
+		for _, child := range collectFields(operation, field.Selections, nil) {
 			if child.Name == "node" || child.Name == "space" || child.Name == "parentPost" {
 				nodes = append(nodes, child.Selections...)
 				parents = parents || child.Name == "space"

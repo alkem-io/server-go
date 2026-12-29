@@ -165,7 +165,7 @@ func accountSummary(account *app.ViewerAccount, headers app.BootDocument) (*mode
 
 // selectsField reports whether a selection names the field (aliases and fragments included).
 func selectsField(operation *graphql.OperationContext, selections ast.SelectionSet, name string) bool {
-	return slices.ContainsFunc(graphql.CollectFields(operation, selections, nil), func(f graphql.CollectedField) bool { return f.Name == name })
+	return slices.ContainsFunc(collectFields(operation, selections, nil), func(f graphql.CollectedField) bool { return f.Name == name })
 }
 
 // viewerSelection is the viewer's actor face (ActorFields nil without actor data), its selections and the settings it reads.
@@ -173,7 +173,7 @@ func viewerSelection(operation *graphql.OperationContext, selections ast.Selecti
 	var homeCard, recentCards ast.SelectionSet
 	var first int
 	selection, actor, settings, home := app.SpaceSelection{Fields: []string{}, Can: []string{}}, ast.SelectionSet{}, []string{}, []string{}
-	for _, field := range graphql.CollectFields(operation, selections, nil) {
+	for _, field := range collectFields(operation, selections, nil) {
 		switch field.Name {
 		case "actor":
 			actor = append(actor, field.Selections...)
@@ -184,7 +184,7 @@ func viewerSelection(operation *graphql.OperationContext, selections ast.Selecti
 		case "recentSpaces":
 			size, _ := recentFirst(field.ArgumentMap(operation.Variables)["first"]) // validated before any root read
 			first = max(first, size)
-			for _, card := range graphql.CollectFields(operation, field.Selections, []string{"RecentSpace"}) {
+			for _, card := range collectFields(operation, field.Selections, []string{"RecentSpace"}) {
 				if card.Name == "space" {
 					recentCards = append(recentCards, card.Selections...)
 				}
@@ -225,7 +225,7 @@ var platformFields = append([]string{"memberships", "organizations", "associates
 // they list (riding the same statement), and the faces of the spaces and actors they list; nil when none is selected.
 func platformSelection(operation *graphql.OperationContext, actor ast.SelectionSet) *app.PlatformSelection {
 	var selection *app.PlatformSelection
-	for _, field := range graphql.CollectFields(operation, actor, nil) {
+	for _, field := range collectFields(operation, actor, nil) {
 		if !slices.Contains(platformFields, field.Name) {
 			continue
 		}
@@ -264,12 +264,12 @@ func platformSelection(operation *graphql.OperationContext, actor ast.SelectionS
 
 // hostedSelection collects the space, catalogue and actor fields of the account's hosted rows in one page.
 func hostedSelection(operation *graphql.OperationContext, selections ast.SelectionSet) *app.SpaceSelection {
-	for _, field := range graphql.CollectFields(operation, selections, nil) {
+	for _, field := range collectFields(operation, selections, nil) {
 		if field.Name != "hosted" {
 			continue
 		}
 		spaces, agents := ast.SelectionSet{}, ast.SelectionSet{}
-		for _, kind := range graphql.CollectFields(operation, field.Selections, nil) {
+		for _, kind := range collectFields(operation, field.Selections, nil) {
 			if kind.Name == "agents" {
 				agents = append(agents, kind.Selections...)
 			} else {

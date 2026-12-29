@@ -18,7 +18,7 @@ func PrepareSelections(ctx context.Context) error {
 		return err
 	}
 	prepared := make(map[string]app.BootFields)
-	for _, field := range graphql.CollectFields(operation, operation.Operation.SelectionSet, nil) {
+	for _, field := range collectFields(operation, operation.Operation.SelectionSet, nil) {
 		fields, err := collectBootFields(ctx, field.Selections)
 		if err != nil {
 			return err
@@ -37,7 +37,7 @@ func PrepareSelections(ctx context.Context) error {
 }
 
 func routeHeaderSelection(operation *graphql.OperationContext, selections ast.SelectionSet) bool {
-	for _, field := range graphql.CollectFields(operation, selections, nil) {
+	for _, field := range collectFields(operation, selections, nil) {
 		switch field.Name {
 		case "state", "matchedPrefix", "remainder", "id", "entityType", "url", "handle", "__typename":
 		case "node", "ancestors", "closestReadable", "space", "homepage":
@@ -61,7 +61,7 @@ func collectBootFields(ctx context.Context, selections ast.SelectionSet) (app.Bo
 	fields.ActorPublicPaths = actorPublicPaths(ctx, selections, nil)
 	var collect func(ast.SelectionSet, []app.BootSpaceStep, int) error
 	collect = func(selections ast.SelectionSet, path []app.BootSpaceStep, curatedDepth int) error {
-		for _, f := range graphql.CollectFields(oc, selections, nil) {
+		for _, f := range collectFields(oc, selections, nil) {
 			selectRequestedBootField(&fields, f)
 			nextDepth := curatedDepth
 			if f.Name == "curated" {
@@ -164,7 +164,7 @@ func selectBootSpaceFields(fields *app.BootFields, name string) {
 
 func actorPublicPaths(ctx context.Context, selections ast.SelectionSet, path []app.AuthorizationReadField) []app.AuthorizationReadPath {
 	var paths []app.AuthorizationReadPath
-	for _, field := range graphql.CollectFields(graphql.GetOperationContext(ctx), selections, nil) {
+	for _, field := range collectFields(graphql.GetOperationContext(ctx), selections, nil) {
 		next := path
 		switch field.Name {
 		case "curated", "leads":

@@ -23,7 +23,7 @@ func (r *queryResolver) SpaceEvents(ctx context.Context, space uuid.UUID, from, 
 	operation := graphql.GetOperationContext(ctx)
 	nodes := connectionNodes(ctx)
 	selections := slices.Clone(nodes)
-	for _, field := range graphql.CollectFields(operation, nodes, []string{"Post", "Node"}) {
+	for _, field := range collectFields(operation, nodes, []string{"Post", "Node"}) {
 		if field.Name == "space" {
 			selections = append(selections, field.Selections...)
 		}

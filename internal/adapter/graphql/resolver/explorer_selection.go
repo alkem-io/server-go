@@ -23,7 +23,7 @@ func prepareExplorerSelection(ctx context.Context, operation *graphql.OperationC
 	default:
 		return domain.ErrUnavailable
 	}
-	for _, field := range graphql.CollectFields(operation, operation.Operation.SelectionSet, nil) {
+	for _, field := range collectFields(operation, operation.Operation.SelectionSet, nil) {
 		if operation.Operation.Operation == ast.Query {
 			if err := checkRootArguments(ctx, operation, field); err != nil {
 				return err
@@ -38,7 +38,7 @@ func prepareExplorerSelection(ctx context.Context, operation *graphql.OperationC
 
 // checkExplorerFields validates nested page arguments and the single-template document selection.
 func checkExplorerFields(ctx context.Context, operation *graphql.OperationContext, selections ast.SelectionSet, inList bool) error {
-	for _, field := range graphql.CollectFields(operation, selections, fragmentTypes(operation, selections)) {
+	for _, field := range collectFields(operation, selections, fragmentTypes(operation, selections)) {
 		if field.ObjectDefinition.Name == "Viewer" && field.Name == "recentSpaces" {
 			if err := checkRecentSpaces(ctx, operation, field); err != nil {
 				return err

@@ -235,7 +235,7 @@ func postSelectionKey(alias string, args map[string]any) (string, error) {
 func postSelections(ctx context.Context, selections ast.SelectionSet) ([]app.PostSelection, error) {
 	result := []app.PostSelection{}
 	oc := graphql.GetOperationContext(ctx)
-	for _, field := range graphql.CollectFields(oc, selections, nil) {
+	for _, field := range collectFields(oc, selections, nil) {
 		children, err := postSelections(ctx, field.Selections)
 		if err != nil {
 			return nil, err
@@ -754,7 +754,7 @@ func selectPostHeaders(operation *graphql.OperationContext, selections ast.Selec
 func selectCardResponses(ctx context.Context, selections ast.SelectionSet, selection *app.SpaceSelection) error {
 	operation := graphql.GetOperationContext(ctx)
 	var requests ast.SelectionSet
-	for _, field := range graphql.CollectFields(operation, selections, []string{"Node", "Post"}) {
+	for _, field := range collectFields(operation, selections, []string{"Node", "Post"}) {
 		if field.Name == "responses" && field.ObjectDefinition != nil && field.ObjectDefinition.Name == "Post" {
 			merged := *field.Field
 			merged.SelectionSet = field.Selections
@@ -776,7 +776,7 @@ func selectCardResponses(ctx context.Context, selections ast.SelectionSet, selec
 
 func postHeaderFields(operation *graphql.OperationContext, fields ast.SelectionSet) ast.SelectionSet {
 	var posts ast.SelectionSet
-	for _, field := range graphql.CollectFields(operation, fields, nil) {
+	for _, field := range collectFields(operation, fields, nil) {
 		if field.ObjectDefinition != nil && field.ObjectDefinition.Name == "Post" {
 			posts = append(posts, field.Field)
 		}
@@ -797,7 +797,7 @@ func collectPostReadFields(op *graphql.OperationContext, selections ast.Selectio
 	var spaces ast.SelectionSet
 	var collect func(ast.SelectionSet, string)
 	collect = func(selection ast.SelectionSet, postContext string) {
-		for _, field := range graphql.CollectFields(op, selection, nil) {
+		for _, field := range collectFields(op, selection, nil) {
 			if field.Name == "offers" {
 				fields["Document"] = appendSelectionField(fields["Document"], "docType")
 				continue
@@ -840,7 +840,7 @@ func collectPostReadFields(op *graphql.OperationContext, selections ast.Selectio
 			return slices.Contains(fields, name)
 		})
 	}
-	contributorFaces := slices.ContainsFunc(graphql.CollectFields(op, contributors.actors, actorTypes), func(field graphql.CollectedField) bool {
+	contributorFaces := slices.ContainsFunc(collectFields(op, contributors.actors, actorTypes), func(field graphql.CollectedField) bool {
 		return !slices.Contains([]string{"id", "__typename", "actorType", "entityType"}, field.Name)
 	})
 	return app.PostReadFields{

@@ -128,7 +128,7 @@ func childSelections(ctx context.Context, selections ast.SelectionSet, names ...
 
 func selectedChildren(operation *graphql.OperationContext, selections ast.SelectionSet, names ...string) ast.SelectionSet {
 	children := ast.SelectionSet{}
-	for _, field := range graphql.CollectFields(operation, selections, nil) {
+	for _, field := range collectFields(operation, selections, nil) {
 		if slices.Contains(names, field.Name) {
 			children = append(children, field.Selections...)
 		}

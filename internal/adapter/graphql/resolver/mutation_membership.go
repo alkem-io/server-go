@@ -77,7 +77,7 @@ func actorPageSelection(ctx context.Context, path ...string) app.SpaceSelection 
 	operation, level := graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections
 	for _, name := range path {
 		next := ast.SelectionSet{}
-		for _, field := range graphql.CollectFields(operation, level, nil) {
+		for _, field := range collectFields(operation, level, nil) {
 			if field.Name == name {
 				next = append(next, field.Selections...)
 			}

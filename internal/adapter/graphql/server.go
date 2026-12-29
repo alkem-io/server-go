@@ -145,7 +145,7 @@ func recordOperation(ctx context.Context, operation *graphql.OperationContext) {
 	if socket && operation.Operation.Operation != ast.Mutation {
 		return
 	}
-	selection := graphql.CollectFields(operation, operation.Operation.SelectionSet, nil)
+	selection := graphql.CollectFields(operation, operation.Operation.SelectionSet, nil) //nolint:forbidigo // the operation's own root set lives for the request
 	action := ""
 	if len(selection) == 1 {
 		action = selection[0].Name

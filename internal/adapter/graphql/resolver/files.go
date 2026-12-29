@@ -45,7 +45,7 @@ func (r *mutationResolver) DeleteFile(ctx context.Context, id uuid.UUID) (*model
 func (r *mutationResolver) deleteResult(ctx context.Context, deleted, parent uuid.UUID) (*model.DeleteResult, error) {
 	result := &model.DeleteResult{DeletedID: deleted}
 	operation := graphql.GetOperationContext(ctx)
-	for _, field := range graphql.CollectFields(operation, graphql.GetFieldContext(ctx).Field.Selections, nil) {
+	for _, field := range collectFields(operation, graphql.GetFieldContext(ctx).Field.Selections, nil) {
 		if field.Name != "parent" {
 			continue
 		}

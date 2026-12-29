@@ -56,7 +56,7 @@ func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.Resolve
 	var nodes, actorNodes ast.SelectionSet
 	var gated []string
 	nodeFields := map[string]ast.SelectionSet{}
-	for _, part := range graphql.CollectFields(operation, field.Selections, nil) {
+	for _, part := range collectFields(operation, field.Selections, nil) {
 		switch part.Name {
 		case "homepage":
 			nodeFields[part.Name] = part.Selections
@@ -298,10 +298,10 @@ func (r *queryResolver) ReadMeta(ctx context.Context, ids []uuid.UUID) ([]model.
 	operation, selection := graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections
 	var fields []string
 	var filters app.FacetFilters
-	for _, entry := range graphql.CollectFields(operation, selection, []string{"ReadMetaEntry"}) {
+	for _, entry := range collectFields(operation, selection, []string{"ReadMetaEntry"}) {
 		if entry.Name == "meta" {
 			filters = append(filters, aboutFacetFilters(operation, entry.Selections)...)
-			for _, field := range graphql.CollectFields(operation, entry.Selections, []string{"About"}) {
+			for _, field := range collectFields(operation, entry.Selections, []string{"About"}) {
 				if !strings.HasPrefix(field.Name, "__") {
 					fields = append(fields, field.Name)
 				}
@@ -690,12 +690,12 @@ func (r *queryResolver) Templates(ctx context.Context, scope uuid.UUID, kind *mo
 
 func (r *queryResolver) TemplateDefaults(ctx context.Context, scope uuid.UUID) ([]model.TemplateDefault, error) {
 	selections := ast.SelectionSet{}
-	for _, field := range graphql.CollectFields(graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections, nil) {
+	for _, field := range collectFields(graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections, nil) {
 		if field.Name == "template" {
 			selections = append(selections, field.Selections...)
 		}
 		if field.Name == "stage" {
-			for _, stageField := range graphql.CollectFields(graphql.GetOperationContext(ctx), field.Selections, nil) {
+			for _, stageField := range collectFields(graphql.GetOperationContext(ctx), field.Selections, nil) {
 				if stageField.Name == "defaultTemplate" {
 					selections = append(selections, stageField.Selections...)
 				}

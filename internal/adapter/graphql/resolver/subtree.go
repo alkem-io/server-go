@@ -87,8 +87,8 @@ func connectionNodes(ctx context.Context) ast.SelectionSet {
 
 func edgeNodes(operation *graphql.OperationContext, selections ast.SelectionSet) ast.SelectionSet {
 	var nodes ast.SelectionSet
-	for _, field := range graphql.CollectFields(operation, selections, nil) {
-		for _, edge := range graphql.CollectFields(operation, field.Selections, nil) {
+	for _, field := range collectFields(operation, selections, nil) {
+		for _, edge := range collectFields(operation, field.Selections, nil) {
 			if field.Name == "edges" && edge.Name == "node" {
 				nodes = append(nodes, edge.Selections...)
 			}
@@ -125,7 +125,7 @@ func spacesQuery(operation *graphql.OperationContext, parent uuid.UUID, account,
 		list.FilterKeys = append(list.FilterKeys, "public")
 	}
 	selection := spaceSelection(operation, edgeNodes(operation, edges))
-	for _, field := range graphql.CollectFields(operation, edges, nil) {
+	for _, field := range collectFields(operation, edges, nil) {
 		selection.Total = selection.Total || field.Name == "totalCount"
 	}
 	return app.SubtreeQuery{Root: parent, RequireRoot: parent != uuid.Nil, List: &list, Selection: selection}
@@ -189,7 +189,7 @@ func selectsOnly(operation *graphql.OperationContext, selections ast.SelectionSe
 
 func singleSelectedField(operation *graphql.OperationContext, selections ast.SelectionSet, types []string) string {
 	name := ""
-	for _, field := range graphql.CollectFields(operation, selections, types) {
+	for _, field := range collectFields(operation, selections, types) {
 		if field.Name == "__typename" {
 			continue
 		}
@@ -256,7 +256,7 @@ func spaceSelection(operation *graphql.OperationContext, selections ast.Selectio
 
 func summarySelection(operation *graphql.OperationContext, selections ast.SelectionSet) map[string][]string {
 	var roomFields []string
-	for _, field := range graphql.CollectFields(operation, selections, []string{"Room", "Node"}) {
+	for _, field := range collectFields(operation, selections, []string{"Room", "Node"}) {
 		switch field.Name {
 		case "kind":
 			if field.ObjectDefinition != nil && field.ObjectDefinition.Name == "Room" {
@@ -307,7 +307,7 @@ var actorCarriers = []string{"reactions", "attestations"}
 
 func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFilters, selections ast.SelectionSet, satisfies ...string) {
 	operation, selection := c.operation, c.selection
-	for _, field := range graphql.CollectFields(operation, selections, satisfies) {
+	for _, field := range collectFields(operation, selections, satisfies) {
 		switch field.Name {
 		case "offers":
 			*fields = appendSelectionField(*fields, "docType") // Load the document face for the separate offers read.
@@ -402,7 +402,7 @@ func (c *spaceSelectionCollector) collectCurated(fields *[]string, facets *app.F
 		*fields = appendSelectionField(*fields, field.Name)
 	}
 	c.selection.ReferencePaths = referencePaths(c.operation, c.selection.ReferencePaths, field)
-	for _, item := range graphql.CollectFields(c.operation, field.Selections, []string{"CuratedItem"}) {
+	for _, item := range collectFields(c.operation, field.Selections, []string{"CuratedItem"}) {
 		if item.Name == "node" {
 			c.collect(fields, facets, item.Selections, "Node", "Space", "InnovationPack", "InnovationHub")
 			c.collect(&c.selection.ActorFields, &c.selection.ActorFacets, item.Selections, actorTypes...)
@@ -413,7 +413,7 @@ func (c *spaceSelectionCollector) collectCurated(fields *[]string, facets *app.F
 
 func (c *spaceSelectionCollector) collectCan(fields *[]string, field graphql.CollectedField) {
 	actor := field.Definition.Type.Name() == "ActorCan"
-	for _, capability := range graphql.CollectFields(c.operation, field.Selections, nil) {
+	for _, capability := range collectFields(c.operation, field.Selections, nil) {
 		name := capability.Name
 		switch {
 		case actor && name != "__typename":
@@ -486,7 +486,7 @@ func (c *spaceSelectionCollector) actorReferences(fields *[]string, facets *app.
 	}
 	if field.Name == "reactions" {
 		actors = nil
-		for _, summary := range graphql.CollectFields(operation, field.Selections, []string{"ReactionSummary"}) {
+		for _, summary := range collectFields(operation, field.Selections, []string{"ReactionSummary"}) {
 			if summary.Name == "reactors" {
 				actors = append(actors, contentArmSelection(operation, summary.Selections, "Reactor", "actor")...)
 			}
@@ -506,7 +506,7 @@ type contributorSelection struct {
 }
 
 func (s *contributorSelection) collect(op *graphql.OperationContext, selections ast.SelectionSet) {
-	for _, field := range graphql.CollectFields(op, selections, []string{"ContributorsContent"}) {
+	for _, field := range collectFields(op, selections, []string{"ContributorsContent"}) {
 		switch field.Name {
 		case "contributors":
 			s.unfiltered = true
@@ -542,7 +542,7 @@ func appendSelectionField(fields []string, name string) []string {
 
 func contentArmSelection(operation *graphql.OperationContext, selections ast.SelectionSet, contentType, fieldName string) ast.SelectionSet {
 	var selected ast.SelectionSet
-	for _, field := range graphql.CollectFields(operation, selections, []string{contentType}) {
+	for _, field := range collectFields(operation, selections, []string{contentType}) {
 		if field.Name == fieldName {
 			selected = append(selected, field.Selections...)
 		}
@@ -554,7 +554,7 @@ func contentArmSelection(operation *graphql.OperationContext, selections ast.Sel
 func nodeSelection(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
 	selection := spaceSelection(operation, selections)
 	selection.Parents = selection.Parents || slices.Contains(selection.Fields, "space")
-	for _, field := range graphql.CollectFields(operation, selections, []string{"Document", "Post"}) {
+	for _, field := range collectFields(operation, selections, []string{"Document", "Post"}) {
 		if field.Name == "url" {
 			selection.Parents = true
 			break
@@ -584,7 +584,7 @@ func selectActorFace(operation *graphql.OperationContext, selections ast.Selecti
 // selectAccount adds Actor.account's selection on a face to the root's account schedule: beyond its id, the
 // account read with its hosted and plan assignments when selected; its id alone is the page's declared reference.
 func selectAccount(operation *graphql.OperationContext, selections ast.SelectionSet, selection *app.SpaceSelection) {
-	for _, field := range graphql.CollectFields(operation, selections, nil) {
+	for _, field := range collectFields(operation, selections, nil) {
 		switch {
 		case field.Name != "account":
 		case selectsOnly(operation, field.Selections, "AccountSummary", "id"):
@@ -621,7 +621,7 @@ func selectOwnerAccount(operation *graphql.OperationContext, field string, selec
 // read, its plan assignments and hosted when selected, and AccountSummary.host's face fields, the account's actor being
 // the face itself.
 func addAccountFields(operation *graphql.OperationContext, account ast.SelectionSet, selection *app.SpaceSelection) {
-	for _, field := range graphql.CollectFields(operation, account, []string{"AccountSummary"}) {
+	for _, field := range collectFields(operation, account, []string{"AccountSummary"}) {
 		switch field.Name {
 		case "id", "host", "__typename", "hosted":
 		default:
@@ -676,7 +676,7 @@ var standingFields = []string{"status", "request", "wouldJoin"}
 // reference face (a parent) serves only a selection of the second kind, the page-only rest of its membership staying null.
 func standingSelection(operation *graphql.OperationContext, selections ast.SelectionSet) (asked, only bool) {
 	only = true
-	for _, field := range graphql.CollectFields(operation, selections, []string{"Membership"}) {
+	for _, field := range collectFields(operation, selections, []string{"Membership"}) {
 		switch {
 		case field.Name == "__typename":
 		case slices.Contains(standingFields, field.Name):
@@ -696,7 +696,7 @@ func selectsStandingField(operation *graphql.OperationContext, selections ast.Se
 func requestSummarySelection(operation *graphql.OperationContext, selections ast.SelectionSet) ([]string, ast.SelectionSet) {
 	fields := []string{}
 	var creator ast.SelectionSet
-	for _, field := range graphql.CollectFields(operation, selections, []string{"MembershipRequest"}) {
+	for _, field := range collectFields(operation, selections, []string{"MembershipRequest"}) {
 		switch field.Name {
 		case "createdBy":
 			creator = append(creator, field.Selections...)
@@ -738,9 +738,9 @@ func actorFieldsAndFacets(operation *graphql.OperationContext, selections ast.Se
 	add := func(name string) { fields = appendSelectionField(fields, name) }
 	var collect func(prefix string, selections ast.SelectionSet, satisfies ...string)
 	collect = func(prefix string, selections ast.SelectionSet, satisfies ...string) {
-		for _, field := range graphql.CollectFields(operation, selections, satisfies) {
+		for _, field := range collectFields(operation, selections, satisfies) {
 			if field.Name == "can" {
-				for _, capability := range graphql.CollectFields(operation, field.Selections, []string{"ActorCan"}) {
+				for _, capability := range collectFields(operation, field.Selections, []string{"ActorCan"}) {
 					if capability.Name != "__typename" {
 						add(capability.Name) // an actor face answers its own can rules by name (subtree.sql type_rule, Actor context)
 					}
@@ -766,7 +766,7 @@ func actorFieldsAndFacets(operation *graphql.OperationContext, selections ast.Se
 
 func aboutFacetFilters(operation *graphql.OperationContext, selections ast.SelectionSet) app.FacetFilters {
 	var filters app.FacetFilters
-	for _, field := range graphql.CollectFields(operation, selections, []string{"About"}) {
+	for _, field := range collectFields(operation, selections, []string{"About"}) {
 		if field.Name != "facets" {
 			continue
 		}
