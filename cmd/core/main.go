@@ -606,8 +606,6 @@ func matrixGuards(authCfg middleware.AuthConfig, store *postgres.Store, provider
 func internalRouter(store *postgres.Store, logger *zap.Logger) chi.Router {
 	router := chi.NewRouter()
 	router.Use(logging.HTTP(logger, true))
-	identityCapture := &app.IdentityCaptureService{Repository: store}
-	router.Post("/internal/kratos/second-factor-changed", httpadapter.SecondFactorChange(identityCapture))
 	files := &app.FileAccessService{Repository: store, TTL: app.FileVerdictTTL}
 	httpadapter.AuthzCheckRoutes(router, files, func(next http.Handler) http.Handler {
 		return middleware.RequestID(logger, next)

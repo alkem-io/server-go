@@ -12,6 +12,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -145,15 +146,16 @@ func TestOIDCDomainJoinRightAfterVerificationAndSignIn(t *testing.T) {
 	id, cookie := h.unboundUser("new@joiners.test")
 	h.kratos.pending[id] = true
 	require.NoError(t, capture.Registration.Provision(t.Context(), id))
-	actor, err := h.identity.Linked(t.Context(), id)
-	require.NoError(t, err)
-	membership := &app.MembershipService{Repo: h.store}
-	as := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
-	require.Error(t, membership.Join(as, actor, org, true), "unverified address")
+	_, err = h.identity.Linked(t.Context(), id)
+	require.ErrorIs(t, err, domain.ErrNotFound, "an unverified password sign-up is not a user yet")
 
 	h.kratos.pending[id] = false
 	h.signIn("L1", cookie)
 	require.Equal(t, id.String(), h.hydra.accepted["L1"]["subject"])
+	actor, err := h.identity.Linked(t.Context(), id)
+	require.NoError(t, err, "the first sign-in after verification creates the user")
+	membership := &app.MembershipService{Repo: h.store}
+	as := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
 	require.NoError(t, membership.Join(as, actor, org, true))
 	var associates int
 	require.NoError(t, h.pool.QueryRow(context.Background(),

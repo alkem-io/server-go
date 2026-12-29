@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,6 +105,30 @@ func identityProjectionFacts(current, next IdentityProjection, observed *identit
 		events = append(events, event)
 	}
 	return events, nil
+}
+
+// SecondFactorChange is the method audits and the security notice (L252) for one change of the second factors, read
+// as sorted "<type>:<time set up>" stamps before and after it; nothing when they are equal. The platform observed the
+// change at the provider and cannot tell who made it, so the audit is the system's; a support reset keeps its own
+// attributed audit.
+func SecondFactorChange(actor uuid.UUID, prior, next []string, at time.Time) ([]*audit.Write, []kind.OutboxEvent, error) {
+	if slices.Equal(prior, next) {
+		return nil, nil, nil
+	}
+	var entries []*audit.Write
+	for _, method := range []identity.SecondFactorCredential{identity.SecondFactorTOTP, identity.SecondFactorWebAuthn, identity.SecondFactorRecovery} {
+		of := func(stamps []string) []string {
+			return slices.DeleteFunc(slices.Clone(stamps), func(stamp string) bool { return !strings.HasPrefix(stamp, string(method)+":") })
+		}
+		if slices.Equal(of(prior), of(next)) {
+			continue
+		}
+		payload, _ := json.Marshal(map[string]string{"method": string(method)})
+		entries = append(entries, &audit.Write{Category: audit.CategoryAuthentication, Action: "second_factor_changed",
+			Outcome: audit.OutcomeCompleted, InitiatorRole: audit.InitiatorSystem, SubjectID: &actor, Payload: payload})
+	}
+	event, err := identityProjectionFact(IdentityProjection{ActorID: actor}, "identity.second_factor_changed.v1", at, nil)
+	return entries, []kind.OutboxEvent{event}, err
 }
 
 func identityProjectionFact(current IdentityProjection, event string, position time.Time, becameVerified *bool) (kind.OutboxEvent, error) {

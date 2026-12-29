@@ -1,5 +1,5 @@
 {
-  "shape_version": "kratos-v26.2.0-capture-v1",
+  "shape_version": "kratos-v26.2.0-capture-v2",
   "provider_version": "v26.2.0",
   "provider_image": "oryd/kratos:v26.2.0@sha256:2a13bb8d362c7a7ae33bd7c0f5168aee46921f15c916a06346db91c06dc76643",
   "schema": "public",
@@ -89,6 +89,37 @@
         "type": "timestamp with time zone",
         "nullable": false,
         "default": "now()"
+      },
+      {
+        "name": "tx",
+        "type": "xid8",
+        "nullable": false,
+        "default": "pg_current_xact_id()"
+      },
+      {
+        "name": "credential_type",
+        "type": "text",
+        "nullable": true
+      },
+      {
+        "name": "old_created_at",
+        "type": "timestamp without time zone",
+        "nullable": true
+      },
+      {
+        "name": "new_created_at",
+        "type": "timestamp without time zone",
+        "nullable": true
+      },
+      {
+        "name": "old_keys",
+        "type": "jsonb",
+        "nullable": true
+      },
+      {
+        "name": "new_keys",
+        "type": "jsonb",
+        "nullable": true
       }
     ]
   },

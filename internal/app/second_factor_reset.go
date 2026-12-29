@@ -14,14 +14,13 @@ import (
 	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/identity"
-	"github.com/alkem-io/server-go/internal/kind"
 )
 
 type SecondFactorResetService struct {
 	Repository             IdentityProjectionRepository
 	RevokeProviderSessions func(context.Context, uuid.UUID) error
 	Provider               interface {
-		DeleteSecondFactor(context.Context, uuid.UUID, identity.SecondFactorCredential) (bool, error)
+		RemoveSecondFactors(context.Context, uuid.UUID) ([]identity.SecondFactorCredential, error)
 		ReplaceResetPassword(context.Context, uuid.UUID) (bool, *time.Time, error)
 		RevokeResetSessions(context.Context, uuid.UUID) (int, error)
 	}
@@ -91,7 +90,7 @@ func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID,
 		terminal.Payload, _ = json.Marshal(outcome)
 		auditErr := s.Repository.WithIdentityWrite(record, subject, func(ctx context.Context, tx IdentityProjectionTx) error {
 			if step == "hydra_sessions" { // the Kratos reset is done, so earlier platform sign-ins end with it
-				if err := endSignInsAndAnnounce(ctx, tx, subject, outcome.IdentityID); err != nil {
+				if err := endSignIns(ctx, tx, outcome.IdentityID); err != nil {
 					return err
 				}
 			}
@@ -120,12 +119,12 @@ func (s *SecondFactorResetService) applyProviderReset(ctx context.Context, outco
 		}
 	}
 	for pass := range 2 {
-		for _, factor := range factors {
-			applied, err := s.Provider.DeleteSecondFactor(ctx, outcome.IdentityID, factor)
-			if err != nil {
-				return "kratos_credentials", err
-			}
-			removed[factor] = removed[factor] || applied
+		applied, err := s.Provider.RemoveSecondFactors(ctx, outcome.IdentityID)
+		if err != nil {
+			return "kratos_credentials", err
+		}
+		for _, factor := range applied {
+			removed[factor] = true
 		}
 		if pass == 0 {
 			session, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -153,35 +152,20 @@ func (s *SecondFactorResetService) completeReset(ctx context.Context, terminal *
 		if err != nil || done {
 			return err
 		}
-		confirmedAt, err := tx.CutoffPlatformSessions(ctx, outcome.IdentityID)
-		if err != nil {
+		if _, err := tx.CutoffPlatformSessions(ctx, outcome.IdentityID); err != nil {
 			return err
 		}
-		if err := tx.Audit().Append(ctx, terminal); err != nil {
-			return err
-		}
-		return announceFactorChange(ctx, tx, *terminal.SubjectID, confirmedAt)
+		// The person hears of the removed factors from the capture, which sees the reset's one Kratos change.
+		return tx.Audit().Append(ctx, terminal)
 	})
 }
 
-// endSignInsAndAnnounce ends earlier platform sign-ins and tells the person. No binding left (the account was parked
-// meanwhile) leaves nothing to cut, and the failure is still audited.
-func endSignInsAndAnnounce(ctx context.Context, tx IdentityProjectionTx, subject, identityID uuid.UUID) error {
-	confirmedAt, err := tx.CutoffPlatformSessions(ctx, identityID)
+// endSignIns ends earlier platform sign-ins. No binding left (the account was parked meanwhile) leaves nothing to cut,
+// and the failure is still audited.
+func endSignIns(ctx context.Context, tx IdentityProjectionTx, identityID uuid.UUID) error {
+	_, err := tx.CutoffPlatformSessions(ctx, identityID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	return announceFactorChange(ctx, tx, subject, confirmedAt)
-}
-
-// announceFactorChange tells the person their second factors changed.
-func announceFactorChange(ctx context.Context, tx IdentityProjectionTx, subject uuid.UUID, confirmedAt time.Time) error {
-	event, err := identityProjectionFact(IdentityProjection{ActorID: subject}, "identity.second_factor_changed.v1", confirmedAt, nil)
-	if err != nil {
-		return err
-	}
-	return tx.Enqueue(ctx, []kind.OutboxEvent{event})
+	return err
 }
