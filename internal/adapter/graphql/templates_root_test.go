@@ -1402,11 +1402,11 @@ func TestSpaceScopedPickerServesTheScopeOverHTTP(t *testing.T) {
 // parent reaches the owner as the template's ancestor (a parent reference) beside the provider (an actor reference), so
 // the owner answers a node face carrying the actor face (#452). The provider still answers the owner's own effective
 // notification preferences, the same as when the owner is reached as the provider alone, and a viewer who may not read
-// them gets none either way.
+// them gets null either way.
 func TestTemplateProviderKeepsItsPreferencesWhenAlsoAParentOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newTemplatesFixture(t)
-	read := func(actor app.ActorContext, parent bool) map[string]map[string]bool {
+	read := func(actor app.ActorContext, parent bool) json.RawMessage {
 		t.Helper()
 		body := ""
 		if parent {
@@ -1417,8 +1417,8 @@ func TestTemplateProviderKeepsItsPreferencesWhenAlsoAParentOverHTTP(t *testing.T
 		require.Empty(t, result.Errors, "%+v", result.Errors)
 		var node struct {
 			Provider *struct {
-				ID                uuid.UUID                  `json:"id"`
-				NotificationPrefs map[string]map[string]bool `json:"notificationPrefs"`
+				ID                uuid.UUID       `json:"id"`
+				NotificationPrefs json.RawMessage `json:"notificationPrefs"`
 			} `json:"provider"`
 		}
 		require.NoError(t, json.Unmarshal(result.Data["node"], &node))
@@ -1426,10 +1426,12 @@ func TestTemplateProviderKeepsItsPreferencesWhenAlsoAParentOverHTTP(t *testing.T
 		require.Equal(t, f.owner.Requester, node.Provider.ID)
 		return node.Provider.NotificationPrefs
 	}
-	alone := read(f.owner, false)
+	var alone, withParent map[string]map[string]bool
+	require.NoError(t, json.Unmarshal(read(f.owner, false), &alone))
 	require.NotEmpty(t, alone, "the owner reads their own effective preferences")
-	require.Equal(t, alone, read(f.owner, true), "the same when the owner is also reached as a parent")
+	require.NoError(t, json.Unmarshal(read(f.owner, true), &withParent))
+	require.Equal(t, alone, withParent, "the same when the owner is also reached as a parent")
 	for _, parent := range []bool{false, true} {
-		require.Empty(t, read(f.stranger, parent), "a viewer who may not read them gets none")
+		require.JSONEq(t, `null`, string(read(f.stranger, parent)), "a viewer who may not read them gets null, never an empty value")
 	}
 }
