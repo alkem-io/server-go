@@ -29,15 +29,20 @@ ORDER BY candidates.updated_at,candidates.content_hash,candidates.target LIMIT s
 -- The start stamps the row, so the backoff holds off a second worker; the attempt itself is recorded when the destination put
 -- starts (StartBlobReplicaPut). No claim lock: two workers that still start
 -- the same row both write the same bytes under the same name, which is harmless.
+-- The targets of the blob's replicas are read by name and checked for enabled after (DownloadFile says why the two steps).
+WITH named_targets AS MATERIALIZED (
+ SELECT st.name,st.priority,st.enabled FROM storage_target st WHERE st.name=ANY(ARRAY(
+  SELECT s.target FROM blob_replica s WHERE s.content_hash=sqlc.arg(hash)))
+)
 UPDATE blob_replica r SET updated_at=now()
-FROM blob b, storage_target t
+FROM blob b, named_targets t
 WHERE r.content_hash=sqlc.arg(hash) AND r.target=sqlc.arg(target) AND b.content_hash=r.content_hash AND t.name=r.target
   AND t.enabled AND b.committed
   AND r.state IN ('pending','failed') AND r.attempts<8
   AND (r.attempts=0 OR r.updated_at<=now()-make_interval(mins=>power(2,r.attempts)::integer))
 RETURNING b.name,b.size,
-  -- the enabled targets holding the blob, read by the names of its present replicas
-  ARRAY(SELECT st.name FROM storage_target st WHERE st.enabled AND st.name=ANY(ARRAY(SELECT s.target FROM blob_replica s
+  -- the enabled targets holding the blob, by the names of its present replicas
+  ARRAY(SELECT st.name FROM named_targets st WHERE st.enabled AND st.name=ANY(ARRAY(SELECT s.target FROM blob_replica s
    WHERE s.content_hash=r.content_hash AND s.state='present')) ORDER BY st.priority,st.name)::text[] AS sources,
   r.attempts;
 
@@ -128,10 +133,14 @@ FROM coverage;
 WITH download AS MATERIALIZED (
  SELECT f.id,f.content_hash,f.mime,f.size,f.name,f.owner_entity_id,b.name AS blob_name
  FROM file f JOIN blob b ON b.content_hash=f.content_hash WHERE f.id=sqlc.arg(file) AND b.committed
+), named_targets AS MATERIALIZED (
+ -- The present replicas' targets are read by name and the enabled ones kept after: with t.enabled in this read, the
+ -- (priority,name) index of enabled targets would serve the names by a skip scan of every enabled target (server-go#62).
+ SELECT t.name,t.priority,t.enabled FROM storage_target t WHERE t.name=ANY(ARRAY(
+  SELECT r.target FROM download d JOIN blob_replica r ON r.content_hash=d.content_hash
+  WHERE d.content_hash IS DISTINCT FROM sqlc.narg(cached_hash)::bytea AND r.state='present'))
 ), read_targets AS MATERIALIZED (
- SELECT ARRAY(SELECT t.name FROM storage_target t WHERE t.enabled AND t.name=ANY(ARRAY(
-  SELECT r.target FROM blob_replica r WHERE r.content_hash=d.content_hash AND r.state='present'))
-  ORDER BY t.priority,t.name)::text[] AS names
+ SELECT ARRAY(SELECT t.name FROM named_targets t WHERE t.enabled ORDER BY t.priority,t.name)::text[] AS names
  FROM download d WHERE d.content_hash IS DISTINCT FROM sqlc.narg(cached_hash)::bytea
 )
 SELECT f.content_hash,f.mime,
@@ -170,9 +179,12 @@ LEFT JOIN LATERAL (
 ) o ON true;
 
 -- name: BlobReadTargets :many
-SELECT r.target FROM blob_replica r JOIN storage_target t ON t.name=r.target
-WHERE r.content_hash=sqlc.arg(hash) AND r.state='present' AND t.enabled
-ORDER BY t.priority,t.name;
+-- The present replicas' targets are read by name and the enabled ones kept after (DownloadFile says why the two steps).
+WITH named_targets AS MATERIALIZED (
+ SELECT t.name,t.priority,t.enabled FROM storage_target t WHERE t.name=ANY(ARRAY(
+  SELECT r.target FROM blob_replica r WHERE r.content_hash=sqlc.arg(hash) AND r.state='present'))
+)
+SELECT t.name AS target FROM named_targets t WHERE t.enabled ORDER BY t.priority,t.name;
 
 -- name: CachedFileBlobs :many
 SELECT name,content_hash FROM blob WHERE name=ANY(sqlc.arg(names)::text[]);

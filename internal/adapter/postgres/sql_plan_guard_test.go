@@ -385,7 +385,9 @@ func indexComparison(term, alias string) (column, operator, value string) {
 	return planIdentifier(strings.TrimPrefix(left, name[1]+".")), operator, value
 }
 
-func (n planNode) bindsUniqueKeys(alias string, keys []string) bool {
+// bindsUniqueKeys tells whether equality or ANY binds every index column from the first through the last of a unique
+// key's columns: a key column reached past an unbound index column (a PG18 skip scan) walks the whole index.
+func (n planNode) bindsUniqueKeys(alias string, columns, keys []string) bool {
 	bound := map[string]bool{}
 	for _, cond := range planConjuncts(n.IndexCond) {
 		column, operator, right := indexComparison(cond, alias)
@@ -393,7 +395,10 @@ func (n planNode) bindsUniqueKeys(alias string, keys []string) bool {
 			bound[column] = true
 		}
 	}
-	return len(keys) != 0 && !slices.ContainsFunc(keys, func(key string) bool { return !bound[key] })
+	if end := slices.IndexFunc(columns, func(column string) bool { return !bound[column] }); end >= 0 {
+		columns = columns[:end]
+	}
+	return len(keys) != 0 && !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(columns, key) })
 }
 
 // pointValue tells whether an equality or ANY binds its column to one request value or one constant.
@@ -447,8 +452,8 @@ func (n planNode) bindsLeadingRequest(alias string, keys []string) bool {
 // A bounded proof uses a plain B-tree index scan or one bitmap index leaf.
 // An unfiltered scan may bind the leading key with request equality or ANY, after a prefix of keys bound to constants.
 // Range comparisons still require a single-key index.
-// A unique probe may retain a filter when equality or ANY binds every key,
-// including the leading one. All other shapes are offenders by design.
+// A unique probe may retain a filter when equality or ANY binds the index's columns through every column of a unique
+// key, starting at the leading one. All other shapes are offenders by design.
 func (n planNode) provesKey(keys indexKeyLookup) bool {
 	index := n
 	switch n.Kind {
@@ -477,7 +482,7 @@ func (n planNode) provesKey(keys indexKeyLookup) bool {
 	if n.Filter == "" && index.bindsLeadingRequest(n.Alias, info.columns) {
 		return true
 	}
-	return slices.ContainsFunc(info.unique, func(keys []string) bool { return index.bindsUniqueKeys(n.Alias, keys) })
+	return slices.ContainsFunc(info.unique, func(keys []string) bool { return index.bindsUniqueKeys(n.Alias, info.columns, keys) })
 }
 
 func (n planNode) matchingScans(id scanIdentity) []planNode {
@@ -1082,6 +1087,9 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 	trailing.IndexCond = event
 	compositeRange.IndexCond = "((w.tenant_id >= $1) AND " + event + ")"
 	unique.Index, unique.IndexCond, unique.Filter = "widgets_pkey", "(w.id = $1)", event
+	// The relation's unique id reached through an index led by an unbound column: a skip scan over the whole index.
+	skipped := unique
+	skipped.Index = "widgets_created_id"
 	array.Index, array.IndexCond, array.Filter = "widgets_pkey", "(w.id = ANY ((InitPlan 1).col1))", event
 	broad.IndexCond, broad.Filter = "(w.tenant_id = ANY ($1))", event
 	constant.IndexCond = "(w.tenant_id = 1)"
@@ -1125,6 +1133,8 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 			return indexKeyInfo{columns: []string{"tenant_id", "event_name"}, unique: [][]string{{"tenant_id", "event_name"}}}
 		case "widgets_kind_parent_tenant":
 			return indexKeyInfo{columns: []string{"kind", "parent_id", "tenant_id"}}
+		case "widgets_created_id":
+			return indexKeyInfo{columns: []string{"created_at", "id"}, unique: [][]string{{"id"}}}
 		case "widgets_tenant_event_kind":
 			return indexKeyInfo{columns: []string{"tenant_id", "event_name", "kind"}, unique: [][]string{{"tenant_id", "event_name", "kind"}, {"tenant_id", "event_name"}}}
 		}
@@ -1146,6 +1156,7 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 		{"constant prefix with residual filter", constantResidual, false}, {"requested key after an unbound key", constantGap, false},
 		{"domain key compared as its base type", relabeled, true},
 		{"relation's unique key bound through a wider index", peerUnique, true}, {"part of the relation's unique key", peerPartial, false},
+		{"relation's unique key after an unbound leading column", skipped, false},
 		{"composite range with trailing equality", compositeRange, false},
 		{"GetPlans scope range", getPlans, true}, {"CheckConversationCreation bitmap", conversation, true}, {"MaterializeActivity bitmap", activity, true},
 		{"write with one keyed scan", write, true},
