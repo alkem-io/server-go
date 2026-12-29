@@ -28,7 +28,7 @@ func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQu
 	operation, nodes := graphql.GetOperationContext(ctx), connectionNodes(ctx)
 	q.Total = selectsField(operation, graphql.GetFieldContext(ctx).Field.Selections, "totalCount")
 	q.MessageText = selectsField(operation, nodes, "messageText")
-	page, err := r.Svc.ActivityRead.Page(ctx, q, activitySelection(ctx, nodes), firstOr(first), after)
+	page, err := r.Svc.ActivityRead.Page(ctx, q, referenceSelection(ctx, nodes, "Activity"), firstOr(first), after)
 	if err != nil {
 		return nil, err
 	}
@@ -44,11 +44,12 @@ func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQu
 	return result, nil
 }
 
-func activitySelection(ctx context.Context, nodes ast.SelectionSet) app.SpaceSelection {
+// referenceSelection is what the actor, space, subject and parentPost fields of an Activity or Notification select.
+func referenceSelection(ctx context.Context, nodes ast.SelectionSet, typeName string) app.SpaceSelection {
 	operation := graphql.GetOperationContext(ctx)
 	var references ast.SelectionSet
 	parentPost := false
-	for _, field := range graphql.CollectFields(operation, nodes, []string{"Activity"}) {
+	for _, field := range graphql.CollectFields(operation, nodes, []string{typeName}) {
 		switch field.Name {
 		case "actor", "space", "subject":
 			references = append(references, field.Selections...)

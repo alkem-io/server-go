@@ -17,8 +17,9 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// The re-check of a stored Office token reads the file's content document and then decides one privilege on it. Each read
-// is one statement sent with the actor binding, not a transaction of its own: no BEGIN, COMMIT or separate bind around it.
+// The re-check of a stored Office token reads the file's content document and then decides one privilege on it. Neither read
+// is a transaction of its own (no BEGIN or COMMIT around it). The lookup asks nothing of an actor, so it is one statement
+// with no actor binding; the verdict is sent with the binding.
 func TestOfficeTokenRecheckReadsRunWithoutATransactionFrame(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -56,7 +57,7 @@ func TestOfficeTokenRecheckReadsRunWithoutATransactionFrame(t *testing.T) {
 		require.NoError(t, err)
 	})
 	require.Equal(t, document, found)
-	require.Equal(t, 2, queries, "the actor binding and the lookup")
+	require.Equal(t, 1, queries, "the lookup alone, with no actor binding")
 	require.Zero(t, controls, "no BEGIN or COMMIT")
 
 	guard := &app.AuthzGuard{Access: store.Credentials(), Logger: zap.NewNop()}

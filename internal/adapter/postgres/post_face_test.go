@@ -168,10 +168,17 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1241: the stored posts drop the collection parents through one hashed set instead of an anti-join per post.
 // 1248: the faces' archived facts, read once by the requested keys of the types that declare the fact, add four, and
 // their hash join into the output three.
-// 1220: the same statement planned with every table analyzed, not three: the count no longer depends on which tables
-// autovacuum analyzed in the template (#62).
-// 1223: the types that declare the archived fact are read by the faces' types (+3: those distinct types, once).
-const sharedStatementPlanNodes = 1223
+// 1243: a face's set of a declared choice attribute is found by the face's own selected attributes, with the bound
+// declarations tested in place instead of expanded per type, and a face finds its label tier in a map of the tiers built
+// once instead of a join that rescans the faces per tier.
+// 1248: the owners' choice sets are read once by the owners' keys, each owner's type and selected attributes mapped once,
+// instead of a probe per facet target that analyzed statistics turn into a sequential scan per target (+5).
+// 1266: a shown subspace's first phase is read once for the statement, the spaces' default phase sets by the spaces' keys
+// and their phases by the sets' keys, and mapped by space, instead of a probe per card row that analyzed statistics turn
+// into a sequential scan per row (+18).
+// 1242: the same statement planned with every table analyzed, not three, so the count no longer depends on which tables
+// autovacuum analyzed in the template (#62); the types that declare the archived fact are read by the faces' types.
+const sharedStatementPlanNodes = 1242
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.

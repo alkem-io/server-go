@@ -300,11 +300,11 @@ func TestPrepareConnectionPlansHotStatementsWithoutExecuting(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 	require.Eventually(t, func() bool { return pool.Stat().IdleConns() == 1 }, 10*time.Second, 20*time.Millisecond)
-	hot := []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadForumPage", "ReadSpaceNavigation", "ReadSpaceEventWindow",
-		"ReadManualPostFeed", "ReadPlainPostFace", "ReadViewerFace", "ReadSubtreePage", "ReadActorAccounts",
-		"ReadActorSettingFacts", "ReadActorAdmission", "NotificationInbox", "MembershipRequestRows", "MembershipTransitions",
-		"MembershipJoiningSpaces", "ViewerOpenRequests", "GraphSpacePlans", "GraphSpaceBodies", "ReadSpaceStages",
-		"ReadUploadAuthorization", "MembershipInviteDirectory"}
+	hot := []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadCardFaces", "ReadForumPage", "ReadSpaceNavigation",
+		"ReadSpaceEventWindow", "ReadManualPostFeed", "ReadPlainPostFace", "ReadViewerFace", "ReadSubtreePage",
+		"ReadLastVisibleActivity", "ReadActorAccounts", "ReadActorSettingFacts", "ReadActorAdmission", "NotificationInbox",
+		"MembershipRequestRows", "MembershipTransitions", "MembershipJoiningSpaces", "ViewerOpenRequests", "GraphSpacePlans",
+		"GraphSpaceBodies", "ReadSpaceStages", "ReadUploadAuthorization", "MembershipInviteDirectory"}
 	require.Less(t, read.Load(), written.Load(), "connecting read back no plan text, only less than the statement text it sent")
 	require.Less(t, writes.Load(), int64(2*len(hot)), "one round trip to prepare each statement, one shared to plan them all")
 	var unbound bool

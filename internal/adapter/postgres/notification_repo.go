@@ -763,7 +763,7 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]sqlc.NotificationInboxRow, error) {
 	rows, err := s.q.NotificationInbox(ctx, sqlc.NotificationInboxParams{
 		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()), ContactSource: kind.ContactNotificationSourceKind,
-		PageLimit: query.Limit, Categories: query.Categories, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
+		PageLimit: query.Limit, Categories: query.Categories, States: query.States, Space: query.Space, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
 		WithMessageMediaKind: query.MessageMediaKind, WithPayload: query.Payload,
 	})
 	return rows, mapErr(err)

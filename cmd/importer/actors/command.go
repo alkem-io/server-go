@@ -267,7 +267,7 @@ FROM keys k LEFT JOIN admitted a ON a.demand=k.key`).Scan(&credentials, &refused
 	}
 	// The import is committed: a failed receipt or summary write still lets the activity vacuum run.
 	written := receipt.Write(output, out, report, time.Since(started), classification.Census, census)
-	// Mark the imported partitions all-visible for index-only activity reads.
+	// Mark the imported activity rows all-visible for index-only reads.
 	if _, err = target.Exec(ctx, `VACUUM (ANALYZE) public.activity`); err != nil {
 		return errors.Join(written, fmt.Errorf("vacuum activity after the import committed: %w", err))
 	}

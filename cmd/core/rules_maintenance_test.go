@@ -65,7 +65,7 @@ func TestRulesMaintenance0006(t *testing.T) {
 	cfg := &config.Config{Identity: config.Identity{PublicBaseURL: "https://platform.test"},
 		Matrix: config.Matrix{ServerName: "platform.test", PublicHomeserverURL: "https://platform.test", MaxRequestBytes: 1 << 20,
 			Sync: config.MatrixSync{TokenKey: strings.Repeat("ef", 32), MaxWait: time.Second}}}
-	routes, err := conversationMatrixRoutes(ctx, cfg, buildAuthConfig(ctx, cfg, store, cookies), store, source, redis, system, principals, nil, zap.NewNop())
+	routes, err := conversationMatrixRoutes(ctx, cfg, buildAuthConfig(ctx, cfg, store, cookies), store, source, redis, system, principals, nil, noHubOrigins{}, zap.NewNop())
 	require.NoError(t, err)
 	router := chi.NewRouter()
 	routes.mount(router, zap.NewNop())
