@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +31,8 @@ type matrixWakePoll struct {
 	snapshots  atomic.Int32
 	statements atomic.Int32
 	policies   atomic.Int32 // typing and send policy reads
+	mu         sync.Mutex
+	summaries  []int // the rooms each read's NativeSyncConversationRooms names
 	first      chan struct{}
 	done       chan struct{}
 	recorder   *httptest.ResponseRecorder
@@ -45,6 +49,12 @@ func (matrixWakeTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 			poll.snapshots.Add(1)
 		case strings.HasPrefix(data.SQL, "-- name: NativeMessageSendAllowed "):
 			poll.policies.Add(1)
+		case strings.HasPrefix(data.SQL, "-- name: NativeSyncConversationRooms "):
+			if rooms, ok := data.Args[1].([]uuid.UUID); ok { // (sliding, joined_ids)
+				poll.mu.Lock()
+				poll.summaries = append(poll.summaries, len(rooms))
+				poll.mu.Unlock()
+			}
 		case data.SQL == "commit" && poll.snapshots.Load() == 1:
 			select {
 			case poll.first <- struct{}{}:
@@ -201,6 +211,67 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 		"an organization grant must wake a waiting principal for a current verdict")
 	require.Never(t, func() bool { return a.snapshots.Load() != 1 }, 150*time.Millisecond, 10*time.Millisecond,
 		"an organization grant wakes only the users who hold a credential on the organization")
+}
+
+// A woken classic sync reads again only the rooms its wake concerns: the room with a new row, or the room a hint names
+// for a change that leaves no row, such as a group's new name. It keeps the other rooms of its last read.
+func TestMatrixSyncWokenReadReadsOnlyTheChangedRoom(t *testing.T) {
+	f := newProducerFixture(t)
+	ctx := t.Context()
+	alice, aSubject := convOtherActor(t, f.pool, "woken-alice", "Woken Alice")
+	writer, wSubject := convOtherActor(t, f.pool, "woken-writer", "Woken Writer")
+	rooms := make([]uuid.UUID, 5)
+	for i := range rooms {
+		rooms[i] = convRoom(t, f.pool, writer, alice, false)
+	}
+	_, err := f.pool.Exec(ctx, "INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin')", writer, rooms[1])
+	require.NoError(t, err)
+	cfg := f.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = matrixWakeTracer{}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"alice":    {Subject: aSubject, RequesterID: alice, EffectiveID: alice, DeviceID: "WOKEN-ALICE"},
+		"uploader": {Subject: wSubject, RequesterID: writer, EffectiveID: writer, DeviceID: "WOKEN-WRITER"},
+	})
+	summaries := func(p *matrixWakePoll) []int {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return slices.Clone(p.summaries)
+	}
+
+	a := startMatrixWakePoll(t, stack, "alice")
+	start := time.Now()
+	stack.send(t, rooms[0], "woken-message", []byte(`{"msgtype":"m.text","body":"woken"}`), http.StatusOK)
+	a.expectRoom(t, stack.ids.Room(rooms[0]), start)
+	require.Equal(t, []int{5, 1}, summaries(a), "the first read reads every room, the woken one only the room with the new row")
+	var woken struct {
+		Next string `json:"next_batch"`
+	}
+	require.NoError(t, json.Unmarshal(a.recorder.Body.Bytes(), &woken))
+	// The response kept the other rooms' delivered state, so the next poll from its position finds nothing to send:
+	// no room taken for left, no state sent again.
+	next := longMatrixWakePoll(t, stack, "alice", http.MethodGet,
+		"/_matrix/client/v3/sync?set_presence=offline&timeout=30000&since="+url.QueryEscape(woken.Next), "")
+	require.Never(t, func() bool {
+		select {
+		case <-next.done:
+			return true
+		default:
+			return false
+		}
+	}, 300*time.Millisecond, 10*time.Millisecond, "the poll after a woken response waits: %s", next.recorder.Body)
+	next.cancel()
+	<-next.done
+
+	a = startMatrixWakePoll(t, stack, "alice")
+	start = time.Now()
+	stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/rooms/"+url.PathEscape(stack.ids.Room(rooms[1]))+"/state/m.room.name",
+		"uploader", "application/json", []byte(`{"name":"Woken name"}`), http.StatusOK)
+	a.expectRoom(t, stack.ids.Room(rooms[1]), start)
+	require.Contains(t, a.recorder.Body.String(), "Woken name")
+	require.Equal(t, []int{5, 1}, summaries(a), "a hinted change that leaves no row reads that room again, and only it")
 }
 
 // A typing change wakes only the syncs holding its room, on every Core, and a wake for typing alone reads no

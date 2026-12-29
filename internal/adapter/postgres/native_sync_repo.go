@@ -172,19 +172,16 @@ func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSy
 		if req.SnapshotOnly {
 			return nil // the encryption-only connection asks for no room data
 		}
-		var err error
-		page.Rooms, err = readConversationSyncRooms(ctx, bound, req)
-		if err != nil {
-			return err
-		}
-		if req.WatchRooms != nil {
-			req.WatchRooms(page.Rooms)
-		}
 		var previous *string
 		if page.Next.SameCluster(req.Since) {
 			previous = &req.Since.Snapshot
 		} else if req.After != nil && req.Since != nil {
 			return domain.ErrInvalid
+		}
+		var err error
+		page.Rooms, page.Reread, err = readPageRooms(ctx, bound, req, previous)
+		if err != nil {
+			return err
 		}
 		page.Left, err = readConversationLeaves(ctx, bound, req, previous)
 		if err != nil {
@@ -482,6 +479,49 @@ func syncRosterQuery(viewer uuid.UUID, rooms []app.ConversationSyncRoom, lazy bo
 	return q
 }
 
+// readPageRooms reads the page's rooms: after a stream wake only the changed or hinted rooms of the last read (Reread),
+// otherwise every room the request scopes, which the waiter then watches.
+func readPageRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, previous *string,
+) ([]app.ConversationSyncRoom, map[uuid.UUID]bool, error) {
+	if req.Known != nil && previous != nil {
+		rooms, reread, err := readKnownRooms(ctx, bound, req, previous)
+		if err != nil || reread != nil {
+			return rooms, reread, err
+		}
+	}
+	rooms, err := readConversationSyncRooms(ctx, bound, req)
+	if err == nil && req.WatchRooms != nil {
+		req.WatchRooms(rooms)
+	}
+	return rooms, nil, err
+}
+
+// readKnownRooms reads again, after a stream wake, only the rooms of the request's last read that have a row its
+// position does not show or that a hint named; the caller keeps the others from that read. A room it no longer
+// serves takes the full read (nil Reread).
+func readKnownRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, since *string,
+) ([]app.ConversationSyncRoom, map[uuid.UUID]bool, error) {
+	changed, err := readChangedRooms(ctx, bound, req.Known, since)
+	if err != nil {
+		return nil, nil, err
+	}
+	reread := make(map[uuid.UUID]bool)
+	for _, room := range req.Known {
+		if changed[room.ID] || req.Hinted[room.ID] {
+			reread[room.ID] = true
+		}
+	}
+	if len(reread) == 0 {
+		return nil, reread, nil
+	}
+	rooms, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), IDs: slices.Collect(maps.Keys(reread))},
+		req.SelectRooms != nil)
+	if err != nil || len(rooms) != len(reread) {
+		return nil, nil, err
+	}
+	return rooms, reread, nil
+}
+
 func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead) ([]app.ConversationSyncRoom, error) {
 	if req.Room != nil {
 		err := readableTimelineRoom(ctx, bound, *req.Room)
@@ -493,9 +533,13 @@ func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.C
 		}
 		return []app.ConversationSyncRoom{{ID: *req.Room}}, nil
 	}
-	nodes, err := bound.ProjectedNodes(ctx, app.ProjectionQuery{
-		ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms,
-	})
+	return readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms},
+		req.SelectRooms != nil)
+}
+
+// readSyncRooms reads the joined rooms the query projects, with their summaries.
+func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQuery, sliding bool) ([]app.ConversationSyncRoom, error) {
+	nodes, err := bound.ProjectedNodes(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +553,7 @@ func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.C
 		return nil, nil
 	}
 	states := app.ProjectedRoomStates(nodes, ids)
-	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids, Sliding: req.SelectRooms != nil})
+	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids, Sliding: sliding})
 	if err != nil {
 		return nil, fmt.Errorf("read conversation summaries: %w", err)
 	}

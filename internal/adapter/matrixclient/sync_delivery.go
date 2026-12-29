@@ -199,6 +199,13 @@ func (d *syncDelivery) selectedChanges(room uuid.UUID, current []app.SyncStateEv
 	return append(clears, changes...)
 }
 
+// carry keeps a room's delivered state as it was, for a room this response did not read again.
+func (d *syncDelivery) carry(room uuid.UUID) {
+	if d != nil {
+		d.next.Rooms = append(d.next.Rooms, deliveredRoom{ID: room, Keys: d.old[room], TimelineDepth: d.depth[room]})
+	}
+}
+
 func clearComputedDeliveryKey(typ string) bool {
 	switch typ {
 	case "m.room.name", "m.room.topic", "m.room.avatar", "m.space.parent", "m.space.child", "io.alkemio.room_context":

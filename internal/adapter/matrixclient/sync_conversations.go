@@ -295,7 +295,7 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 		page, _, err := c.readClassicPage(ctx, req, app.ConversationSyncPage{}, true)
 		return page, err
 	}
-	ready, watch, unsubscribe := c.wakes.SubscribeActor(sess.ActorID)
+	ready, watch, hinted, unsubscribe := c.wakes.SubscribeActor(sess.ActorID)
 	req.WatchRooms = watch
 	defer unsubscribe()
 	timer := time.NewTimer(wait)
@@ -324,7 +324,28 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 		if timerAnswers(timedOut, reread, &wait) { // its position is the next start
 			return page, nil
 		}
+		req.Known, req.Hinted = wokenScope(reread, hinted, page.Rooms)
 	}
+}
+
+// wokenScope returns the last read's rooms and the hinted ones when every stream hint since that read named one of its
+// rooms, so the woken read keeps the others; nil asks for a full read.
+func wokenScope(reread bool, hinted func() (map[uuid.UUID]bool, bool), rooms []app.ConversationSyncRoom,
+) ([]app.ConversationSyncRoom, map[uuid.UUID]bool) {
+	if !reread {
+		return nil, nil // a typing wake reads no snapshot, and its stream hints wait for the next stream wake
+	}
+	ids, all := hinted()
+	known := 0
+	for _, room := range rooms {
+		if ids[room.ID] {
+			known++
+		}
+	}
+	if all || known != len(ids) {
+		return nil, nil
+	}
+	return rooms, ids
 }
 
 // globalChanged reports whether a visible actor's presence or the global account data differs from what the position
@@ -347,6 +368,9 @@ func (c *conversationRoutes) hasClassicChanges(actor uuid.UUID, page app.Convers
 	probe := *delivery
 	probe.next.Rooms = nil
 	for _, room := range page.Rooms {
+		if page.Reread != nil && !page.Reread[room.ID] {
+			continue // kept from the last read, which found it unchanged
+		}
 		state, _, err := c.classicRoomState(actor, room, page.RoomFacts)
 		if err != nil {
 			return false, err
@@ -364,6 +388,10 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 	join := make(map[string]any, len(page.Rooms))
 	refresh := reset || r.URL.Query().Get("full_state") == "true"
 	for _, room := range page.Rooms {
+		if page.Reread != nil && !page.Reread[room.ID] {
+			delivery.carry(room.ID)
+			continue
+		}
 		timeline, err := c.syncTimeline(session.ActorID, room, reset)
 		if err != nil {
 			c.fail(w, "render conversation timeline", err)

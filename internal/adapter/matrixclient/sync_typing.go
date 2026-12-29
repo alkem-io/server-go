@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,9 +60,11 @@ func (c *conversationRoutes) readClassicPage(ctx context.Context, req app.Conver
 	reread bool,
 ) (_ app.ConversationSyncPage, typistsUntil time.Time, err error) {
 	if reread {
-		if page, err = c.reader.ReadConversationSync(ctx, req); err != nil {
-			return page, time.Time{}, err
+		read, err := c.reader.ReadConversationSync(ctx, req)
+		if err != nil {
+			return read, time.Time{}, err
 		}
+		page = keepLastRooms(page, read)
 	}
 	if c.Typing == nil {
 		return page, time.Time{}, nil
@@ -74,6 +77,24 @@ func (c *conversationRoutes) readClassicPage(ctx context.Context, req app.Conver
 	}
 	page.Typing, typistsUntil, err = currentTyping(ctx, c.Typing, c.IDs, ids)
 	return page, typistsUntil, err
+}
+
+// keepLastRooms completes a woken read that read only some rooms again with the other rooms of the request's last read.
+func keepLastRooms(last, read app.ConversationSyncPage) app.ConversationSyncPage {
+	if read.Reread == nil {
+		return read
+	}
+	fresh := make(map[uuid.UUID]app.ConversationSyncRoom, len(read.Rooms))
+	for _, room := range read.Rooms {
+		fresh[room.ID] = room
+	}
+	read.Rooms = slices.Clone(last.Rooms)
+	for i, room := range read.Rooms {
+		if room, ok := fresh[room.ID]; ok {
+			read.Rooms[i] = room
+		}
+	}
+	return read
 }
 
 func currentTyping(ctx context.Context, typing app.SyncTyping, ids MatrixIDs, rooms []uuid.UUID) (map[uuid.UUID]json.RawMessage, time.Time, error) {

@@ -28,7 +28,7 @@ func TestMatrixMarkedUnreadIsTheReadersRoomAccountData(t *testing.T) {
 	room, err := (&app.ConversationService{Rooms: store}).CreateConversation(viewerCtx, app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{peer}})
 	require.NoError(t, err)
 	wakes := NewNativeStreamWakes(pgscope.New(pool), zap.NewNop())
-	woken, _, stop := wakes.SubscribeActor(viewer)
+	woken, _, _, stop := wakes.SubscribeActor(viewer)
 	defer stop()
 	go wakes.Run(ctx)
 	awaitWake(t, woken, "connect broadcast")

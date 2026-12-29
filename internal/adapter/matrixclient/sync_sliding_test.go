@@ -338,8 +338,8 @@ func TestSlidingRejectsInvalidRequestBeforeReadingTheRoomList(t *testing.T) {
 
 type slidingTestWake chan bool
 
-func (w slidingTestWake) SubscribeActor(uuid.UUID) (<-chan bool, func([]app.ConversationSyncRoom), func()) {
-	return w, func([]app.ConversationSyncRoom) {}, func() {}
+func (w slidingTestWake) SubscribeActor(uuid.UUID) (<-chan bool, func([]app.ConversationSyncRoom), func() (map[uuid.UUID]bool, bool), func()) {
+	return w, func([]app.ConversationSyncRoom) {}, func() (map[uuid.UUID]bool, bool) { return nil, true }, func() {} // every wake reads in full
 }
 
 func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {

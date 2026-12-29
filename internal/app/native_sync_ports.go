@@ -144,6 +144,10 @@ type ConversationSyncRead struct {
 	// and selects only this request's windows and explicit subscriptions.
 	SelectRooms func([]ConversationSyncRoom) map[uuid.UUID]ConversationSyncWindow
 	WatchRooms  func([]ConversationSyncRoom)
+	// Known holds the rooms of this request's last read when a stream wake named only rooms of it (Hinted). The read
+	// then reads again only the rooms with a row Since does not show or a hint, and reports them in Reread.
+	Known  []ConversationSyncRoom
+	Hinted map[uuid.UUID]bool
 }
 
 type ConversationSyncWindow struct {
@@ -204,6 +208,9 @@ type ConversationSyncPage struct {
 	RoomFacts   *SyncRoomFacts
 	Left        []MessageRecord
 	Typing      map[uuid.UUID]json.RawMessage
+	// Reread lists the rooms a read with Known read again; nil after a full read. Rooms holds only those, and the
+	// caller keeps the others from its last read.
+	Reread map[uuid.UUID]bool
 }
 
 // ConversationThreadRead selects roots by their newest thread reply.
