@@ -37,6 +37,17 @@ func marshalResponseData(ctx context.Context, data graphql.Marshaler) []byte {
 	return encoded[start:len(encoded):len(encoded)]
 }
 
+// deferredGroup is an object's @defer group, built only when one of its fields is deferred: only those fields
+// touch it, and building it walks the path and allocates once for every object of a list.
+func deferredGroup(ctx context.Context, fields []graphql.CollectedField) graphql.DeferredGroup {
+	for _, field := range fields {
+		if field.IsDeferred() {
+			return graphql.NewDeferredGroup(ctx)
+		}
+	}
+	return graphql.DeferredGroup{}
+}
+
 `
 
 func main() {
@@ -72,6 +83,7 @@ func main() {
 	}{
 		{"internal!.gotpl", state, "type PlainScalarFieldsKey struct{}\n\n" + responseBuffer + state + "\tplainScalars bool\n", 1},
 		{"internal!.gotpl", build, "\tec.plainScalars, _ = ctx.Value(PlainScalarFieldsKey{}).(bool)\n" + build, 1},
+		{"object.gotpl", "\tdeferred := graphql.NewDeferredGroup(ctx)\n", "\tdeferred := deferredGroup(ctx, fields)\n", 1},
 		{"internal!.gotpl", "\t\t\tvar buf bytes.Buffer\n\t\t\tdata.MarshalGQL(&buf)\n\t\t\tresponse.Data = buf.Bytes()",
 			"\t\t\tresponse.Data = marshalResponseData(ctx, data)", 1},
 		{"internal!.gotpl", "\t\t\tvar buf bytes.Buffer\n\t\t\tdata.MarshalGQL(&buf)\n\n\t\t\treturn &graphql.Response{\n\t\t\t\tData:       buf.Bytes()",
