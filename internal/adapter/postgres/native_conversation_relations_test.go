@@ -163,17 +163,17 @@ func TestNativeConversationThreadPagesAndBundlesUseExplicitRoots(t *testing.T) {
 			}
 			return tx.QueryRow(ctx, `WITH events AS (
 				INSERT INTO message(scope_id, origin_server_ts, kind_id, sender_id, payload)
-				SELECT $1, ts, t.id, $2, $3::jsonb FROM generate_series(2000,2204) ts
+				SELECT $1, ts, t.id, $2, $3::jsonb FROM generate_series(2000,3204) ts
 				CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='text'
 				RETURNING id, origin_server_ts
-			) SELECT id FROM events WHERE origin_server_ts=2102`, center, creator, body).Scan(&event)
+			) SELECT id FROM events WHERE origin_server_ts=2602`, center, creator, body).Scan(&event)
 		}))
 		page, err := store.ReadConversationContext(ctx, app.RoomContextRequest{Room: center, Event: event, Limit: 1000})
 		require.NoError(t, err)
-		require.Len(t, page.Before, 100)
-		require.Len(t, page.After, 100)
-		assert.Equal(t, "2002", page.Start)
-		assert.Equal(t, "2202", page.End)
+		require.Len(t, page.Before, 500) // a limit above the page maximum is served as 500 per side, never refused
+		require.Len(t, page.After, 500)
+		assert.Equal(t, "2102", page.Start)
+		assert.Equal(t, "3102", page.End)
 	})
 
 	t.Run("room boundaries and current read", func(t *testing.T) {

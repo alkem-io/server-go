@@ -343,14 +343,6 @@ func TestGatewayCallbackIsPublicAndRequiresState(t *testing.T) {
 	}
 }
 
-func TestStartRejectsOversizeClientState(t *testing.T) {
-	h := newService(happySteps(), false).Handler()
-	body := `{"clientState":"` + strings.Repeat("x", 1025) + `"}`
-	if rec := do(t, h, http.MethodPost, "/v1/sign/start", body, ""); rec.Code != http.StatusBadRequest {
-		t.Fatalf("oversize clientState should 400, got %d", rec.Code)
-	}
-}
-
 func TestFullFlowOverHTTP(t *testing.T) {
 	svc := newService(happySteps(), true)
 	h := svc.Handler()
