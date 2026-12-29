@@ -6,7 +6,7 @@ WITH RECURSIVE input AS MATERIALIZED (
   COALESCE(root.depth,0)::integer AS max_depth,CASE WHEN root.depth>0 THEN sqlc.arg(list_first)::bigint ELSE 1 END AS first,
   NULL::public.authz_entity_type[] AS types,NULL::public.authz_entity_kind[] AS kinds,
   NULL::public.authz_entity_type[] AS kind_types,NULL::public.authz_entity_type[] AS stop_at,
-  false AS welcome_only,NULL::uuid AS after,false AS leads,false AS meta_only,NULL::uuid[] AS admitted,
+  false AS welcome_only,NULL::uuid AS after,false AS leads,false AS meta_only,
   sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,
   sqlc.arg(can)::text[] AS can,sqlc.narg(meta_tiers)::jsonb AS meta_tiers,NULL::jsonb AS meta_link_tiers,
   sqlc.arg(comment_rooms)::boolean AS comment_rooms,'READ'::public.authz_privilege AS read_privilege,platform_id() AS platform
@@ -189,7 +189,6 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  -- a row read by id holds no walk's privileges: its own READ and READ_META are decided here
  -- Each concrete can selection asks for the privilege sets of its own type.
  UNION SELECT p.id,unnest(CASE WHEN requested.full_set THEN (SELECT enum_range(NULL::public.authz_privilege))
-  WHEN p.id=ANY((SELECT i.admitted FROM input i)::uuid[]) THEN '{READ_META}' -- its READ is the caller's, in verdict
   ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM shown p CROSS JOIN LATERAL (SELECT 'can.privileges'=ANY(sqlc.arg(can)::text[]) OR
   ('forum.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type IN ('forum','forum_category')) OR

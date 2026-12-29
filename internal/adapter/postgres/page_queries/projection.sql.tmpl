@@ -220,10 +220,7 @@
 {{template "demand_home.sql.tmpl"}}
  UNION SELECT r.target,r.privilege FROM selected_reference r WHERE r.privilege IS NOT NULL AND r.target IS NOT NULL
   AND (NOT r.is_actor OR EXISTS(SELECT FROM actor_set a WHERE a.id=r.target))
-{{template "verdicts.sql.tmpl"}}
- -- the READ the caller decided for its admitted ids in this read scope
- UNION SELECT a.id,'READ'::public.authz_privilege FROM input i CROSS JOIN unnest(i.admitted) a(id)
-{{template "answer.sql.tmpl"}}{{template "page_faces.sql.tmpl" .}}), undeclared_by_type AS MATERIALIZED (
+{{template "verdicts.sql.tmpl"}}{{template "answer.sql.tmpl"}}{{template "page_faces.sql.tmpl" .}}), undeclared_by_type AS MATERIALIZED (
  SELECT jsonb_object_agg(b.entity_type,b.fields) AS fields
  FROM (SELECT b.entity_type,array_agg(b.field::text)::text AS fields FROM bound_field b
   WHERE b.read_privilege IS NULL OR NOT b.allowed_type GROUP BY b.entity_type) b

@@ -6,7 +6,7 @@ WITH RECURSIVE input AS MATERIALIZED (
   COALESCE(root.depth,0)::integer AS max_depth,CASE WHEN root.depth>0 THEN sqlc.arg(list_first)::bigint ELSE 1 END AS first,
   NULL::public.authz_entity_type[] AS types,NULL::public.authz_entity_kind[] AS kinds,
   NULL::public.authz_entity_type[] AS kind_types,NULL::public.authz_entity_type[] AS stop_at,
-  false AS welcome_only,NULL::uuid AS after,false AS leads,false AS meta_only,NULL::uuid[] AS admitted,
+  false AS welcome_only,NULL::uuid AS after,false AS leads,false AS meta_only,
   sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,
   sqlc.arg(can)::text[] AS can,sqlc.narg(meta_tiers)::jsonb AS meta_tiers,NULL::jsonb AS meta_link_tiers,
   sqlc.arg(comment_rooms)::boolean AS comment_rooms,'READ'::public.authz_privilege AS read_privilege,platform_id() AS platform

@@ -82,8 +82,7 @@ type MCPFacePage[T any] struct {
 	NextCursor *string
 }
 
-// decided rows passed the candidate read's READ in this read scope: their faces are read by key and keep that READ.
-func mcpFaceHeaders[T any](ctx context.Context, boot *BootService, selection SpaceSelection, rows []T, id func(T) uuid.UUID, decided bool) (BootDocument, error) {
+func mcpFaceHeaders[T any](ctx context.Context, boot *BootService, selection SpaceSelection, rows []T, id func(T) uuid.UUID, keyed bool) (BootDocument, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -91,11 +90,7 @@ func mcpFaceHeaders[T any](ctx context.Context, boot *BootService, selection Spa
 	for i, row := range rows {
 		ids[i] = id(row)
 	}
-	query := SubtreeQuery{IDs: ids, Selection: selection, Keyed: decided}
-	if decided {
-		query.Admitted = ids
-	}
-	faces, err := boot.Reader.Page(ctx, query, len(ids), nil)
+	faces, err := boot.Reader.Page(ctx, SubtreeQuery{IDs: ids, Selection: selection, Keyed: keyed}, len(ids), nil)
 	if err != nil {
 		return nil, err
 	}

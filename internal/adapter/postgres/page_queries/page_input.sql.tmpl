@@ -16,8 +16,6 @@ WITH RECURSIVE route AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
   sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.arg(can)::text[] AS can,
   sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,sqlc.arg(parents)::boolean AS parents,sqlc.arg(list)::boolean AS list,sqlc.narg(statuses)::text[] AS statuses,
   sqlc.arg(leads)::boolean AS leads,sqlc.narg(actors)::uuid[] AS actors,sqlc.narg(ids)::uuid[] AS ids,
-  -- ids whose READ the caller decided in this read scope: the page takes that verdict and does not ask READ again
-  sqlc.narg(admitted)::uuid[] AS admitted,
   sqlc.arg(filter_keys)::text[] AS filter_keys,sqlc.narg(order_name)::text AS order_name,sqlc.arg(host)::boolean AS host,sqlc.arg(total)::boolean AS total,sqlc.arg(membership)::boolean AS membership,sqlc.narg(most_active_days)::bigint AS most_active_days,
   sqlc.arg(recent)::boolean AS recent,sqlc.arg(newest)::boolean AS newest,sqlc.narg(list_public)::boolean AS list_public,sqlc.arg(include_children)::boolean AS include_children,
   sqlc.narg(list_account)::uuid AS list_account,sqlc.narg(list_account_of)::uuid AS account_of,sqlc.narg(host_rule)::public.authz_privilege AS host_rule,

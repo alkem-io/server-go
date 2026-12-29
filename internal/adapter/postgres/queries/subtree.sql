@@ -23,8 +23,6 @@ WITH RECURSIVE route AS MATERIALIZED (
   sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.arg(can)::text[] AS can,
   sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,sqlc.arg(parents)::boolean AS parents,sqlc.arg(list)::boolean AS list,sqlc.narg(statuses)::text[] AS statuses,
   sqlc.arg(leads)::boolean AS leads,sqlc.narg(actors)::uuid[] AS actors,sqlc.narg(ids)::uuid[] AS ids,
-  -- ids whose READ the caller decided in this read scope: the page takes that verdict and does not ask READ again
-  sqlc.narg(admitted)::uuid[] AS admitted,
   sqlc.arg(filter_keys)::text[] AS filter_keys,sqlc.narg(order_name)::text AS order_name,sqlc.arg(host)::boolean AS host,sqlc.arg(total)::boolean AS total,sqlc.arg(membership)::boolean AS membership,sqlc.narg(most_active_days)::bigint AS most_active_days,
   sqlc.arg(recent)::boolean AS recent,sqlc.arg(newest)::boolean AS newest,sqlc.narg(list_public)::boolean AS list_public,sqlc.arg(include_children)::boolean AS include_children,
   sqlc.narg(list_account)::uuid AS list_account,sqlc.narg(list_account_of)::uuid AS account_of,sqlc.narg(host_rule)::public.authz_privilege AS host_rule,
@@ -666,7 +664,6 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  -- a row read by id holds no walk's privileges: its own READ and READ_META are decided here
  -- Each concrete can selection asks for the privilege sets of its own type.
  UNION SELECT p.id,unnest(CASE WHEN requested.full_set THEN (SELECT enum_range(NULL::public.authz_privilege))
-  WHEN p.id=ANY((SELECT i.admitted FROM input i)::uuid[]) THEN '{READ_META}' -- its READ is the caller's, in verdict
   ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM shown p CROSS JOIN LATERAL (SELECT 'can.privileges'=ANY(sqlc.arg(can)::text[]) OR
   ('forum.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type IN ('forum','forum_category')) OR
@@ -685,9 +682,6 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), verdict AS MATERIALIZED (
  SELECT v.target,v.privilege FROM demands d,public.authz_evaluate(d.list,false) v(target,privilege,allowed,proofs)
  WHERE cardinality(d.list)>0 AND v.allowed
-
- -- the READ the caller decided for its admitted ids in this read scope
- UNION SELECT a.id,'READ'::public.authz_privilege FROM input i CROSS JOIN unnest(i.admitted) a(id)
 ), answered_leaves AS (
  -- a reference inside a settings value is answered only on an affirmative verdict: its target's READ or READ_META and the
  -- declared reference privilege; a reference without a declaration answers nothing (fail closed, never a NULL verdict)
@@ -1333,8 +1327,6 @@ WITH RECURSIVE route AS MATERIALIZED (
   sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.arg(can)::text[] AS can,
   sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,sqlc.arg(parents)::boolean AS parents,sqlc.arg(list)::boolean AS list,sqlc.narg(statuses)::text[] AS statuses,
   sqlc.arg(leads)::boolean AS leads,sqlc.narg(actors)::uuid[] AS actors,sqlc.narg(ids)::uuid[] AS ids,
-  -- ids whose READ the caller decided in this read scope: the page takes that verdict and does not ask READ again
-  sqlc.narg(admitted)::uuid[] AS admitted,
   sqlc.arg(filter_keys)::text[] AS filter_keys,sqlc.narg(order_name)::text AS order_name,sqlc.arg(host)::boolean AS host,sqlc.arg(total)::boolean AS total,sqlc.arg(membership)::boolean AS membership,sqlc.narg(most_active_days)::bigint AS most_active_days,
   sqlc.arg(recent)::boolean AS recent,sqlc.arg(newest)::boolean AS newest,sqlc.narg(list_public)::boolean AS list_public,sqlc.arg(include_children)::boolean AS include_children,
   sqlc.narg(list_account)::uuid AS list_account,sqlc.narg(list_account_of)::uuid AS account_of,sqlc.narg(host_rule)::public.authz_privilege AS host_rule,
@@ -2028,7 +2020,6 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  -- a row read by id holds no walk's privileges: its own READ and READ_META are decided here
  -- Each concrete can selection asks for the privilege sets of its own type.
  UNION SELECT p.id,unnest(CASE WHEN requested.full_set THEN (SELECT enum_range(NULL::public.authz_privilege))
-  WHEN p.id=ANY((SELECT i.admitted FROM input i)::uuid[]) THEN '{READ_META}' -- its READ is the caller's, in verdict
   ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM shown p CROSS JOIN LATERAL (SELECT 'can.privileges'=ANY(sqlc.arg(can)::text[]) OR
   ('forum.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type IN ('forum','forum_category')) OR
@@ -2047,9 +2038,6 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), verdict AS MATERIALIZED (
  SELECT v.target,v.privilege FROM demands d,public.authz_evaluate(d.list,false) v(target,privilege,allowed,proofs)
  WHERE cardinality(d.list)>0 AND v.allowed
-
- -- the READ the caller decided for its admitted ids in this read scope
- UNION SELECT a.id,'READ'::public.authz_privilege FROM input i CROSS JOIN unnest(i.admitted) a(id)
 ), answered_leaves AS (
  -- a reference inside a settings value is answered only on an affirmative verdict: its target's READ or READ_META and the
  -- declared reference privilege; a reference without a declaration answers nothing (fail closed, never a NULL verdict)
