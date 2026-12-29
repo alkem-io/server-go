@@ -16,6 +16,7 @@ import (
 	"net/mail"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1227,8 +1228,11 @@ func verifyContentRoomNotifications(t *testing.T, ctx context.Context, pool *pgx
 		('space_collaboration_callout_post_contribution_comment','space_community_calendar_events','platform_forum_discussion_comment')`, recipient)
 	require.NoError(t, err)
 	delivered := map[string]bool{}
+	var delivering sync.Mutex // the drain sends each delivery on its own
 	delivery := &app.NotificationDeliveryWorker{Store: store, Policy: app.NotificationDeliveryPolicy{Attempts: 5, MaxAgeSeconds: 86400},
 		Send: func(_ context.Context, row app.NotificationDelivery) error {
+			delivering.Lock()
+			defer delivering.Unlock()
 			if row.Recipient != nil && *row.Recipient == recipient {
 				delivered[row.Purpose+":"+row.Channel] = true
 			}

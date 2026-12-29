@@ -134,6 +134,14 @@ func (s nativePushClient) send(ctx context.Context, endpoint string, payload map
 	return pushResponse("native push", response.StatusCode, gone != nil && gone(response.StatusCode, response.Body))
 }
 
+// noRedirects is the client calling an address a person chose (a Web Push endpoint, a Matrix push gateway): it follows no
+// redirect, which would carry the call past the address's checks (seed 2026-12-29, #450). A redirect is a failed send.
+func noRedirects(client *http.Client) *http.Client {
+	refusing := *client
+	refusing.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &refusing
+}
+
 func pushResponse(provider string, status int, endpointGone bool) error {
 	if endpointGone {
 		return app.ErrNotificationEndpointGone

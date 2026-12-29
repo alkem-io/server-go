@@ -305,9 +305,12 @@ func TestNotificationIntakeThroughJetStream(t *testing.T) {
 		check(t, next, true, 2, 0)
 
 		var sent []string
+		var sending sync.Mutex // the drain sends each delivery on its own
 		var policy app.NotificationDeliveryPolicy
 		require.NoError(t, json.Unmarshal(registry.TypeOption("platform", "notifications"), &policy))
 		worker := app.NotificationDeliveryWorker{Store: store, Policy: policy, Send: func(_ context.Context, row app.NotificationDelivery) error {
+			sending.Lock()
+			defer sending.Unlock()
 			if row.OutboxID == first.ID {
 				sent = append(sent, row.Channel)
 			}
