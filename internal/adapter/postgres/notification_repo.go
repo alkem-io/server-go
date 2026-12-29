@@ -356,7 +356,7 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo, EditID: fact.Edit,
 			})
 			chatSource = kind.ChatNotificationSource{Kind: row.RoomKind, Parent: row.ParentID, ParentType: row.ParentType,
-				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice, RoomName: row.RoomName, Joined: row.Joined}
+				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, EventBody: row.EventBody, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice, RoomName: row.RoomName, Joined: row.Joined}
 			chatSource.Mentioned, chatSource.RoomMention, chatSource.HasMentions = storedMentions(row.Mentions)
 			chatErr, chatLoaded = mapErr(err), true
 		}

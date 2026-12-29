@@ -927,6 +927,18 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		got = <-received
 		require.Equal(t, keyworded, got.EventID)
 		require.Equal(t, "high", got.Prio, "the first edit's keyword highlights its push")
+		// The message itself is judged by its own text, though an edit adding the keyword lands before the intake reads it.
+		original := stack.send(t, otherGroup, "pusher-original", plain, http.StatusOK)
+		stack.send(t, otherGroup, "pusher-original-foo", fmt.Appendf(nil, `{"msgtype":"m.text","body":"* a foo","m.new_content":{
+			"msgtype":"m.text","body":"a foo"},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, original), http.StatusOK)
+		intake(otherGroup)
+		require.NoError(t, pool.QueryRow(ctx, `SELECT d.outbox_id,d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND '$'||(d.payload->>'event')=$4`,
+			otherGroup, kind.ChatMatrixEventPurpose, recipient, original).Scan(&row.OutboxID, &row.Payload))
+		require.NoError(t, transports.send(ctx, row))
+		got = <-received
+		require.Equal(t, original, got.EventID)
+		require.Equal(t, "low", got.Prio, "a later edit's keyword does not highlight the message's own push")
 		// A redacted edit supplies nothing, though the redaction lands before the intake reads the edit.
 		redacted := replace("pusher-edit-redacted", "another foo")
 		stack.redact(t, otherGroup, redacted, "pusher-redact-edit")

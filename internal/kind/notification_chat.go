@@ -48,6 +48,7 @@ type ChatNotificationFact struct {
 
 type ChatNotificationSource struct {
 	Kind, Body, AuthorType, ParentType, RoomName string
+	EventBody                                    string // the pushed event's own text: an edit's, else the message as sent
 	Parent, Author                               uuid.UUID
 	ReplyAuthor                                  *uuid.UUID
 	Notice                                       bool // an m.notice, which Matrix's suppress_notices rule keeps out of every notification
@@ -190,7 +191,7 @@ var matrixEvent = resolveNotificationFact(func(ctx context.Context, event Outbox
 	if ring {
 		audience.Mentioned = room.Mentioned
 	} else {
-		audience.Push.Body = room.Body
+		audience.Push.Body = room.EventBody // Synapse judges each event by its own content, an earlier one by no later edit
 	}
 	if err := completePush(ctx, reads, fact, room, audience.Push); err != nil {
 		return NotificationAudience{}, nil, err

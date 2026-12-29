@@ -16,6 +16,8 @@ SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::te
        author.id AS author_id, author.entity_type::text AS author_type,
        -- A pushed edit's own text; a message's latest.
        COALESCE(CASE WHEN $1::uuid IS NOT NULL THEN pushed_edit.payload->>'body' END,edit.body,m.payload->>'body','')::text AS body,
+       -- The pushed event's own text, which a Matrix pusher's rules read: an edit's, else the message as sent.
+       COALESCE(CASE WHEN $1::uuid IS NOT NULL THEN pushed_edit.payload->>'body' ELSE m.payload->>'body' END,'')::text AS event_body,
        reply.sender_id AS reply_author,
        COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice,
        COALESCE(room_profile.display_name,'')::text AS room_name,
@@ -60,6 +62,7 @@ type NotificationChatSourceRow struct {
 	AuthorID    uuid.UUID
 	AuthorType  string
 	Body        string
+	EventBody   string
 	ReplyAuthor *uuid.UUID
 	Notice      bool
 	RoomName    string
@@ -82,6 +85,7 @@ func (q *Queries) NotificationChatSource(ctx context.Context, arg NotificationCh
 		&i.AuthorID,
 		&i.AuthorType,
 		&i.Body,
+		&i.EventBody,
 		&i.ReplyAuthor,
 		&i.Notice,
 		&i.RoomName,
