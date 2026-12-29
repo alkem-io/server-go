@@ -846,6 +846,25 @@ func (a *planAudit) generic(cfg *pgx.ConnConfig) int {
 	}, catalogIndexKeys(ctx, c))
 }
 
+// writeStatements writes the product statements the guard audited, by name, as JSON: the input of the plan audit on
+// acceptance statistics (#62), which plans them where the tables have their real sizes. Startup reads, complete-set reads
+// and the tests' own SQL are left out.
+func (a *planAudit) writeStatements(path string) error {
+	type statement struct{ Name, Query string }
+	statements := []statement{}
+	for query, observed := range a.seen {
+		if !observed.startup && !observed.completeSet && !strings.HasPrefix(observed.name, "raw-") {
+			statements = append(statements, statement{observed.name, query})
+		}
+	}
+	slices.SortFunc(statements, func(x, y statement) int { return cmp.Or(cmp.Compare(x.Name, y.Name), cmp.Compare(x.Query, y.Query)) })
+	data, err := json.MarshalIndent(statements, "", " ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600) //nolint:gosec // the operator running the audit names its output file
+}
+
 func explainGeneric(ctx context.Context, c *pgx.Conn, query string) (planNode, error) {
 	stmt := "EXPLAIN (GENERIC_PLAN, VERBOSE, COSTS OFF, FORMAT JSON) " + query
 	// Parse one command, then send it without binding the enclosed query.
@@ -1344,6 +1363,12 @@ func TestMain(m *testing.M) {
 	}
 	if len(a.seen) != 0 && a.generic(cfg) != 0 {
 		rc = 1
+	}
+	if path := os.Getenv("SQL_PLAN_GUARD_STATEMENTS"); path != "" {
+		if err := a.writeStatements(path); err != nil {
+			fmt.Println("sql-plan cannot write the audited statements:", err)
+			rc = 1
+		}
 	}
 	lines := make([]string, 0, len(a.offenders))
 	for key, loops := range a.offenders {
