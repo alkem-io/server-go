@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -163,17 +164,20 @@ func kratosCapture(t *testing.T, withMail bool, hookOrigin string, withTOTP bool
 	return f
 }
 
+// captureMail starts the mail capture with its listeners on port 0 and returns its HTTP URL and SMTP address, from the
+// addresses its startup line names; the SMTP address then goes into Kratos's courier settings.
 func captureMail(t *testing.T) (string, string) {
 	t.Helper()
 	const image = "ghcr.io/feedback-loop-ai/swarmail:0.5.0@sha256:b634d4da4a8a49180fd24f2633297dffcd2d8062b6e1b31574296609f6d2425b"
-	mail := fmt.Sprintf("127.0.0.1:%d", capturePort(t))
-	smtp := fmt.Sprintf("127.0.0.1:%d", capturePort(t))
-	StartDockerFixture(t, "native-oidc-mail-"+uuid.NewString(), t.TempDir(), "/capture-fixture",
-		"-e", "SWARMAIL_HTTP_LISTEN="+mail, "-e", "SWARMAIL_SMTP_LISTEN="+smtp,
-		"-e", fmt.Sprintf("SWARMAIL_POP3_LISTEN=127.0.0.1:%d", capturePort(t)), image)
-	return "http://" + mail, smtp
+	name := "native-oidc-mail-" + uuid.NewString()
+	StartDockerFixture(t, name, t.TempDir(), "/capture-fixture", "-e", "SWARMAIL_HTTP_LISTEN=127.0.0.1:0",
+		"-e", "SWARMAIL_SMTP_LISTEN=127.0.0.1:0", "-e", "SWARMAIL_POP3_LISTEN=127.0.0.1:0", image)
+	bound := FixtureLogMatch(t, name, regexp.MustCompile(`smtp=(127\.0\.0\.1:\d+) pop3=\S+ http=(127\.0\.0\.1:\d+)`))
+	return "http://" + bound[2], bound[1]
 }
 
+// capturePort probes a free port for Kratos, whose settings refuse port 0 (serve.*.port has the minimum 1) and whose
+// public base_url names its own port.
 func capturePort(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

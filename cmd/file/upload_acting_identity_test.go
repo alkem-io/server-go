@@ -42,7 +42,7 @@ func TestUploadGrantUsesTheResolvedActingIdentity(t *testing.T) {
 	require.NoError(t, err)
 
 	signer := fileEnv(t)
-	base := startFileContainer(t, pool, t.TempDir())
+	base, _ := startFileContainer(t, pool, t.TempDir())
 	uploads := &app.UploadService{Repository: store, Signer: signer, MaxFileSize: 1 << 20}
 	served := middleware.ForwardedActor(graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolver.Resolver{Svc: &app.Services{Upload: uploads}}, Directives: resolver.Directives(),

@@ -6,6 +6,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,36 +80,50 @@ func boundCoreAddress(t *testing.T, logs *observer.ObservedLogs, message string)
 	return address
 }
 
-func unusedCoreAddress(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	address := listener.Addr().String()
-	require.NoError(t, listener.Close())
-	return address
-}
-
 func TestCoreBindFailureNeverLeavesTheOtherListenerOpen(t *testing.T) {
-	// Serial: reserves a local port.
+	// Serial: compares this process's listening sockets.
+	// listening returns the inodes of the TCP sockets this process listens on: its descriptors name each socket's inode,
+	// and the network's TCP table the listening ones (state 0A).
+	listening := func() map[string]bool {
+		t.Helper()
+		descriptors, err := os.ReadDir("/proc/self/fd")
+		require.NoError(t, err)
+		own := map[string]bool{}
+		for _, descriptor := range descriptors {
+			target, err := os.Readlink("/proc/self/fd/" + descriptor.Name())
+			if inode, ok := strings.CutPrefix(target, "socket:["); err == nil && ok {
+				own[strings.TrimSuffix(inode, "]")] = true
+			}
+		}
+		table, err := os.ReadFile("/proc/self/net/tcp")
+		require.NoError(t, err)
+		sockets := map[string]bool{}
+		for _, line := range strings.Split(string(table), "\n") {
+			if fields := strings.Fields(line); len(fields) > 9 && fields[3] == "0A" && own[fields[9]] {
+				sockets[fields[9]] = true
+			}
+		}
+		return sockets
+	}
 	for _, busySide := range []string{"public", "internal"} {
 		t.Run(busySide, func(t *testing.T) {
 			occupied, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
 			defer func() { require.NoError(t, occupied.Close()) }()
-			publicAddress, internalAddress := unusedCoreAddress(t), unusedCoreAddress(t)
-			releasedAddress := internalAddress
+			// The other side binds port 0: a port probed and released first could be taken by another process (#440).
+			publicAddress, internalAddress := "127.0.0.1:0", "127.0.0.1:0"
 			if busySide == "public" {
 				publicAddress = occupied.Addr().String()
 			} else {
 				internalAddress = occupied.Addr().String()
-				releasedAddress = publicAddress
 			}
+			before := listening()
 			public := &http.Server{Addr: publicAddress, Handler: http.NotFoundHandler(), ReadHeaderTimeout: time.Second}
 			internal := buildInternalServer(internalAddress, http.NotFoundHandler())
 			require.ErrorContains(t, serveCoreHTTP(context.Background(), public, internal, zap.NewNop()), busySide+" listener")
-			released, err := net.Listen("tcp", releasedAddress)
-			require.NoError(t, err, "a failed bind must not leave the other listener serving")
-			require.NoError(t, released.Close())
+			for socket := range listening() {
+				require.True(t, before[socket], "a failed bind must not leave the other listener serving")
+			}
 		})
 	}
 }

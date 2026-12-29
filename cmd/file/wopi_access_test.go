@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,7 +31,7 @@ func TestWOPIAccessChangeAfterRestart(t *testing.T) {
 	pool := testkitPool(t)
 	owner, reader, editor := uploadingUser(t, pool), uploadingUser(t, pool), uploadingUser(t, pool)
 	root := t.TempDir()
-	port := fileContainerEnv(t, pool, root, t.TempDir())
+	fileContainerEnv(t, pool, root, t.TempDir())
 	target, err := storage.OpenLocal(ctx, root)
 	require.NoError(t, err)
 	var space, document uuid.UUID
@@ -123,8 +122,8 @@ func TestWOPIAccessChangeAfterRestart(t *testing.T) {
 
 	var viewed, written, readOnly, surviving app.WOPIToken
 	t.Run("before restart", func(t *testing.T) {
-		base := serveFileTestContainer(t, port)
-		issuer := httpadapter.NewWOPIEditorClient("http://" + os.Getenv("FILE_INTERNAL_ADDRESS"))
+		base, internal := serveFileTestContainer(t)
+		issuer := httpadapter.NewWOPIEditorClient(internal)
 		issue := func(actor uuid.UUID, write bool) app.WOPIToken {
 			token, err := issuer.IssueToken(t.Context(), app.WOPITokenRequest{Actor: actor, File: file, Editable: write})
 			require.NoError(t, err)
@@ -150,7 +149,7 @@ func TestWOPIAccessChangeAfterRestart(t *testing.T) {
 	require.NoError(t, broker.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: nats.AccessChangedKind,
 		AggregateID: document, Payload: []byte(`{"scope":"subtree"}`), CreatedAt: time.Now()}))
 
-	base := serveFileTestContainer(t, port)
+	base, _ := serveFileTestContainer(t)
 	require.Eventually(t, func() bool {
 		return callback(t, base, http.MethodGet, "", viewed.AccessToken, "") == http.StatusUnauthorized &&
 			callback(t, base, http.MethodGet, "", written.AccessToken, "") == http.StatusUnauthorized

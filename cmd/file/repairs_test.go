@@ -1,17 +1,14 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/adapter/storage"
 )
@@ -20,7 +17,7 @@ func TestFileServiceRepairsLegacyMIME(t *testing.T) {
 	pool := testkitPool(t)
 	owner := uploadingUser(t, pool)
 	root := t.TempDir()
-	port := fileContainerEnv(t, pool, root, t.TempDir())
+	fileContainerEnv(t, pool, root, t.TempDir())
 	target, err := storage.OpenLocal(t.Context(), root)
 	require.NoError(t, err)
 	file := func(name, mime string, body []byte, write bool) uuid.UUID {
@@ -31,7 +28,7 @@ func TestFileServiceRepairsLegacyMIME(t *testing.T) {
 	zero := file("empty.docx", "text/plain", nil, true)
 	notZip := file("wrong.odt", "text/plain", []byte("not a zip file"), true)
 	ordinary := file("plain.txt", "text/plain", []byte("regular text"), true)
-	startRepairServer(t, port)
+	serveFileTestContainer(t)
 	mime := func(id uuid.UUID) (value, format string) {
 		t.Helper()
 		require.NoError(t, pool.QueryRow(t.Context(), `SELECT mime,content_metadata->>'format' FROM file WHERE id=$1`, id).Scan(&value, &format))
@@ -45,23 +42,6 @@ func TestFileServiceRepairsLegacyMIME(t *testing.T) {
 		require.Equal(t, "text/plain", contentType)
 		require.Equal(t, contentType, format)
 	}
-}
-
-func startRepairServer(t *testing.T, port string) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, zap.NewNop()) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			require.NoError(t, err)
-		case <-time.After(10 * time.Second):
-			t.Error("file service did not shut down")
-		}
-	})
-	require.Eventually(t, func() bool { return get("http://127.0.0.1:"+port+"/live") == http.StatusOK }, 10*time.Second, 20*time.Millisecond)
 }
 
 func plantLegacyRepairFile(t *testing.T, pool *pgxpool.Pool, owner uuid.UUID, target *storage.Local, name, mime string, body []byte, write bool) uuid.UUID {
@@ -99,7 +79,7 @@ func TestFileServeContinuesWhenTheLegacyRepairScanFails(t *testing.T) {
 	// The isolated test database emulates an unavailable scan after configuration and the registry have loaded.
 	_, err := pool.Exec(t.Context(), `ALTER TABLE file RENAME COLUMN name TO unavailable_name`)
 	require.NoError(t, err)
-	base := startFileContainer(t, pool, t.TempDir())
+	base, _ := startFileContainer(t, pool, t.TempDir())
 	require.Equal(t, http.StatusOK, get(base+"/live"))
 	require.Equal(t, 1, realMain(t.Context(), "sweep-dims"), "a dedicated sweep must report the scan failure")
 }
