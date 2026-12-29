@@ -71,13 +71,17 @@ WITH granted AS (
  SET expires_at=EXCLUDED.expires_at, issued_by=EXCLUDED.issued_by, granted_via=EXCLUDED.granted_via
  WHERE credential.expires_at<=now()
  RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
+), agency AS MATERIALIZED (
+ -- The roles through which a user holds another holder's grants: those that act for it (credential_allowed_role.acts_for).
+ SELECT r.resource_type, r.role::public.authz_relation AS role FROM credential_allowed_role r
+ WHERE r.acts_for AND r.resource_type = ANY(ARRAY(SELECT g.actor_type FROM granted g WHERE g.actor_type <> 'user'))
 ), notified AS MATERIALIZED (
- -- A user's grant wakes that user's syncs; another holder's wakes the syncs of the users who hold a credential on it.
+ -- A user's grant wakes that user's syncs; another holder's wakes the syncs of the users who hold a role acting for it.
  SELECT pg_notify('native_stream', g.actor_id::text) FROM granted g WHERE g.actor_type = 'user'
  UNION ALL
  SELECT pg_notify('native_stream', h.actor_id::text) FROM granted g
  JOIN credential h ON h.resource_id = g.actor_id AND h.actor_type = 'user' AND (h.expires_at IS NULL OR h.expires_at > now())
- WHERE g.actor_type <> 'user'
+ WHERE g.actor_type <> 'user' AND (h.resource_type, h.role::public.authz_relation) IN (SELECT a.resource_type, a.role FROM agency a)
 )
 SELECT id, actor_id, role, resource_id, resource_type, issued_by, expires_at, created_at FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified)
@@ -244,12 +248,15 @@ WITH refreshed AS (
  UPDATE credential SET issued_by=$1::uuid,granted_via=$2::uuid,
   expires_at=$3::timestamptz
  WHERE id=$4::uuid RETURNING actor_id,actor_type
+), agency AS MATERIALIZED ( -- as in GrantCredential: the roles that act for a non-user holder
+ SELECT a.resource_type, a.role::public.authz_relation AS role FROM credential_allowed_role a
+ WHERE a.acts_for AND a.resource_type = ANY(ARRAY(SELECT r.actor_type FROM refreshed r WHERE r.actor_type <> 'user'))
 )
 SELECT pg_notify('native_stream', r.actor_id::text) FROM refreshed r WHERE r.actor_type = 'user'
 UNION ALL
 SELECT pg_notify('native_stream', h.actor_id::text) FROM refreshed r
 JOIN credential h ON h.resource_id = r.actor_id AND h.actor_type = 'user' AND (h.expires_at IS NULL OR h.expires_at > now())
-WHERE r.actor_type <> 'user'
+WHERE r.actor_type <> 'user' AND (h.resource_type, h.role::public.authz_relation) IN (SELECT a.resource_type, a.role FROM agency a)
 `
 
 type RefreshSubspaceInviterParams struct {

@@ -209,13 +209,16 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 	require.Never(t, func() bool { return a.snapshots.Load() != 1 }, 150*time.Millisecond, 10*time.Millisecond,
 		"a new room wakes no sync: none holds it before its client names it")
 
+	// Alice is an associate of the organization: that role does not act for it, so its grants never reach her.
+	_, err = f.pool.Exec(ctx, "INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'associate')", alice, org)
+	require.NoError(t, err)
 	invite = inviteMatrixWakeHolder(t, f, org, "lead")
 	b = startMatrixWakePoll(t, stack, "bob")
 	acceptMatrixWakeInvite(t, f, bob, invite)
 	require.Eventually(t, func() bool { return b.snapshots.Load() == 2 }, time.Second, 10*time.Millisecond,
-		"an organization grant must wake a waiting principal for a current verdict")
+		"an organization grant wakes its admin, whose role acts for it, for a current verdict")
 	require.Never(t, func() bool { return a.snapshots.Load() != 1 }, 150*time.Millisecond, 10*time.Millisecond,
-		"an organization grant wakes only the users who hold a credential on the organization")
+		"an organization grant wakes only the users whose role acts for the organization, not its associates")
 }
 
 // A continuing classic sync reads the state of only the rooms changed after its position (#325): a room with a new row,
