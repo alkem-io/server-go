@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
@@ -384,7 +385,7 @@ func TestActorFaceCollectsOnlyActorFields(t *testing.T) {
 				edges := graphql.CollectFields(operation, selections, nil)[0].Selections
 				selections = graphql.CollectFields(operation, edges, nil)[0].Selections
 			}
-			fields, _ := actorFieldsAndFacets(operation, selections)
+			fields, _ := actorFieldsAndFacets(operation, []ast.SelectionSet{selections})
 			require.Equal(t, test.want, fields)
 		})
 	}

@@ -195,7 +195,7 @@ func (q *Queries) EraseActorProfileAttributes(ctx context.Context, actors []uuid
 	return err
 }
 
-const FinishParkingRequests = `-- name: FinishParkingRequests :exec
+const FinishParkingRequests = `-- name: FinishParkingRequests :many
 WITH action AS MATERIALIZED (
  SELECT r.id,r.machine,r.state,CASE
   WHEN $1::boolean THEN 'ARCHIVE'
@@ -218,12 +218,15 @@ WITH action AS MATERIALIZED (
   decided_by=CASE WHEN s.event='ARCHIVE' THEN r.decided_by ELSE $3::uuid END, -- archiving keeps the earlier decision
   decided_at=CASE WHEN s.event='ARCHIVE' THEN r.decided_at ELSE now() END
  FROM steps s WHERE r.id=s.id AND r.state=s.state
- RETURNING r.id,r.state
+ RETURNING r.id,r.state,r.kind,r.actor_id
 ), facts AS (
  UPDATE entity_fact f SET value=ROW('string',NULL,NULL,r.state)::public.authz_scalar
  FROM requests r WHERE f.entity_id=r.id AND f.fact_id='lifecycle_state'
 )
-UPDATE entity e SET updated_at=now() FROM requests r WHERE e.id=r.id
+UPDATE entity e SET updated_at=now() FROM requests r LEFT JOIN parked_actor addressee ON addressee.id=r.actor_id
+WHERE e.id=r.id
+RETURNING e.parent_id::uuid AS resource,
+ COALESCE(r.kind='membership_invitation' AND addressee.parked_from IN ('organization','virtual_contributor'),false)::boolean AS account_invitation
 `
 
 type FinishParkingRequestsParams struct {
@@ -232,12 +235,34 @@ type FinishParkingRequestsParams struct {
 	Contributor uuid.UUID
 }
 
+type FinishParkingRequestsRow struct {
+	Resource          uuid.UUID
+	AccountInvitation bool
+}
+
 // Invitations and applications leave their actionable states by the declared transitions, with the fact and timestamps:
 // the parked actors' own and those whose resource (the request's parent) is a parked actor (legacy
-// role.set.service.ts:255-273, from organization.service.ts:409).
-func (q *Queries) FinishParkingRequests(ctx context.Context, arg FinishParkingRequestsParams) error {
-	_, err := q.db.Exec(ctx, FinishParkingRequests, arg.Archive, arg.Actors, arg.Contributor)
-	return err
+// role.set.service.ts:255-273, from organization.service.ts:409). An invitation addressed to a parked organization or virtual
+// contributor lets that account's admins read its space while it is open (the invitation_account path), so it is flagged
+// with its space.
+func (q *Queries) FinishParkingRequests(ctx context.Context, arg FinishParkingRequestsParams) ([]FinishParkingRequestsRow, error) {
+	rows, err := q.db.Query(ctx, FinishParkingRequests, arg.Archive, arg.Actors, arg.Contributor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FinishParkingRequestsRow
+	for rows.Next() {
+		var i FinishParkingRequestsRow
+		if err := rows.Scan(&i.Resource, &i.AccountInvitation); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const FlipActorFromParked = `-- name: FlipActorFromParked :execrows
