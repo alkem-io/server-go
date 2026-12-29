@@ -36,7 +36,7 @@
  FROM input i JOIN entity_type_config cfg ON cfg.entity_type='space' LEFT JOIN parent_verdicts p ON p.id=COALESCE(i.root,i.account_of)
  WHERE i.list AND (i.root IS NULL OR p.id IS NOT NULL)
 ), participation AS MATERIALIZED (
- -- Prune dated partitions and gate the scan itself, including the default partition.
+ -- Gate the scan itself: an unrequested recent list reads no activity entry.
  SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
   AND a.created_at>=CASE WHEN sqlc.arg(recent)::boolean THEN '-infinity'::timestamptz END
  WHERE sqlc.arg(recent)::boolean
@@ -120,8 +120,8 @@
  UNION ALL
  -- the most active: levels 0 and 1 ranked by each space's own visible events in the window, less the
  -- platform policy's excluded types (an absent policy refuses), legacy space.service.ts:880-913; a subspace takes its
- -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list prunes every
- -- activity partition at executor start
+ -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list reads no activity
+ -- entry
  SELECT row_number() OVER (ORDER BY m.score DESC,CASE WHEN o.name='created' THEN e.created_at END,CASE WHEN o.name='ALPHABETICAL' THEN NOT s.pinned END,
    CASE WHEN o.name='CUSTOM' OR o.name='ALPHABETICAL' AND s.pinned THEN s.sort_order END,
    CASE WHEN o.name='ALPHABETICAL' AND NOT s.pinned THEN pr.display_name END COLLATE "und-x-icu",e.id),

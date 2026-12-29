@@ -217,3 +217,18 @@ func TestOrganizationRoleChangeNamesSupportOverHTTP(t *testing.T) {
 		require.Empty(t, roleAuditEntries(t, f, owner, "organization_administration"))
 	})
 }
+
+// A refused platform-role change is answered with the refusal when the record of it cannot be written: the caller is told
+// why, not that the platform failed, and nothing changed.
+func TestPlatformRoleRefusalIsAnsweredWhenItsAuditCannotBeWrittenOverHTTP(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	platform := entity.PlatformID
+	caller, target := roleAuditUser(t, f, "roles-admin"), roleAuditUser(t, f, "roles-admin")
+	roleAuditRaiseRolesAdminMinimum(t, f)
+	_, err := f.pool.Exec(t.Context(), `ALTER TABLE audit_entry RENAME TO audit_entry_unavailable`)
+	require.NoError(t, err)
+	require.Equal(t, []string{"VALIDATION"}, roleAuditSetPlatformRole(t, f, caller, target, "roles-admin", false))
+	require.Equal(t, []string{"roles-admin"}, roleAuditHeld(t, f, target, platform))
+}

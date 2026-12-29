@@ -1,7 +1,6 @@
 object	kind	owner	place	files
 account	table	platform	instance	platform/bootstrap/steps.tsv
 activity	table	application	instance	
-activity_default	table	application	instance	
 agent	table	platform	migrate+instance	platform/agent.tsv; platform/bootstrap/steps.tsv
 agent_config_secret_path	table	platform	migrate	platform/agent_config_secret_path.tsv
 ai_engine	table	platform	migrate	platform/ai_engine.tsv

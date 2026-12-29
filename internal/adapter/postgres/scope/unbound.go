@@ -17,6 +17,11 @@ type Unbound struct {
 func (u Unbound) ReadActorAdmission(ctx context.Context, arg sqlc.ReadActorAdmissionParams) ([]sqlc.ReadActorAdmissionRow, error) {
 	return u.q.ReadActorAdmission(ctx, arg)
 }
+
+// ContentDocumentsOf reads the documents whose content the file is; the rows hold no verdict.
+func (u Unbound) ContentDocumentsOf(ctx context.Context, file uuid.UUID) ([]uuid.UUID, error) {
+	return u.q.ContentDocumentsOf(ctx, file)
+}
 func (u Unbound) LinkedActor(ctx context.Context, authenticationID uuid.UUID) (uuid.UUID, error) {
 	return u.q.LinkedActorByKratosID(ctx, authenticationID)
 }
@@ -113,9 +118,6 @@ func (u Unbound) CachedFileBlobs(ctx context.Context, names []string) ([]sqlc.Ca
 }
 func (u Unbound) ServiceActor(ctx context.Context, handle string) ([]uuid.UUID, error) {
 	return u.q.ServiceActor(ctx, handle)
-}
-func (u Unbound) SweepActivityPartitions(ctx context.Context) error {
-	return u.q.SweepActivityPartitions(ctx)
 }
 func (u Unbound) SweepNotificationPartitions(ctx context.Context) error {
 	return u.q.SweepNotificationPartitions(ctx)

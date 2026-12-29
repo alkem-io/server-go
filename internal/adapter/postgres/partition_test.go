@@ -24,7 +24,7 @@ func TestPartitionMaintenancePreservesReadersAndIdentity(t *testing.T) {
 	pool := transactionPool(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	parents := []string{"activity_probe_" + uuid.NewString()[:8], "notification_probe_" + uuid.NewString()[:8]}
+	parents := []string{"identity_probe_" + uuid.NewString()[:8], "notification_probe_" + uuid.NewString()[:8]}
 	for _, parent := range parents {
 		_, err := pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE %s (row_id bigint GENERATED ALWAYS AS IDENTITY, created_at timestamptz NOT NULL, payload text, PRIMARY KEY(created_at,row_id)) PARTITION BY RANGE(created_at); CREATE TABLE %s_default PARTITION OF %s DEFAULT; INSERT INTO %s(created_at,payload) VALUES(now(),'retained')`, parent, parent, parent, parent))
 		require.NoError(t, err)
@@ -40,7 +40,7 @@ func TestPartitionMaintenancePreservesReadersAndIdentity(t *testing.T) {
 		_, err = reader.Exec(ctx, "SELECT 1 FROM ONLY "+parent)
 		require.NoError(t, err)
 	}
-	// Each parent commits before the next begins; the sweeper uses this order.
+	// Each parent commits before the next begins.
 	for _, parent := range parents {
 		writer, err := pool.Begin(ctx)
 		require.NoError(t, err)
@@ -68,35 +68,40 @@ func TestPartitionMaintenancePreservesReadersAndIdentity(t *testing.T) {
 	require.NoError(t, reader.Commit(ctx))
 }
 
-func TestSweeperCommitsActivityBeforeNotificationMaintenance(t *testing.T) {
+// activity is one table (S25-ACTIVITY-ONE-TABLE): the sweeper maintains notification's partitions only. A busy job is
+// deferred to the next tick without claiming completion, and nothing it does partitions activity.
+func TestSweeperMaintainsOnlyNotificationPartitions(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithTimeout(sweeperServiceContext(t, pool), 15*time.Second)
 	defer cancel()
+	state := func() (activity string, activityChildren, notificationPartitions int) {
+		require.NoError(t, pool.QueryRow(ctx, `SELECT (SELECT relkind::text FROM pg_class WHERE oid='activity'::regclass),
+ (SELECT count(*) FROM pg_inherits WHERE inhparent='activity'::regclass),
+ (SELECT count(*) FROM pg_inherits WHERE inhparent='notification'::regclass)`).Scan(&activity, &activityChildren, &notificationPartitions))
+		return activity, activityChildren, notificationPartitions
+	}
 	blocker, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = blocker.Rollback(context.Background()) })
 	_, err = blocker.Exec(ctx, "LOCK TABLE notification_default IN ACCESS SHARE MODE")
 	require.NoError(t, err)
-	sweeper := NewSweeper(NewStore(pgscope.New(pool), config.DefaultCorePolicy()), zap.NewNop())
+	core, logs := observer.New(zap.WarnLevel)
+	sweeper := NewSweeper(NewStore(pgscope.New(pool), config.DefaultCorePolicy()), zap.New(core))
 	require.ErrorIs(t, sweeper.Run(ctx), app.ErrPartitionMaintenanceDeferred)
-	var activityPartitions, notificationPartitions int
-	require.NoError(t, blocker.QueryRow(ctx, `SELECT count(*) FROM pg_inherits WHERE inhparent='activity'::regclass`).Scan(&activityPartitions))
-	require.NoError(t, blocker.QueryRow(ctx, `SELECT count(*) FROM pg_inherits WHERE inhparent='notification'::regclass`).Scan(&notificationPartitions))
-	require.Equal(t, 5, activityPartitions, "activity committed before notification's lock wait timed out")
-	require.Equal(t, 1, notificationPartitions, "deferred notification maintenance must not claim completion")
-	// The blocker remains held: activity's committed state proves its job's
-	// transaction and locks ended before notification could finish.
-	_, err = blocker.Exec(ctx, "LOCK TABLE ONLY activity IN ACCESS EXCLUSIVE MODE NOWAIT")
-	require.NoError(t, err, "notification maintenance retained activity locks")
-	var count int
-	require.NoError(t, blocker.QueryRow(ctx, "SELECT count(*) FROM activity").Scan(&count))
+	entries := logs.FilterMessage("partition maintenance deferred").All()
+	require.Len(t, entries, 1)
+	require.Equal(t, "sweeper:notification-partitions", entries[0].ContextMap()["job"])
+	activity, children, notifications := state()
+	require.Equal(t, "r", activity, "activity is one table")
+	require.Zero(t, children)
+	require.Equal(t, 1, notifications, "deferred notification maintenance must not claim completion")
 	require.NoError(t, blocker.Commit(ctx))
-	require.NoError(t, sweeper.Run(ctx))
-
-	var partitions int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_inherits WHERE inhparent IN ('activity'::regclass,'notification'::regclass)`).Scan(&partitions))
-	require.Equal(t, 10, partitions) // four months plus each default
+	require.NoError(t, sweeper.Run(ctx), "the next tick retries the deferred job")
+	activity, children, notifications = state()
+	require.Equal(t, "r", activity)
+	require.Zero(t, children)
+	require.Equal(t, 5, notifications) // four months plus the default
 }
 
 func TestPartitionStartupReadinessAndFailure(t *testing.T) {
@@ -106,46 +111,17 @@ func TestPartitionStartupReadinessAndFailure(t *testing.T) {
 	sweeper := NewSweeper(NewStore(pgscope.New(pool), config.DefaultCorePolicy()), zap.NewNop())
 	require.NoError(t, sweeper.EnsurePartitions(ctx))
 	require.NoError(t, sweeper.EnsurePartitions(ctx))
-	var ready bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT to_regclass('activity_'||to_char(now()+interval '3 months','YYYY_MM')) IS NOT NULL AND to_regclass('notification_'||to_char(now()+interval '3 months','YYYY_MM')) IS NOT NULL`).Scan(&ready))
+	var ready, activityMonth bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT to_regclass('notification_'||to_char(now()+interval '3 months','YYYY_MM')) IS NOT NULL,
+ to_regclass('activity_'||to_char(now(),'YYYY_MM')) IS NOT NULL`).Scan(&ready, &activityMonth))
 	require.True(t, ready)
+	require.False(t, activityMonth, "activity takes no monthly partition")
 	// Cancelling startup is an error, never successful readiness.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	require.ErrorContains(t, sweeper.EnsurePartitions(cancelled), "prepare activity partitions")
-	// Failure after activity succeeded must also prevent startup readiness.
-	_, err := pool.Exec(ctx, `CREATE OR REPLACE FUNCTION ensure_partitions(p_table text,p_months_ahead integer) RETURNS integer LANGUAGE plpgsql AS $$ BEGIN IF p_table='notification' THEN RAISE EXCEPTION 'maintenance unavailable'; END IF; RETURN 0; END $$`)
+	require.ErrorContains(t, sweeper.EnsurePartitions(cancelled), "prepare notification partitions")
+	// A failing maintenance prevents startup readiness.
+	_, err := pool.Exec(ctx, `CREATE OR REPLACE FUNCTION ensure_partitions(p_table text,p_months_ahead integer) RETURNS integer LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'maintenance unavailable'; END $$`)
 	require.NoError(t, err)
 	require.ErrorContains(t, sweeper.EnsurePartitions(ctx), "prepare notification partitions")
-}
-
-// ATTACH copies activity's FK and needs a lock on entity even with an empty default.
-// A writer must not deadlock with that job or prevent later jobs from running.
-func TestPeriodicPartitionLockTimeoutDefersOnlyBusyJob(t *testing.T) {
-	t.Parallel()
-	pool := testkit.RegistryDatabase(t)
-	ctx, cancel := context.WithTimeout(sweeperServiceContext(t, pool), 10*time.Second)
-	defer cancel()
-	blocker, err := pool.Begin(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = blocker.Rollback(context.Background()) })
-	_, err = blocker.Exec(ctx, "LOCK TABLE entity IN ROW EXCLUSIVE MODE")
-	require.NoError(t, err)
-	core, logs := observer.New(zap.WarnLevel)
-	sweeper := NewSweeper(NewStore(pgscope.New(pool), config.DefaultCorePolicy()), zap.New(core))
-	require.ErrorIs(t, sweeper.Run(ctx), app.ErrPartitionMaintenanceDeferred)
-	entries := logs.FilterMessage("partition maintenance deferred").All()
-	require.Len(t, entries, 1)
-	require.Equal(t, "sweeper:activity-partitions", entries[0].ContextMap()["job"])
-	var activityReady, notificationReady bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT to_regclass('activity_'||to_char(now(),'YYYY_MM')) IS NOT NULL, to_regclass('notification_'||to_char(now(),'YYYY_MM')) IS NOT NULL`).Scan(&activityReady, &notificationReady))
-	require.False(t, activityReady, "timed-out transaction must roll back its standalone table")
-	require.True(t, notificationReady, "later partition job must still run")
-	// The writer can read activity after maintenance gave up its conflicting default lock.
-	_, err = blocker.Exec(ctx, "SELECT count(*) FROM activity")
-	require.NoError(t, err)
-	require.NoError(t, blocker.Commit(ctx))
-	require.NoError(t, sweeper.Run(ctx))
-	require.NoError(t, pool.QueryRow(ctx, `SELECT to_regclass('activity_'||to_char(now(),'YYYY_MM')) IS NOT NULL`).Scan(&activityReady))
-	require.True(t, activityReady, "next tick must retry the deferred job")
 }

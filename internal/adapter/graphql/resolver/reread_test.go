@@ -361,3 +361,31 @@ func TestFaceTypeIsTheMappedType(t *testing.T) {
 		require.Equal(t, produced, concreteActor(n.Type, n.Details.ParkedFrom), n.Type+" "+n.Details.ParkedFrom)
 	}
 }
+
+// The actor face collects only fields declared on the actor types it reads: a Space's own fields, its can included, are
+// the space face's, so a Space selection gives the actor face nothing and a Node selection gives it the Node and actor
+// arms only. Before, every field selected without a type condition was collected and cast to the read-field enum.
+func TestActorFaceCollectsOnlyActorFields(t *testing.T) {
+	schema := generated.NewExecutableSchema(generated.Config{}).Schema()
+	for _, test := range []struct {
+		name, query string
+		want        []string
+	}{
+		{"a space page", `{spaces{edges{node{id lastActivityAt activityScore can{update}}}}}`, []string{}},
+		{"a node read", `query($id:UUID!){node(id:$id){id ... on Space{lastActivityAt} ... on User{about{displayName}}}}`,
+			[]string{"id", "about", "displayName"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document, errs := gqlparser.LoadQueryWithRules(schema, test.query, nil)
+			require.Empty(t, errs)
+			operation := &graphql.OperationContext{Doc: document, Operation: document.Operations[0], Variables: map[string]any{"id": uuid.New()}}
+			selections := graphql.CollectFields(operation, operation.Operation.SelectionSet, nil)[0].Selections
+			if test.name == "a space page" { // the Space nodes under the connection's edges
+				edges := graphql.CollectFields(operation, selections, nil)[0].Selections
+				selections = graphql.CollectFields(operation, edges, nil)[0].Selections
+			}
+			fields, _ := actorFieldsAndFacets(operation, selections)
+			require.Equal(t, test.want, fields)
+		})
+	}
+}
