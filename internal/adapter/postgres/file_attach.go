@@ -99,11 +99,7 @@ func (s *BoundStore) writeFileAttachment(ctx context.Context, attachment app.Fil
 			return err
 		}
 		if aspect != nil {
-			ratio, err := json.Marshal(map[string]float64{"imageAspectRatio": *aspect})
-			if err != nil {
-				return err
-			}
-			return s.q.SetImageAspectRatio(ctx, sqlc.SetImageAspectRatioParams{File: attachment.File, AspectRatio: ratio})
+			return s.q.SetImageAspectRatio(ctx, sqlc.SetImageAspectRatioParams{File: attachment.File, AspectRatio: *aspect})
 		}
 		return nil
 	}

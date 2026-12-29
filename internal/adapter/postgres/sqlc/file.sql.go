@@ -1947,12 +1947,12 @@ func (q *Queries) SetGalleryItem(ctx context.Context, arg SetGalleryItemParams) 
 }
 
 const SetImageAspectRatio = `-- name: SetImageAspectRatio :exec
-UPDATE file SET content_metadata=content_metadata||$1::jsonb
+UPDATE file SET content_metadata=content_metadata||jsonb_build_object('imageAspectRatio',$1::float8)
 WHERE id=$2::uuid
 `
 
 type SetImageAspectRatioParams struct {
-	AspectRatio []byte
+	AspectRatio float64
 	File        uuid.UUID
 }
 

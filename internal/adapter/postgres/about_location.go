@@ -28,10 +28,8 @@ func (s *Store) AboutLocationToGeocode(ctx context.Context, owner uuid.UUID) (js
 
 func (s *Store) StoreAboutCoordinates(ctx context.Context, owner uuid.UUID, location json.RawMessage, point app.Coordinates) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		coordinates, err := json.Marshal(map[string]float64{"lat": point.Latitude, "lng": point.Longitude})
-		if err != nil {
-			return err
-		}
-		return bound.q.StoreAboutCoordinates(ctx, sqlc.StoreAboutCoordinatesParams{ID: owner, ObservedLocation: location, Coordinates: coordinates})
+		return bound.q.StoreAboutCoordinates(ctx, sqlc.StoreAboutCoordinatesParams{
+			ID: owner, ObservedLocation: location, Lat: point.Latitude, Lng: point.Longitude,
+		})
 	})
 }

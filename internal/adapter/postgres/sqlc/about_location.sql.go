@@ -97,17 +97,24 @@ func (q *Queries) PatchProfile(ctx context.Context, arg PatchProfileParams) (boo
 }
 
 const StoreAboutCoordinates = `-- name: StoreAboutCoordinates :exec
-UPDATE profile SET location=location || $1::jsonb,updated_at=now()
-WHERE entity_id=$2::uuid AND location=$3::jsonb
+UPDATE profile SET location=location || jsonb_build_object('lat',$1::double precision,'lng',$2::double precision),
+  updated_at=now()
+WHERE entity_id=$3::uuid AND location=$4::jsonb
 `
 
 type StoreAboutCoordinatesParams struct {
-	Coordinates      []byte
+	Lat              float64
+	Lng              float64
 	ID               uuid.UUID
 	ObservedLocation []byte
 }
 
 func (q *Queries) StoreAboutCoordinates(ctx context.Context, arg StoreAboutCoordinatesParams) error {
-	_, err := q.db.Exec(ctx, StoreAboutCoordinates, arg.Coordinates, arg.ID, arg.ObservedLocation)
+	_, err := q.db.Exec(ctx, StoreAboutCoordinates,
+		arg.Lat,
+		arg.Lng,
+		arg.ID,
+		arg.ObservedLocation,
+	)
 	return err
 }
