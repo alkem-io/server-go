@@ -13,7 +13,7 @@ import (
 	"github.com/alkem-io/server-go/migrations"
 )
 
-// Making activity one table (0052) keeps every row and its row_id, and new rows continue above every row_id the old
+// Making activity one table (0053) keeps every row and its row_id, and new rows continue above every row_id the old
 // identity issued: the id of a deleted row, the highest one included, is never issued again, as before the upgrade.
 func TestUpgradeToOneActivityTableNeverReissuesADeletedRowID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
@@ -22,13 +22,13 @@ func TestUpgradeToOneActivityTableNeverReissuesADeletedRowID(t *testing.T) {
 	require.NoError(t, err)
 	released := fstest.MapFS{}
 	for _, name := range names {
-		if name < "0052" {
+		if name < "0053" {
 			body, err := migrations.FS.ReadFile(name)
 			require.NoError(t, err)
 			released[name] = &fstest.MapFile{Data: body}
 		}
 	}
-	require.Contains(t, released, "0051_space_last_activity_read_field.up.sql", "the released chain runs up to the version before the upgrade")
+	require.Contains(t, released, "0052_space_last_activity_read_field.up.sql", "the released chain runs up to the version before the upgrade")
 	pool := testkit.EmptyDatabase(t)
 	require.NoError(t, migrations.UpFrom(ctx, pool, released))
 	// rows over 30 months: the older ones stay in the default partition, the recent ones move to their monthly partitions
