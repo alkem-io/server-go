@@ -58,7 +58,7 @@ func TestIdentityReadsRedactedCredentialMetadata(t *testing.T) {
 		_, err := fmt.Fprintf(w, `{"id":%q,"state":"active","updated_at":"2026-10-22T10:00:00Z",
 			"traits":{"email":"person@example.test","accepted_terms":true,"name":{"first":"First","last":"Last"}},
 			"verifiable_addresses":[{"value":"other@example.test","verified":true},{"value":"PERSON@example.test","verified":false}],
-			"credentials":{"password":{"updated_at":"2026-10-22T09:00:00Z"},"webauthn":{"config":{"credentials":[{"is_passwordless":false}]}},"totp":{},
+			"credentials":{"password":{"updated_at":"2026-10-22T09:00:00Z"},"webauthn":{"config":{"credentials":[{"is_passwordless":false,"added_at":"2026-10-22T08:00:00Z"},{"is_passwordless":true,"added_at":"2026-10-22T08:30:00Z"}]}},"totp":{"created_at":"2026-10-22T07:00:00.5Z"},
 			"oidc":{"identifiers":["linkedin:one","github:one","github:two","partner-SSO:one","partner-SSO:two","cleverbase:one","microsoft:one","apple:one","apple:two","apple-other:one","github-other:one","unknown:one","broken","broken:"]}}}`, id)
 		require.NoError(t, err)
 	}))
@@ -75,6 +75,8 @@ func TestIdentityReadsRedactedCredentialMetadata(t *testing.T) {
 	require.Equal(t, time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC), *observed.PasswordCredentialUpdatedAt)
 	require.Equal(t, time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC), observed.UpdatedAt)
 	require.Equal(t, []string{"oidc", "password", "totp", "webauthn"}, observed.CredentialTypes, "second factors are configured methods too (#395)")
+	require.Equal(t, []string{"totp:2026-10-22T07:00:00.5Z", "webauthn:2026-10-22T08:00:00Z"}, observed.SecondFactors,
+		"each second factor is stamped with when it was set up, a passkey not at all")
 	require.Equal(t, []string{"github", "linkedin", "partner-SSO"}, observed.OIDCProviders)
 }
 

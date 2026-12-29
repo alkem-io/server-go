@@ -53,7 +53,7 @@ func (q *Queries) IdentityCaptureApply(ctx context.Context, arg IdentityCaptureA
 
 const IdentityCaptureApplyMethods = `-- name: IdentityCaptureApplyMethods :one
 WITH binding AS MATERIALIZED (
- SELECT b.provider,b.external_id
+ SELECT b.provider,b.external_id,b.second_factors
  FROM public.identity_binding b
  JOIN public.entity e ON e.id=b.actor_id AND e.entity_type='user' AND e.authoring_scope_id IS NULL
  WHERE b.provider='kratos' AND b.external_id=($1::uuid)::text
@@ -61,12 +61,12 @@ WITH binding AS MATERIALIZED (
   AND b.state IN ('bound','unconfirmed')
 ), changed AS (
  UPDATE public.identity_binding b SET credential_types=$4::text[],
-  oidc_providers=$5::text[]
+  oidc_providers=$5::text[], second_factors=$6::text[]
  FROM binding WHERE b.provider=binding.provider AND b.external_id=binding.external_id
-  AND (b.credential_types,b.oidc_providers) IS DISTINCT FROM
-    ($4::text[],$5::text[])
+  AND (b.credential_types,b.oidc_providers,b.second_factors) IS DISTINCT FROM
+    ($4::text[],$5::text[],$6::text[])
 )
-SELECT EXISTS(SELECT FROM binding)::boolean AS matched
+SELECT EXISTS(SELECT FROM binding)::boolean AS matched,(SELECT second_factors FROM binding)::text[] AS prior_second_factors
 `
 
 type IdentityCaptureApplyMethodsParams struct {
@@ -75,19 +75,26 @@ type IdentityCaptureApplyMethodsParams struct {
 	ExpectedState   string
 	CredentialTypes []string
 	OidcProviders   []string
+	SecondFactors   []string
 }
 
-func (q *Queries) IdentityCaptureApplyMethods(ctx context.Context, arg IdentityCaptureApplyMethodsParams) (bool, error) {
+type IdentityCaptureApplyMethodsRow struct {
+	Matched            bool
+	PriorSecondFactors []string
+}
+
+func (q *Queries) IdentityCaptureApplyMethods(ctx context.Context, arg IdentityCaptureApplyMethodsParams) (IdentityCaptureApplyMethodsRow, error) {
 	row := q.db.QueryRow(ctx, IdentityCaptureApplyMethods,
 		arg.ExternalID,
 		arg.ActorID,
 		arg.ExpectedState,
 		arg.CredentialTypes,
 		arg.OidcProviders,
+		arg.SecondFactors,
 	)
-	var matched bool
-	err := row.Scan(&matched)
-	return matched, err
+	var i IdentityCaptureApplyMethodsRow
+	err := row.Scan(&i.Matched, &i.PriorSecondFactors)
+	return i, err
 }
 
 const IdentityCaptureBinding = `-- name: IdentityCaptureBinding :one

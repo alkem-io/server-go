@@ -170,6 +170,51 @@ func TestIdentityCaptureProjectsCredentialMethodsWithoutAnAccountChange(t *testi
 	require.Zero(t, facts)
 }
 
+// The capture keeps each second factor with the time it was set up and tells the person of each change once, with an audit
+// per changed method; the first capture, an initial projection and an unchanged read tell nobody.
+func TestIdentityCaptureTellsEachSecondFactorChange(t *testing.T) {
+	t.Parallel()
+	ctx, pool, store, binding, email := captureFixture(t)
+	observed := &identity.Identity{ID: binding.IdentityID, Email: email, State: "active", UpdatedAt: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC),
+		CredentialTypes: []string{"password", "totp"}, SecondFactors: []string{"totp:2026-12-29T08:00:00Z"}}
+	project := func(initial bool, factors ...string) {
+		t.Helper()
+		observed.SecondFactors = factors
+		require.NoError(t, store.WithIdentityCaptureWrite(t.Context(), binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
+			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, initial)
+		}))
+	}
+	told := func(facts int, methods ...string) {
+		t.Helper()
+		var count int
+		var audited []string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM outbox WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1),
+ ARRAY(SELECT payload->>'method' FROM audit_entry WHERE subject_id=$1 AND action='second_factor_changed' AND initiator_id=$1 ORDER BY 1)`,
+			binding.ActorID).Scan(&count, &audited))
+		require.Equal(t, facts, count)
+		require.Equal(t, append([]string{}, methods...), audited)
+	}
+	const totp, codes, regenerated, key = "totp:2026-12-29T08:00:00Z", "lookup_secret:2026-12-29T08:10:00Z", "lookup_secret:2026-12-29T08:20:00Z", "webauthn:2026-12-29T08:30:00Z"
+	project(false, totp)
+	told(0)
+	project(false, totp)
+	told(0)
+	project(true, codes, totp)
+	told(0)
+	project(false, regenerated, totp)
+	told(1, "lookup_secret")
+	project(false, key, regenerated)
+	told(2, "lookup_secret", "totp", "webauthn")
+	project(false)
+	var stored []string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT second_factors FROM identity_binding WHERE provider='kratos' AND external_id=($1::uuid)::text`,
+		binding.IdentityID).Scan(&stored))
+	require.NotNil(t, stored, "no second factor is a captured state, not an unseen one")
+	told(3, "lookup_secret", "lookup_secret", "totp", "webauthn", "webauthn")
+	project(false)
+	told(3, "lookup_secret", "lookup_secret", "totp", "webauthn", "webauthn")
+}
+
 func TestIdentityCaptureCheckedReconcileAuditAndRollback(t *testing.T) {
 	t.Parallel()
 	ctx, pool, store, binding, _ := captureFixture(t)

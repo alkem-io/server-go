@@ -263,9 +263,9 @@ type kratosIdentity struct {
 		Passkey *struct{} `json:"passkey"`
 		// The second-factor methods, present without their secrets. WebAuthn is a second factor only, passkeys being
 		// their own method (kratos.yml webauthn passwordless: false, as legacy's 29f3090c8 .build/ory/kratos/kratos.yml:71-75).
-		TOTP     *struct{}     `json:"totp"`
-		WebAuthn *webauthnKeys `json:"webauthn"`
-		Recovery *struct{}     `json:"lookup_secret"`
+		TOTP     *kratosCredential `json:"totp"`
+		WebAuthn *webauthnKeys     `json:"webauthn"`
+		Recovery *kratosCredential `json:"lookup_secret"`
 	} `json:"credentials"`
 	Traits struct {
 		Email       string `json:"email"`
@@ -284,28 +284,34 @@ type kratosIdentity struct {
 	} `json:"verifiable_addresses"`
 }
 
+// kratosCredential is a credential's metadata, read without its configuration.
+type kratosCredential struct {
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // webauthnKeys is the WebAuthn key metadata include_credential=webauthn returns; Core reads no key material.
 type webauthnKeys struct {
 	Config struct {
 		Credentials []struct {
-			Passwordless bool `json:"is_passwordless"`
+			Passwordless bool      `json:"is_passwordless"`
+			AddedAt      time.Time `json:"added_at"`
 		} `json:"credentials"`
 	} `json:"config"`
 }
 
-// secondFactors counts the enrolled keys that are not passwordless: Kratos also keeps a key-less WebAuthn entry for the
-// identity schema's e-mail identifier (deploy/dev/kratos/identity.schema.json), which is no second factor.
-func (w *webauthnKeys) secondFactors() int {
+// secondFactors lists when each enrolled key that is not passwordless was added: Kratos also keeps a key-less WebAuthn
+// entry for the identity schema's e-mail identifier (deploy/dev/kratos/identity.schema.json), which is no second factor.
+func (w *webauthnKeys) secondFactors() []time.Time {
 	if w == nil {
-		return 0
+		return nil
 	}
-	n := 0
+	var added []time.Time
 	for _, key := range w.Config.Credentials {
 		if !key.Passwordless {
-			n++
+			added = append(added, key.AddedAt)
 		}
 	}
-	return n
+	return added
 }
 
 func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
@@ -323,14 +329,24 @@ func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
 		idn.PasswordCredentialUpdatedAt = &k.Credentials.Password.UpdatedAt
 		idn.CredentialTypes = append(idn.CredentialTypes, "password")
 	}
-	if k.Credentials.TOTP != nil {
-		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorTOTP))
+	// Each second factor is stamped with when it was set up: Kratos writes a new credential when TOTP is enabled or the
+	// recovery codes are regenerated, and keeps the creation time when a recovery code is used (totp/settings.go,
+	// lookup/settings.go, lookup/login.go), so the stamps change exactly when the factors do.
+	idn.SecondFactors = []string{}
+	factor := func(kind identity.SecondFactorCredential, at time.Time) {
+		if !slices.Contains(idn.CredentialTypes, string(kind)) {
+			idn.CredentialTypes = append(idn.CredentialTypes, string(kind))
+		}
+		idn.SecondFactors = append(idn.SecondFactors, string(kind)+":"+at.UTC().Format(time.RFC3339Nano))
 	}
-	if k.Credentials.WebAuthn.secondFactors() > 0 {
-		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorWebAuthn))
+	if k.Credentials.TOTP != nil {
+		factor(identity.SecondFactorTOTP, k.Credentials.TOTP.CreatedAt)
+	}
+	for _, added := range k.Credentials.WebAuthn.secondFactors() {
+		factor(identity.SecondFactorWebAuthn, added)
 	}
 	if k.Credentials.Recovery != nil {
-		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorRecovery))
+		factor(identity.SecondFactorRecovery, k.Credentials.Recovery.CreatedAt)
 	}
 	for _, a := range k.VerifiableAddresses {
 		if strings.EqualFold(a.Value, idn.Email) {
@@ -436,9 +452,9 @@ func (c *Client) SecondFactorWays(ctx context.Context, id uuid.UUID) (int, error
 	var body struct {
 		ID          uuid.UUID
 		Credentials struct {
-			TOTP     *struct{}     `json:"totp"`
-			Recovery *struct{}     `json:"lookup_secret"`
-			WebAuthn *webauthnKeys `json:"webauthn"`
+			TOTP     *kratosCredential `json:"totp"`
+			Recovery *kratosCredential `json:"lookup_secret"`
+			WebAuthn *webauthnKeys     `json:"webauthn"`
 		}
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
@@ -448,12 +464,12 @@ func (c *Client) SecondFactorWays(ctx context.Context, id uuid.UUID) (int, error
 		return 0, fmt.Errorf("kratos second-factor identity mismatch: %w", domain.ErrUnavailable)
 	}
 	var count int
-	for _, credential := range []*struct{}{body.Credentials.TOTP, body.Credentials.Recovery} {
+	for _, credential := range []*kratosCredential{body.Credentials.TOTP, body.Credentials.Recovery} {
 		if credential != nil {
 			count++
 		}
 	}
-	return count + body.Credentials.WebAuthn.secondFactors(), nil
+	return count + len(body.Credentials.WebAuthn.secondFactors()), nil
 }
 
 // CleverbaseSubject is the signer a Cleverbase journey must match for this identity, read at signing time (legacy

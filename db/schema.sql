@@ -1391,7 +1391,8 @@ CREATE TABLE identity_binding (
   oidc_providers text[],
   PRIMARY KEY (provider,external_id),
   CHECK ((state='deleted') = (deleted_at IS NOT NULL)),
-  machine public.authz_lifecycle_machine NOT NULL DEFAULT 'identity_binding' CHECK (machine='identity_binding')
+  machine public.authz_lifecycle_machine NOT NULL DEFAULT 'identity_binding' CHECK (machine='identity_binding'),
+  second_factors text[] -- '<type>:<time set up>' per second factor as last captured; NULL until first captured.
 );
 CREATE INDEX idx_identity_binding_actor ON identity_binding(actor_id);
 CREATE UNIQUE INDEX uq_identity_binding_live_actor ON identity_binding(actor_id,provider) WHERE state<>'deleted';

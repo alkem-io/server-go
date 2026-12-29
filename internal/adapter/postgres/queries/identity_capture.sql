@@ -19,7 +19,7 @@ WHERE u.id=b.actor_id AND b.provider='kratos' AND b.external_id=(sqlc.arg(extern
 
 -- name: IdentityCaptureApplyMethods :one
 WITH binding AS MATERIALIZED (
- SELECT b.provider,b.external_id
+ SELECT b.provider,b.external_id,b.second_factors
  FROM public.identity_binding b
  JOIN public.entity e ON e.id=b.actor_id AND e.entity_type='user' AND e.authoring_scope_id IS NULL
  WHERE b.provider='kratos' AND b.external_id=(sqlc.arg(external_id)::uuid)::text
@@ -27,12 +27,12 @@ WITH binding AS MATERIALIZED (
   AND b.state IN ('bound','unconfirmed')
 ), changed AS (
  UPDATE public.identity_binding b SET credential_types=sqlc.arg(credential_types)::text[],
-  oidc_providers=sqlc.arg(oidc_providers)::text[]
+  oidc_providers=sqlc.arg(oidc_providers)::text[], second_factors=sqlc.arg(second_factors)::text[]
  FROM binding WHERE b.provider=binding.provider AND b.external_id=binding.external_id
-  AND (b.credential_types,b.oidc_providers) IS DISTINCT FROM
-    (sqlc.arg(credential_types)::text[],sqlc.arg(oidc_providers)::text[])
+  AND (b.credential_types,b.oidc_providers,b.second_factors) IS DISTINCT FROM
+    (sqlc.arg(credential_types)::text[],sqlc.arg(oidc_providers)::text[],sqlc.arg(second_factors)::text[])
 )
-SELECT EXISTS(SELECT FROM binding)::boolean AS matched;
+SELECT EXISTS(SELECT FROM binding)::boolean AS matched,(SELECT second_factors FROM binding)::text[] AS prior_second_factors;
 
 -- name: IdentityCaptureFact :execrows
 INSERT INTO public.outbox(kind,aggregate_id,payload)

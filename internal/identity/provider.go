@@ -20,6 +20,7 @@ type Identity struct {
 	UpdatedAt                   time.Time
 	PasswordCredentialUpdatedAt *time.Time
 	CredentialTypes             []string
+	SecondFactors               []string // "<type>:<time it was set up>" per second factor, so a replaced factor reads as changed
 	OIDCProviders               []string
 	EmailVerified               bool
 	FirstName                   string

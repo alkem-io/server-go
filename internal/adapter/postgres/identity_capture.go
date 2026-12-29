@@ -78,21 +78,6 @@ func (t *identityCaptureTx) CaptureBinding(context.Context) (app.IdentityCapture
 	return t.binding, nil
 }
 
-func (t *identityCaptureTx) RecordIdentityObservation(ctx context.Context, entry *audit.Write, event kind.OutboxEvent) error {
-	payload, err := admitAudit(ctx, t.store.q, entry, entry.Outcome)
-	if err != nil {
-		return err
-	}
-	actor := app.ActingIdentity{Requester: t.binding.ActorID, Effective: t.binding.ActorID}
-	if err := insertAudit(ctx, t.store.q, entry, actor, payload, &entry.ID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // The provider retried the same hook.
-		}
-		return err
-	}
-	return t.Enqueue(ctx, []kind.OutboxEvent{event})
-}
-
 func (t *identityCaptureTx) ReconcileIdentityBinding(ctx context.Context, present bool, contributor uuid.UUID) error {
 	next := "unconfirmed"
 	if present {
@@ -232,12 +217,15 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	if !t.live || t.binding.State == "deleted" {
 		return domain.ErrInvalid
 	}
-	var methods, providers []string
+	var methods, providers, factors []string
+	var at time.Time
 	err := (app.IdentityProjector{}).ProjectLocked(ctx, t, func(ctx context.Context) (*identity.Identity, error) {
 		observed, err := read(ctx)
 		if err != nil || observed == nil {
 			return observed, err
 		}
+		factors, at = append([]string{}, observed.SecondFactors...), observed.UpdatedAt
+		slices.Sort(factors)
 		methods, err = normalizedIdentityMethods(observed.CredentialTypes, "password", "oidc", "passkey",
 			string(identity.SecondFactorTOTP), string(identity.SecondFactorWebAuthn), string(identity.SecondFactorRecovery))
 		if err != nil {
@@ -252,14 +240,37 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	if err != nil {
 		return err
 	}
-	matched, err := t.store.q.IdentityCaptureApplyMethods(ctx, sqlc.IdentityCaptureApplyMethodsParams{
+	applied, err := t.store.q.IdentityCaptureApplyMethods(ctx, sqlc.IdentityCaptureApplyMethodsParams{
 		ExternalID: t.binding.IdentityID, ActorID: t.binding.ActorID, ExpectedState: t.binding.State,
-		CredentialTypes: methods, OidcProviders: providers,
+		CredentialTypes: methods, OidcProviders: providers, SecondFactors: factors,
 	})
-	if err == nil && !matched {
+	if err != nil {
+		return mapErr(err)
+	}
+	if !applied.Matched {
 		return domain.ErrConflict
 	}
-	return mapErr(err)
+	// The person hears of a second-factor change from this transaction, whatever path changed it in Kratos.
+	entries, events, err := app.SecondFactorChange(t.binding.ActorID, applied.PriorSecondFactors, factors, at, initial)
+	if err != nil {
+		return err
+	}
+	return t.recordObservation(ctx, entries, events)
+}
+
+// recordObservation writes what the person did at the provider, attributed to them, with its facts.
+func (t *identityCaptureTx) recordObservation(ctx context.Context, entries []*audit.Write, events []kind.OutboxEvent) error {
+	actor := app.ActingIdentity{Requester: t.binding.ActorID, Effective: t.binding.ActorID}
+	for _, entry := range entries {
+		payload, err := admitAudit(ctx, t.store.q, entry, entry.Outcome)
+		if err != nil {
+			return err
+		}
+		if err := insertAudit(ctx, t.store.q, entry, actor, payload, nil); err != nil {
+			return err
+		}
+	}
+	return t.Enqueue(ctx, events)
 }
 
 func normalizedIdentityMethods(values []string, allowed ...string) ([]string, error) {

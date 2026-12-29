@@ -1,14 +1,15 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha1" // #nosec G505 -- the pinned provider's TOTP fixture uses HMAC-SHA1.
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -16,106 +17,36 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
+	"go.uber.org/zap/zaptest"
 
+	"github.com/alkem-io/server-go/internal/adapter/kratos"
+	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-func TestSecondFactorHookAdmission(t *testing.T) {
-	t.Parallel()
-	f := newDocumentFixture(t)
-	provider, unconfirmed, nonUser := uuid.New(), uuid.New(), uuid.New()
-	_, err := f.pool.Exec(t.Context(), `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
- VALUES($1,'kratos',$2,'bound',now()),($3,'kratos',$4,'unconfirmed',now()),($5,'kratos',$6,'bound',now())`,
-		f.member, provider.String(), f.outsider, unconfirmed.String(), f.space, nonUser.String())
-	require.NoError(t, err)
-	core, logs := observer.New(zap.WarnLevel)
-	router := internalRouter(f.store, zap.New(core))
-	body := func(id uuid.UUID) string { return fmt.Sprintf(`{"identity_id":%q}`, id) }
-	valid, trigger := body(provider), uuid.NewString()
-	for _, tc := range []struct {
-		name, method, trigger, body string
-		code                        int
-		skipped                     bool
-	}{
-		{"WebAuthn", "webauthn", uuid.NewString(), valid, http.StatusNoContent, false},
-		{"RecoveryCodes", "lookup_secret", uuid.NewString(), valid, http.StatusNoContent, false},
-		{"UnknownMethod", "passkey", trigger, valid, http.StatusBadRequest, false},
-		{"MissingTrigger", "totp", "", valid, http.StatusBadRequest, false},
-		{"MalformedTrigger", "totp", "bad", valid, http.StatusBadRequest, false},
-		{"ZeroTrigger", "totp", uuid.Nil.String(), valid, http.StatusBadRequest, false},
-		{"MalformedBody", "totp", trigger, "{", http.StatusBadRequest, false},
-		{"OversizedBody", "totp", trigger, valid + strings.Repeat(" ", 4096), http.StatusBadRequest, false},
-		{"MissingIdentity", "totp", trigger, "{}", http.StatusBadRequest, false},
-		{"UnknownIdentity", "totp", trigger, body(uuid.New()), http.StatusNoContent, true},
-		{"UnconfirmedBinding", "totp", trigger, body(unconfirmed), http.StatusNoContent, true},
-		{"NonUserBinding", "totp", trigger, body(nonUser), http.StatusNoContent, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			counts := func() (audits, facts, factorFacts int) {
-				t.Helper()
-				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT
- (SELECT count(*) FROM audit_entry), (SELECT count(*) FROM outbox),
- (SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind='identity.second_factor_changed.v1')`, f.member).
-					Scan(&audits, &facts, &factorFacts))
-				return audits, facts, factorFacts
-			}
-			beforeAudits, beforeFacts, beforeFactorFacts := counts()
-			logs.TakeAll()
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
-				"/internal/kratos/second-factor-changed?method="+tc.method, strings.NewReader(tc.body))
-			req.Header.Set("Ory-Webhook-Trigger-ID", tc.trigger)
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, req)
-			require.Equal(t, tc.code, rec.Code)
-			afterAudits, afterFacts, afterFactorFacts := counts()
-			if tc.code == http.StatusBadRequest || tc.skipped {
-				require.Equal(t, beforeAudits, afterAudits)
-				require.Equal(t, beforeFacts, afterFacts)
-				if tc.skipped {
-					require.Equal(t, 1, logs.FilterMessage("Kratos factor change ignored without a live user binding").Len())
-				}
-				return
-			}
-			require.Equal(t, beforeAudits+1, afterAudits)
-			require.Equal(t, beforeFacts+1, afterFacts)
-			require.Equal(t, beforeFactorFacts+1, afterFactorFacts)
-			var method string
-			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT payload->>'method' FROM audit_entry
- WHERE subject_id=$1 AND correlation_id=$2 AND action='second_factor_changed'`, f.member, uuid.MustParse(tc.trigger)).Scan(&method))
-			require.Equal(t, tc.method, method)
-		})
-	}
-}
-
-func TestSelfServiceFactorNoticeThroughKratos(t *testing.T) {
+// The person hears of a second-factor change from the capture, whatever path stored it in Kratos: enabling and disabling
+// TOTP and generating or regenerating recovery codes notify once each; using a recovery code, or a settings submission
+// that keeps the factors, notifies nobody (the user, 2026-12-29: the notice moves from the settings hook to the capture).
+func TestSecondFactorNoticeFromTheCapture(t *testing.T) {
 	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)
-	hooks := make(chan string, 4)
-	internal := internalRouter(f.store, zap.NewNop())
-	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		internal.ServeHTTP(w, r)
-		if trigger := r.Header.Get("Ory-Webhook-Trigger-ID"); trigger != "" && r.URL.Query().Get("method") == "totp" {
-			hooks <- trigger
-		}
-	}))
-	t.Cleanup(hookServer.Close)
-	provider := testkit.KratosCaptureWithFactorHook(t, hookServer.URL)
+	provider := testkit.KratosCaptureWithSecondFactors(t)
+	ctx := t.Context()
 	const email, password = "factor-setting@example.test", "synthetic settings password"
-	request := func(method, path, body, session, trigger string, want int, output any) {
+	request := func(method, path, body, session string, want int, output any) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 		require.NoError(t, err)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Session-Token", session)
-		if trigger != "" {
-			req.Header.Set("Ory-Webhook-Trigger-ID", trigger)
-		}
 		res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, res.Body.Close()) }()
-		require.Equal(t, want, res.StatusCode)
+		if res.StatusCode != want {
+			raw, _ := io.ReadAll(res.Body)
+			require.Equal(t, want, res.StatusCode, "%s", raw)
+		}
 		if output != nil {
 			require.NoError(t, json.NewDecoder(res.Body).Decode(output))
 		}
@@ -124,19 +55,52 @@ func TestSelfServiceFactorNoticeThroughKratos(t *testing.T) {
 	request(http.MethodPost, provider.AdminURL+"/admin/identities", fmt.Sprintf(`{"schema_id":"default",
  "traits":{"email":%q,"accepted_terms":true,"name":{"first":"Notice","last":"Fixture"}},
  "credentials":{"password":{"config":{"password":%q}}},
- "verifiable_addresses":[{"value":%q,"via":"email","verified":true,"status":"completed"}]}`, email, password, email), "", "", http.StatusCreated, &member)
-	_, err := f.pool.Exec(t.Context(), `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
+ "verifiable_addresses":[{"value":%q,"via":"email","verified":true,"status":"completed"}]}`, email, password, email), "", http.StatusCreated, &member)
+	_, err := f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
  VALUES($1,'kratos',$2,'bound',now())`, f.member, member.ID.String())
 	require.NoError(t, err)
+	core, err := coreServiceActor(ctx, f.store)
+	require.NoError(t, err)
+	runtime, err := openIdentityCapture(ctx, config.IdentityCapture{DatabaseURL: provider.CaptureDSN, PollInterval: 25 * time.Millisecond}, 5*time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { runtime.close(ctx, 5*time.Second, zap.NewNop()) })
+	require.NoError(t, runtime.initialize(ctx, f.store, kratos.NewClient(provider.AdminURL, provider.PublicURL), core, 5*time.Second,
+		zaptest.NewLogger(t, zaptest.Level(zap.WarnLevel))))
+	workerContext, stopWorker := context.WithCancel(ctx)
+	worker := make(chan error, 1)
+	go func() { worker <- runtime.service.Run(workerContext, runtime.config.PollInterval); close(worker) }()
+	t.Cleanup(func() { // before the source closes
+		stopWorker()
+		for range worker {
+		}
+	})
+
+	notices := func() (positions []time.Time) {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT (payload->>'capture_position')::timestamptz FROM outbox
+ WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1 ORDER BY id)`, f.member).Scan(&positions))
+		return positions
+	}
+	// settle waits until the capture has taken every change Kratos stored, then counts the notices.
+	settle := func(want int, why string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var pending int
+			err := provider.Owner.QueryRow(ctx, `SELECT count(*) FROM kratos_outbox WHERE identity_id=$1`, member.ID).Scan(&pending)
+			return err == nil && pending == 0 && len(notices()) >= want
+		}, 15*time.Second, 25*time.Millisecond, why)
+		require.Len(t, notices(), want, why)
+	}
+	settle(0, "the first capture of the factors notifies nobody")
+
 	var loginFlow struct{ ID uuid.UUID }
-	request(http.MethodGet, provider.PublicURL+"/self-service/login/api", "", "", "", http.StatusOK, &loginFlow)
+	request(http.MethodGet, provider.PublicURL+"/self-service/login/api", "", "", http.StatusOK, &loginFlow)
 	var login struct {
 		Token string `json:"session_token"`
 	}
 	request(http.MethodPost, provider.PublicURL+"/self-service/login?flow="+loginFlow.ID.String(),
-		fmt.Sprintf(`{"method":"password","identifier":%q,"password":%q}`, email, password), "", "", http.StatusOK, &login)
+		fmt.Sprintf(`{"method":"password","identifier":%q,"password":%q}`, email, password), "", http.StatusOK, &login)
 	require.NotEmpty(t, login.Token)
-	var settings struct {
+	type settingsFlow struct {
 		ID uuid.UUID
 		UI struct {
 			Nodes []struct {
@@ -148,60 +112,69 @@ func TestSelfServiceFactorNoticeThroughKratos(t *testing.T) {
 			}
 		}
 	}
-	request(http.MethodGet, provider.PublicURL+"/self-service/settings/api", "", login.Token, "", http.StatusOK, &settings)
-	var secret string
-	for _, node := range settings.UI.Nodes {
-		if node.Group == "totp" && node.Attributes.ID == "totp_secret_key" {
-			secret = node.Attributes.Text.Text
-		}
-	}
-	require.True(t, secret != "", "the flow exposes a TOTP enrollment secret to its owner")
-	settingsURL := provider.PublicURL + "/self-service/settings?flow=" + settings.ID.String()
-	request(http.MethodPost, settingsURL, `{"method":"totp","totp_code":"not-a-code"}`, login.Token, "", http.StatusBadRequest, nil)
-	request(http.MethodPost, settingsURL, fmt.Sprintf(`{"method":"totp","totp_code":%q}`, providerTOTP(t, secret)),
-		login.Token, "", http.StatusOK, nil)
-	waitHook := func() string {
+	// settings submits each body in turn to one new settings flow and returns the text of the node with the given id.
+	settings := func(node string, bodies ...string) string {
 		t.Helper()
-		select {
-		case trigger := <-hooks:
-			return trigger
-		case <-time.After(5 * time.Second):
-			t.Fatal("provider did not call Core's settings hook")
+		var flow settingsFlow
+		request(http.MethodGet, provider.PublicURL+"/self-service/settings/api", "", login.Token, http.StatusOK, &flow)
+		value := func() string {
+			for _, n := range flow.UI.Nodes {
+				if n.Attributes.ID == node {
+					return n.Attributes.Text.Text
+				}
+			}
 			return ""
 		}
+		found := value()
+		for _, body := range bodies {
+			if strings.Contains(body, "%q") {
+				body = fmt.Sprintf(body, providerTOTP(t, found))
+			}
+			request(http.MethodPost, provider.PublicURL+"/self-service/settings?flow="+flow.ID.String(), body, login.Token, http.StatusOK, &flow)
+			if v := value(); v != "" {
+				found = v
+			}
+		}
+		return found
 	}
-	first := waitHook()
-	callback := hookServer.URL + "/internal/kratos/second-factor-changed?method=totp"
-	body := fmt.Sprintf(`{"identity_id":%q}`, member.ID)
-	request(http.MethodPost, callback, body, "", first, http.StatusNoContent, nil)
-	require.Equal(t, first, waitHook())
-	var observed time.Time
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (payload->>'capture_position')::timestamptz
- FROM outbox WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1`, f.member).Scan(&observed))
-	assertSecondFactorNoticeSent(t, f.pool, f.store, f.member, observed)
 
-	// Kratos also calls the settings hook for a successful TOTP submission that keeps the enrolled factor.
-	request(http.MethodPost, settingsURL, `{"method":"totp","totp_unlink":false}`, login.Token, "", http.StatusOK, nil)
-	noChange := waitHook()
-	require.NotEqual(t, first, noChange)
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (payload->>'capture_position')::timestamptz
- FROM outbox WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1
- ORDER BY id DESC LIMIT 1`, f.member).Scan(&observed))
-	assertSecondFactorNoticeSent(t, f.pool, f.store, f.member, observed)
+	settings("totp_secret_key", `{"method":"totp","totp_code":%q}`)
+	settle(1, "enabling TOTP notifies")
+	settings("", `{"method":"totp","totp_unlink":false}`)
+	settle(1, "a settings submission that keeps the factors notifies nobody")
+	settings("", `{"method":"lookup_secret","lookup_secret_regenerate":true}`, `{"method":"lookup_secret","lookup_secret_confirm":true}`)
+	settle(2, "generating recovery codes notifies")
+	codes := settings("lookup_secret_codes", `{"method":"lookup_secret","lookup_secret_regenerate":true}`, `{"method":"lookup_secret","lookup_secret_confirm":true}`)
+	settle(3, "regenerating recovery codes notifies")
 
-	request(http.MethodPost, settingsURL, `{"totp_unlink":true}`, login.Token, "", http.StatusOK, nil)
-	second := waitHook()
-	require.NotEqual(t, first, second)
-	require.NotEqual(t, noChange, second)
+	// A new sign-in: the password first, then a recovery code as its second step.
+	var signIn struct {
+		Token string `json:"session_token"`
+	}
+	request(http.MethodGet, provider.PublicURL+"/self-service/login/api", "", "", http.StatusOK, &loginFlow)
+	request(http.MethodPost, provider.PublicURL+"/self-service/login?flow="+loginFlow.ID.String(),
+		fmt.Sprintf(`{"method":"password","identifier":%q,"password":%q}`, email, password), "", http.StatusOK, &signIn)
+	request(http.MethodGet, provider.PublicURL+"/self-service/login/api?aal=aal2", "", signIn.Token, http.StatusOK, &loginFlow)
+	request(http.MethodPost, provider.PublicURL+"/self-service/login?flow="+loginFlow.ID.String(),
+		fmt.Sprintf(`{"method":"lookup_secret","lookup_secret":%q}`, strings.Split(codes, ", ")[0]), signIn.Token, http.StatusOK, nil)
+	var used int
+	require.NoError(t, provider.Owner.QueryRow(ctx, `SELECT count(*) FROM identity_credentials c
+ JOIN identity_credential_types t ON t.id=c.identity_credential_type_id AND t.name='lookup_secret',
+ jsonb_array_elements(c.config->'recovery_codes') code WHERE c.identity_id=$1 AND code->>'used_at' IS NOT NULL`, member.ID).Scan(&used))
+	require.Equal(t, 1, used, "Kratos stored the used recovery code")
+	settle(3, "using a recovery code notifies nobody")
+
+	settings("", `{"method":"totp","totp_unlink":true}`)
+	settle(4, "disabling TOTP notifies")
 	var methods []string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT ARRAY(SELECT payload->>'method' FROM audit_entry
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT payload->>'method' FROM audit_entry
  WHERE subject_id=$1 AND initiator_id=$1 AND effective_actor_id=$1 AND initiator_role='self'
- AND category='authentication' AND action='second_factor_changed' AND outcome='completed')`, f.member).Scan(&methods))
-	require.Equal(t, []string{"totp", "totp", "totp"}, methods)
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (payload->>'capture_position')::timestamptz
- FROM outbox WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1
- ORDER BY id DESC LIMIT 1`, f.member).Scan(&observed))
-	assertSecondFactorNoticeSent(t, f.pool, f.store, f.member, observed)
+ AND category='authentication' AND action='second_factor_changed' AND outcome='completed' ORDER BY created_at)`, f.member).Scan(&methods))
+	require.Equal(t, []string{"totp", "lookup_secret", "lookup_secret", "totp"}, methods, "each notice carries its method audit (L252)")
+
+	stopWorker()
+	require.ErrorIs(t, <-worker, context.Canceled)
+	assertSecondFactorNoticeSent(t, f.pool, f.store, f.member, notices()[0])
 }
 
 func providerTOTP(t *testing.T, secret string) string {
