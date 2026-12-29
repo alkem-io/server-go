@@ -52,7 +52,7 @@ func TestCapture(t *testing.T) {
 	t.Run("a v1 install gains the change columns in place and keeps its pending notices", func(t *testing.T) {
 		execSQL(t, db, `ALTER TABLE kratos_outbox DROP COLUMN tx, DROP COLUMN credential_type, DROP COLUMN old_created_at,
  DROP COLUMN new_created_at, DROP COLUMN old_keys, DROP COLUMN new_keys`)
-		execSQL(t, db, `INSERT INTO kratos_outbox(identity_id,source,op) VALUES ($1,'identities','UPDATE')`, uuid.NewString())
+		execSQL(t, db, `INSERT INTO kratos_outbox(identity_id,source,op) VALUES ($1,'identities','UPDATE')`, uuid.New())
 		require.ErrorContains(t, run(ctx, []string{"verify"}, io.Discard), "capture table columns")
 		require.Equal(t, "repaired install", invoke("install"))
 		var pending int

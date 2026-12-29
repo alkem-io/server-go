@@ -268,7 +268,8 @@ func TestIdentityCaptureTellsEachSecondFactorChange(t *testing.T) {
 
 // Each capture notice is told once: a batch read again after its acknowledgement failed, or by a second Core replica,
 // tells nothing more, and a projection that another overtook writes nothing and tells nobody, whether the other committed
-// before its write or while its write waited for the row. The bootstrap walk starts the cursor again.
+// before its write or while its write waited for the row. The bootstrap walk keeps the cursor, so a batch told before it
+// and read again after it tells nothing more.
 func TestIdentityCaptureOvertakenProjectionWritesNothing(t *testing.T) {
 	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
@@ -332,7 +333,9 @@ func TestIdentityCaptureOvertakenProjectionWritesNothing(t *testing.T) {
 	}), domain.ErrConflict)
 	told(3, new(int64(9)), codes)
 	require.NoError(t, project(nil, []string{codes}, func() {}))
-	told(3, nil, codes)
+	told(3, new(int64(9)), codes)
+	require.NoError(t, project(brief, []string{codes}, func() {}), "a batch told before the walk, read again after it")
+	told(3, new(int64(9)), codes)
 }
 
 func TestIdentityCaptureCheckedReconcileAuditAndRollback(t *testing.T) {

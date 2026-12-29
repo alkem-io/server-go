@@ -266,13 +266,12 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 // secondFactorNotices is what the person is told of the batch's second-factor changes, each from the capture notices of
 // the Kratos transaction that made it, whatever path that was, and the capture cursor after them. Each notice is told
 // once: the cursor is the last one told, and Kratos writes an identity's credentials after locking its row, so their
-// notices are numbered in the order they commit. The walk starts the cursor again, as notice ids are ordered only within
-// one capture installation.
+// notices are numbered in the order they commit. The walk reads no notice and keeps the cursor.
 func (t *identityCaptureTx) secondFactorNotices(hint *app.IdentityCaptureHint) (*int64, []*audit.Write, []kind.OutboxEvent, error) {
-	if hint == nil {
-		return nil, nil, nil, nil
-	}
 	cursor := t.read.CaptureCursor
+	if hint == nil {
+		return cursor, nil, nil, nil
+	}
 	var entries []*audit.Write
 	var events []kind.OutboxEvent
 	for _, change := range hint.SecondFactors {
