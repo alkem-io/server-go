@@ -241,6 +241,8 @@ A membership change needs no mark, since it writes a member event. A mark wakes 
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 
+At most `MATRIX_SYNC_DB_SLOTS` sync reads hold a database connection at once (user, 2026-12-29: "maybe then we need to specify this number explictily separately from number of DB connections? Ideally, number of slots for fanout K must be <= N-1 and >=1 , where N is number of DB connections"). Every read of the sync read path takes a slot before its transaction and gives it back when the transaction ends: classic and sliding sync, initial and woken reads, and the joined-rooms, `m.direct` and room-history reads that share the path. No slot is held while a request long-polls. A read waits for a slot for as long as its request lasts, with no timeout, and none is refused. The setting is at least 1 and at most `DATABASE_POOL_MAX` − 1, so a wake burst or a reconnect storm never takes the last connection from GraphQL and the rest of Core; Core refuses to start outside those bounds. It defaults to half the pool, and at least 1.
+
 Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request registers its actor and the rooms of that read, and waits until a hint for one of them arrives or the timeout passes. When the timeout passes with no hint, it answers from the read it already has, and the next request starts from that read's position. Hints come from two sources:
 
 - one process-wide `LISTEN native_stream` connection, fed by the message insert trigger, by read marker writes, by grants (a user's own syncs; for an organization or another non-user holder, the syncs of the users who hold a credential on it) and by membership and room-profile changes; a new room wakes no sync, since none holds it before its client names it; such a hint reads the snapshot again. A change that sends no hint, such as a peer's new display name, goes out with the next read;
@@ -396,6 +398,7 @@ Live updates for rooms and conversations are delivered through Matrix sync, not 
 | `MATRIX_MAX_REQUEST_BYTES` | request body limit for Matrix routes |
 | `MATRIX_SYNC_TOKEN_KEY` | secret (at least 32 bytes) that signs sync, history and filter tokens |
 | `MATRIX_SYNC_MAX_WAIT` | upper bound of a sync long-poll |
+| `MATRIX_SYNC_DB_SLOTS` | sync reads that may hold a database connection at once: 1 to `DATABASE_POOL_MAX` − 1, half the pool by default |
 | `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | validated but read nowhere; kept while deployment files set them |
 | `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_URIS`, `MATRIX_TURN_SHARED_SECRET` | enable the call routes |
 | `matrix.mentionable_actor_kinds` (`alkemio.yml`) | actor kinds that can be mentioned |

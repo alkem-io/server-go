@@ -64,7 +64,7 @@ func TestRulesMaintenance0006(t *testing.T) {
 		CookieName: "alkemio-rm", Key: []byte(strings.Repeat("s", 32)), IdleTTL: time.Hour}
 	cfg := &config.Config{Identity: config.Identity{PublicBaseURL: "https://platform.test"},
 		Matrix: config.Matrix{ServerName: "platform.test", PublicHomeserverURL: "https://platform.test", MaxRequestBytes: 1 << 20,
-			Sync: config.MatrixSync{TokenKey: strings.Repeat("ef", 32), MaxWait: time.Second}}}
+			Sync: config.MatrixSync{TokenKey: strings.Repeat("ef", 32), MaxWait: time.Second, DBSlots: 8}}}
 	routes, err := conversationMatrixRoutes(ctx, cfg, buildAuthConfig(ctx, cfg, store, cookies), store, source, redis, system, principals, nil, noHubOrigins{}, zap.NewNop())
 	require.NoError(t, err)
 	router := chi.NewRouter()

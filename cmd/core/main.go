@@ -281,7 +281,10 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	if err != nil {
 		return nil, logging.Diagnostic("initialize Matrix gateway").Annotate(err)
 	}
-	store = store.WithNativeRoster(postgres.ReadNativeRosterHolders)
+	if cfg.Matrix.Sync.DBSlots < 1 {
+		return nil, logging.Diagnostic("MATRIX_SYNC_DB_SLOTS must be at least 1")
+	}
+	store = store.WithNativeRoster(postgres.ReadNativeRosterHolders).WithSyncSlots(cfg.Matrix.Sync.DBSlots)
 	callsEnabled := cfg.Matrix.Calling.LiveKitServiceURL != ""
 	store = store.WithMatrixCalls(callsEnabled)
 	if err := startMatrixDeliverySweeper(ctx, store, coreActor, callsEnabled, logger); err != nil {

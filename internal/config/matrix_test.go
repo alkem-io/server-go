@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -68,6 +69,31 @@ func TestMatrixRequestLimitIsRequiredWithoutAnEnableFlag(t *testing.T) {
 	cfg, err = LoadCore()
 	require.NoError(t, err)
 	require.Equal(t, "[::1]:8448", cfg.Matrix.ServerName)
+}
+
+// The sync reads' database slots default to half the pool, at least 1, and Core refuses to start with fewer than 1 or
+// more than DATABASE_POOL_MAX - 1, so a wake burst always leaves the rest of Core a connection (user, 2026-12-29).
+func TestMatrixSyncDBSlotsStayBelowThePool(t *testing.T) {
+	spacesCoreEnvironment(t)
+	matrixEnvironment(t)
+	for pool, slots := range map[string]int{"16": 8, "3": 1, "2": 1} {
+		t.Setenv("DATABASE_POOL_MAX", pool)
+		cfg, err := LoadCore()
+		require.NoError(t, err)
+		require.Equal(t, slots, cfg.Matrix.Sync.DBSlots, "pool %s", pool)
+	}
+	t.Setenv("DATABASE_POOL_MAX", "16")
+	for _, raw := range []string{"0", "-1", "16", "17", "many"} {
+		t.Setenv("MATRIX_SYNC_DB_SLOTS", raw)
+		_, err := LoadCore()
+		require.ErrorContains(t, err, "MATRIX_SYNC_DB_SLOTS", raw)
+	}
+	for _, raw := range []string{"1", "15"} {
+		t.Setenv("MATRIX_SYNC_DB_SLOTS", raw)
+		cfg, err := LoadCore()
+		require.NoError(t, err)
+		require.Equal(t, raw, strconv.Itoa(cfg.Matrix.Sync.DBSlots))
+	}
 }
 
 // A malformed sync duration is refused at load even before identity decides whether the sync runtime is required.

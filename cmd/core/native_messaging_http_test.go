@@ -81,7 +81,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 			IssuerURL: issuer.URL, ClientID: "alkemio-web-go", RedirectURI: "https://platform.test/api/auth/oidc/callback", HTTPTimeout: time.Second,
 		}},
 		Matrix: config.Matrix{ServerName: "platform.test", PublicHomeserverURL: "https://platform.test",
-			MaxRequestBytes: 1 << 20, Sync: config.MatrixSync{TokenKey: strings.Repeat("ab", 32), MaxWait: time.Second}},
+			MaxRequestBytes: 1 << 20, Sync: config.MatrixSync{TokenKey: strings.Repeat("ab", 32), MaxWait: time.Second, DBSlots: 8}},
 	}
 	faults := &convStorageFaults{}
 	requestConfig := pool.Config()
