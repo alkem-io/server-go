@@ -48,7 +48,7 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys, content json
 		return fmt.Errorf("matrix push gateway: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	response, err := noRedirects(g.Client).Do(request)
+	response, err := g.Client.Do(request)
 	if err != nil {
 		return fmt.Errorf("matrix push gateway: %w: %w", app.ErrNotificationSendUnknown, err)
 	}
