@@ -18,6 +18,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	"github.com/alkem-io/server-go/internal/adapter/publicnet"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
@@ -139,7 +140,7 @@ func (s nativePushClient) send(ctx context.Context, endpoint string, payload map
 // redirect is a failed send.
 func noRedirects(client *http.Client) *http.Client {
 	refusing := *client
-	refusing.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	refusing.CheckRedirect = publicnet.RefuseRedirect
 	return &refusing
 }
 

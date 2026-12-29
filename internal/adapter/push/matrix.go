@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	"github.com/alkem-io/server-go/internal/adapter/publicnet"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 )
@@ -50,7 +51,7 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys, content json
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := noRedirects(g.Client).Do(request)
-	if errors.Is(err, errNotPublic) {
+	if errors.Is(err, publicnet.ErrNotPublic) {
 		return fmt.Errorf("matrix push gateway: %w", err) // refused before anything was sent: a failed send
 	}
 	if err != nil {

@@ -1,4 +1,4 @@
-package push
+package push_test
 
 import (
 	"context"
@@ -19,24 +19,16 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	"github.com/alkem-io/server-go/internal/adapter/publicnet"
+	"github.com/alkem-io/server-go/internal/adapter/push"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
 // A Matrix push gateway and a Web Push endpoint are addresses a person chose, so they are dialled only when public
-// (the user's consent under S15, 2026-12-29, #450). The address actually dialled is checked, so a public name that
-// resolves to a private address is refused too. A refused address is a failed send, never an unknown outcome.
+// (the user's consent under S15, 2026-12-29, #450; the ranges are publicnet's). The address actually dialled is checked,
+// so a public name that resolves to a private address is refused too. A refused address is a failed send, never an
+// unknown outcome.
 func TestPublicClientDialsOnlyPublicAddresses(t *testing.T) {
-	for _, address := range []string{"8.8.8.8:443", "[2001:4860:4860::8888]:443", "[::ffff:8.8.8.8]:443", "100.63.255.255:443",
-		"100.128.0.0:443", "172.32.0.1:443"} {
-		require.NoError(t, dialPublic("tcp", address, nil), address)
-	}
-	for _, address := range []string{"127.0.0.1:443", "[::1]:443", "10.1.2.3:443", "172.16.0.1:443", "192.168.1.1:443",
-		"169.254.169.254:80", "[fe80::1]:443", "100.64.0.1:443", "100.127.255.255:443", "[fd00::1]:443", "0.0.0.0:443",
-		"[::]:443", "224.0.0.1:443", "[ff02::1]:443", "[::ffff:127.0.0.1]:443", "[::ffff:10.0.0.1]:443",
-		"[::ffff:169.254.169.254]:80", "[::ffff:100.64.0.1]:443"} {
-		require.ErrorIs(t, dialPublic("tcp", address, nil), errNotPublic, address)
-	}
-
 	var reached atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached.Add(1)
@@ -50,12 +42,12 @@ func TestPublicClientDialsOnlyPublicAddresses(t *testing.T) {
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: resolvingTo(t, netip.MustParseAddr("127.0.0.1"), &lookups)}
 	t.Cleanup(func() { net.DefaultResolver = previous })
 
-	public := PublicClient()
+	public := push.PublicClient()
 	require.Nil(t, public.Transport.(*http.Transport).Proxy, "a proxy would be the address dialled, so the client takes none")
 	room, event := uuid.New(), uuid.New()
 	message, err := json.Marshal(app.PushMessage{Room: &room, Event: &event, Counts: &app.MatrixPushCounts{Unread: 1}})
 	require.NoError(t, err)
-	gateway := MatrixGateway{Client: public, Matrix: matrixclient.MatrixIDs{Server: "alkemio.test"}}
+	gateway := push.MatrixGateway{Client: public, Matrix: matrixclient.MatrixIDs{Server: "alkemio.test"}}
 	privateKey, publicKey, err := webpush.GenerateVAPIDKeys()
 	require.NoError(t, err)
 	receiver, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -63,17 +55,17 @@ func TestPublicClientDialsOnlyPublicAddresses(t *testing.T) {
 	keys, err := json.Marshal(app.WebPushKeys{Auth: base64.RawURLEncoding.EncodeToString(make([]byte, 16)),
 		P256DH: base64.RawURLEncoding.EncodeToString(receiver.PublicKey().Bytes())})
 	require.NoError(t, err)
-	sender := WebPush{Client: public, Subscriber: "push@example.test", PublicKey: publicKey, PrivateKey: privateKey}
+	sender := push.WebPush{Client: public, Subscriber: "push@example.test", PublicKey: publicKey, PrivateKey: privateKey}
 	for _, host := range []string{"127.0.0.1", "gateway.example.com"} {
 		origin := "https://" + net.JoinHostPort(host, port)
 		pusher, err := json.Marshal(app.MatrixPusher{AppID: "io.element.fixture", PushKey: "PUSHKEY", Kind: "http",
 			Data: map[string]any{"url": origin + app.MatrixPushGatewayPath, "format": app.MatrixPushEventIDOnly}})
 		require.NoError(t, err)
 		err = gateway.Send(t.Context(), "", "", pusher, message)
-		require.ErrorIs(t, err, errNotPublic, host)
+		require.ErrorIs(t, err, publicnet.ErrNotPublic, host)
 		require.NotErrorIs(t, err, app.ErrNotificationSendUnknown, "a refused gateway is a failed send")
 		err = sender.Send(t.Context(), origin+"/subscription", "", keys, json.RawMessage(`{"title":"t"}`))
-		require.ErrorIs(t, err, errNotPublic, host)
+		require.ErrorIs(t, err, publicnet.ErrNotPublic, host)
 		require.NotErrorIs(t, err, app.ErrNotificationSendUnknown, "a refused Web Push endpoint is a failed send")
 	}
 	require.NotZero(t, lookups.Load(), "the public name was resolved, and the address it gave was refused")

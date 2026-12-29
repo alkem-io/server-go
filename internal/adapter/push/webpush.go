@@ -10,6 +10,7 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
+	"github.com/alkem-io/server-go/internal/adapter/publicnet"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
@@ -30,7 +31,7 @@ func (s WebPush) Send(ctx context.Context, endpoint, _ string, storedKeys, paylo
 	}
 	response, err := webpush.SendNotificationWithContext(ctx, payload, subscription, options)
 	if err != nil {
-		if errors.Is(err, errNotPublic) {
+		if errors.Is(err, publicnet.ErrNotPublic) {
 			return fmt.Errorf("web push request: %w", err) // refused before anything was sent: a failed send
 		}
 		var network *url.Error

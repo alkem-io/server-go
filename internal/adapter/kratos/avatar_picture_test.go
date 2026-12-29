@@ -64,15 +64,3 @@ func TestAvatarPictureEgress(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrUnavailable)
 	require.EqualValues(t, 4, requests.Load(), "the redirect target and refused URLs received no request")
 }
-
-func TestPublicAvatarAddress(t *testing.T) {
-	for _, address := range []string{"93.184.216.34:443", "[2606:4700::1111]:443"} {
-		require.NoError(t, publicAvatarAddress("tcp", address, nil))
-	}
-	for _, address := range []string{
-		"not-an-address", "0.1.2.3:443", "127.0.0.1:443", "10.0.0.1:443", "169.254.1.1:443",
-		"100.64.1.1:443", "240.0.0.1:443", "[::1]:443", "[fc00::1]:443", "[fe80::1]:443", "[::ffff:127.0.0.1]:443",
-	} {
-		require.ErrorIs(t, publicAvatarAddress("tcp", address, nil), domain.ErrInvalid, address)
-	}
-}

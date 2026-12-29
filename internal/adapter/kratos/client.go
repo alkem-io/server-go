@@ -17,17 +17,16 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/alkem-io/server-go/internal/adapter/publicnet"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/identity"
 )
@@ -95,9 +94,9 @@ func (c *Client) AvatarPicture(ctx context.Context, id uuid.UUID, limit int64) (
 }
 
 func avatarPictureClient() *http.Client {
-	dialer := net.Dialer{Control: publicAvatarAddress}
+	dialer := net.Dialer{Control: publicnet.Control}
 	return &http.Client{Transport: &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true}, Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		CheckRedirect: publicnet.RefuseRedirect}
 }
 
 func fetchAvatarPicture(ctx context.Context, client *http.Client, uri string, limit int64) ([]byte, error) {
@@ -118,17 +117,6 @@ func fetchAvatarPicture(ctx context.Context, client *http.Client, uri string, li
 		return nil, domain.ErrInvalid
 	}
 	return body, nil
-}
-
-// Control sees the resolved peer before the dial, including when DNS returned a private address.
-func publicAvatarAddress(_, address string, _ syscall.RawConn) error {
-	endpoint, err := netip.ParseAddrPort(address)
-	ip := endpoint.Addr().Unmap()
-	nonPublic := ip.Is4() && (ip.As4()[0] == 0 || ip.As4()[0] >= 240 || netip.MustParsePrefix("100.64.0.0/10").Contains(ip))
-	if err != nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || nonPublic {
-		return domain.ErrInvalid
-	}
-	return nil
 }
 
 type adminStatusError struct {
