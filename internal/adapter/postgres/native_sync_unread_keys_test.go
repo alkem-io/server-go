@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -130,15 +133,21 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 		t.Helper()
 		rows, err := sqlc.New(probe).NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
 			Rooms: []uuid.UUID{room, quiet}, ByThread: byThread, Recipient: viewer, CallTypes: []string{"m.call.invite"},
+			AtRoom: kind.AtRoomPattern,
 		})
 		require.NoError(t, err)
 		t.Logf("unread plan (by thread %v):%s", byThread, tree(probe.plan))
 		require.Less(t, readRows(probe.plan), float64(150), "by thread %v: the room's %d receipt keys stay unread", byThread, members+4)
-		counts := make([]count, len(rows))
-		for i, row := range rows {
-			counts[i] = count{row.RoomID, row.ThreadRoot, row.Notifications, row.Highlights}
+		totals := map[[2]uuid.UUID]count{}
+		for _, row := range rows { // the read's groups, summed per room and thread
+			total := totals[[2]uuid.UUID{row.RoomID, row.ThreadRoot}]
+			total.Room, total.Thread, total.Notifications = row.RoomID, row.ThreadRoot, total.Notifications+row.Events
+			if row.MentionsMe {
+				total.Highlights += row.Events
+			}
+			totals[[2]uuid.UUID{row.RoomID, row.ThreadRoot}] = total
 		}
-		return counts
+		return slices.Collect(maps.Values(totals))
 	}
 	// Main rows after the main receipt (texts 311 to 320, one mentioning the reader), thread replies after the
 	// thread receipt (the third), and every row of the room the reader never read; never the reader's own message.

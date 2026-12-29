@@ -409,7 +409,8 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(app.WithActor(t.Context(), app.ActorContext{Requester: workerActor, Effective: workerActor}), 30*time.Second)
 	defer cancel()
 	worker := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: workerActor, Logger: zap.NewNop(), Origin: origin}
-	consumer, err := broker.Consumer(ctx, "chat-mute-"+uuid.NewString(), []kind.Binding{{Kind: source}, {Kind: kind.ChatCallRingingKind}}, worker, store,
+	consumer, err := broker.Consumer(ctx, "chat-mute-"+uuid.NewString(), []kind.Binding{{Kind: source}, {Kind: kind.ChatCallRingingKind},
+		{Kind: app.NativeMessageTextChangedKind}}, worker, store,
 		[]time.Duration{time.Second})
 	require.NoError(t, err)
 	done := make(chan error, 1)
@@ -424,8 +425,8 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			var pending int
-			err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind IN ($1,$3) AND aggregate_id=$2
-				AND NOT notification_intake_complete`, source, room, kind.ChatCallRingingKind).Scan(&pending)
+			err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind IN ($1,$3,$4) AND aggregate_id=$2
+				AND NOT notification_intake_complete`, source, room, kind.ChatCallRingingKind, app.NativeMessageTextChangedKind).Scan(&pending)
 			return err == nil && pending == 0
 		}, 5*time.Second, 20*time.Millisecond)
 	}
@@ -576,16 +577,22 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		ring := func(txn string) {
 			t.Helper()
 			_, err := store.WriteCallEvent(caller, app.CallEvent{Room: quiet, Type: "org.matrix.msc4075.rtc.notification",
-				Content: json.RawMessage(`{"notification_type":"ring","m.call.intent":"video","m.mentions":{"room":true}}`), Txn: txn})
+				Content: json.RawMessage(`{"notification_type":"ring","m.call.intent":"video","m.mentions":{"room":true},"sender_ts":1767000000000,"lifetime":30000}`), Txn: txn})
 			require.NoError(t, err)
 			intake(quiet)
 		}
+		ring("quiet-ring-member")
+		require.Zero(t, rings(recipient), "a member below the room's notification level rings no one with a room mention")
+		_, err := pool.Exec(ctx, `UPDATE credential SET role='admin' WHERE actor_id=$1 AND resource_id=$2`, sender, quiet)
+		require.NoError(t, err)
 		ring("quiet-ring")
-		require.Equal(t, 1, rings(recipient), "a ring passes the mentions-only rule")
+		require.Equal(t, 1, rings(recipient), "the room's admin rings it, through the mentions-only rule")
 		var video bool
-		require.NoError(t, pool.QueryRow(ctx, `SELECT (d.payload->>'video')::boolean FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
-			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3`, quiet, kind.ChatCallPurpose, recipient).Scan(&video))
+		var expires int64
+		require.NoError(t, pool.QueryRow(ctx, `SELECT (d.payload->>'video')::boolean,(d.payload->>'expires')::bigint FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3`, quiet, kind.ChatCallPurpose, recipient).Scan(&video, &expires))
 		require.True(t, video, "a video call rings as one")
+		require.Equal(t, int64(1767000030000), expires, "the ring's push expires at its sender_ts plus lifetime")
 		require.Zero(t, rings(sender), "the caller is not rung")
 		tag(quiet, app.MatrixMutedTag, http.MethodPut, []byte("{}"))
 		ring("muted-ring")
@@ -729,16 +736,45 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		}
 		transports := notificationTransports{store: store, blocksEmail: emptyTestEmailBlacklist, senders: map[string]app.NotificationSender{
 			"matrix": push.MatrixGateway{Client: gateway.Client(), Matrix: stack.ids}.Send}}
+		// unreadRooms is how many of the recipient's direct and group rooms their Matrix sync shows with notifications.
+		unreadRooms := func() float64 {
+			t.Helper()
+			var sync struct {
+				Rooms struct {
+					Join map[string]struct {
+						Unread app.ConversationUnread `json:"unread_notifications"`
+					}
+				}
+			}
+			require.NoError(t, json.Unmarshal(stack.call(t, stack.core, http.MethodGet, "/_matrix/client/v3/sync", "recipient", "", nil, http.StatusOK), &sync))
+			rows, err := pool.Query(ctx, `SELECT r.id FROM room r JOIN credential c ON c.resource_id=r.id WHERE c.actor_id=$1 AND r.kind IN ('direct','group')`, recipient)
+			require.NoError(t, err)
+			conversations, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+			require.NoError(t, err)
+			var n float64
+			for _, room := range conversations {
+				if sync.Rooms.Join[stack.ids.Room(room)].Unread.Notifications > 0 {
+					n++
+				}
+			}
+			return n
+		}
+		caller := app.WithMessageIdentity(app.WithActor(ctx, app.ActorContext{Requester: sender, Effective: sender}),
+			app.MessageIdentity{DeviceID: "PUSHER-RING", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
+		_, err = store.WriteCallEvent(caller, app.CallEvent{Room: direct, Type: "org.matrix.msc4075.rtc.notification", Txn: "pusher-ring",
+			Content: json.RawMessage(fmt.Sprintf(`{"notification_type":"ring","m.mentions":{"user_ids":[%q]}}`, stack.ids.User(recipient)))})
+		require.NoError(t, err)
 		directEvent := stack.send(t, direct, "pusher-direct", plain, http.StatusOK)
 		intake(direct)
 		row, n := latest(direct, recipient)
-		require.Equal(t, 1, n)
+		require.Equal(t, 2, n, "the ring that names the recipient and the message each reach the pusher")
 		require.NoError(t, transports.send(ctx, row))
 		got := <-received
 		require.Equal(t, directEvent, got.EventID)
 		require.Equal(t, stack.ids.Room(direct), got.RoomID)
 		require.Equal(t, "high", got.Prio, "a direct message sounds, so it goes at high priority")
-		require.Nil(t, got.Counts)
+		require.Equal(t, map[string]any{"unread": unreadRooms(), "missed_calls": float64(1)}, got.Counts,
+			"the counts are the owner's rooms with notifications, as their sync shows them, and the unread ring")
 		require.Equal(t, []map[string]any{{"app_id": "io.element.fixture", "pushkey": "PUSHKEY-A", "data": map[string]any{"format": "event_id_only"}}},
 			got.Devices, "the device's data goes without its url")
 		require.ErrorIs(t, transports.send(ctx, app.NotificationDelivery{OutboxID: row.OutboxID, Recipient: &recipient, Channel: "push",
@@ -757,6 +793,42 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		got = <-received
 		require.Equal(t, groupEvent, got.EventID)
 		require.Equal(t, "low", got.Prio, "a group message only notifies, so it goes at low priority")
+		// The intake evaluates every default rule as the counts do: the recipient's display name highlights, a room
+		// mention highlights only from a sender at the room's notification level, and an edit newly mentioning the
+		// recipient pushes the edit event.
+		pushedAs := func(txn string, content string) (string, string) {
+			t.Helper()
+			// The recipient's earlier pushes leave this minute's push allowance (the platform's max_per_minute).
+			_, err := pool.Exec(ctx, `UPDATE notification_delivery SET created_at=created_at-interval '1 minute' WHERE recipient_id=$1`, recipient)
+			require.NoError(t, err)
+			event := stack.send(t, otherGroup, txn, []byte(content), http.StatusOK)
+			intake(otherGroup)
+			row, _ := latest(otherGroup, recipient)
+			require.NoError(t, transports.send(ctx, row))
+			got := <-received
+			require.Equal(t, event, got.EventID, "the gateway fetches the event sent")
+			return got.EventID, got.Prio
+		}
+		var recipientName string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT display_name FROM profile WHERE entity_id=$1`, recipient).Scan(&recipientName))
+		event, prio := pushedAs("pusher-named", fmt.Sprintf(`{"msgtype":"m.text","body":"hello %s"}`, recipientName))
+		require.Equal(t, "high", prio, "the recipient's display name highlights")
+		_, prio = pushedAs("pusher-room-member", `{"msgtype":"m.text","body":"all","m.mentions":{"room":true}}`)
+		require.Equal(t, "low", prio, "a member's room mention only notifies")
+		_, err = pool.Exec(ctx, `UPDATE credential SET role='admin' WHERE actor_id=$1 AND resource_id=$2`, sender, otherGroup)
+		require.NoError(t, err)
+		_, prio = pushedAs("pusher-room-admin", `{"msgtype":"m.text","body":"all","m.mentions":{"room":true}}`)
+		require.Equal(t, "high", prio, "the admin's room mention highlights")
+		edit, prio := pushedAs("pusher-edit", fmt.Sprintf(`{"msgtype":"m.text","body":"* edited","m.mentions":{"user_ids":[%[1]q]},
+			"m.new_content":{"msgtype":"m.text","body":"edited","m.mentions":{"user_ids":[%[1]q]}},"m.relates_to":{"rel_type":"m.replace","event_id":%[2]q}}`,
+			stack.ids.User(recipient), event))
+		require.NotEqual(t, event, edit)
+		require.Equal(t, "high", prio, "an edit newly mentioning the recipient pushes the edit event, highlighted")
+		_, before = latest(otherGroup, recipient)
+		stack.send(t, otherGroup, "pusher-notice", []byte(`{"msgtype":"m.notice","body":"bot"}`), http.StatusOK)
+		intake(otherGroup)
+		_, n = latest(otherGroup, recipient)
+		require.Equal(t, before, n, "suppress_notices keeps a notice from the pusher")
 		_, before := latest(group, recipient)
 		stack.send(t, group, "pusher-muted", plain, http.StatusOK)
 		intake(group)

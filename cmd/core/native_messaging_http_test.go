@@ -1066,6 +1066,9 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		matrix.mount(private, logger)
 		served := forwardMatrixTestRequests(private, private, false)
 		callRoom := convRoom(t, pool, member, peer, false)
+		// The caller holds the room's admin role, as a group's creator does, so its room-wide rings ring (MSC4075 rules).
+		_, err = pool.Exec(t.Context(), `UPDATE credential SET role='admin' WHERE actor_id=$1 AND resource_id=$2`, member, callRoom)
+		require.NoError(t, err)
 		testMountedMatrixCall(t, pool, served, matrixclient.MatrixIDs{Server: cfg.Matrix.ServerName}, callRoom, member,
 			cookie(member, memberSub), cookie(peer, peerSub))
 	})

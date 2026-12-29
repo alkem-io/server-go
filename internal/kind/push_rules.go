@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 //go:embed default_push_rules.json
@@ -98,12 +100,19 @@ func (s PushSettings) actions(kind string, rule PushRule) []any {
 	return rule.Actions
 }
 
-// PushEvent is what Core's evaluation reads of a chat event, for one reader.
+// PushEvent is what Core's evaluation reads of an event, for one reader: the facts the default rules' conditions test.
+// A count supplies the body facts its read matched (Content, DisplayName, AtRoom); a single event supplies its Body.
 type PushEvent struct {
-	Direct, Notice, Ring, CallInvite, MentionsMe bool
-	// Keyword marks an event already known to match the reader's keyword rules (a count); else Body is matched.
-	Keyword bool
-	Body    string
+	Direct, Notice, Ring, CallInvite, Edit, Member, Reaction bool
+	// Its intentional mentions (m.mentions): whether it carries them, names the reader, mentions the room.
+	HasMentions, MentionsMe, RoomMention bool
+	// The sender's power level reaches the room's notifications.room level (sender_notification_permission).
+	SenderNotifies bool
+	// 1 + the position of the first enabled content rule matching the body, 0 for none; the body contains the reader's
+	// display name; it contains @room.
+	Content             int
+	DisplayName, AtRoom bool
+	Body                string
 	// The reader's notification level of the event's room.
 	Muted, MentionsOnly bool
 }
@@ -114,37 +123,72 @@ type PushOutcome struct {
 	Sound             string
 }
 
-// PushRules evaluates a person's ruleset on the chat events Core notifies of: messages, rings and call invites. It
-// matches the server default rules whose conditions those events decide, the person's keyword rules, a room's mute and
-// its mentions-only room rule; a default rule whose condition Core does not evaluate never matches (#375).
+// PushRules evaluates a person's ruleset on an event: every server default rule by its conditions, their keyword rules,
+// a room's mute and its mentions-only room rule (#375). An event type this server never carries (invites, polls,
+// encrypted events, tombstones, server ACLs) matches no rule, as there is no such event.
 type PushRules struct {
 	settings PushSettings
-	keywords []*regexp.Regexp // one per keyword rule, nil for a pattern that cannot compile
+	content  []PushRule // the enabled content rules in order: the person's keywords, then .m.rule.contains_user_name
+	patterns []string   // their body patterns
+	compiled []*regexp.Regexp
+	name     string // the reader's display name pattern, "" without a name
+	named    *regexp.Regexp
 }
 
-func NewPushRules(settings PushSettings) PushRules {
-	rules := PushRules{settings: settings, keywords: make([]*regexp.Regexp, len(settings.Content))}
-	for i, rule := range settings.Content {
-		rules.keywords[i], _ = regexp.Compile("(?i)" + keywordPattern(rule.Pattern))
+// NewPushRules is the reader's rules: their settings, their localpart (the user name rule's pattern) and their display
+// name. A rule whose pattern cannot compile matches nothing.
+func NewPushRules(settings PushSettings, reader uuid.UUID, displayName string) PushRules {
+	rules := PushRules{settings: settings}
+	for _, rule := range append(append([]PushRule{}, settings.Content...), serverPushRules["content"]...) {
+		if rule.Default {
+			rule.Enabled, rule.Actions = settings.enabled("content", rule), settings.actions("content", rule)
+			rule.Pattern = strings.ReplaceAll(rule.Pattern, "__localpart__", reader.String())
+		}
+		pattern := globPattern(rule.Pattern)
+		if compiled, err := regexp.Compile("(?i)" + pattern); rule.Enabled && err == nil {
+			rules.content, rules.patterns, rules.compiled = append(rules.content, rule), append(rules.patterns, pattern), append(rules.compiled, compiled)
+		}
+	}
+	if displayName != "" {
+		pattern := globPattern(displayName)
+		if compiled, err := regexp.Compile("(?i)" + pattern); err == nil {
+			rules.name, rules.named = pattern, compiled
+		}
 	}
 	return rules
 }
 
-// KeywordPattern is one case-insensitive pattern matching any enabled keyword rule, "" without one; a count read
-// matches bodies with it.
-func (r PushRules) KeywordPattern() string {
-	var patterns []string
-	for i, rule := range r.settings.Content {
-		if rule.Enabled && r.keywords[i] != nil {
-			patterns = append(patterns, keywordPattern(rule.Pattern))
+// Content is 1 + the position of the first enabled content rule matching the body, 0 for none.
+func (r PushRules) Content(body string) int {
+	for i, compiled := range r.compiled {
+		if compiled.MatchString(body) {
+			return i + 1
 		}
 	}
-	return strings.Join(patterns, "|")
+	return 0
 }
 
-// keywordPattern is a content rule's glob as a regular expression: it matches a substring of the body that starts and
-// ends at a word boundary, the body's start or end or a character outside [A-Za-z0-9_] (Matrix glob-style matching).
-func keywordPattern(glob string) string {
+// Patterns are the body patterns a count read matches case-insensitively: the enabled content rules' and the reader's
+// display name's ("" without one).
+func (r PushRules) Patterns() ([]string, string) {
+	return r.patterns, r.name
+}
+
+// AtRoomPattern is .m.rule.roomnotif's body pattern.
+var AtRoomPattern = globPattern("@room")
+
+var atRoom = regexp.MustCompile("(?i)" + AtRoomPattern)
+
+// MentionsRoom is whether an event's room mention or body asks to notify the whole room, so its sender's power level
+// decides a rule.
+func MentionsRoom(roomMention bool, body string) bool {
+	return roomMention || atRoom.MatchString(body)
+}
+
+// globPattern is a Matrix glob as a regular expression: it matches a substring of the body that starts and ends at a
+// word boundary, the body's start or end or a character outside [A-Za-z0-9_] (glob-style matching of event_match on
+// content.body, of contains_display_name and of content rules).
+func globPattern(glob string) string {
 	var b strings.Builder
 	for _, r := range glob {
 		switch r {
@@ -159,44 +203,71 @@ func keywordPattern(glob string) string {
 	return `(^|\W)(` + b.String() + `)(\W|$)`
 }
 
+// message is an m.room.message event: a message, a notice or an edit.
+func message(e PushEvent) bool { return !e.Ring && !e.CallInvite && !e.Member && !e.Reaction }
+
+func never(PushEvent) bool { return false }
+
+// pushRuleMatches is each server default rule's conditions over the event's facts. The legacy mention rules skip an
+// event that carries intentional mentions (MSC3952), as Matrix servers do.
 var pushRuleMatches = map[string]func(PushEvent) bool{
 	".m.rule.master":                               func(PushEvent) bool { return true },
 	".m.rule.suppress_notices":                     func(e PushEvent) bool { return e.Notice },
+	".m.rule.member_event":                         func(e PushEvent) bool { return e.Member },
 	".org.matrix.msc4075.rule.rtc.invite_for_me":   func(e PushEvent) bool { return e.Ring && e.MentionsMe },
-	".org.matrix.msc4075.rule.rtc.invite_for_room": func(e PushEvent) bool { return e.Ring },
+	".org.matrix.msc4075.rule.rtc.invite_for_room": func(e PushEvent) bool { return e.Ring && e.RoomMention && e.SenderNotifies },
 	".m.rule.is_user_mention":                      func(e PushEvent) bool { return e.MentionsMe },
+	".m.rule.contains_display_name":                func(e PushEvent) bool { return message(e) && !e.HasMentions && e.DisplayName },
+	".m.rule.is_room_mention":                      func(e PushEvent) bool { return e.RoomMention && e.SenderNotifies },
+	".m.rule.roomnotif":                            func(e PushEvent) bool { return message(e) && !e.HasMentions && e.AtRoom && e.SenderNotifies },
+	".m.rule.reaction":                             func(e PushEvent) bool { return e.Reaction },
+	".m.rule.suppress_edits":                       func(e PushEvent) bool { return e.Edit },
 	".m.rule.call":                                 func(e PushEvent) bool { return e.CallInvite },
-	".m.rule.room_one_to_one":                      func(e PushEvent) bool { return e.Direct && !e.Ring && !e.CallInvite },
-	".m.rule.message":                              func(e PushEvent) bool { return !e.Ring && !e.CallInvite },
+	".m.rule.room_one_to_one":                      func(e PushEvent) bool { return e.Direct && message(e) },
+	".m.rule.message":                              message,
+	// Event types this server never carries: no invite membership, poll, encrypted event, tombstone or server ACL exists.
+	".m.rule.invite_for_me":                          never,
+	".m.rule.tombstone":                              never,
+	".m.rule.room.server_acl":                        never,
+	".org.matrix.msc3930.rule.poll_response":         never,
+	".m.rule.encrypted_room_one_to_one":              never,
+	".m.rule.encrypted":                              never,
+	".org.matrix.msc3930.rule.poll_start_one_to_one": never,
+	".org.matrix.msc3930.rule.poll_start":            never,
+	".org.matrix.msc3930.rule.poll_end_one_to_one":   never,
+	".org.matrix.msc3930.rule.poll_end":              never,
 }
 
 // Evaluate is the outcome of the first enabled rule that matches, in the server's order; none matching notifies nothing.
 func (r PushRules) Evaluate(e PushEvent) PushOutcome {
+	if e.Body != "" && message(e) {
+		e.Content, e.DisplayName, e.AtRoom = r.Content(e.Body), r.named != nil && r.named.MatchString(e.Body), atRoom.MatchString(e.Body)
+	}
 	for _, kind := range PushRuleKinds {
-		switch {
-		case kind == "content":
-			if outcome, matched := r.keyword(e); matched {
-				return outcome
-			}
-		case kind == "room" && e.MentionsOnly:
-			return PushOutcome{}
-		}
-		for i, rule := range serverPushRules[kind] {
-			if kind == "override" && i == 1 && e.Muted { // the room's mute follows the master rule
-				return PushOutcome{}
-			}
-			if match := pushRuleMatches[rule.ID]; match != nil && r.settings.enabled(kind, rule) && match(e) {
-				return pushOutcome(r.settings.actions(kind, rule))
-			}
+		if outcome, decided := r.evaluateKind(kind, e); decided {
+			return outcome
 		}
 	}
 	return PushOutcome{}
 }
 
-func (r PushRules) keyword(e PushEvent) (PushOutcome, bool) {
-	for i, rule := range r.settings.Content {
-		if rule.Enabled && r.keywords[i] != nil && (e.Keyword || r.keywords[i].MatchString(e.Body)) {
-			return pushOutcome(rule.Actions), true
+// evaluateKind is the outcome of the first enabled rule of the kind that matches, if one does.
+func (r PushRules) evaluateKind(kind string, e PushEvent) (PushOutcome, bool) {
+	switch kind {
+	case "content": // the server content rule is among r.content
+		if e.Content > 0 && (!e.HasMentions || r.content[e.Content-1].ID != ".m.rule.contains_user_name") {
+			return pushOutcome(r.content[e.Content-1].Actions), true
+		}
+		return PushOutcome{}, false
+	case "room":
+		return PushOutcome{}, e.MentionsOnly
+	}
+	for i, rule := range serverPushRules[kind] {
+		if kind == "override" && i == 1 && e.Muted { // the room's mute follows the master rule
+			return PushOutcome{}, true
+		}
+		if r.settings.enabled(kind, rule) && pushRuleMatches[rule.ID](e) {
+			return pushOutcome(r.settings.actions(kind, rule)), true
 		}
 	}
 	return PushOutcome{}, false

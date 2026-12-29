@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -23,8 +24,8 @@ type FCM struct {
 	Endpoint string
 	Project  string
 	Tokens   oauth2.TokenSource
-	// App marks a configured push app (#264): its data carries the structured keys, and a ringing call goes as a
-	// high-priority data message that wakes the app to ring (#265).
+	// App marks a configured push app (#264): it gets a data-only message of the structured keys, at high priority for
+	// a message or a ringing call, which expires with the ring (#265).
 	App    bool
 	Matrix matrixclient.MatrixIDs
 }
@@ -49,14 +50,21 @@ func (s FCM) Send(ctx context.Context, device, _ string, _, content json.RawMess
 	if message.Tag != "" {
 		fcmMessage["android"] = map[string]any{"notification": map[string]string{"tag": message.Tag}}
 	}
-	if s.App {
-		data := structured(s.Matrix, message)
-		data["url"] = message.URL
-		fcmMessage["data"] = data
-		if message.Caller != nil {
-			delete(fcmMessage, "notification")
-			fcmMessage["android"] = map[string]any{"priority": "high"}
+	if s.App { // data-only, so the app's messaging service always runs and fetches what it shows
+		data, android := structured(s.Matrix, message), map[string]any{"priority": "normal"}
+		if message.Badge != nil {
+			data["unread_count"] = strconv.FormatInt(*message.Badge, 10)
 		}
+		if message.Tag != "" {
+			data["tag"] = message.Tag
+		}
+		if data["type"] != "activity" { // a message or a ring is not delayed by Doze
+			android["priority"] = "high"
+		}
+		if message.Expires != nil {
+			android["ttl"] = strconv.FormatInt(max(0, expiresAt(*message.Expires)-time.Now().Unix()), 10) + "s"
+		}
+		fcmMessage = map[string]any{"token": device, "data": data, "android": android}
 	}
 	payload := map[string]any{"message": fcmMessage}
 	endpoint := s.Endpoint + "/v1/projects/" + url.PathEscape(s.Project) + "/messages:send"

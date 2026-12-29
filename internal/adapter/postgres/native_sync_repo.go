@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -356,50 +357,168 @@ func readConversationUnread(ctx context.Context, bound *BoundStore, page *app.Co
 		}
 		settings = all[reader]
 	}
-	rules := kind.NewPushRules(settings)
-	ids := make([]uuid.UUID, 0, len(rooms))
+	counted := make(map[uuid.UUID]unreadRoom, len(rooms))
 	index := make(map[uuid.UUID]int, len(rooms))
+	var name string
 	for i := range rooms {
 		rooms[i].Unread = &app.ConversationUnread{}
 		// A muted room counts nothing, as a Matrix server counts a room under a dont_notify override rule.
 		if !rooms[i].State.IsSpace && !rooms[i].Tags[app.MatrixMutedTag] {
-			index[rooms[i].ID] = i
-			ids = append(ids, rooms[i].ID)
+			index[rooms[i].ID], name = i, rooms[i].ViewerName // the reader's display name, the same in every room
+			counted[rooms[i].ID] = unreadRoom{direct: rooms[i].DirectPeer != uuid.Nil, conversation: rooms[i].IsConversation,
+				mentionsOnly: rooms[i].Tags[app.MatrixMentionsOnlyTag]}
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	const (
-		callInvite      = "m.call.invite"
-		callNotify      = "org.matrix.msc4075.call.notify"
-		rtcNotification = "org.matrix.msc4075.rtc.notification"
-	)
-	rows, err := bound.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
-		Rooms: ids, ByThread: byThread, Recipient: reader, Keywords: keywordPattern(rules),
-		CallTypes: []string{callInvite, callNotify, rtcNotification},
+	counts, err := bound.countUnread(ctx, kind.NewPushRules(settings, reader, name), counted, sqlc.NativeSyncUnreadParams{
+		Recipient: reader, ByThread: byThread, CallTypes: matrixCallTypes,
 	})
 	if err != nil {
 		return fmt.Errorf("read Matrix unread counts: %w", err)
 	}
-	for _, row := range rows {
-		// Like Synapse's .m.rule.call, an incoming ring notifies without a highlight.
-		if row.CallType != "" && row.CallType != callInvite && !app.RTCRings(row.CallType, row.NotifyType, row.NotificationType) {
-			continue
-		}
-		room := &rooms[index[row.RoomID]]
-		count := pushUnread(rules, row, room.DirectPeer != uuid.Nil, room.Tags[app.MatrixMentionsOnlyTag])
-		if row.ThreadRoot == uuid.Nil {
+	for key, count := range counts {
+		room := &rooms[index[key[0]]]
+		if key[1] == uuid.Nil {
 			room.Unread.Notifications += count.Notifications
 			room.Unread.Highlights += count.Highlights
-		} else {
-			if room.UnreadThreads == nil {
-				room.UnreadThreads = make(map[uuid.UUID]app.ConversationUnread)
-			}
-			room.UnreadThreads[row.ThreadRoot] = count
+			continue
 		}
+		if room.UnreadThreads == nil {
+			room.UnreadThreads = make(map[uuid.UUID]app.ConversationUnread)
+		}
+		room.UnreadThreads[key[1]] = count.ConversationUnread
 	}
 	return nil
+}
+
+// matrixCallTypes are the call signals a count reads: Matrix VoIP invites and MSC4075 call notifications, which count
+// when they ring.
+var matrixCallTypes = []string{"m.call.invite", "org.matrix.msc4075.call.notify", "org.matrix.msc4075.rtc.notification"}
+
+// unreadRoom is a room a count reads, as the push rules see it, with the reader's mentions-only level of it.
+type unreadRoom struct{ direct, conversation, mentionsOnly bool }
+
+// unreadCount is a room or thread lane's unread events counted under the reader's push rules, and the rings and call
+// invites among its notifications.
+type unreadCount struct {
+	app.ConversationUnread
+	calls int64
+}
+
+// countUnread counts the rooms' unread events under the reader's push rules (#375), keyed by room and thread lane (nil
+// for the main timeline, and for every event without byThread). The read groups the events by each fact a default
+// rule's condition tests; each group is evaluated once, with the sender's power level read for an event that may ask to
+// notify the whole room.
+func (s *BoundStore) countUnread(ctx context.Context, rules kind.PushRules, rooms map[uuid.UUID]unreadRoom, params sqlc.NativeSyncUnreadParams) (map[[2]uuid.UUID]unreadCount, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	params.Rooms = slices.Collect(maps.Keys(rooms))
+	var name string
+	params.Contents, name = rules.Patterns()
+	params.AtRoom = kind.AtRoomPattern
+	if name != "" {
+		params.DisplayName = &name
+	}
+	rows, err := s.q.NativeSyncUnread(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	notifiers := make(map[uuid.UUID]bool)
+	for _, row := range rows {
+		if row.Notifier != uuid.Nil {
+			notifiers[row.RoomID] = true
+		}
+	}
+	notifies, err := s.roomNotifiers(ctx, notifiers, func(room uuid.UUID) bool { return rooms[room].conversation })
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[[2]uuid.UUID]unreadCount)
+	for _, row := range rows {
+		event, counted := unreadEvent(row, params.Recipient)
+		if !counted {
+			continue
+		}
+		if row.Content {
+			event.Content = rules.Content(row.ContentBody)
+		}
+		room := rooms[row.RoomID]
+		event.Direct, event.MentionsOnly = room.direct, room.mentionsOnly
+		event.SenderNotifies = notifies[[2]uuid.UUID{row.RoomID, row.Notifier}]
+		notifications, highlights := rules.Count(event, row.Events)
+		key := [2]uuid.UUID{row.RoomID, row.ThreadRoot}
+		count := counts[key]
+		count.Notifications += notifications
+		count.Highlights += highlights
+		if event.Ring || event.CallInvite {
+			count.calls += notifications
+		}
+		counts[key] = count
+	}
+	return counts, nil
+}
+
+// unreadEvent is a counted group's facts, false for a call signal that neither rings nor invites.
+func unreadEvent(row sqlc.NativeSyncUnreadRow, reader uuid.UUID) (kind.PushEvent, bool) {
+	event := kind.PushEvent{Notice: row.Notice, HasMentions: row.HasMentions, MentionsMe: row.MentionsMe, RoomMention: row.RoomMention,
+		DisplayName: row.DisplayName, AtRoom: row.AtRoom,
+		Edit: row.Kind == "replace", Member: row.Kind == "member", Reaction: row.Kind == "reaction"}
+	switch {
+	case row.Kind != "call_notify":
+		return event, true
+	case row.CallType == "m.call.invite":
+		event.CallInvite = true
+		return event, true
+	case !app.RTCRings(row.CallType, row.NotifyType, row.NotificationType):
+		return event, false
+	}
+	event.Ring = true
+	actors, room, present := storedMentions(row.CallMentions)
+	event.HasMentions, event.RoomMention, event.MentionsMe = present, room, slices.Contains(actors, reader)
+	return event, true
+}
+
+// storedMentions is an event's stored mentions (a message's, or a call signal's m.mentions as sent): the local users they
+// name by Matrix user id, their room mention and whether there are any.
+func storedMentions(raw json.RawMessage) ([]uuid.UUID, bool, bool) {
+	var mentions struct {
+		UserIDs []string `json:"user_ids"`
+		Room    bool     `json:"room"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &mentions) != nil {
+		return nil, false, len(raw) != 0
+	}
+	actors := make([]uuid.UUID, 0, len(mentions.UserIDs))
+	for _, user := range mentions.UserIDs {
+		local, _, _ := strings.Cut(strings.TrimPrefix(user, "@"), ":")
+		if actor, err := uuid.Parse(local); err == nil && strings.HasPrefix(user, "@") {
+			actors = append(actors, actor)
+		}
+	}
+	return actors, mentions.Room, true
+}
+
+// roomNotifiers is who may notify each of the rooms as a whole: a member whose power level reaches its notifications.room
+// level, 50, which DELETE_MESSAGE gives, and GRANT in a direct or group room (the power levels clients read).
+func (s *BoundStore) roomNotifiers(ctx context.Context, rooms map[uuid.UUID]bool, conversation func(uuid.UUID) bool) (map[[2]uuid.UUID]bool, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	read := make([]NativeRosterRoom, 0, len(rooms))
+	for room := range rooms {
+		read = append(read, NativeRosterRoom{Room: room, Messaging: conversation(room)})
+	}
+	holders, err := ReadNativeRosterHolders(ctx, s, read)
+	if err != nil {
+		return nil, err
+	}
+	notifies := make(map[[2]uuid.UUID]bool, len(holders))
+	for _, holder := range holders {
+		if holder.Privilege == "DELETE_MESSAGE" || holder.Privilege == "GRANT" && conversation(holder.Room) {
+			notifies[[2]uuid.UUID{holder.Room, holder.Actor}] = true
+		}
+	}
+	return notifies, nil
 }
 
 func readSyncRoomMarkers(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom, since *string, fresh []uuid.UUID,
@@ -618,35 +737,4 @@ func conversationRecord(ctx context.Context, row sqlc.NativeSyncConversationTime
 			DisplayName: row.Name, MimeType: row.Mime, Size: row.Size, ContentMetadata: row.ContentMetadata}
 	}
 	return record
-}
-
-// pushUnread is a row of unread events counted under the reader's push rules: a row of rings or call invites by its
-// kind, a row of messages as its plain messages, its mentions of the reader and its keyword messages (#375).
-func pushUnread(rules kind.PushRules, row sqlc.NativeSyncUnreadRow, direct, mentionsOnly bool) app.ConversationUnread {
-	var count app.ConversationUnread
-	add := func(event kind.PushEvent, n int64) {
-		event.Direct, event.MentionsOnly = direct, mentionsOnly
-		notifications, highlights := rules.Count(event, n)
-		count.Notifications += notifications
-		count.Highlights += highlights
-	}
-	switch row.CallType {
-	case "":
-		add(kind.PushEvent{}, row.Notifications-row.Highlights-row.Keywords)
-		add(kind.PushEvent{MentionsMe: true}, row.Highlights)
-		add(kind.PushEvent{Keyword: true}, row.Keywords)
-	case "m.call.invite":
-		add(kind.PushEvent{CallInvite: true}, row.Notifications)
-	default:
-		add(kind.PushEvent{Ring: true}, row.Notifications)
-	}
-	return count
-}
-
-// keywordPattern is the count read's keyword pattern, nil without keyword rules.
-func keywordPattern(rules kind.PushRules) *string {
-	if pattern := rules.KeywordPattern(); pattern != "" {
-		return &pattern
-	}
-	return nil
 }

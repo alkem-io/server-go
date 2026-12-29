@@ -35,6 +35,10 @@ type ChatNotificationFact struct {
 	ReplyTo   *uuid.UUID  `json:"reply_to_id"`
 	Mentioned []uuid.UUID `json:"mentioned_actor_ids"`
 	Video     bool        `json:"video"` // a ring's m.call.intent is video
+	// Expires is when a ring stops ringing, its sender_ts plus lifetime (unix ms), if it states them.
+	Expires *int64 `json:"expires_ms"`
+	// Edit is the edit event of a message's text change, the event its own push rules evaluate (#375).
+	Edit *uuid.UUID `json:"edit_id"`
 }
 
 type ChatNotificationSource struct {
@@ -42,6 +46,10 @@ type ChatNotificationSource struct {
 	Parent, Author                               uuid.UUID
 	ReplyAuthor                                  *uuid.UUID
 	Notice                                       bool // an m.notice, which Matrix's suppress_notices rule keeps out of every notification
+	// The event's intentional mentions (m.mentions): whether it carries them, its room mention, and the local users a
+	// call signal's mentions name (a message's are its fact's).
+	HasMentions, RoomMention bool
+	Mentioned                []uuid.UUID
 }
 
 type NotificationUnreadRoom struct {
@@ -111,6 +119,11 @@ func chatNoticeFor(recipients chatRecipients, needsPost bool, render chatRendere
 			}
 		}
 		audience := recipients(fact, room, post)
+		if audience.Push != nil {
+			if err := completePush(ctx, reads, fact, room, audience.Push); err != nil {
+				return NotificationAudience{}, nil, err
+			}
+		}
 		if render == nil || !audience.hasRecipients() {
 			return audience, nil, nil
 		}
@@ -132,25 +145,54 @@ func chatParticipants(roomKind string) chatRecipients {
 	}
 }
 
-// A muted conversation does not ring (FC-CHAT-MUTE); the caller's own devices do not either.
+// completePush fills a chat event's push facts that hold for every reader: its intentional mentions and, when it asks
+// to notify the whole room, whether its sender may (sender_notification_permission).
+func completePush(ctx context.Context, reads NotificationReads, fact ChatNotificationFact, room ChatNotificationSource, push *PushEvent) error {
+	push.HasMentions, push.RoomMention = room.HasMentions, room.RoomMention
+	if !MentionsRoom(push.RoomMention, push.Body) {
+		return nil
+	}
+	var err error
+	push.SenderNotifies, err = reads.NotifiesRoom(ctx, fact.Room, room.Author, room.Kind == "direct" || room.Kind == "group")
+	return err
+}
+
+// A ring alerts whom its sender's ring rules reach (a mute silences it, FC-CHAT-MUTE); the caller's own devices do not
+// ring.
 func callRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
 	audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).when(room.Kind == "direct" || room.Kind == "group")
-	audience.MuteRoom, audience.Push = fact.Room, &PushEvent{Direct: room.Kind == "direct", Ring: true}
+	audience.MuteRoom, audience.Mentioned = fact.Room, room.Mentioned
+	audience.Push = &PushEvent{Direct: room.Kind == "direct", Ring: true}
 	return audience
 }
 
 // matrixEvent pushes each event a stock Matrix client's pusher should hear of to its push gateway, as event_id_only
-// (seed decision 2026-12-29, #375): a message sent or a ring in a direct or group room, to each other member with a
-// pusher whose push rules notify them, at the priority those rules give it.
+// (seed decision 2026-12-29, #375): a message sent or edited, or a ring, in a direct or group room, to each other member
+// with a pusher whose push rules notify them, at the priority those rules give it.
 var matrixEvent = resolveNotificationFact(func(ctx context.Context, event OutboxEvent, _ string, reads NotificationReads, fact ChatNotificationFact) (NotificationAudience, NotificationRenderer, error) {
-	room, err := readLiveNotificationSource(reads.Chat(ctx, fact))
 	ring := event.Kind == ChatCallRingingKind
-	if err != nil || room.Notice || !ring && fact.Operation != "sent" {
+	if !ring && fact.Operation != "sent" && fact.Edit == nil {
+		return NotificationAudience{}, nil, nil
+	}
+	room, err := readLiveNotificationSource(reads.Chat(ctx, fact))
+	if err != nil {
 		return NotificationAudience{}, nil, err
 	}
 	audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).when(room.Kind == "direct" || room.Kind == "group")
 	audience.MuteRoom, audience.Mentioned, audience.PushersOnly = fact.Room, append([]uuid.UUID{}, fact.Mentioned...), true
-	audience.Push = &PushEvent{Direct: room.Kind == "direct", Ring: ring, Body: room.Body}
+	audience.Push = &PushEvent{Direct: room.Kind == "direct", Ring: ring, Notice: room.Notice, Edit: fact.Edit != nil}
+	if ring {
+		audience.Mentioned = room.Mentioned
+	} else {
+		audience.Push.Body = room.Body
+	}
+	if err := completePush(ctx, reads, fact, room, audience.Push); err != nil {
+		return NotificationAudience{}, nil, err
+	}
+	pushed := fact.Message
+	if fact.Edit != nil {
+		pushed = *fact.Edit
+	}
 	return audience, func(_ context.Context, input NotificationRenderInput) (json.RawMessage, error) {
 		if input.Channel != "push" {
 			return nil, domain.ErrInvalid
@@ -159,14 +201,14 @@ var matrixEvent = resolveNotificationFact(func(ctx context.Context, event Outbox
 		if input.Push.Highlight || input.Push.Sound != "" {
 			prio = "high"
 		}
-		return json.Marshal(map[string]any{"room": fact.Room, "event": fact.Message, "prio": prio})
+		return json.Marshal(map[string]any{"room": fact.Room, "event": pushed, "prio": prio})
 	}, nil
 })
 
 func callRing(ctx context.Context, read NotificationFaces, _ string, fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) (NotificationRenderer, error) {
 	faces, err := read(ctx, room.Author)
 	payload, _ := json.Marshal(map[string]any{"title": "", "body": "", "url": "/?chat=" + fact.Room.String(), "room": fact.Room,
-		"event": fact.Message, "caller": room.Author, "caller_name": faces[room.Author].DisplayName, "video": fact.Video})
+		"event": fact.Message, "caller": room.Author, "caller_name": faces[room.Author].DisplayName, "video": fact.Video, "expires": fact.Expires})
 	return func(_ context.Context, input NotificationRenderInput) (json.RawMessage, error) {
 		if input.Channel != "push" {
 			return nil, domain.ErrInvalid
@@ -179,7 +221,7 @@ func mentionedUsers(fact ChatNotificationFact, room ChatNotificationSource, _ Co
 	audience := recipientsNamed(fact.Mentioned...).users().except(room.Author).when(room.Kind != "direct")
 	if room.Kind == "group" { // no setting of its own yet: in-app and push follow "You are mentioned", and it sends no e-mail
 		audience.MuteRoom, audience.NoEmail = fact.Room, true
-		audience.Push, audience.Mentioned = &PushEvent{Body: room.Body}, append([]uuid.UUID{}, fact.Mentioned...)
+		audience.Push, audience.Mentioned = &PushEvent{Body: room.Body, Edit: fact.Edit != nil}, append([]uuid.UUID{}, fact.Mentioned...)
 	}
 	return audience
 }

@@ -7,12 +7,15 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -29,8 +32,8 @@ import (
 )
 
 type recordedPush struct {
-	token, pushType, topic, priority string
-	body                             map[string]any
+	token, pushType, topic, priority, expiration string
+	body                                         map[string]any
 }
 
 // The messenger's registrations (#264, #265, #270): chat goes to the existing app unchanged and to the messenger with
@@ -55,7 +58,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 		}
 		mu.Lock()
 		sent = append(sent, recordedPush{token, request.Header.Get("apns-push-type"), request.Header.Get("apns-topic"),
-			request.Header.Get("apns-priority"), body})
+			request.Header.Get("apns-priority"), request.Header.Get("apns-expiration"), body})
 		mu.Unlock()
 	}))
 	server.EnableHTTP2 = true
@@ -143,12 +146,15 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	assert.Equal(t, "net.alkemio.app", legacy.topic)
 	assert.Equal(t, map[string]any{"aps": map[string]any{"alert": map[string]any{"title": "Ann", "body": "sent you a message"},
 		"badge": legacy.body["aps"].(map[string]any)["badge"]}, "url": "/?chat=" + room.String()}, legacy.body, "the existing app's push is unchanged")
-	messenger := chat["alert-token"].body
-	assert.Equal(t, "!"+room.String()+":alkemio.test", messenger["room_id"])
-	assert.Equal(t, "user_conversation_message_direct", messenger["purpose"])
-	assert.Equal(t, map[string]any{"title": "Ann", "body": "sent you a message"}, messenger["aps"].(map[string]any)["alert"])
-	assert.EqualValues(t, 1, messenger["aps"].(map[string]any)["mutable-content"])
-	assert.Equal(t, "!"+room.String()+":alkemio.test", chat["fcm-token"].body["message"].(map[string]any)["data"].(map[string]any)["room_id"])
+	// The messenger's pushes are event_id_only (messaging-app contract): a generic alert, ids and the unread count, no
+	// name, text or link; its extension fetches the rest through the Matrix API.
+	messenger, badge := chat["alert-token"].body, legacy.body["aps"].(map[string]any)["badge"]
+	assert.Equal(t, map[string]any{"aps": map[string]any{"alert": map[string]any{"title": "Alkemio", "body": "New message"}, "badge": badge,
+		"sound": "default", "mutable-content": float64(1), "thread-id": "!" + room.String() + ":alkemio.test"},
+		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "purpose": "user_conversation_message_direct", "unread_count": badge}, messenger)
+	assert.Equal(t, map[string]any{"token": "fcm-token", "android": map[string]any{"priority": "high"}, "data": map[string]any{
+		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "purpose": "user_conversation_message_direct",
+		"unread_count": fmt.Sprint(badge), "tag": "messaging-digest-direct"}}, chat["fcm-token"].body["message"], "FCM gets a data-only message")
 	var late, removed int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE endpoint='late-token'), count(*) FILTER (WHERE endpoint='removed-app-token')
 	 FROM push_subscription WHERE user_id=$1`, recipient).Scan(&late, &removed))
@@ -156,18 +162,24 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	assert.Equal(t, 1, removed, "a registration whose app is no longer configured is kept")
 	assertNotificationDeliveryState(t, ctx, pool, "user_conversation_message_direct", "sent", "", 1)
 
+	expires := time.Now().Add(30 * time.Second).UnixMilli()
 	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
-		"caller": caller, "caller_name": "Ann"})
+		"caller": caller, "caller_name": "Ann", "expires": expires})
 	ring := take()
 	require.ElementsMatch(t, []string{"voip-token", "fcm-token"}, keys(ring), "a ring reaches only call-capable registrations")
 	assert.Equal(t, "voip", ring["voip-token"].pushType)
 	assert.Equal(t, "10", ring["voip-token"].priority)
 	assert.Equal(t, "io.alkem.messenger.voip", ring["voip-token"].topic)
+	assert.Equal(t, strconv.FormatInt((expires+999)/1000, 10), ring["voip-token"].expiration, "a ring's push expires when the ring does")
 	assert.Equal(t, map[string]any{"purpose": kind.ChatCallPurpose, "type": "call", "room_id": "!" + room.String() + ":alkemio.test",
-		"event_id": "$" + event.String(), "sender_id": "@" + caller.String() + ":alkemio.test", "sender_name": "Ann", "has_video": "false"},
+		"event_id": "$" + event.String(), "sender_id": "@" + caller.String() + ":alkemio.test", "has_video": "false"},
 		ring["voip-token"].body)
 	fcmRing := ring["fcm-token"].body["message"].(map[string]any)
-	assert.Equal(t, map[string]any{"priority": "high"}, fcmRing["android"])
+	android := fcmRing["android"].(map[string]any)
+	assert.Equal(t, "high", android["priority"])
+	ttl, err := time.ParseDuration(android["ttl"].(string))
+	require.NoError(t, err)
+	assert.InDelta(t, 30, ttl.Seconds(), 2, "the FCM ring lives as long as the ring")
 	assert.NotContains(t, fcmRing, "notification")
 }
 

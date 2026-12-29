@@ -178,16 +178,18 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 }
 
 // recipientPushRules is what decides whether a chat event notifies each recipient: their notification level of its
-// room, their push rules and whether they have a Matrix pusher, each read once for every recipient (#375).
+// room, their push rules, their display name (for a message's body) and whether they have a Matrix pusher, each read once
+// for every recipient (#375).
 type recipientPushRules struct {
 	levels   map[[2]uuid.UUID]roomLevel
 	rules    map[uuid.UUID]kind.PushRules
 	settings map[uuid.UUID]kind.PushSettings
+	names    map[uuid.UUID]string
 	pushers  map[uuid.UUID]bool
 }
 
 func (s *BoundStore) recipientPushRules(ctx context.Context, rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) (recipientPushRules, error) {
-	var actors, rooms, pushed, pusherCandidates []uuid.UUID
+	var actors, rooms, pushed, named, pusherCandidates []uuid.UUID
 	for _, row := range rows {
 		plan := plans[row.PurposeID]
 		if plan.muteRoom != uuid.Nil {
@@ -195,6 +197,9 @@ func (s *BoundStore) recipientPushRules(ctx context.Context, rows []sqlc.Notific
 		}
 		if plan.push != nil {
 			pushed = append(pushed, row.RecipientID)
+		}
+		if plan.push != nil && plan.push.Body != "" {
+			named = append(named, row.RecipientID)
 		}
 		if plan.pushersOnly {
 			pusherCandidates = append(pusherCandidates, row.RecipientID)
@@ -210,6 +215,9 @@ func (s *BoundStore) recipientPushRules(ctx context.Context, rows []sqlc.Notific
 			return result, err
 		}
 	}
+	if result.names, err = s.displayNames(ctx, named); err != nil {
+		return result, err
+	}
 	if len(pusherCandidates) > 0 {
 		slices.SortFunc(pusherCandidates, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 		withPushers, err := s.q.ActorsWithPushers(ctx, slices.Compact(pusherCandidates))
@@ -221,6 +229,20 @@ func (s *BoundStore) recipientPushRules(ctx context.Context, rows []sqlc.Notific
 		}
 	}
 	return result, nil
+}
+
+// displayNames is each actor's display name, which a message's body may contain.
+func (s *BoundStore) displayNames(ctx context.Context, actors []uuid.UUID) (map[uuid.UUID]string, error) {
+	if len(actors) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(actors, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	faces, err := s.q.NotificationFaceValues(ctx, slices.Compact(actors))
+	names := make(map[uuid.UUID]string, len(faces))
+	for _, face := range faces {
+		names[face.ID] = face.DisplayName
+	}
+	return names, err
 }
 
 // silences drops the reader: one without a pusher from a pushers-only purpose; else, for a chat event, unless their push
@@ -235,7 +257,7 @@ func (r recipientPushRules) silences(plan notificationPurposePlan, reader uuid.U
 	}
 	rules, compiled := r.rules[reader]
 	if !compiled {
-		rules = kind.NewPushRules(r.settings[reader])
+		rules = kind.NewPushRules(r.settings[reader], reader, r.names[reader])
 		r.rules[reader] = rules
 	}
 	event := *plan.push
@@ -328,13 +350,17 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 	}, Chat: func(ctx context.Context, fact kind.ChatNotificationFact) (kind.ChatNotificationSource, error) {
 		if !chatLoaded {
 			row, err := s.q.NotificationChatSource(ctx, sqlc.NotificationChatSourceParams{
-				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo,
+				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo, EditID: fact.Edit,
 			})
 			chatSource = kind.ChatNotificationSource{Kind: row.RoomKind, Parent: row.ParentID, ParentType: row.ParentType,
 				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice, RoomName: row.RoomName}
+			chatSource.Mentioned, chatSource.RoomMention, chatSource.HasMentions = storedMentions(row.Mentions)
 			chatErr, chatLoaded = mapErr(err), true
 		}
 		return chatSource, chatErr
+	}, NotifiesRoom: func(ctx context.Context, room, actor uuid.UUID, conversation bool) (bool, error) {
+		notifies, err := s.roomNotifiers(ctx, map[uuid.UUID]bool{room: true}, func(uuid.UUID) bool { return conversation })
+		return notifies[[2]uuid.UUID{room, actor}], err
 	}, Contact: func(ctx context.Context, fact kind.ContactNotificationFact) (kind.ContactNotificationSource, error) {
 		if !loaded {
 			row, err := s.q.NotificationContactSource(ctx, sqlc.NotificationContactSourceParams{MessageID: fact.Message, Recipient: fact.Recipient})
@@ -771,7 +797,7 @@ func (s *Store) MaterializeDueNotification(ctx context.Context, origin string) (
 }
 
 func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid.UUID, roomKind, purpose, channel string) ([]kind.NotificationUnreadRoom, string, error) {
-	rooms, err := s.q.NotificationDigestRooms(ctx, sqlc.NotificationDigestRoomsParams{Recipient: recipient, RoomKind: roomKind, Purpose: purpose,
+	rooms, err := s.q.NotificationDigestRooms(ctx, sqlc.NotificationDigestRoomsParams{Recipient: recipient, RoomKinds: []string{roomKind}, Purpose: purpose,
 		Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String())})
 	if err != nil || len(rooms) == 0 {
 		return nil, "", err
@@ -787,42 +813,65 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	if !settings.ChannelEnabled(channel, override) {
 		return nil, "", nil
 	}
-	actors, ids := make([]uuid.UUID, len(rooms)), make([]uuid.UUID, len(rooms))
-	for i, room := range rooms {
-		actors[i], ids[i] = recipient, room.ID
-	}
-	levels, err := s.roomLevelPairs(ctx, actors, ids)
-	if err != nil {
-		return nil, "", err
-	}
-	pushSettings, err := s.readPushSettings(ctx, actors[:1])
-	if err != nil {
-		return nil, "", err
-	}
-	rules := kind.NewPushRules(pushSettings[recipient])
-	names := make(map[uuid.UUID]string, len(rooms))
-	for _, room := range rooms {
-		names[room.ID] = room.Name
-	}
-	ids = slices.DeleteFunc(ids, func(room uuid.UUID) bool { return levels[[2]uuid.UUID{recipient, room}].muted })
-	if len(ids) == 0 {
-		return nil, "", nil
-	}
 	var mentionChannel *string
 	if roomKind == "group" {
 		mentionChannel = &channel
 	}
-	unread, err := s.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
-		Recipient: recipient, Rooms: ids, MentionChannel: mentionChannel, Keywords: keywordPattern(rules),
-	})
-	result := make([]kind.NotificationUnreadRoom, 0, len(unread))
-	for _, row := range unread { // counted under the reader's push rules (#375)
-		count := pushUnread(rules, row, roomKind == "direct", levels[[2]uuid.UUID{recipient, row.RoomID}].mentionsOnly).Notifications
-		if count > 0 {
-			result = append(result, kind.NotificationUnreadRoom{ID: row.RoomID, Name: names[row.RoomID], Count: count})
+	counts, err := s.unreadConversations(ctx, recipient, rooms, sqlc.NativeSyncUnreadParams{MentionChannel: mentionChannel})
+	result := make([]kind.NotificationUnreadRoom, 0, len(counts))
+	for _, room := range rooms { // counted under the reader's push rules (#375)
+		if count := counts[[2]uuid.UUID{room.ID, uuid.Nil}].Notifications; count > 0 {
+			result = append(result, kind.NotificationUnreadRoom{ID: room.ID, Name: room.Name, Count: count})
 		}
 	}
 	return result, rooms[0].FirstName, err
+}
+
+// unreadConversations counts the reader's unread events in their direct and group rooms under their push rules, leaving
+// out the rooms they muted (#375).
+func (s *BoundStore) unreadConversations(ctx context.Context, reader uuid.UUID, rooms []sqlc.NotificationDigestRoomsRow, params sqlc.NativeSyncUnreadParams) (map[[2]uuid.UUID]unreadCount, error) {
+	actors, ids := make([]uuid.UUID, len(rooms)), make([]uuid.UUID, len(rooms))
+	for i, room := range rooms {
+		actors[i], ids[i] = reader, room.ID
+	}
+	levels, err := s.roomLevelPairs(ctx, actors, ids)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := s.readPushSettings(ctx, actors[:1])
+	if err != nil {
+		return nil, err
+	}
+	counted := make(map[uuid.UUID]unreadRoom, len(rooms))
+	for _, room := range rooms {
+		if level := levels[[2]uuid.UUID{reader, room.ID}]; !level.muted {
+			counted[room.ID] = unreadRoom{direct: room.Direct, conversation: true, mentionsOnly: level.mentionsOnly}
+		}
+	}
+	params.Recipient = reader
+	return s.countUnread(ctx, kind.NewPushRules(settings[reader], reader, rooms[0].ViewerName), counted, params)
+}
+
+// MatrixPushCounts is a pusher owner's counts for their push gateway, as a homeserver sends them: the number of their
+// direct and group rooms with unread notifications and their unread rings and call invites there, each under their push
+// rules (#375).
+func (s *Store) MatrixPushCounts(ctx context.Context, owner uuid.UUID) (app.MatrixPushCounts, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.MatrixPushCounts, error) {
+		var counts app.MatrixPushCounts
+		rooms, err := bound.q.NotificationDigestRooms(ctx, sqlc.NotificationDigestRoomsParams{Recipient: owner, RoomKinds: []string{"direct", "group"},
+			Purpose: kind.ChatMatrixEventPurpose, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String())})
+		if err != nil || len(rooms) == 0 {
+			return counts, err
+		}
+		unread, err := bound.unreadConversations(ctx, owner, rooms, sqlc.NativeSyncUnreadParams{CallTypes: matrixCallTypes})
+		for _, count := range unread {
+			if count.Notifications > 0 {
+				counts.Unread++
+			}
+			counts.MissedCalls += count.calls
+		}
+		return counts, err
+	})
 }
 
 func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64, createdAt time.Time, drafts []notificationDraft) error {

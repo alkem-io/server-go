@@ -3,12 +3,16 @@ SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::te
        author.id AS author_id, author.entity_type::text AS author_type,
        COALESCE(edit.body,m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
        COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice,
-       COALESCE(room_profile.display_name,'')::text AS room_name
+       COALESCE(room_profile.display_name,'')::text AS room_name,
+       -- The pushed event's intentional mentions as stored: an edit's own, a message's, a call signal's m.mentions.
+       (CASE WHEN sqlc.narg(edit_id)::uuid IS NOT NULL THEN pushed_edit.payload->'mentions'
+             ELSE COALESCE(m.payload->'mentions',m.payload#>'{content,m.mentions}') END)::jsonb AS mentions
 FROM message m JOIN room r ON r.id=m.scope_id
 LEFT JOIN profile room_profile ON room_profile.entity_id=r.id
 JOIN entity room_entity ON room_entity.id=r.id
 JOIN entity parent ON parent.id=room_entity.parent_id
 JOIN entity author ON author.id=m.sender_id
+LEFT JOIN message pushed_edit ON pushed_edit.id=sqlc.narg(edit_id)::uuid AND pushed_edit.relation_id=m.id
 LEFT JOIN message reply ON reply.id=sqlc.narg(reply_to)::uuid AND reply.scope_id=r.id
                          AND NOT message_redacted(reply.id)
 LEFT JOIN LATERAL (
@@ -42,15 +46,16 @@ SELECT DISTINCT recipient_id FROM removed;
 -- name: NotificationDigestRooms :many
 -- Resolve the recipient's room keys before asking for READ verdicts.
 WITH settings AS MATERIALIZED (
-    SELECT viewer.first_name, purpose.options, preference.email, preference.push
+    SELECT viewer.first_name, viewer_profile.display_name AS viewer_name, purpose.options, preference.email, preference.push
     FROM "user" viewer
     CROSS JOIN attribute_type purpose
+    LEFT JOIN profile viewer_profile ON viewer_profile.entity_id=viewer.id
     LEFT JOIN notification_preference preference ON preference.user_id=viewer.id AND preference.purpose_id=purpose.id
     WHERE viewer.id=sqlc.arg(recipient)::uuid AND purpose.kind='notification' AND purpose.name=sqlc.arg(purpose)::text
 ), rooms AS MATERIALIZED (
     SELECT candidate.id,candidate.kind,candidate.pair_key
     FROM room candidate
-    WHERE EXISTS (SELECT FROM settings) AND candidate.kind::text=sqlc.arg(room_kind)::text
+    WHERE EXISTS (SELECT FROM settings) AND candidate.kind::text=ANY(sqlc.arg(room_kinds)::text[])
       AND candidate.id=ANY(ARRAY(
           SELECT e.id FROM entity e
           WHERE e.parent_id=ANY(ARRAY(SELECT id FROM entity WHERE entity_type='messaging'))
@@ -62,7 +67,7 @@ WITH settings AS MATERIALIZED (
             ))
       ))
 ), readable AS MATERIALIZED (
-    SELECT r.id, CASE WHEN r.kind='direct' AND r.pair_key IS NOT NULL THEN
+    SELECT r.id, r.kind='direct' AS direct, CASE WHEN r.kind='direct' AND r.pair_key IS NOT NULL THEN
         CASE WHEN split_part(r.pair_key,':',1)=sqlc.arg(recipient)::uuid::text THEN split_part(r.pair_key,':',2)::uuid
              ELSE split_part(r.pair_key,':',1)::uuid END END AS peer_id
     FROM (SELECT array_agg(ROW(id,sqlc.arg(privilege)::authz_privilege)::authz_demand) AS demands FROM rooms HAVING count(*)>0) d
@@ -73,8 +78,9 @@ WITH settings AS MATERIALIZED (
     SELECT p.entity_id,p.display_name FROM profile p
     WHERE p.entity_id=ANY(ARRAY(SELECT id FROM readable UNION SELECT peer_id FROM readable WHERE peer_id IS NOT NULL))
 )
-SELECT r.id,COALESCE(peer.display_name,profile.display_name,'')::text AS name,settings.options,
-       settings.email,settings.push,COALESCE(settings.first_name,'')::text AS first_name
+SELECT r.id,r.direct,COALESCE(peer.display_name,profile.display_name,'')::text AS name,settings.options,
+       settings.email,settings.push,COALESCE(settings.first_name,'')::text AS first_name,
+       COALESCE(settings.viewer_name,'')::text AS viewer_name
 FROM readable r CROSS JOIN settings
 LEFT JOIN faces profile ON profile.entity_id=r.id
 LEFT JOIN faces peer ON peer.entity_id=r.peer_id

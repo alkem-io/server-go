@@ -787,7 +787,7 @@ const NativeSyncUnread = `-- name: NativeSyncUnread :many
 WITH whole AS MATERIALIZED (
   -- Each requested room once, with the reader's room-wide receipt.
   SELECT requested.id,COALESCE(receipt.ts,0) AS ts
-  FROM (SELECT DISTINCT unnest($4::uuid[]) AS id) requested
+  FROM (SELECT DISTINCT unnest($6::uuid[]) AS id) requested
   CROSS JOIN LATERAL (
     SELECT max(mark.target_ts) AS ts FROM read_marker mark
     WHERE mark.room_id=requested.id AND mark.reader_id=$2::uuid
@@ -795,11 +795,11 @@ WITH whole AS MATERIALIZED (
   ) receipt
 ), activity AS (
   -- Each requested room's rows after the reader's room-wide receipt.
-  SELECT m.id,m.scope_id,m.reply_root_id,m.payload,m.origin_server_ts,kind.name,
+  SELECT m.id,m.scope_id,m.sender_id,m.relation_id,m.reply_root_id,m.payload,m.origin_server_ts,kind.name,
     COALESCE(m.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid) AS lane,whole.ts AS whole
   FROM whole
   CROSS JOIN LATERAL (
-    SELECT id,scope_id,kind_id,sender_id,owner_actor_id,reply_root_id,payload,origin_server_ts
+    SELECT id,scope_id,kind_id,sender_id,owner_actor_id,relation_id,reply_root_id,payload,origin_server_ts
     FROM message WHERE scope_id=whole.id AND origin_server_ts>whole.ts OFFSET 0
   ) m
   CROSS JOIN LATERAL (
@@ -807,9 +807,9 @@ WITH whole AS MATERIALIZED (
   ) kind
   WHERE m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM $2::uuid
     AND NOT message_redacted(m.id)
-    AND (kind.name='call_notify' AND m.payload->>'type'=ANY($5::text[])
-      OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
-        AND m.payload->>'text_type' IS DISTINCT FROM 'notice')
+    AND (kind.name='call_notify' AND m.payload->>'type'=ANY($7::text[])
+      OR kind.name IN ('text','media','sticker','replace') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
+      OR kind.name IN ('member','reaction'))
 ), lane_receipts AS MATERIALIZED (
   -- The reader's receipt of each main or thread lane that has a row after the room-wide receipt.
   SELECT lanes.scope_id,lanes.lane,receipt.ts
@@ -822,7 +822,7 @@ WITH whole AS MATERIALIZED (
                              ELSE 'root:'||lanes.lane::text END
   ) receipt
 ), unread AS MATERIALIZED (
-  SELECT a.id, a.scope_id, a.reply_root_id, a.payload, a.origin_server_ts, a.name, a.lane, a.whole FROM activity a
+  SELECT a.id, a.scope_id, a.sender_id, a.relation_id, a.reply_root_id, a.payload, a.origin_server_ts, a.name, a.lane, a.whole FROM activity a
   LEFT JOIN (
     SELECT scope_id,lane,max(ts) AS ts FROM lane_receipts GROUP BY scope_id,lane
   ) l ON l.scope_id=a.scope_id AND l.lane=a.lane
@@ -830,30 +830,41 @@ WITH whole AS MATERIALIZED (
 ), mentioned AS (
   SELECT o.payload->>'message_id' AS event_key
   FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
-  WHERE $6::text IS NOT NULL
+  WHERE $8::text IS NOT NULL
     AND d.recipient_id=$2::uuid AND d.purpose='mention'
-    AND d.channel=$6::text AND d.state IN ('sending','sent','sent_unknown')
+    AND d.channel=$8::text AND d.state IN ('sending','sent','sent_unknown')
 )
 SELECT scope_id AS room_id,
   COALESCE(CASE WHEN $1::boolean AND name<>'call_notify' THEN reply_root_id END,
     '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS thread_root,
-  count(*)::bigint AS notifications,
-  count(*) FILTER (WHERE name<>'call_notify' AND payload#>'{mentions,actors}' ? $2::uuid::text)::bigint AS highlights,
-  -- Messages that do not mention the reader but match its keyword rules (#375), Core's pattern, case-insensitively.
-  count(*) FILTER (WHERE name<>'call_notify' AND NOT COALESCE(payload#>'{mentions,actors}' ? $2::uuid::text,false)
-    AND payload->>'body' ~* $3::text)::bigint AS keywords,
+  name::text AS kind,
+  count(*)::bigint AS events,
+  COALESCE(payload->>'text_type'='notice',false)::boolean AS notice,
+  (payload ? 'mentions')::boolean AS has_mentions,
+  COALESCE(payload#>'{mentions,actors}' ? $2::uuid::text,false)::boolean AS mentions_me,
+  COALESCE(payload#>'{mentions,room}'='true'::jsonb,false)::boolean AS room_mention,
+  COALESCE(payload->>'body' ~* ANY($3::text[]),false)::boolean AS content,
+  COALESCE(CASE WHEN payload->>'body' ~* ANY($3::text[]) THEN payload->>'body' END,'')::text AS content_body,
+  COALESCE(payload->>'body' ~* $4::text,false)::boolean AS display_name,
+  COALESCE(payload->>'body' ~* $5::text,false)::boolean AS at_room,
+  COALESCE(CASE WHEN name='call_notify' OR payload#>'{mentions,room}'='true'::jsonb OR payload->>'body' ~* $5::text
+    THEN sender_id END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS notifier,
+  (CASE WHEN name='call_notify' THEN payload#>'{content,m.mentions}' END)::jsonb AS call_mentions,
   (CASE WHEN name='call_notify' THEN payload->>'type' ELSE '' END)::text AS call_type,
   COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notification_type}' END,'')::text AS notification_type,
   COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notify_type}' END,'')::text AS notify_type
 FROM unread
-WHERE NOT EXISTS (SELECT FROM mentioned WHERE mentioned.event_key=unread.id::text)
-GROUP BY 1,2,6,7,8
+WHERE NOT EXISTS (SELECT FROM mentioned WHERE mentioned.event_key IN (unread.id::text,
+  CASE WHEN unread.name='replace' THEN unread.relation_id::text END))
+GROUP BY 1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17
 `
 
 type NativeSyncUnreadParams struct {
 	ByThread       bool
 	Recipient      uuid.UUID
-	Keywords       *string
+	Contents       []string
+	DisplayName    *string
+	AtRoom         string
 	Rooms          []uuid.UUID
 	CallTypes      []string
 	MentionChannel *string
@@ -862,9 +873,18 @@ type NativeSyncUnreadParams struct {
 type NativeSyncUnreadRow struct {
 	RoomID           uuid.UUID
 	ThreadRoot       uuid.UUID
-	Notifications    int64
-	Highlights       int64
-	Keywords         int64
+	Kind             string
+	Events           int64
+	Notice           bool
+	HasMentions      bool
+	MentionsMe       bool
+	RoomMention      bool
+	Content          bool
+	ContentBody      string
+	DisplayName      bool
+	AtRoom           bool
+	Notifier         uuid.UUID
+	CallMentions     []byte
 	CallType         string
 	NotificationType string
 	NotifyType       string
@@ -877,11 +897,18 @@ type NativeSyncUnreadRow struct {
 // A receipt is read by its key, the reader's own public or private receipt for a category, never by walking the room's
 // receipts: the room-wide keys for every room, a lane's keys only for a lane with rows after the room-wide receipt.
 // Each key holds its target's time.
+// The unread events grouped by every fact a default push rule's condition tests, each group evaluated by Core under the
+// reader's rules (#375): Core's body patterns, matched case-insensitively (the body of a message some content rule
+// matches, for Core to find the first; the reader's display name; @room), the message's intentional mentions, a ring's
+// m.mentions as sent, and the sender of an event that may ask to notify the whole room, whose power level Core reads.
+// A message whose mention reached the reader on the channel, and its edits, are covered by that mention.
 func (q *Queries) NativeSyncUnread(ctx context.Context, arg NativeSyncUnreadParams) ([]NativeSyncUnreadRow, error) {
 	rows, err := q.db.Query(ctx, NativeSyncUnread,
 		arg.ByThread,
 		arg.Recipient,
-		arg.Keywords,
+		arg.Contents,
+		arg.DisplayName,
+		arg.AtRoom,
 		arg.Rooms,
 		arg.CallTypes,
 		arg.MentionChannel,
@@ -896,9 +923,18 @@ func (q *Queries) NativeSyncUnread(ctx context.Context, arg NativeSyncUnreadPara
 		if err := rows.Scan(
 			&i.RoomID,
 			&i.ThreadRoot,
-			&i.Notifications,
-			&i.Highlights,
-			&i.Keywords,
+			&i.Kind,
+			&i.Events,
+			&i.Notice,
+			&i.HasMentions,
+			&i.MentionsMe,
+			&i.RoomMention,
+			&i.Content,
+			&i.ContentBody,
+			&i.DisplayName,
+			&i.AtRoom,
+			&i.Notifier,
+			&i.CallMentions,
 			&i.CallType,
 			&i.NotificationType,
 			&i.NotifyType,

@@ -85,17 +85,26 @@ func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, me
 		NotifyType       string `json:"notify_type"`
 		NotificationType string `json:"notification_type"`
 		Intent           string `json:"m.call.intent"`
+		SentAt           int64  `json:"sender_ts"`
+		Lifetime         int64  `json:"lifetime"`
 	}
 	if event.StateKey != nil || json.Unmarshal(event.Content, &ring) != nil || !app.RTCRings(event.Type, ring.NotifyType, ring.NotificationType) {
 		return nil
 	}
 	_, refs := chatFactActors(ctx, event.Room, nil)
+	// A ring that states when it was sent and how long it rings expires then (MSC4075 sender_ts and lifetime): its push
+	// is not delivered after (messaging-app contract, seed 2026-12-29).
+	var expires *int64
+	if ring.SentAt > 0 && ring.Lifetime > 0 {
+		expires = new(ring.SentAt + ring.Lifetime)
+	}
 	payload, _ := json.Marshal(struct {
 		RoomID    uuid.UUID    `json:"room_id"`
 		MessageID uuid.UUID    `json:"message_id"`
 		Refs      chatFactRefs `json:"refs"`
 		Video     bool         `json:"video"` // a native app rings a video call as one (CallKit, TelecomManager)
-	}{event.Room, message, refs, ring.Intent == "video"})
+		Expires   *int64       `json:"expires_ms,omitempty"`
+	}{event.Room, message, refs, ring.Intent == "video", expires})
 	tx := transaction{BoundStore: s}
 	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: kind.ChatCallRingingKind, AggregateID: event.Room, Payload: payload}}, nil, nil)
 }

@@ -42,10 +42,13 @@ type NotificationDue func(context.Context, NotificationRenderInput, string, Noti
 type NotificationReads struct {
 	OccurredAt time.Time
 
-	Faces   NotificationFaces
-	Chat    func(context.Context, ChatNotificationFact) (ChatNotificationSource, error)
-	Unread  func(context.Context, uuid.UUID, string, string, string) ([]NotificationUnreadRoom, string, error)
-	Contact func(context.Context, ContactNotificationFact) (ContactNotificationSource, error)
+	Faces NotificationFaces
+	Chat  func(context.Context, ChatNotificationFact) (ChatNotificationSource, error)
+	// NotifiesRoom is whether the actor may notify the whole room: its power level reaches the room's notifications.room
+	// level (a direct or group room reads GRANT as such).
+	NotifiesRoom func(ctx context.Context, room, actor uuid.UUID, conversation bool) (bool, error)
+	Unread       func(context.Context, uuid.UUID, string, string, string) ([]NotificationUnreadRoom, string, error)
+	Contact      func(context.Context, ContactNotificationFact) (ContactNotificationSource, error)
 
 	Membership  func(context.Context, uuid.UUID, *uuid.UUID, uuid.UUID) (MembershipNotificationSource, error)
 	Content     func(context.Context, uuid.UUID) (ContentNotificationSource, error)

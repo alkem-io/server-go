@@ -172,16 +172,9 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	if err != nil {
 		return err
 	}
-	var message app.PushMessage
-	_ = json.Unmarshal(row.Payload, &message)
-	message.Purpose = row.Purpose
-	if slices.ContainsFunc(targets, func(target app.NotificationPushTarget) bool { return target.Adapter == "apns" }) {
-		badge, err := s.store.NotificationPushBadge(ctx, *row.Recipient)
-		if err != nil {
-			app.RequestLogger(ctx).Warn("iOS push badge lookup failed", zap.Stringer("recipientID", *row.Recipient), zap.Error(err))
-		} else {
-			message.Badge = &badge
-		}
+	message, err := s.pushMessage(ctx, row, targets)
+	if err != nil {
+		return err
 	}
 	var failures error
 	var feedback []app.NotificationPushFeedback
@@ -216,6 +209,30 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	return app.ErrNotificationEndpointGone
 }
 
+// pushMessage is the delivery's message with what it carries at the send: a pusher's gateway its owner's counts, an
+// APNs registration or a messenger app the badge (its unread_count).
+func (s notificationTransports) pushMessage(ctx context.Context, row app.NotificationDelivery, targets []app.NotificationPushTarget) (app.PushMessage, error) {
+	var message app.PushMessage
+	_ = json.Unmarshal(row.Payload, &message)
+	message.Purpose = row.Purpose
+	if row.Purpose == kind.ChatMatrixEventPurpose {
+		counts, err := s.store.MatrixPushCounts(ctx, *row.Recipient)
+		if err != nil {
+			return message, err
+		}
+		message.Counts = &counts
+	}
+	if slices.ContainsFunc(targets, func(target app.NotificationPushTarget) bool { return target.Adapter == "apns" || target.App != nil }) {
+		badge, err := s.store.NotificationPushBadge(ctx, *row.Recipient)
+		if err != nil {
+			app.RequestLogger(ctx).Warn("iOS push badge lookup failed", zap.Stringer("recipientID", *row.Recipient), zap.Error(err))
+		} else {
+			message.Badge = &badge
+		}
+	}
+	return message, nil
+}
+
 // takes is whether a registration takes a push of the purpose, and its configured app. A Matrix pusher takes the
 // per-event Matrix push only, which nothing else takes (#375). iOS ends an app whose VoIP push reports no call, and only
 // a configured app knows what a call push is.
@@ -234,14 +251,15 @@ func (s notificationTransports) takes(target app.NotificationPushTarget, purpose
 	return configured, !configured.voip
 }
 
-// sendTarget sends one registration its form of the message: a Matrix pusher the stored event push, a configured app the
+// sendTarget sends one registration its form of the message: a Matrix pusher the event push with counts, a configured app the
 // full message, any other registration today's payload plus the iOS badge.
 func (s notificationTransports) sendTarget(ctx context.Context, target app.NotificationPushTarget, configured pushApp, key string, message app.PushMessage, stored json.RawMessage) error {
 	switch {
 	case !target.Live:
 		return app.ErrNotificationEndpointGone // a registration of a logged-out device is retired unsent
 	case target.Class == "pusher":
-		return s.sendTo(ctx, target.Adapter, target.Endpoint, key, target.Keys, stored)
+		payload, _ := json.Marshal(message)
+		return s.sendTo(ctx, target.Adapter, target.Endpoint, key, target.Keys, payload)
 	case target.App != nil && configured.send == nil:
 		return fmt.Errorf("push app %q: %w", *target.App, domain.ErrUnavailable) // kept: a configuration gap is no dead token
 	case configured.send != nil:

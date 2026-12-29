@@ -20,9 +20,8 @@ import (
 const matrixGatewayReplyBytes = 1 << 20
 
 // MatrixGateway sends a Matrix pusher its notification (Matrix push gateway API, POST /_matrix/push/v1/notify) in the
-// event_id_only format (#375): the event and room ids, the priority, and the pusher's app id, pushkey and data less its
-// url. Counts are left out, as the API allows: Core keeps no Matrix unread total to send. A pushkey the gateway rejects
-// is gone, and the pusher is deleted.
+// event_id_only format (#375): the event and room ids, the priority, the owner's counts (unread rooms, missed calls) and
+// the pusher's app id, pushkey and data less its url. A pushkey the gateway rejects is gone, and the pusher is deleted.
 type MatrixGateway struct {
 	Client *http.Client
 	Matrix matrixclient.MatrixIDs
@@ -34,7 +33,7 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys, content json
 		return fmt.Errorf("matrix pusher: %w", err)
 	}
 	var message app.PushMessage
-	if err := json.Unmarshal(content, &message); err != nil || message.Room == nil || message.Event == nil {
+	if err := json.Unmarshal(content, &message); err != nil || message.Room == nil || message.Event == nil || message.Counts == nil {
 		return fmt.Errorf("matrix pusher notification: %w", domain.ErrInvalid)
 	}
 	gateway, _ := pusher.Data["url"].(string)
@@ -42,7 +41,7 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys, content json
 	delete(data, "url")
 	body, _ := json.Marshal(map[string]any{"notification": map[string]any{
 		"event_id": matrixclient.Event(*message.Event), "room_id": g.Matrix.Room(*message.Room), "prio": message.Priority,
-		"devices": []map[string]any{{"app_id": pusher.AppID, "pushkey": pusher.PushKey, "data": data}},
+		"counts": message.Counts, "devices": []map[string]any{{"app_id": pusher.AppID, "pushkey": pusher.PushKey, "data": data}},
 	}})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway, bytes.NewReader(body))
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -174,8 +175,9 @@ func apnsKey(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: raw})
 }
 
-// A configured app (#264) gets the structured payload: sound, a notification-service wake, its room as thread and the
-// Matrix ids of the room and message.
+// A configured app (#264) gets the structured payload, event_id_only (messaging-app contract): a generic alert with sound,
+// a notification-service wake and its room as thread, the Matrix ids of the room and message and the unread count, and
+// never the rendered name, text or link.
 func TestAPNsConfiguredAppCarriesRoomAndEvent(t *testing.T) {
 	room, event := uuid.New(), uuid.New()
 	keyPEM := apnsKey(t)
@@ -184,8 +186,8 @@ func TestAPNsConfiguredAppCarriesRoomAndEvent(t *testing.T) {
 		assert.Equal(t, "alert", request.Header.Get("apns-push-type"))
 		body, err := io.ReadAll(request.Body)
 		assert.NoError(t, err)
-		assert.JSONEq(t, `{"aps":{"alert":{"title":"Ann","body":"sent you a message"},"badge":2,"sound":"default","mutable-content":1,
-			"thread-id":"!`+room.String()+`:alkemio.test"},"url":"/?chat=`+room.String()+`","purpose":"mention",
+		assert.JSONEq(t, `{"aps":{"alert":{"title":"Alkemio","body":"New message"},"badge":2,"sound":"default","mutable-content":1,
+			"thread-id":"!`+room.String()+`:alkemio.test"},"type":"message","purpose":"mention","unread_count":2,
 			"room_id":"!`+room.String()+`:alkemio.test","event_id":"$`+event.String()+`"}`, string(body))
 	}))
 	server.EnableHTTP2 = true
@@ -200,7 +202,7 @@ func TestAPNsConfiguredAppCarriesRoomAndEvent(t *testing.T) {
 	require.NoError(t, sender.Send(t.Context(), "device-token", "1:key", nil, message))
 }
 
-// A PushKit topic carries the call alone, as an immediate VoIP push (#265).
+// A PushKit topic carries the call alone, as an immediate VoIP push that expires with the ring (#265).
 func TestAPNsVoIPAppSendsTheCall(t *testing.T) {
 	room, event, caller := uuid.New(), uuid.New(), uuid.New()
 	keyPEM := apnsKey(t)
@@ -208,10 +210,11 @@ func TestAPNsVoIPAppSendsTheCall(t *testing.T) {
 		assert.Equal(t, "io.alkem.messenger.voip", request.Header.Get("apns-topic"))
 		assert.Equal(t, "voip", request.Header.Get("apns-push-type"))
 		assert.Equal(t, "10", request.Header.Get("apns-priority"))
+		assert.Equal(t, "1767000001", request.Header.Get("apns-expiration"), "the ring's sender_ts plus lifetime, rounded up to the second")
 		body, err := io.ReadAll(request.Body)
 		assert.NoError(t, err)
 		assert.JSONEq(t, `{"purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
-			"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","sender_name":"Ann","has_video":"true"}`, string(body))
+			"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","has_video":"true"}`, string(body))
 	}))
 	server.EnableHTTP2 = true
 	server.StartTLS()
@@ -219,12 +222,14 @@ func TestAPNsVoIPAppSendsTheCall(t *testing.T) {
 	sender, err := push.NewAPNs(server.Client(), server.URL, "io.alkem.messenger.voip", "team", "key", keyPEM)
 	require.NoError(t, err)
 	sender.App, sender.VoIP, sender.Matrix = true, true, matrixclient.MatrixIDs{Server: "alkemio.test"}
+	expires := int64(1767000000500)
 	message, _ := json.Marshal(app.PushMessage{URL: "/?chat=" + room.String(), Room: &room, Event: &event, Caller: &caller,
-		CallerName: "Ann", Purpose: "user_conversation_call", Video: true})
+		CallerName: "Ann", Purpose: "user_conversation_call", Video: true, Expires: &expires})
 	require.NoError(t, sender.Send(t.Context(), "pushkit-token", "1:key", nil, message))
 }
 
-// A configured FCM app gets the structured data; a call goes as a high-priority data-only message (#264, #265).
+// A configured FCM app gets data-only messages of the structured keys (messaging-app contract): a message and a call at
+// high priority, other activity at normal priority, a ring living no longer than the ring (#264, #265).
 func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 	room, event, caller := uuid.New(), uuid.New(), uuid.New()
 	var bodies []string
@@ -238,15 +243,22 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 		Matrix: matrixclient.MatrixIDs{Server: "alkemio.test"}, Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"})}
 	chat, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=x", Tag: "messaging-digest-direct",
 		Room: &room, Purpose: "user_conversation_message_direct"})
+	expired := time.Now().Add(-time.Minute).UnixMilli()
 	ring, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller, CallerName: "Ann",
-		Purpose: "user_conversation_call"})
+		Purpose: "user_conversation_call", Expires: &expired})
+	badge := int64(4)
+	activity, _ := json.Marshal(app.PushMessage{Title: "Update in Space", Body: "Ann shared an update", URL: "/space/updates",
+		Purpose: "space_communication_updates", Badge: &badge})
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, chat))
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, ring))
-	require.Len(t, bodies, 2)
-	assert.JSONEq(t, `{"message":{"token":"device-token","notification":{"title":"Ann","body":"sent you a message"},
-		"data":{"url":"/?chat=x","purpose":"user_conversation_message_direct","room_id":"!`+room.String()+`:alkemio.test"},
-		"android":{"notification":{"tag":"messaging-digest-direct"}}}}`, bodies[0])
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, activity))
+	require.Len(t, bodies, 3)
 	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high"},
-		"data":{"url":"/?chat=x","purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
-		"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","sender_name":"Ann","has_video":"false"}}}`, bodies[1])
+		"data":{"type":"message","purpose":"user_conversation_message_direct","room_id":"!`+room.String()+`:alkemio.test",
+		"tag":"messaging-digest-direct"}}}`, bodies[0])
+	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high","ttl":"0s"},
+		"data":{"purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
+		"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","has_video":"false"}}}`, bodies[1], "an ended ring is not kept")
+	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"normal"},
+		"data":{"type":"activity","purpose":"space_communication_updates","unread_count":"4"}}}`, bodies[2])
 }

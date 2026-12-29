@@ -42,10 +42,10 @@ func (s *BoundStore) recordNativeMessageChange(ctx context.Context, in nativeRoo
 	case "text", "media":
 		return s.recordNativeMessageText(ctx, in, record)
 	case "replace":
-		return s.recordNativeTextChange(ctx, in, *in.target)
+		return s.recordNativeTextChange(ctx, in, *in.target, &record.ID)
 	case "redaction":
 		if in.admission.ReplacementRoot != uuid.Nil {
-			return s.recordNativeTextChange(ctx, in, in.admission.ReplacementRoot)
+			return s.recordNativeTextChange(ctx, in, in.admission.ReplacementRoot, nil)
 		}
 		removed, err := s.recordNativeRedaction(ctx, in.room, *in.target, record.ID)
 		if err != nil || !removed {
@@ -57,13 +57,15 @@ func (s *BoundStore) recordNativeMessageChange(ctx context.Context, in nativeRoo
 	}
 }
 
-func (s *BoundStore) recordNativeTextChange(ctx context.Context, in nativeRoomMessage, original uuid.UUID) error {
+// recordNativeTextChange records a message's text change: an edit, named by its own event, or a removed edit.
+func (s *BoundStore) recordNativeTextChange(ctx context.Context, in nativeRoomMessage, original uuid.UUID, edit *uuid.UUID) error {
 	fact := struct {
 		RoomID            uuid.UUID    `json:"room_id"`
 		MessageID         uuid.UUID    `json:"message_id"`
+		EditID            *uuid.UUID   `json:"edit_id,omitempty"`
 		MentionedActorIDs []uuid.UUID  `json:"mentioned_actor_ids,omitempty"`
 		Refs              chatFactRefs `json:"refs"`
-	}{RoomID: in.room, MessageID: original}
+	}{RoomID: in.room, MessageID: original, EditID: edit}
 	if in.intent.Mentions != nil { // an edit's top-level m.mentions: the people it newly mentions
 		fact.MentionedActorIDs = in.intent.Mentions.ActorIDs
 	}

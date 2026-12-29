@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -25,8 +26,8 @@ type APNs struct {
 	Endpoint string
 	Topic    string
 	Tokens   oauth2.TokenSource
-	// App marks a configured push app (#264): it gets the structured payload. A VoIP app is a PushKit topic that only
-	// calls reach, and its push carries the call alone (#265).
+	// App marks a configured push app (#264): it gets the structured payload under a generic alert. A VoIP app is a
+	// PushKit topic that only calls reach; its push carries the call alone and expires with the ring (#265).
 	App    bool
 	VoIP   bool
 	Matrix matrixclient.MatrixIDs
@@ -50,24 +51,37 @@ func (s APNs) Send(ctx context.Context, device, deliveryKey string, _, content j
 		"apns-id": uuid.NewSHA1(uuid.NameSpaceOID, []byte(deliveryKey)).String(),
 	}
 	payload := map[string]any{}
-	if s.VoIP {
+	if s.App {
+		for key, value := range structured(s.Matrix, message) {
+			payload[key] = value
+		}
+	}
+	switch {
+	case s.VoIP:
 		headers["apns-push-type"], headers["apns-priority"] = "voip", "10"
-	} else {
-		alert := map[string]string{"title": message.Title, "body": message.Body}
-		aps := map[string]any{"alert": alert}
+		if message.Expires != nil {
+			headers["apns-expiration"] = strconv.FormatInt(expiresAt(*message.Expires), 10)
+		}
+	case s.App: // a generic alert the app's notification service extension replaces with what it fetches
+		body := "New activity"
+		if payload["type"] == "message" {
+			body = "New message"
+		}
+		aps := map[string]any{"alert": map[string]string{"title": "Alkemio", "body": body}, "sound": "default", "mutable-content": 1,
+			"thread-id": cmp.Or(message.Tag, message.Purpose)}
+		if room, ok := payload["room_id"].(string); ok {
+			aps["thread-id"] = room
+		}
+		if message.Badge != nil {
+			aps["badge"], payload["unread_count"] = *message.Badge, *message.Badge
+		}
+		payload["aps"] = aps
+	default:
+		aps := map[string]any{"alert": map[string]string{"title": message.Title, "body": message.Body}}
 		if message.Badge != nil {
 			aps["badge"] = *message.Badge
 		}
 		payload["aps"], payload["url"] = aps, message.URL
-	}
-	if s.App {
-		keys := structured(s.Matrix, message)
-		if aps, alert := payload["aps"].(map[string]any); alert {
-			aps["sound"], aps["mutable-content"], aps["thread-id"] = "default", 1, cmp.Or(keys["room_id"], message.Tag, message.Purpose)
-		}
-		for key, value := range keys {
-			payload[key] = value
-		}
 	}
 	client := nativePushClient{s.Client, s.Tokens, "bearer", 5 * time.Second}
 	return client.send(ctx, endpoint, payload, headers, apnsEndpointGone)

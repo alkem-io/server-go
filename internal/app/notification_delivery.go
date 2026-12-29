@@ -130,8 +130,11 @@ type PushMessage struct {
 	Caller     *uuid.UUID `json:"caller,omitempty"`
 	CallerName string     `json:"caller_name,omitempty"`
 	Video      bool       `json:"video,omitempty"`
-	// Priority is a Matrix pusher's push priority: high for an event its rules sound or highlight, else low (#375).
-	Priority string `json:"prio,omitempty"`
+	Expires    *int64     `json:"expires,omitempty"` // when a ring stops ringing (unix ms): its push is not delivered after
+	// Priority is a Matrix pusher's push priority: high for an event its rules sound or highlight, else low; Counts are
+	// its owner's counts at the send (#375).
+	Priority string            `json:"prio,omitempty"`
+	Counts   *MatrixPushCounts `json:"counts,omitempty"`
 }
 
 type NotificationAddress struct {

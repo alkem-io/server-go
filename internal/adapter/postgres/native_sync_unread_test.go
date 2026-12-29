@@ -323,31 +323,8 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	const refs = `"refs":{"actors":[],"subjects":[]}`
 	insert(1, "text", `{"body":"plain",`+refs+`}`)
 	insert(2, "text", fmt.Sprintf(`{"body":"mention",%s,"mentions":{"actors":[%q]}}`, refs, viewer))
-	insert(3, "call_notify", `{"type":"org.matrix.msc4075.rtc.notification","content":{"notification_type":"ring"},`+refs+`}`)
-	var system uuid.UUID
-	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1`).Scan(&system))
-	ids := matrixclient.MatrixIDs{Server: "mentions.test", System: system}
-	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
-	require.NoError(t, err)
-	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens,
-		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Preferences: store, Deliveries: store}
-	router := chi.NewRouter()
-	router.Route("/_matrix/client", func(r chi.Router) {
-		routes.ConversationStrictRoutes(store, nil)(r)
-		routes.Sliding(r, store, nil, nil)
-	})
-	request := func(method, path, body string, status int) []byte {
-		t.Helper()
-		actorCtx := conversationCreateActor(ctx, viewer)
-		identity, _ := app.MessageIdentityFrom(actorCtx)
-		identity.DeviceID = "mentions-fixture"
-		actorCtx = app.WithMessageIdentity(actorCtx, identity)
-		actorCtx = matrixclient.WithSession(actorCtx, matrixclient.Session{ActorID: viewer, DeviceID: identity.DeviceID, Authority: identity.Authority})
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, httptest.NewRequestWithContext(actorCtx, method, "/_matrix/client"+path, strings.NewReader(body)))
-		require.Equal(t, status, w.Code, "%s: %s", path, w.Body)
-		return w.Body.Bytes()
-	}
+	insert(3, "call_notify", `{"type":"org.matrix.msc4075.rtc.notification","content":{"notification_type":"ring","m.mentions":{"room":true}},`+refs+`}`)
+	ids, request := matrixRulesClient(t, pool, store, viewer)
 	roomID := ids.Room(room)
 	both := func(want app.ConversationUnread, what string) {
 		t.Helper()
@@ -440,4 +417,132 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	toggle("override/.m.rule.is_user_mention/actions", `{"actions":["notify",{"set_tweak":"sound","value":"default"},{"set_tweak":"highlight","value":true}]}`)
 	toggle("underride/.m.rule.message/enabled", `{"enabled":true}`)
 	both(every, "restored defaults count as before")
+}
+
+// matrixRulesClient is the reader's Matrix client over the sync and push rule routes.
+func matrixRulesClient(t *testing.T, pool *pgxpool.Pool, store *Store, viewer uuid.UUID) (matrixclient.MatrixIDs, func(method, path, body string, status int) []byte) {
+	t.Helper()
+	ctx := t.Context()
+	var system uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1`).Scan(&system))
+	ids := matrixclient.MatrixIDs{Server: "mentions.test", System: system}
+	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens,
+		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Preferences: store, Deliveries: store}
+	router := chi.NewRouter()
+	router.Route("/_matrix/client", func(r chi.Router) {
+		routes.ConversationStrictRoutes(store, nil)(r)
+		routes.Sliding(r, store, nil, nil)
+	})
+	return ids, func(method, path, body string, status int) []byte {
+		t.Helper()
+		actorCtx := conversationCreateActor(ctx, viewer)
+		identity, _ := app.MessageIdentityFrom(actorCtx)
+		identity.DeviceID = "mentions-fixture"
+		actorCtx = app.WithMessageIdentity(actorCtx, identity)
+		actorCtx = matrixclient.WithSession(actorCtx, matrixclient.Session{ActorID: viewer, DeviceID: identity.DeviceID, Authority: identity.Authority})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(actorCtx, method, "/_matrix/client"+path, strings.NewReader(body)))
+		require.Equal(t, status, w.Code, "%s: %s", path, w.Body)
+		return w.Body.Bytes()
+	}
+}
+
+// Every server default rule counts by its conditions (#375, seed 2026-12-29: "No reduced variant"): the reader's display
+// name and user name and @room as legacy mentions an event's m.mentions turn off (MSC3952), a room mention only from a
+// sender at the room's notification level, notices, edits, member events and reactions under their own rules, and a
+// ring through its mentions.
+func TestMatrixUnreadCountsEveryDefaultRule(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
+	admin, viewer, member := creationTestActors(t, pool)
+	ids, request := matrixRulesClient(t, pool, store, viewer)
+	var name string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT display_name FROM profile WHERE entity_id=$1`, viewer).Scan(&name))
+	require.NotEmpty(t, name)
+	conversations := app.ConversationService{Rooms: store}
+	const refs = `"refs":{"actors":[],"subjects":[]}`
+	// room is a group the admin created with the viewer and the member, holding the events, oldest first: kind, sender
+	// and payload, an edit or a reaction relating to the event before it.
+	room := func(events ...[3]string) uuid.UUID {
+		t.Helper()
+		id, err := conversations.CreateConversation(conversationCreateActor(ctx, admin), app.CreateConversationInput{Invitees: []uuid.UUID{viewer, member}})
+		require.NoError(t, err)
+		var previous *uuid.UUID
+		for at, event := range events {
+			sender := map[string]uuid.UUID{"admin": admin, "member": member}[event[1]]
+			var related *uuid.UUID
+			var relation *string
+			if event[0] == "replace" || event[0] == "reaction" {
+				related, relation = previous, &event[0]
+			}
+			var inserted uuid.UUID
+			require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload,relation_id,relation_kind,state_key)
+ SELECT $1,$2,id,$3::uuid,$5::jsonb,$6,$7,CASE WHEN $4='member' THEN $3::uuid::text END FROM attribute_type WHERE namespace='native' AND kind='message' AND name=$4
+ RETURNING id`, id, at+1, sender, event[0], event[2], related, relation).Scan(&inserted))
+			previous = &inserted
+		}
+		return id
+	}
+	text := func(body, more string) string { return fmt.Sprintf(`{"body":%q,%s%s}`, body, refs, more) }
+	ring := func(mentions string) string {
+		return `{"type":"org.matrix.msc4075.rtc.notification","content":{"notification_type":"ring","m.mentions":` + mentions + `},` + refs + `}`
+	}
+	viewerMention := fmt.Sprintf(`,"mentions":{"actors":[%q]}`, viewer)
+	rooms := map[string]uuid.UUID{
+		"display name":             room([3]string{"text", "member", text("hello "+name+"!", "")}),
+		"display name, m.mentions": room([3]string{"text", "member", text("hello "+name+"!", `,"mentions":{}`)}),
+		"user name":                room([3]string{"text", "member", text("see "+viewer.String(), "")}),
+		"@room, admin":             room([3]string{"text", "admin", text("@room look", "")}),
+		"@room, member":            room([3]string{"text", "member", text("@room look", "")}),
+		"room mention, admin":      room([3]string{"text", "admin", text("all", `,"mentions":{"room":true}`)}),
+		"room mention, member":     room([3]string{"text", "member", text("all", `,"mentions":{"room":true}`)}),
+		"notice":                   room([3]string{"text", "member", text("bot", `,"text_type":"notice"`)}),
+		"edit mentioning":          room([3]string{"text", "member", text("first", "")}, [3]string{"replace", "member", text("* first", viewerMention)}),
+		"edit":                     room([3]string{"text", "member", text("first", "")}, [3]string{"replace", "member", text("* second", `,"mentions":{}`)}),
+		"reaction":                 room([3]string{"text", "member", text("first", "")}, [3]string{"reaction", "member", `{"key":"+1",` + refs + `}`}),
+		"member event":             room([3]string{"member", "member", `{"membership":"leave"}`}),
+		"room ring, admin":         room([3]string{"call_notify", "admin", ring(`{"room":true}`)}),
+		"room ring, member":        room([3]string{"call_notify", "member", ring(`{"room":true}`)}),
+		"ring naming the viewer":   room([3]string{"call_notify", "member", ring(fmt.Sprintf(`{"user_ids":[%q]}`, ids.User(viewer)))}),
+	}
+	check := func(want map[string]app.ConversationUnread, what string) {
+		t.Helper()
+		var sync struct {
+			Rooms struct {
+				Join map[string]struct {
+					Unread app.ConversationUnread `json:"unread_notifications"`
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/sync", "", http.StatusOK), &sync))
+		got := make(map[string]app.ConversationUnread, len(rooms))
+		for name, id := range rooms {
+			got[name] = sync.Rooms.Join[ids.Room(id)].Unread
+		}
+		require.Equal(t, want, got, what)
+	}
+	notify, highlight := app.ConversationUnread{Notifications: 1}, app.ConversationUnread{Notifications: 1, Highlights: 1}
+	want := map[string]app.ConversationUnread{
+		"display name": highlight, "display name, m.mentions": notify, "user name": highlight,
+		"@room, admin": highlight, "@room, member": notify, "room mention, admin": highlight, "room mention, member": notify,
+		"notice": {}, "edit mentioning": {Notifications: 2, Highlights: 1}, "edit": notify, "reaction": notify, "member event": {},
+		"room ring, admin": notify, "room ring, member": {}, "ring naming the viewer": notify,
+	}
+	check(want, "the default rules")
+	for path, actions := range map[string]string{
+		"override/.m.rule.suppress_notices/enabled":      `{"enabled":false}`,
+		"override/.m.rule.suppress_edits/enabled":        `{"enabled":false}`,
+		"override/.m.rule.reaction/actions":              `{"actions":["notify"]}`,
+		"override/.m.rule.member_event/actions":          `{"actions":["notify"]}`,
+		"override/.m.rule.contains_display_name/enabled": `{"enabled":false}`,
+	} {
+		request(http.MethodPut, "/v3/pushrules/global/"+path, actions, http.StatusOK)
+	}
+	want["notice"], want["edit"], want["reaction"], want["member event"] = notify, app.ConversationUnread{Notifications: 2}, app.ConversationUnread{Notifications: 2}, notify
+	want["display name"] = notify
+	check(want, "changed rules: notices, edits, reactions and member events notify; the display name only notifies")
 }
