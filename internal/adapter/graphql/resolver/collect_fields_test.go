@@ -29,8 +29,16 @@ func TestResolversBuildNoSelectionSet(t *testing.T) {
 		goast.Inspect(file, func(node goast.Node) bool {
 			switch expr := node.(type) {
 			case *goast.CallExpr, *goast.CompositeLit:
-				if named, ok := info.TypeOf(expr.(goast.Expr)).(*types.Named); ok && buildsCollectionInput(named.Obj()) {
-					built = append(built, pkgs[0].Fset.Position(expr.Pos()).String())
+				switch typ := info.TypeOf(expr.(goast.Expr)).(type) {
+				case *types.Named:
+					if buildsCollectionInput(typ.Obj()) {
+						built = append(built, pkgs[0].Fset.Position(expr.Pos()).String())
+					}
+				case *types.Slice: // an unnamed []ast.Selection is assignable to ast.SelectionSet
+					if elem, ok := typ.Elem().(*types.Named); ok && elem.Obj().Pkg() != nil &&
+						elem.Obj().Pkg().Path()+"."+elem.Obj().Name() == "github.com/vektah/gqlparser/v2/ast.Selection" {
+						built = append(built, pkgs[0].Fset.Position(expr.Pos()).String())
+					}
 				}
 			}
 			return true
