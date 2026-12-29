@@ -112,10 +112,9 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  SELECT DISTINCT k.owner,k.field,k.target,k.privilege,k.is_actor FROM reference_keys k WHERE k.owner IS NOT NULL
 ), actor_row AS MATERIALIZED (
  -- the actor faces: the page's leads and hosts, a listed actor and an explicit id (the viewer, the Matrix profiles)
- SELECT x.id,e.entity_type,e.parent_id AS link,e.handle,e.created_at FROM input i
- CROSS JOIN LATERAL (SELECT DISTINCT l.id FROM listed l WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)) x(id)
-  CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=x.id OFFSET 0) e
- WHERE (SELECT x.actor_fields IS NOT NULL FROM input x)
+ -- a card read's actor faces are its keys without a page face, whose entity rows the carrier already read
+ SELECT DISTINCT p.id,p.entity_type,p.link,p.handle,p.created_at FROM page_carrier p
+ WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?p.id::text,false) AND (SELECT x.actor_fields IS NOT NULL FROM input x)
 ), actor_set AS MATERIALIZED (
  SELECT a.id, a.entity_type, a.link, a.handle, a.created_at FROM actor_row a -- a card read's actor keys are of its page types (cardFaces)
  WHERE a.entity_type=ANY(ARRAY(SELECT c.entity_type FROM reference_declaration c WHERE c.is_actor))
@@ -228,8 +227,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
    WHEN 'comments' THEN cr.targets[array_position(cr.owners,p.id)]
   END AS target,r.any_of
  FROM input i,(SELECT s.id,s.root,s.entity_type,false AS actor FROM shown s
-  UNION ALL SELECT f.id,COALESCE(c.root,parent.root),f.entity_type,f.ref='actor' FROM refs f LEFT JOIN chain c ON c.id=f.id
-  LEFT JOIN shown parent ON f.ref='child' AND parent.id=f.link
+  UNION ALL SELECT f.id,c.root,f.entity_type,f.ref='actor' FROM refs f LEFT JOIN chain c ON c.id=f.id
   WHERE NOT EXISTS(SELECT FROM shown s WHERE s.id=f.id)) p JOIN type_rule r ON r.entity_type=p.entity_type
   AND CASE WHEN p.actor THEN r.actor_selected ELSE r.node_selected END
  -- the comments rooms, read once per statement as owner and target arrays, never scanned per operand row
@@ -293,10 +291,9 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
    NULL::text AS can,NULL::boolean AS can_ok,p.entity_type,p.link AS parent,p.handle,p.created_at,
    p.sp_c,p.pinned,p.sort_order,p.settings,p.pr_c,p.stored_profile,NULL::text[] AS own_roles,NULL::uuid[] AS lead_ids FROM shown p
   -- a parent's root and depth (the spaces above it) from the carried chain
-  UNION ALL SELECT r.id,r.ref,COALESCE(c.root,parent.root),COALESCE(c.spaces-1,parent.depth,-1),NULL,r.link,NULL,NULL,NULL,NULL,r.entity_type,r.link,r.handle,r.created_at,
+  UNION ALL SELECT r.id,r.ref,c.root,COALESCE(c.spaces-1,-1),NULL,r.link,NULL,NULL,NULL,NULL,r.entity_type,r.link,r.handle,r.created_at,
    NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM refs r
    LEFT JOIN chain c ON c.id=r.id AND r.ref='parent'
-   LEFT JOIN shown parent ON r.ref='child' AND parent.id=r.link
   UNION ALL SELECT v.target,NULL,NULL,NULL,NULL,NULL,NULL,v.privilege,NULL,NULL,NULL,NULL,NULL,NULL,
    NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM verdict v
   UNION ALL SELECT c.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,c.name::text,c.ok,NULL,NULL,NULL,NULL,

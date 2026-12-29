@@ -159,20 +159,23 @@ leaves it out, and each column it fills is the value it gives a card read (#451)
  SELECT DISTINCT k.owner,k.field,k.target,k.privilege,k.is_actor FROM reference_keys k WHERE k.owner IS NOT NULL
 {{if eq . "poll"}}{{template "poll_voters.sql.tmpl"}}), ordinary_actor_key AS MATERIALIZED ({{else}}), actor_row AS MATERIALIZED ({{end}}
  -- the actor faces: the page's leads and hosts, a listed actor and an explicit id (the viewer, the Matrix profiles)
- SELECT x.id{{if ne . "poll"}},e.entity_type,e.parent_id AS link,e.handle,e.created_at{{end}} FROM input i
- CROSS JOIN LATERAL (SELECT {{if ne . "cards"}}l.actor_id AS id FROM lead l UNION SELECT h.host FROM host_of h
-   UNION SELECT {{else}}DISTINCT {{end}}l.id FROM listed l WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false){{if ne . "cards"}} UNION SELECT unnest(i.actors)
+{{if ne . "cards"}} SELECT x.id{{if ne . "poll"}},e.entity_type,e.parent_id AS link,e.handle,e.created_at{{end}} FROM input i
+ CROSS JOIN LATERAL (SELECT l.actor_id AS id FROM lead l UNION SELECT h.host FROM host_of h
+   UNION SELECT l.id FROM listed l WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false) UNION SELECT unnest(i.actors)
    UNION SELECT r.target FROM selected_reference r WHERE r.is_actor
    -- a pack template's provider: the owner of the account hosting its pack (the library card's provider)
    UNION SELECT a.parent_id FROM base p
     CROSS JOIN LATERAL (SELECT pk.parent_id FROM entity pk WHERE pk.id=p.link AND pk.entity_type='innovation_pack' OFFSET 0) pk
     CROSS JOIN LATERAL (SELECT a.parent_id FROM entity a WHERE a.id=pk.parent_id AND a.entity_type='account' OFFSET 0) a
-    WHERE p.entity_type='template' AND 'provider'=ANY(i.fields){{end}}) x(id)
+    WHERE p.entity_type='template' AND 'provider'=ANY(i.fields)) x(id)
 {{- if ne . "poll"}}
   CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=x.id OFFSET 0) e
 {{- end}}
  WHERE (SELECT x.actor_fields IS NOT NULL FROM input x)
-{{if eq . "poll"}}), poll_only_actor AS MATERIALIZED (
+{{else}} -- a card read's actor faces are its keys without a page face, whose entity rows the carrier already read
+ SELECT DISTINCT p.id,p.entity_type,p.link,p.handle,p.created_at FROM page_carrier p
+ WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?p.id::text,false) AND (SELECT x.actor_fields IS NOT NULL FROM input x)
+{{end}}{{if eq . "poll"}}), poll_only_actor AS MATERIALIZED (
  SELECT a.id FROM poll_actor a WHERE NOT EXISTS(SELECT FROM ordinary_actor_key k WHERE k.id=a.id)
 ), actor_row AS MATERIALIZED (
  SELECT x.id,e.entity_type,e.parent_id AS link,e.handle,e.created_at

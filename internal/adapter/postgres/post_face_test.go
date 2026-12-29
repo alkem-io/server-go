@@ -176,7 +176,8 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1266: a shown subspace's first phase is read once for the statement, the spaces' default phase sets by the spaces' keys
 // and their phases by the sets' keys, and mapped by space, instead of a probe per card row that analyzed statistics turn
 // into a sequential scan per row (+18).
-const sharedStatementPlanNodes = 1266
+// 1264: the actor faces' declarations take their actor types as one keyed set instead of a join (#451).
+const sharedStatementPlanNodes = 1264
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.

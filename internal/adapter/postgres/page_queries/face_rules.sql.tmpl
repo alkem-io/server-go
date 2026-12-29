@@ -23,9 +23,9 @@
    WHEN 'comments' THEN cr.targets[array_position(cr.owners,p.id)]
   END AS target,r.any_of
  FROM input i,(SELECT s.id,s.root,s.entity_type,false AS actor FROM shown s
-  UNION ALL SELECT f.id,COALESCE(c.root,parent.root),f.entity_type,f.ref='actor' FROM refs f LEFT JOIN chain c ON c.id=f.id
-  LEFT JOIN shown parent ON f.ref='child' AND parent.id=f.link
-  WHERE NOT EXISTS(SELECT FROM shown s WHERE s.id=f.id)) p JOIN type_rule r ON r.entity_type=p.entity_type
+  UNION ALL SELECT f.id,{{if ne . "cards"}}COALESCE(c.root,parent.root){{else}}c.root{{end}},f.entity_type,f.ref='actor' FROM refs f LEFT JOIN chain c ON c.id=f.id
+{{if ne . "cards"}}  LEFT JOIN shown parent ON f.ref='child' AND parent.id=f.link
+{{end}}  WHERE NOT EXISTS(SELECT FROM shown s WHERE s.id=f.id)) p JOIN type_rule r ON r.entity_type=p.entity_type
   AND CASE WHEN p.actor THEN r.actor_selected ELSE r.node_selected END
  -- the comments rooms, read once per statement as owner and target arrays, never scanned per operand row
  CROSS JOIN (SELECT array_agg(x.owner) AS owners,array_agg(x.target) AS targets FROM selected_reference x WHERE x.field='room') cr
