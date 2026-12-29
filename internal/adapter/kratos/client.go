@@ -141,7 +141,8 @@ func (e adminStatusError) Unwrap() error   { return e.cause }
 func (e adminStatusError) HTTPStatus() int { return e.status }
 
 func (c *Client) Identity(ctx context.Context, id uuid.UUID) (*identity.Identity, error) {
-	raw, _, err := c.admin(ctx, http.MethodGet, "/"+id.String(), nil)
+	// The WebAuthn key metadata tells an enrolled key from the key-less entry Kratos keeps for the e-mail identifier.
+	raw, _, err := c.admin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
 	if err != nil {
 		return nil, fmt.Errorf("kratos identity %s: %w", id, err)
 	}
@@ -260,6 +261,11 @@ type kratosIdentity struct {
 			Identifiers []string `json:"identifiers"`
 		} `json:"oidc"`
 		Passkey *struct{} `json:"passkey"`
+		// The second-factor methods, present without their secrets. WebAuthn is a second factor only, passkeys being
+		// their own method (kratos.yml webauthn passwordless: false, as legacy's 29f3090c8 .build/ory/kratos/kratos.yml:71-75).
+		TOTP     *kratosCredential `json:"totp"`
+		WebAuthn *webauthnKeys     `json:"webauthn"`
+		Recovery *kratosCredential `json:"lookup_secret"`
 	} `json:"credentials"`
 	Traits struct {
 		Email       string `json:"email"`
@@ -278,6 +284,23 @@ type kratosIdentity struct {
 	} `json:"verifiable_addresses"`
 }
 
+// kratosCredential is a credential's presence, read without its configuration.
+type kratosCredential struct{}
+
+// webauthnKeys is the WebAuthn key metadata include_credential=webauthn returns; Core reads no key material.
+type webauthnKeys struct {
+	Config struct {
+		Credentials []identity.WebAuthnKey `json:"credentials"`
+	} `json:"config"`
+}
+
+func (w *webauthnKeys) secondFactors() []time.Time {
+	if w == nil {
+		return nil
+	}
+	return identity.WebAuthnSecondFactors(w.Config.Credentials)
+}
+
 func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
 	displayName, _ := k.Traits.DisplayName.(string)
 	idn := &identity.Identity{ID: k.ID, Email: k.Traits.Email, FirstName: k.Traits.Name.First, LastName: k.Traits.Name.Last,
@@ -292,6 +315,16 @@ func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
 	if k.Credentials.Password != nil {
 		idn.PasswordCredentialUpdatedAt = &k.Credentials.Password.UpdatedAt
 		idn.CredentialTypes = append(idn.CredentialTypes, "password")
+	}
+	// The second factors are configured methods too (#395); WebAuthn only with a key that is not a passkey.
+	if k.Credentials.TOTP != nil {
+		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorTOTP))
+	}
+	if len(k.Credentials.WebAuthn.secondFactors()) > 0 {
+		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorWebAuthn))
+	}
+	if k.Credentials.Recovery != nil {
+		idn.CredentialTypes = append(idn.CredentialTypes, string(identity.SecondFactorRecovery))
 	}
 	for _, a := range k.VerifiableAddresses {
 		if strings.EqualFold(a.Value, idn.Email) {
@@ -397,15 +430,9 @@ func (c *Client) SecondFactorWays(ctx context.Context, id uuid.UUID) (int, error
 	var body struct {
 		ID          uuid.UUID
 		Credentials struct {
-			TOTP     *struct{} `json:"totp"`
-			Recovery *struct{} `json:"lookup_secret"`
-			WebAuthn struct {
-				Config struct {
-					Credentials []struct {
-						Passwordless bool `json:"is_passwordless"`
-					}
-				}
-			} `json:"webauthn"`
+			TOTP     *kratosCredential `json:"totp"`
+			Recovery *kratosCredential `json:"lookup_secret"`
+			WebAuthn *webauthnKeys     `json:"webauthn"`
 		}
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
@@ -415,17 +442,12 @@ func (c *Client) SecondFactorWays(ctx context.Context, id uuid.UUID) (int, error
 		return 0, fmt.Errorf("kratos second-factor identity mismatch: %w", domain.ErrUnavailable)
 	}
 	var count int
-	for _, credential := range []*struct{}{body.Credentials.TOTP, body.Credentials.Recovery} {
+	for _, credential := range []*kratosCredential{body.Credentials.TOTP, body.Credentials.Recovery} {
 		if credential != nil {
 			count++
 		}
 	}
-	for _, key := range body.Credentials.WebAuthn.Config.Credentials {
-		if !key.Passwordless {
-			count++
-		}
-	}
-	return count, nil
+	return count + len(body.Credentials.WebAuthn.secondFactors()), nil
 }
 
 // CleverbaseSubject is the signer a Cleverbase journey must match for this identity, read at signing time (legacy

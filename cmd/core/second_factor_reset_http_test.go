@@ -21,6 +21,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest"
 
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/adapter/hydra"
@@ -201,6 +202,9 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
  SELECT uuidv7(), i.id, t.id, '{}'::jsonb, now(), now(), i.nid
  FROM identities i CROSS JOIN identity_credential_types t WHERE i.id=$1 AND t.name='totp'`, member.ID)
 	require.NoError(t, err)
+	// The factor predates the capture: a notice of its setup would be told as a change of its own.
+	_, err = provider.Owner.Exec(ctx, `DELETE FROM kratos_outbox WHERE identity_id=$1`, member.ID)
+	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
  VALUES($1,'kratos',$2,'bound',now())`, f.member, member.ID.String())
 	require.NoError(t, err)
@@ -244,6 +248,37 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, login.Skip)
 
+	// The capture tells the person of the reset, from its one Kratos change.
+	core, err := coreServiceActor(ctx, f.store)
+	require.NoError(t, err)
+	capture, err := openIdentityCapture(ctx, config.IdentityCapture{DatabaseURL: provider.CaptureDSN, PollInterval: 25 * time.Millisecond}, 5*time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { capture.close(ctx, 5*time.Second, zap.NewNop()) })
+	require.NoError(t, capture.initialize(ctx, f.store, kratos.NewClient(provider.AdminURL, provider.PublicURL), core, 5*time.Second,
+		zaptest.NewLogger(t, zaptest.Level(zap.WarnLevel))))
+	workerContext, stopWorker := context.WithCancel(ctx)
+	worker := make(chan error, 1)
+	go func() { worker <- capture.service.Run(workerContext, capture.config.PollInterval); close(worker) }()
+	t.Cleanup(func() { // before the source closes
+		stopWorker()
+		for range worker {
+		}
+	})
+	notices := func() (positions []time.Time) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var pending int
+			err := provider.Owner.QueryRow(ctx, `SELECT count(*) FROM kratos_outbox WHERE identity_id=$1`, member.ID).Scan(&pending)
+			return err == nil && pending == 0
+		}, 15*time.Second, 25*time.Millisecond, "the capture took every Kratos change")
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT (payload->>'capture_position')::timestamptz FROM outbox
+ WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1 AND payload->'authoring'='false'::jsonb
+  AND payload->'actor_facts'='{}'::jsonb AND payload#>'{refs,actors}'=payload#>'{refs,subjects}'
+  AND (payload#>>'{refs,actors,0}')::uuid=$1 ORDER BY id)`, f.member).Scan(&positions))
+		return positions
+	}
+	require.Empty(t, notices())
+
 	lifecycle := &app.ActorLifecycleConsumer{Hydra: hydraAdmin}
 	f.services.SupportReset = &app.SecondFactorResetService{
 		Repository: f.store, Provider: kratos.NewClient(provider.AdminURL, provider.PublicURL),
@@ -270,14 +305,14 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, login.Skip)
 	require.Equal(t, new(2), result.AdminResetUserSecondFactor.SessionsRevoked)
-	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorTOTP, identity.SecondFactorWebAuthn}, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
+	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorTOTP}, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
 	require.False(t, result.AdminResetUserSecondFactor.PasswordInvalidated)
 	for _, token := range sessions {
 		do(http.MethodGet, provider.PublicURL+"/sessions/whoami", "", token, http.StatusUnauthorized, nil)
 	}
 
 	rows, err := f.pool.Query(ctx, `SELECT action,outcome,correlation_id,initiator_id,payload->'removedCredentialTypes' FROM audit_entry
- WHERE subject_id=$1 AND category='authentication' ORDER BY created_at,id`, f.member)
+ WHERE subject_id=$1 AND category='authentication' AND action LIKE 'second_factor_reset%' ORDER BY created_at,id`, f.member)
 	require.NoError(t, err)
 	defer rows.Close()
 	var actions, outcomes []string
@@ -289,7 +324,7 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 		require.NoError(t, rows.Scan(&action, &outcome, &correlation, &initiator, &removed))
 		require.Equal(t, f.admin, initiator)
 		if outcome == "completed" {
-			require.JSONEq(t, `["totp","webauthn"]`, string(removed))
+			require.JSONEq(t, `["totp"]`, string(removed))
 		}
 		actions, outcomes, correlations = append(actions, action), append(outcomes, outcome), append(correlations, correlation)
 	}
@@ -299,29 +334,30 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 	require.Len(t, correlations, 2)
 	require.Equal(t, correlations[0], correlations[1])
 
-	var cutoff time.Time
+	var cutoff *time.Time
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT platform_sessions_not_before FROM identity_binding WHERE actor_id=$1`, f.member).Scan(&cutoff))
-	var count int
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox
- WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1
-  AND (payload->>'capture_position')::timestamptz=$2 AND payload->'authoring'='false'::jsonb
-  AND payload->'actor_facts'='{}'::jsonb AND payload#>'{refs,actors}'=payload#>'{refs,subjects}'
-  AND (payload#>>'{refs,actors,0}')::uuid=$1`, f.member, cutoff).Scan(&count))
-	require.Equal(t, 1, count)
-	assertSecondFactorNoticeSent(t, f.pool, f.store, f.member, cutoff)
+	require.NotNil(t, cutoff)
+	told := notices()
+	require.Len(t, told, 1, "one reset, one notice, as legacy sends")
+	var observed []string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT payload->>'method' FROM audit_entry WHERE subject_id=$1
+ AND action='second_factor_changed' AND initiator_id=$2 AND initiator_role='system')`, f.member, core).Scan(&observed))
+	require.Equal(t, []string{"totp"}, observed, "the capture audits the factor it saw go, as the system; the key-less identifier entry is none")
+	assertSecondFactorNoticeSent(t, f.pool, f.store, f.member, told[0])
 
-	// Kratos accepts deletion of the keyless WebAuthn entry on a later reset.
+	// A later reset finds no second factor: the key-less WebAuthn identifier entry is none, so it stays and nobody is told.
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, f.outsider)
 	require.NoError(t, err)
 	args["replace"] = true
 	require.Empty(t, f.call(t, f.outsider, query, args, &result))
-	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorWebAuthn}, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
+	require.Empty(t, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
 	require.True(t, result.AdminResetUserSecondFactor.PasswordInvalidated)
 	require.Equal(t, new(0), result.AdminResetUserSecondFactor.SessionsRevoked)
 	var removed []byte
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload->'removedCredentialTypes' FROM audit_entry
  WHERE subject_id=$1 AND category='authentication' AND outcome='completed' AND initiator_id=$2`, f.member, f.outsider).Scan(&removed))
-	require.JSONEq(t, `["webauthn"]`, string(removed))
+	require.JSONEq(t, `[]`, string(removed))
+	require.Len(t, notices(), 1, "a reset that removes no second factor tells nobody")
 	var flow struct{ ID uuid.UUID }
 	do(http.MethodGet, provider.PublicURL+"/self-service/login/api", "", "", http.StatusOK, &flow)
 	do(http.MethodPost, provider.PublicURL+"/self-service/login?flow="+flow.ID.String(),

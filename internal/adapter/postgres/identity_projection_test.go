@@ -34,7 +34,7 @@ func TestIdentityProjectionSuppressesHistoricalFacts(t *testing.T) {
 		return store.WithIdentityCaptureWrite(ctx, binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
 			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) {
 				return observed, nil
-			}, initial)
+			}, captureHint(initial))
 		})
 	}
 	snapshot := func(ctx context.Context) app.IdentityProjection {
@@ -127,7 +127,7 @@ func TestIdentityProjectionPreservesLegacyTerms(t *testing.T) {
 			require.NoError(t, store.WithIdentityCaptureWrite(ctx, binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
 				return tx.ProjectIdentity(ctx, func(ctx context.Context) (*identity.Identity, error) {
 					return provider.Identity(ctx, binding.IdentityID)
-				}, false)
+				}, &app.IdentityCaptureHint{})
 			}))
 			_, _, terms, _, _ := captureSnapshot(t, ctx, pool, binding.ActorID)
 			require.True(t, terms)
@@ -145,7 +145,7 @@ func TestIdentityProjectionEmitsOnceForAChangedVerifiedAddress(t *testing.T) {
 		require.NoError(t, store.WithIdentityCaptureWrite(ctx, binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
 			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) {
 				return &observed, nil
-			}, initial)
+			}, captureHint(initial))
 		}))
 	}
 	project(true)
@@ -186,7 +186,7 @@ func TestIdentityCaptureRejectsInvalidStampedFactsAtomically(t *testing.T) {
 			payload := json.RawMessage(fmt.Sprintf(`{"refs":{"actors":[%q],"subjects":[%q]},"actor_facts":{},"capture_position":%q%s}`,
 				binding.ActorID, binding.ActorID, observed.UpdatedAt.Format(time.RFC3339Nano), test.fields))
 			err := store.WithIdentityCaptureWrite(ctx, binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
-				if err := tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, false); err != nil {
+				if err := tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, &app.IdentityCaptureHint{}); err != nil {
 					return err
 				}
 				return tx.(*identityCaptureTx).Enqueue(ctx, []kind.OutboxEvent{
@@ -222,7 +222,7 @@ func TestIdentityProjectionCheckedObservationRefusalsAreAtomic(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := store.WithIdentityCaptureWrite(ctx, binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
-				return tx.ProjectIdentity(ctx, test.read, false)
+				return tx.ProjectIdentity(ctx, test.read, &app.IdentityCaptureHint{})
 			})
 			if test.name == "missing" {
 				require.ErrorIs(t, err, domain.ErrNotFound)
@@ -253,7 +253,7 @@ func TestIdentityProjectionCheckedObservationRefusalsAreAtomic(t *testing.T) {
 	err = store.WithIdentityCaptureWrite(ctx, binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
 		return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) {
 			return &identity.Identity{ID: binding.IdentityID, Email: other.Email}, nil
-		}, false)
+		}, &app.IdentityCaptureHint{})
 	})
 	require.ErrorIs(t, err, domain.ErrConflict)
 	retained, _, _, _, count := captureSnapshot(t, ctx, pool, binding.ActorID)

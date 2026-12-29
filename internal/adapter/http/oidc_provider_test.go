@@ -1047,8 +1047,9 @@ func TestOIDCSecondFactorResetEndsEveryClientsEarlierSignIn(t *testing.T) {
 	for name := range grants {
 		require.Equal(t, http.StatusNoContent, refresh(name, before), name)
 	}
-	// Each refresh reads its client, then admits the linked actor in the one statement that finds it.
-	for name, want := range map[string]int{"Matrix device": 2, "third-party API access": 3, "third-party sign-in": 3} {
+	// Each refresh reads its client, then admits the linked actor in the one statement that finds it; a Hydra-managed
+	// client is known by its missing policy marker, without reading the registration template (#288).
+	for name, want := range map[string]int{"Matrix device": 2, "third-party API access": 2, "third-party sign-in": 2} {
 		g, in, stats := grants[name], &app.HydraHookRequest{}, new(app.SQLStats)
 		in.Request.ClientID, in.Request.GrantTypes, in.Request.GrantedScopes, in.Request.GrantedAudience = g.client, []string{"refresh_token"}, g.scopes, g.aud
 		in.Session.IDToken.Subject, in.Session.Extra = subject, map[string]any{app.ClaimAuthenticatedAt: before}
