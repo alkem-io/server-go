@@ -109,6 +109,9 @@ type SubtreeQuery struct {
 	WelcomeOnly              bool      `json:",omitempty"` // descend only through children of the requested types
 	StopAt                   []string  // Stop descent below the root at these types. Types selects which faces are returned.
 	Selection                SpaceSelection
+	// Admitted are IDs whose READ the caller decided in this same read scope: the page takes that verdict and does not
+	// ask READ again (READ_META and the rest it still decides). Only verdicts read in this scope may be passed.
+	Admitted []uuid.UUID
 }
 
 // SpaceList is a spaces root list: ordered candidates decided by F1 in bounded chunks (top level by creation,

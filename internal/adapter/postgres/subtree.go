@@ -165,6 +165,7 @@ func (s *Store) fullPageParams(query *app.SubtreeQuery, after *uuid.UUID, order 
 	}
 	s.registry.bindPageReferenceSources(fields, &params)
 	params.Leads, params.Actors, params.Ids = query.Selection.Leads, query.Actors, query.IDs
+	params.Admitted = query.Admitted
 	params.CommentRooms = query.Selection.CommentRoom != nil
 	params.RoomSummary = roomSummary
 	postFields := query.Selection.PostFields
