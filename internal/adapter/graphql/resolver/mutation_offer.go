@@ -7,6 +7,7 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/google/uuid"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
@@ -54,11 +55,11 @@ func (r *documentResolver) Offers(ctx context.Context, document *model.Document)
 // Bearer rows use the action's or document field's verdict. The optional faces
 // still use their usual read visibility.
 func (r *Resolver) offerViews(ctx context.Context, offers []app.Offer) ([]model.MembershipRequest, error) {
-	field := graphql.GetFieldContext(ctx).Field
+	operation, field := graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field
 	primary := offers[0]
 	var node model.Node = &model.GenericNode{ID: primary.Target, EntityType: primary.TargetType}
-	if selected := childSelections(ctx, field.Selections, "resource", "space"); len(selected) != 0 {
-		fields := nodeSelection(graphql.GetOperationContext(ctx), selected)
+	if selected := selectedChildren(operation, []ast.SelectionSet{field.Selections}, "resource", "space"); len(selected) != 0 {
+		fields := nodeSelection(operation, selected...)
 		if primary.TargetType == "document" {
 			fields.Fields = appendSelectionField(fields.Fields, "docType")
 		}
@@ -75,7 +76,7 @@ func (r *Resolver) offerViews(ctx context.Context, offers []app.Offer) ([]model.
 	}
 
 	var actors app.BootDocument
-	if selected := childSelections(ctx, field.Selections, "createdBy"); len(selected) != 0 {
+	if selected := selectedChildren(operation, []ast.SelectionSet{field.Selections}, "createdBy"); len(selected) != 0 {
 		issuers := make([]uuid.UUID, 0, len(offers))
 		for _, offer := range offers {
 			issuers = append(issuers, offer.Issuer)

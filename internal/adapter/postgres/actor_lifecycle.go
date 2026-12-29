@@ -211,11 +211,17 @@ func (t *transaction) retireParkingState(ctx context.Context, id uuid.UUID) erro
 
 func (t *transaction) finishParkingRequests(ctx context.Context, ids []uuid.UUID, contributor uuid.UUID) error {
 	requests := sqlc.FinishParkingRequestsParams{Actors: ids, Contributor: contributor}
-	if err := t.q.FinishParkingRequests(ctx, requests); err != nil {
-		return err
+	for _, archive := range []bool{false, true} {
+		requests.Archive = archive
+		rows, err := t.q.FinishParkingRequests(ctx, requests)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			t.recordInvitedSpace(row.Resource, row.AccountInvitation)
+		}
 	}
-	requests.Archive = true
-	return t.q.FinishParkingRequests(ctx, requests)
+	return nil
 }
 
 func (t *transaction) scrubParkedActors(ctx context.Context, ids []uuid.UUID, address string) error {

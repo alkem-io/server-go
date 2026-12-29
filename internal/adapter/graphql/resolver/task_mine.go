@@ -20,7 +20,7 @@ func (r *queryResolver) MyTasks(ctx context.Context, first *int, after *string) 
 	if first != nil {
 		size = *first
 	}
-	selection := nodeSelection(graphql.GetOperationContext(ctx), connectionNodes(ctx))
+	selection := nodeSelection(graphql.GetOperationContext(ctx), connectionNodes(ctx)...)
 	// A task's url composes over its board and every ancestor up to the URL root, which the page's one subtree read
 	// returns with its parents, as post(id) reads them (PostService.postHeaders).
 	selection.Parents = selection.Parents || slices.Contains(selection.Fields, "url")
