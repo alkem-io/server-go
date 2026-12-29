@@ -200,21 +200,26 @@ WHERE c.entity_type='membership_request' AND (b).state_column='state' AND (b).en
  AND t.control='privilege'
 ORDER BY 1,t.from_state,t.event;
 
--- name: SetMembershipRequestState :execrows
+-- name: SetMembershipRequestState :many
 -- The state, its lifecycle_state fact and the entity update time change together, only from the state
--- the flow read: no row changed means the request moved meanwhile.
+-- the flow read: no row changed means the request moved meanwhile. An invitation held by an organization or a virtual
+-- contributor lets that account's admins read its space while it is open (the invitation_account path), so a change of its
+-- state is flagged with its space.
 WITH request AS (
  UPDATE membership_request SET state=sqlc.arg(state)::text,
   profile_created=CASE WHEN kind='platform_invitation' THEN sqlc.arg(state)::text='archived' ELSE profile_created END,
   decided_by=COALESCE(sqlc.narg(decided_by)::uuid,decided_by),
   decided_at=CASE WHEN sqlc.narg(decided_by)::uuid IS NULL THEN decided_at ELSE transaction_timestamp() END,
   withheld_roles=COALESCE(sqlc.narg(withheld)::jsonb,withheld_roles)
- WHERE id=sqlc.arg(id)::uuid AND state=sqlc.arg(from_state)::text RETURNING id AS request_id
+ WHERE id=sqlc.arg(id)::uuid AND state=sqlc.arg(from_state)::text RETURNING id AS request_id,kind,actor_id
 ), fact AS (
  UPDATE entity_fact SET value=ROW('string',NULL,NULL,sqlc.arg(state)::text)::public.authz_scalar
  WHERE entity_id IN (SELECT request_id FROM request) AND fact_id='lifecycle_state' RETURNING entity_id
 )
-UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM fact);
+UPDATE entity SET updated_at=now() FROM request r LEFT JOIN entity addressee ON addressee.id=r.actor_id
+WHERE entity.id=r.request_id AND entity.id IN (SELECT entity_id FROM fact)
+RETURNING entity.parent_id::uuid AS resource,
+ COALESCE(r.kind='membership_invitation' AND addressee.entity_type IN ('organization','virtual_contributor'),false)::boolean AS account_invitation;
 
 -- name: MembershipMissingAncestors :many
 -- The combined join's missing placements, or the same path with labels for the join preview.

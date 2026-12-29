@@ -51,43 +51,49 @@ func (q *Queries) IdentityCaptureApply(ctx context.Context, arg IdentityCaptureA
 	return result.RowsAffected(), nil
 }
 
-const IdentityCaptureApplyMethods = `-- name: IdentityCaptureApplyMethods :one
-WITH binding AS MATERIALIZED (
- SELECT b.provider,b.external_id
- FROM public.identity_binding b
- JOIN public.entity e ON e.id=b.actor_id AND e.entity_type='user' AND e.authoring_scope_id IS NULL
- WHERE b.provider='kratos' AND b.external_id=($1::uuid)::text
-  AND b.actor_id=$2::uuid AND b.state=$3::text
-  AND b.state IN ('bound','unconfirmed')
-), changed AS (
- UPDATE public.identity_binding b SET credential_types=$4::text[],
-  oidc_providers=$5::text[]
- FROM binding WHERE b.provider=binding.provider AND b.external_id=binding.external_id
-  AND (b.credential_types,b.oidc_providers) IS DISTINCT FROM
-    ($4::text[],$5::text[])
-)
-SELECT EXISTS(SELECT FROM binding)::boolean AS matched
+const IdentityCaptureApplyMethods = `-- name: IdentityCaptureApplyMethods :execrows
+UPDATE public.identity_binding b SET credential_types=$1::text[],
+ oidc_providers=$2::text[],
+ capture_cursor=$3::bigint
+FROM public.entity e
+WHERE e.id=b.actor_id AND e.entity_type='user' AND e.authoring_scope_id IS NULL
+ AND b.provider='kratos' AND b.external_id=($4::uuid)::text
+ AND b.actor_id=$5::uuid AND b.state=$6::text AND b.state IN ('bound','unconfirmed')
+ AND (b.credential_types,b.oidc_providers,b.capture_cursor) IS NOT DISTINCT FROM
+  ($7::text[],$8::text[],$9::bigint)
 `
 
 type IdentityCaptureApplyMethodsParams struct {
-	ExternalID      uuid.UUID
-	ActorID         uuid.UUID
-	ExpectedState   string
-	CredentialTypes []string
-	OidcProviders   []string
+	CredentialTypes     []string
+	OidcProviders       []string
+	CaptureCursor       *int64
+	ExternalID          uuid.UUID
+	ActorID             uuid.UUID
+	ExpectedState       string
+	ReadCredentialTypes []string
+	ReadOidcProviders   []string
+	ReadCaptureCursor   *int64
 }
 
-func (q *Queries) IdentityCaptureApplyMethods(ctx context.Context, arg IdentityCaptureApplyMethodsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, IdentityCaptureApplyMethods,
+// A projection writes the methods and the capture cursor only over those it read before it asked the provider: one that
+// another projection overtook matches no row and is retried, so neither a stale set nor a second-factor change is
+// written or told twice.
+func (q *Queries) IdentityCaptureApplyMethods(ctx context.Context, arg IdentityCaptureApplyMethodsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, IdentityCaptureApplyMethods,
+		arg.CredentialTypes,
+		arg.OidcProviders,
+		arg.CaptureCursor,
 		arg.ExternalID,
 		arg.ActorID,
 		arg.ExpectedState,
-		arg.CredentialTypes,
-		arg.OidcProviders,
+		arg.ReadCredentialTypes,
+		arg.ReadOidcProviders,
+		arg.ReadCaptureCursor,
 	)
-	var matched bool
-	err := row.Scan(&matched)
-	return matched, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const IdentityCaptureBinding = `-- name: IdentityCaptureBinding :one
@@ -240,20 +246,27 @@ SELECT r.actor_id::uuid AS actor_id,r.external_id::uuid AS external_id,
  r.binding_state::text AS binding_state,r.entity_type::public.authz_entity_type AS entity_type,
  COALESCE(r.parked_mode,'')::text AS parked_mode, COALESCE(r.email,'')::text AS email,
  COALESCE(r.email_verified,false)::boolean AS email_verified, COALESCE(r.terms,false)::boolean AS terms,
- r.password_cursor::timestamp AS password_cursor
+ r.password_cursor::timestamp AS password_cursor, (b.credential_types IS NOT NULL)::boolean AS projected,
+ b.credential_types::text[] AS credential_types, b.oidc_providers::text[] AS oidc_providers,
+ b.capture_cursor AS capture_cursor
 FROM public.authz_identity_rows($1::uuid) r
+LEFT JOIN public.identity_binding b ON b.provider='kratos' AND b.external_id=($1::uuid)::text
 `
 
 type IdentityCaptureReadRow struct {
-	ActorID        uuid.UUID
-	ExternalID     uuid.UUID
-	BindingState   string
-	EntityType     AuthzEntityType
-	ParkedMode     string
-	Email          string
-	EmailVerified  bool
-	Terms          bool
-	PasswordCursor pgtype.Timestamp
+	ActorID         uuid.UUID
+	ExternalID      uuid.UUID
+	BindingState    string
+	EntityType      AuthzEntityType
+	ParkedMode      string
+	Email           string
+	EmailVerified   bool
+	Terms           bool
+	PasswordCursor  pgtype.Timestamp
+	Projected       bool
+	CredentialTypes []string
+	OidcProviders   []string
+	CaptureCursor   *int64
 }
 
 func (q *Queries) IdentityCaptureRead(ctx context.Context, externalID uuid.UUID) (IdentityCaptureReadRow, error) {
@@ -269,6 +282,10 @@ func (q *Queries) IdentityCaptureRead(ctx context.Context, externalID uuid.UUID)
 		&i.EmailVerified,
 		&i.Terms,
 		&i.PasswordCursor,
+		&i.Projected,
+		&i.CredentialTypes,
+		&i.OidcProviders,
+		&i.CaptureCursor,
 	)
 	return i, err
 }

@@ -3323,6 +3323,7 @@ type IdentityBinding struct {
 	CredentialTypes           []string
 	OidcProviders             []string
 	Machine                   AuthzLifecycleMachine
+	CaptureCursor             *int64
 }
 
 type Implication struct {

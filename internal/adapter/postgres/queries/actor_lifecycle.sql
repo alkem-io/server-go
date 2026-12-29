@@ -242,10 +242,12 @@ WHERE b.provider='kratos' AND b.actor_id=sqlc.arg(actor)::uuid
  AND e.entity_type=sqlc.arg(entity_type)::public.authz_entity_type
  AND COALESCE(p.mode,'')=sqlc.arg(mode)::text;
 
--- name: FinishParkingRequests :exec
+-- name: FinishParkingRequests :many
 -- Invitations and applications leave their actionable states by the declared transitions, with the fact and timestamps:
 -- the parked actors' own and those whose resource (the request's parent) is a parked actor (legacy
--- role.set.service.ts:255-273, from organization.service.ts:409).
+-- role.set.service.ts:255-273, from organization.service.ts:409). An invitation addressed to a parked organization or virtual
+-- contributor lets that account's admins read its space while it is open (the invitation_account path), so it is flagged
+-- with its space.
 WITH action AS MATERIALIZED (
  SELECT r.id,r.machine,r.state,CASE
   WHEN sqlc.arg(archive)::boolean THEN 'ARCHIVE'
@@ -268,12 +270,15 @@ WITH action AS MATERIALIZED (
   decided_by=CASE WHEN s.event='ARCHIVE' THEN r.decided_by ELSE sqlc.arg(contributor)::uuid END, -- archiving keeps the earlier decision
   decided_at=CASE WHEN s.event='ARCHIVE' THEN r.decided_at ELSE now() END
  FROM steps s WHERE r.id=s.id AND r.state=s.state
- RETURNING r.id,r.state
+ RETURNING r.id,r.state,r.kind,r.actor_id
 ), facts AS (
  UPDATE entity_fact f SET value=ROW('string',NULL,NULL,r.state)::public.authz_scalar
  FROM requests r WHERE f.entity_id=r.id AND f.fact_id='lifecycle_state'
 )
-UPDATE entity e SET updated_at=now() FROM requests r WHERE e.id=r.id;
+UPDATE entity e SET updated_at=now() FROM requests r LEFT JOIN parked_actor addressee ON addressee.id=r.actor_id
+WHERE e.id=r.id
+RETURNING e.parent_id::uuid AS resource,
+ COALESCE(r.kind='membership_invitation' AND addressee.parked_from IN ('organization','virtual_contributor'),false)::boolean AS account_invitation;
 
 -- name: ReadVCParkingState :many
 SELECT e.id,g.ai_persona_id,p.retained,k.id AS knowledge_root

@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 func (s *IdentityCaptureService) Run(ctx context.Context, pollInterval time.Duration) error {
@@ -23,17 +24,17 @@ func (s *IdentityCaptureService) Run(ctx context.Context, pollInterval time.Dura
 	for {
 		generation, err := s.captureGeneration(ctx)
 		if err != nil {
-			return fmt.Errorf("identity capture poll readiness: %w", err)
+			return logging.Diagnostic("identity capture poll readiness").Wrap(err)
 		}
 		if !bootstrapped.Equal(generation) {
 			if err := s.bootstrap(ctx, generation); err != nil {
-				return fmt.Errorf("identity capture bootstrap: %w", err)
+				return logging.Diagnostic("identity capture bootstrap").Wrap(err)
 			}
 			bootstrapped = generation
 		}
 		hint, err := s.Source.Next(ctx)
 		if err != nil {
-			return err
+			return logging.Diagnostic("identity capture read hint").Wrap(err)
 		}
 		if hint != nil && s.projectCapturedHint(ctx, *hint) {
 			continue
@@ -42,7 +43,7 @@ func (s *IdentityCaptureService) Run(ctx context.Context, pollInterval time.Dura
 		err = s.Source.Wait(wake)
 		cancel()
 		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-			return err
+			return logging.Diagnostic("identity capture wait").Wrap(err)
 		}
 	}
 }

@@ -17,6 +17,9 @@ type Unbound struct {
 func (u Unbound) ReadActorAdmission(ctx context.Context, arg sqlc.ReadActorAdmissionParams) ([]sqlc.ReadActorAdmissionRow, error) {
 	return u.q.ReadActorAdmission(ctx, arg)
 }
+func (u Unbound) ReadLinkedAdmission(ctx context.Context, arg sqlc.ReadLinkedAdmissionParams) (sqlc.ReadLinkedAdmissionRow, error) {
+	return u.q.ReadLinkedAdmission(ctx, arg)
+}
 
 // ContentDocumentsOf reads the documents whose content the file is; the rows hold no verdict.
 func (u Unbound) ContentDocumentsOf(ctx context.Context, file uuid.UUID) ([]uuid.UUID, error) {

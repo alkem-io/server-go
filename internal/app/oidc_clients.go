@@ -145,12 +145,16 @@ func (s *OIDCProvider) registeredClient(ctx context.Context, clientID OAuthClien
 	if err != nil {
 		return nil, err
 	}
+	// A client without core's policy marker is not core's (a Hydra-managed client); the template is not read for it.
+	ref, _ := got.Metadata[oidcPolicyKey].(string)
+	if OAuthClientID(got.ClientID) != clientID || ref == "" {
+		return nil, domain.ErrNotFound
+	}
 	tpl, err := s.Clients.OIDCClient(ctx, MatrixClientTemplate)
 	if err != nil {
 		return nil, err
 	}
-	ref, _ := got.Metadata[oidcPolicyKey].(string)
-	if OAuthClientID(got.ClientID) != clientID || ref == "" || got.Scope != tpl.Client.Scope || !sameSet(got.Audience, tpl.Client.Audience) ||
+	if got.Scope != tpl.Client.Scope || !sameSet(got.Audience, tpl.Client.Audience) ||
 		got.TokenEndpointAuthMethod != "none" || !subset(got.GrantTypes, tpl.Client.GrantTypes) {
 		return nil, domain.ErrNotFound
 	}
