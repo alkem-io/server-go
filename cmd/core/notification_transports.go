@@ -209,8 +209,9 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	var feedback []app.NotificationPushFeedback
 	delivered := false
 	key, pushType := row.ProviderKey(), message.Type()
+	covered := s.covered(targets, row.Purpose, pushType)
 	for _, target := range targets {
-		configured, takes := s.takes(target, row.Purpose, pushType)
+		configured, takes := s.takes(target, row.Purpose, pushType, covered)
 		if !takes && target.Live { // a logged-out device's registration is retired whatever the purpose
 			continue
 		}
@@ -263,10 +264,24 @@ func (s notificationTransports) pushMessage(ctx context.Context, row app.Notific
 	return message, nil
 }
 
+// covered is the platforms where a live registration of a configured app, or of the Alkemio app, takes the push by its
+// own list (#455).
+func (s notificationTransports) covered(targets []app.NotificationPushTarget, purpose, pushType string) map[string]bool {
+	covered := map[string]bool{}
+	for _, target := range targets {
+		configured, takes := s.takes(target, purpose, pushType, nil)
+		covered[target.Adapter] = covered[target.Adapter] || takes && target.Live && (target.App == nil || configured.send != nil)
+	}
+	return covered
+}
+
 // takes is whether a registration takes a push of the purpose and type, and its configured app. A Matrix pusher takes
 // the per-event Matrix push only, which nothing else takes (#375). iOS ends an app whose VoIP push reports no call, and
-// only a configured app knows what a call push is. A phone app with declared push types takes only those (#455).
-func (s notificationTransports) takes(target app.NotificationPushTarget, purpose, pushType string) (pushApp, bool) {
+// only a configured app knows what a call push is. A phone app with declared push types takes only those, unless the
+// push is a message or activity that no live registration on its platform takes by its list (covered, nil for none):
+// then it falls back to the platform's other apps, so signing out of one app hands its pushes to the other
+// (messaging-app, 2026-12-29, #455). A call never falls back.
+func (s notificationTransports) takes(target app.NotificationPushTarget, purpose, pushType string, covered map[string]bool) (pushApp, bool) {
 	pusher := target.Class == "pusher"
 	if pusher != (purpose == kind.ChatMatrixEventPurpose) {
 		return pushApp{}, false
@@ -278,7 +293,7 @@ func (s notificationTransports) takes(target app.NotificationPushTarget, purpose
 	case target.Class == "native":
 		configured = s.alkemio
 	}
-	if configured.types != nil && !configured.types[pushType] {
+	if configured.types != nil && !configured.types[pushType] && (covered == nil || covered[target.Adapter] || pushType == app.PushTypeCall) {
 		return configured, false
 	}
 	if purpose == kind.ChatCallPurpose {

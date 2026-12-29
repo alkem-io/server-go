@@ -229,9 +229,9 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 		ORDER BY outbox_id DESC LIMIT 1`, recipient, kind.ChatCallPurpose).Scan(&state, &outcome))
 	assert.Equal(t, []string{"sent_unknown", "outcome_unknown"}, []string{state, outcome})
 
-	// Each phone app takes only the push types it declares (push_types, #455). With both apps on one phone, the messenger
-	// on [message] and the Alkemio app on [activity], each push shows once; an app without a list (here FCM) takes what it
-	// took before, and a ring still reaches only call-capable apps.
+	// Each phone app takes the push types it declares (push_types, #455), messaging-app's values: with both apps on one
+	// phone, the messenger on [message] and the Alkemio app on [activity], each push shows once; an app without a list
+	// (here FCM) takes what it took before.
 	for claimed := true; claimed; { // the unknown ring above is due again: it has ended, so it goes nowhere
 		claimed, err = worker.DeliverNext(ctx)
 		require.NoError(t, err)
@@ -247,13 +247,29 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	chatPush := map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(), "room": room}
 	deliver("user_conversation_message_direct", chatPush)
 	require.ElementsMatch(t, []string{"alert-token", "fcm-token"}, keys(take()), "a chat goes to the messenger, not the Alkemio app")
-	deliver("space_communication_updates", map[string]any{"title": "Update", "body": "A new update", "url": "/space"})
+	notice := map[string]any{"title": "Update", "body": "A new update", "url": "/space"}
+	deliver("space_communication_updates", notice)
 	require.ElementsMatch(t, []string{"default-token", "fcm-token"}, keys(take()), "a notice goes to the Alkemio app, not the messenger")
-	// Each app alone keeps to its list: signed out of the messenger, the Alkemio app still takes no chat push.
+	// Each app alone takes what no app on its platform lists (messaging-app, 2026-12-29): signed out of one app, the
+	// person's other app on that platform takes its pushes. An app no longer configured takes nothing from anyone.
+	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE endpoint='default-token'`)
+	require.NoError(t, err)
+	deliver("space_communication_updates", notice)
+	require.ElementsMatch(t, []string{"alert-token", "fcm-token"}, keys(take()), "with the Alkemio app gone the messenger takes the notice")
+	register("apns", "default-token", nil, nil)
 	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE endpoint='alert-token'`)
 	require.NoError(t, err)
+	register("apns", "late-alert-token", &alertApp, &phone) // the logged-out phone's: retired unsent, it covers nothing
 	deliver("user_conversation_message_direct", chatPush)
-	require.ElementsMatch(t, []string{"fcm-token"}, keys(take()), "the Alkemio app alone takes only its own types")
+	require.ElementsMatch(t, []string{"default-token", "fcm-token"}, keys(take()), "with the messenger gone the Alkemio app takes the chat")
+	// A call never falls back: an FCM app whose list leaves calls out gets no ring, though no other Android app takes one.
+	fcm := transports.apps[fcmApp]
+	fcm.types, err = pushTypes("push_apps "+fcmApp, []string{app.PushTypeMessage}, false, true)
+	require.NoError(t, err)
+	transports.apps[fcmApp] = fcm
+	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
+		"caller": caller, "caller_name": "Ann", "expires": time.Now().Add(30 * time.Second).UnixMilli()})
+	require.ElementsMatch(t, []string{"voip-token"}, keys(take()), "a ring reaches only the apps that list calls")
 }
 
 // push_types (#455): a type the app cannot take fails startup, before any sender is built: the Alkemio app and a
