@@ -1016,10 +1016,9 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   NULL::bigint,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
   NULL::text,NULL::boolean
- -- each key's type as page_carrier read it, mapped once for the statement: a key without an entity row has none
- FROM listed l CROSS JOIN LATERAL (SELECT ((SELECT jsonb_object_agg(c.id,c.entity_type) FROM page_carrier c)->>l.id::text)::public.authz_entity_type
-  AS entity_type OFFSET 0) e
- WHERE e.entity_type IS NOT NULL AND NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
+ -- each key's type as page_carrier read it, joined once per key: a key without an entity row has none
+ FROM listed l JOIN (SELECT DISTINCT c.id,c.entity_type FROM page_carrier c WHERE c.entity_type IS NOT NULL) e ON e.id=l.id
+ WHERE NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
 ), catalogue_face AS MATERIALIZED (
  -- the page's packs and hubs whose face admits a catalogue field, after the tier
  SELECT f.id,f.entity_type,f.link,f.allowed_fields FROM face_output f
@@ -1647,10 +1646,9 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
   NULL::bigint,NULL::text[],NULL::text,NULL::text,
   NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::boolean,NULL::text,NULL::boolean,NULL::jsonb,NULL::jsonb,
   NULL::text,NULL::boolean
- -- each key's type as page_carrier read it, mapped once for the statement: a key without an entity row has none
- FROM listed l CROSS JOIN LATERAL (SELECT ((SELECT jsonb_object_agg(c.id,c.entity_type) FROM page_carrier c)->>l.id::text)::public.authz_entity_type
-  AS entity_type OFFSET 0) e
- WHERE e.entity_type IS NOT NULL AND NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
+ -- each key's type as page_carrier read it, joined once per key: a key without an entity row has none
+ FROM listed l JOIN (SELECT DISTINCT c.id,c.entity_type FROM page_carrier c WHERE c.entity_type IS NOT NULL) e ON e.id=l.id
+ WHERE NOT (SELECT i.list FROM input i) AND NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false)
 ), output AS (
  -- A carrier owns its ID independently of the face next to it. Pair raw rows once for transport.
  SELECT f.*,m.id AS meta_owner,m.carrier AS meta_carrier,m.key AS meta_key,m.item AS meta_item,m.item_order AS meta_order,
