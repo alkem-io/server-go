@@ -22,6 +22,7 @@ import (
 	"go.uber.org/zap"
 
 	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 )
 
@@ -213,17 +214,20 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 		"an organization grant wakes only the users who hold a credential on the organization")
 }
 
-// A woken classic sync reads again only the rooms its wake concerns: the room with a new row, or the room a hint names
-// for a change that leaves no row, such as a group's new name. It keeps the other rooms of its last read.
-func TestMatrixSyncWokenReadReadsOnlyTheChangedRoom(t *testing.T) {
+// A continuing classic sync reads the state of only the rooms changed after its position (#325): a room with a new row,
+// or one a change that leaves no row marked, such as a group's new name, a member's new display name or the reader's
+// tags. It keeps the other rooms as delivered, on its first read and on a woken one.
+func TestMatrixSyncReadsOnlyTheChangedRooms(t *testing.T) {
 	f := newProducerFixture(t)
 	ctx := t.Context()
-	alice, aSubject := convOtherActor(t, f.pool, "woken-alice", "Woken Alice")
-	writer, wSubject := convOtherActor(t, f.pool, "woken-writer", "Woken Writer")
+	alice, aSubject := convOtherActor(t, f.pool, "delta-alice", "Delta Alice")
+	writer, wSubject := convOtherActor(t, f.pool, "delta-writer", "Delta Writer")
+	other, _ := convOtherActor(t, f.pool, "delta-other", "Delta Other")
 	rooms := make([]uuid.UUID, 5)
 	for i := range rooms {
-		rooms[i] = convRoom(t, f.pool, writer, alice, false)
+		rooms[i] = convRoom(t, f.pool, writer, alice, i == 4) // a direct room among them: m.direct keeps its peer
 	}
+	convRoom(t, f.pool, other, alice, false) // a sixth room, without the writer
 	_, err := f.pool.Exec(ctx, "INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin')", writer, rooms[1])
 	require.NoError(t, err)
 	cfg := f.pool.Config().Copy()
@@ -232,46 +236,115 @@ func TestMatrixSyncWokenReadReadsOnlyTheChangedRoom(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
-		"alice":    {Subject: aSubject, RequesterID: alice, EffectiveID: alice, DeviceID: "WOKEN-ALICE"},
-		"uploader": {Subject: wSubject, RequesterID: writer, EffectiveID: writer, DeviceID: "WOKEN-WRITER"},
+		"alice":    {Subject: aSubject, RequesterID: alice, EffectiveID: alice, DeviceID: "DELTA-ALICE"},
+		"uploader": {Subject: wSubject, RequesterID: writer, EffectiveID: writer, DeviceID: "DELTA-WRITER"},
 	})
 	summaries := func(p *matrixWakePoll) []int {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		return slices.Clone(p.summaries)
 	}
+	next := func(p *matrixWakePoll) string {
+		var body struct {
+			Next string `json:"next_batch"`
+		}
+		require.NoError(t, json.Unmarshal(p.recorder.Body.Bytes(), &body))
+		return body.Next
+	}
+	// continued answers alice's sync from the position at once, as a client does after a response.
+	continued := func(position string) *matrixWakePoll {
+		p := longMatrixWakePoll(t, stack, "alice", http.MethodGet,
+			"/_matrix/client/v3/sync?set_presence=offline&timeout=0&since="+url.QueryEscape(position), "")
+		<-p.done
+		require.Equal(t, http.StatusOK, p.recorder.Code, "%s", p.recorder.Body)
+		return p
+	}
 
 	a := startMatrixWakePoll(t, stack, "alice")
 	start := time.Now()
-	stack.send(t, rooms[0], "woken-message", []byte(`{"msgtype":"m.text","body":"woken"}`), http.StatusOK)
+	stack.send(t, rooms[0], "delta-message", []byte(`{"msgtype":"m.text","body":"delta"}`), http.StatusOK)
 	a.expectRoom(t, stack.ids.Room(rooms[0]), start)
-	require.Equal(t, []int{5, 1}, summaries(a), "the first read reads every room, the woken one only the room with the new row")
-	var woken struct {
-		Next string `json:"next_batch"`
-	}
-	require.NoError(t, json.Unmarshal(a.recorder.Body.Bytes(), &woken))
+	require.Equal(t, []int{1}, summaries(a), "the first read reads no room's state, the woken one only the room with the new row")
 	// The response kept the other rooms' delivered state, so the next poll from its position finds nothing to send:
 	// no room taken for left, no state sent again.
-	next := longMatrixWakePoll(t, stack, "alice", http.MethodGet,
-		"/_matrix/client/v3/sync?set_presence=offline&timeout=30000&since="+url.QueryEscape(woken.Next), "")
+	waiting := longMatrixWakePoll(t, stack, "alice", http.MethodGet,
+		"/_matrix/client/v3/sync?set_presence=offline&timeout=30000&since="+url.QueryEscape(next(a)), "")
 	require.Never(t, func() bool {
 		select {
-		case <-next.done:
+		case <-waiting.done:
 			return true
 		default:
 			return false
 		}
-	}, 300*time.Millisecond, 10*time.Millisecond, "the poll after a woken response waits: %s", next.recorder.Body)
-	next.cancel()
-	<-next.done
+	}, 300*time.Millisecond, 10*time.Millisecond, "the poll after a partial response waits: %s", waiting.recorder.Body)
+	require.Empty(t, summaries(waiting), "the next request reads no room's state")
+	// A sync that names one of the reader's conversations reads it, and once: it waits too.
+	named := startMatrixWakePoll(t, stack, "alice", rooms[0])
+	require.Never(t, func() bool {
+		select {
+		case <-named.done:
+			return true
+		default:
+			return false
+		}
+	}, 300*time.Millisecond, 10*time.Millisecond, "a sync naming a conversation waits: %s", named.recorder.Body)
+	require.Equal(t, []int{1}, summaries(named), "it reads only the named room")
+	named.cancel()
+	<-named.done
 
-	a = startMatrixWakePoll(t, stack, "alice")
 	start = time.Now()
 	stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/rooms/"+url.PathEscape(stack.ids.Room(rooms[1]))+"/state/m.room.name",
-		"uploader", "application/json", []byte(`{"name":"Woken name"}`), http.StatusOK)
-	a.expectRoom(t, stack.ids.Room(rooms[1]), start)
-	require.Contains(t, a.recorder.Body.String(), "Woken name")
-	require.Equal(t, []int{5, 1}, summaries(a), "a hinted change that leaves no row reads that room again, and only it")
+		"uploader", "application/json", []byte(`{"name":"Delta name"}`), http.StatusOK)
+	waiting.expectRoom(t, stack.ids.Room(rooms[1]), start)
+	require.Contains(t, waiting.recorder.Body.String(), "Delta name")
+	require.Equal(t, []int{1}, summaries(waiting), "a new name leaves no row: its mark reads that room again, and only it")
+
+	require.NoError(t, f.svc.Actor.UpdateActor(f.as(writer), app.UpdateActorInput{ID: writer,
+		Profile: &app.ProfilePatch{DisplayName: ptr("Delta Renamed Writer")}}))
+	renamed := continued(next(waiting))
+	require.Equal(t, []int{5}, summaries(renamed), "a member's new display name marks the rooms where it holds a role")
+	require.Equal(t, 5, strings.Count(renamed.recorder.Body.String(), `"displayname":"Delta Renamed Writer"`), "%s", renamed.recorder.Body)
+
+	stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/user/"+url.PathEscape(stack.ids.User(alice))+
+		"/rooms/"+url.PathEscape(stack.ids.Room(rooms[2]))+"/tags/u.delta", "alice", "application/json", []byte(`{}`), http.StatusOK)
+	tagged := continued(next(renamed))
+	require.Equal(t, []int{1}, summaries(tagged), "the reader's tag marks its room")
+	var body struct {
+		Rooms struct{ Join map[string]json.RawMessage }
+	}
+	require.NoError(t, json.Unmarshal(tagged.recorder.Body.Bytes(), &body))
+	require.Len(t, body.Rooms.Join, 1, "%s", tagged.recorder.Body)
+	require.Contains(t, string(body.Rooms.Join[stack.ids.Room(rooms[2])]), "u.delta")
+
+	stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/user/"+url.PathEscape(stack.ids.User(alice))+
+		"/rooms/"+url.PathEscape(stack.ids.Room(rooms[3]))+"/account_data/m.marked_unread", "alice", "application/json",
+		[]byte(`{"unread":true}`), http.StatusOK)
+	flagged := continued(next(tagged))
+	require.Equal(t, []int{1}, summaries(flagged), "the reader's marked-unread flag marks its room")
+	var flaggedBody struct {
+		Rooms struct{ Join map[string]json.RawMessage }
+	}
+	require.NoError(t, json.Unmarshal(flagged.recorder.Body.Bytes(), &flaggedBody))
+	require.Len(t, flaggedBody.Rooms.Join, 1, "%s", flagged.recorder.Body)
+	require.Contains(t, string(flaggedBody.Rooms.Join[stack.ids.Room(rooms[3])]), `"type":"m.marked_unread"`)
+
+	// The presence of a member of kept rooms only is still read: a peer's presence goes out with the next response.
+	stack.call(t, stack.core, http.MethodGet, "/_matrix/client/v3/sync?set_presence=online", "uploader", "", nil, http.StatusOK)
+	present := continued(next(flagged))
+	require.Empty(t, summaries(present), "a peer's presence reads no room's state")
+	var presence struct {
+		Presence struct {
+			Events []struct {
+				Sender  string
+				Content struct{ Presence string }
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(present.recorder.Body.Bytes(), &presence))
+	require.Contains(t, presence.Presence.Events, struct {
+		Sender  string
+		Content struct{ Presence string }
+	}{stack.ids.User(writer), struct{ Presence string }{"online"}}, "%s", present.recorder.Body)
 }
 
 // A typing change wakes only the syncs holding its room, on every Core, and a wake for typing alone reads no

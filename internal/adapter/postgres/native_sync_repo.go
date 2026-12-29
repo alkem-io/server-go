@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -218,25 +219,29 @@ func readClassicRoomData(ctx context.Context, bound *BoundStore, req app.Convers
 		}
 		return readForwardHistory(ctx, bound, &page.Rooms[0], *req.After, since, limit)
 	}
-	changed, err := readChangedRooms(ctx, bound, page.Rooms, since)
+	rooms, kept := page.Rooms, []app.ConversationSyncRoom(nil) // the rooms read again come first (Reread)
+	if page.Reread != nil {
+		rooms, kept = page.Rooms[:len(page.Reread)], page.Rooms[len(page.Reread):]
+	}
+	changed, err := readChangedRooms(ctx, bound, rooms, since)
 	if err != nil {
 		return err
 	}
-	if err := readSyncTimelines(ctx, bound, req, page.Rooms, since, limit, nil, changed); err != nil {
+	if err := readSyncTimelines(ctx, bound, req, rooms, since, limit, nil, changed); err != nil {
 		return err
 	}
 	if req.Markers {
-		if err := readSyncRoomMarkers(ctx, bound, page.Rooms, since, nil, changed); err != nil {
+		if err := readSyncRoomMarkers(ctx, bound, rooms, since, nil, changed); err != nil {
 			return err
 		}
 	}
 	if req.Unread {
-		if err := readConversationUnread(ctx, bound, page.Rooms, req.ThreadUnread); err != nil {
+		if err := readConversationUnread(ctx, bound, rooms, req.ThreadUnread); err != nil {
 			return err
 		}
 	}
 	if req.Roster || req.PresenceWait > 0 {
-		page.RoomFacts, err = readSyncRoomFacts(ctx, bound, page.Rooms, req, nil)
+		page.RoomFacts, err = readSyncRoomFacts(ctx, bound, rooms, req, nil, kept)
 		return err
 	}
 	return nil
@@ -316,7 +321,7 @@ func readSlidingRooms(ctx context.Context, bound *BoundStore, req app.Conversati
 	}
 	if len(selected) != 0 {
 		req.Lazy = true
-		facts, err := readSyncRoomFacts(ctx, bound, page.Rooms, req, fullRoster)
+		facts, err := readSyncRoomFacts(ctx, bound, page.Rooms, req, fullRoster, nil)
 		if err != nil {
 			return err
 		}
@@ -404,11 +409,16 @@ func readChangedRooms(ctx context.Context, bound *BoundStore, rooms []app.Conver
 			ids = append(ids, room.ID)
 		}
 	}
+	return changedRoomIDs(ctx, bound, ids, *since)
+}
+
+// changedRoomIDs lists the rooms among ids with a row the snapshot since does not show.
+func changedRoomIDs(ctx context.Context, bound *BoundStore, ids []uuid.UUID, since string) (map[uuid.UUID]bool, error) {
 	changed := make(map[uuid.UUID]bool)
 	if len(ids) == 0 {
 		return changed, nil
 	}
-	rows, err := bound.q.NativeSyncChangedRooms(ctx, sqlc.NativeSyncChangedRoomsParams{Rooms: ids, PreviousSnapshot: *since})
+	rows, err := bound.q.NativeSyncChangedRooms(ctx, sqlc.NativeSyncChangedRoomsParams{Rooms: ids, PreviousSnapshot: since})
 	if err != nil {
 		return nil, fmt.Errorf("read changed rooms: %w", err)
 	}
@@ -418,19 +428,28 @@ func readChangedRooms(ctx context.Context, bound *BoundStore, rooms []app.Conver
 	return changed, nil
 }
 
+// readSyncRoomFacts reads the facts of the rooms' state; the presence peers include the joined members the kept direct
+// and group rooms had when last read (DeliveredPeers): a membership change writes a member event, so no kept room has
+// one since.
 func readSyncRoomFacts(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom,
-	req app.ConversationSyncRead, fullRoster map[uuid.UUID]bool,
+	req app.ConversationSyncRead, fullRoster map[uuid.UUID]bool, kept []app.ConversationSyncRoom,
 ) (*app.SyncRoomFacts, error) {
 	viewer := app.VerdictActor(ctx)
 	q := syncRosterQuery(viewer, rooms, req.Lazy, req.DeliveredMembers, fullRoster)
 	worldReadable := make(map[uuid.UUID]bool, len(q.RoomIDs))
-	rosters, err := readNativeRoster(ctx, bound, q, worldReadable)
-	if err != nil {
-		return nil, err
+	var rosters []app.RoomMembership
+	var err error
+	if len(q.RoomIDs) > 0 { // a read that keeps every room reads no roster
+		if rosters, err = readNativeRoster(ctx, bound, q, worldReadable); err != nil {
+			return nil, err
+		}
 	}
 	facts := &app.SyncRoomFacts{Members: make(map[uuid.UUID]app.RoomMembership, len(rosters)), WorldReadable: worldReadable,
 		Joined: joinedPeers(rosters)}
 	if req.PresenceWait > 0 {
+		for _, room := range kept {
+			facts.Joined[room.ID] = req.DeliveredPeers[room.ID]
+		}
 		facts.Presence, err = readMatrixPresence(ctx, bound.q, facts.PresencePeers(app.VerdictActor(ctx)),
 			bound.deployment.Matrix.Session.DeviceIdle, req.PresenceWait)
 		if err != nil {
@@ -452,7 +471,7 @@ func readSyncRoomFacts(ctx context.Context, bound *BoundStore, rooms []app.Conve
 	if err != nil {
 		return nil, err
 	}
-	if bound.matrixCalls {
+	if bound.matrixCalls && len(q.RoomIDs) > 0 {
 		facts.CallStates, err = bound.CallRoomStates(ctx, q.RoomIDs)
 	}
 	return facts, err
@@ -479,47 +498,81 @@ func syncRosterQuery(viewer uuid.UUID, rooms []app.ConversationSyncRoom, lazy bo
 	return q
 }
 
-// readPageRooms reads the page's rooms: after a stream wake only the changed or hinted rooms of the last read (Reread),
-// otherwise every room the request scopes, which the waiter then watches.
+// readPageRooms reads the page's rooms, which the waiter then watches: for a KeepDelivered read only the changed ones
+// (Reread), otherwise every room the request scopes.
 func readPageRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, previous *string,
-) ([]app.ConversationSyncRoom, map[uuid.UUID]bool, error) {
-	if req.Known != nil && previous != nil {
-		rooms, reread, err := readKnownRooms(ctx, bound, req, previous)
-		if err != nil || reread != nil {
-			return rooms, reread, err
-		}
+) (rooms []app.ConversationSyncRoom, reread map[uuid.UUID]bool, err error) {
+	if req.KeepDelivered && previous != nil {
+		rooms, reread, err = readDeltaRooms(ctx, bound, req, *previous)
+	} else {
+		rooms, err = readConversationSyncRooms(ctx, bound, req)
 	}
-	rooms, err := readConversationSyncRooms(ctx, bound, req)
 	if err == nil && req.WatchRooms != nil {
 		req.WatchRooms(rooms)
 	}
-	return rooms, nil, err
+	return rooms, reread, err
 }
 
-// readKnownRooms reads again, after a stream wake, only the rooms of the request's last read that have a row its
-// position does not show or that a hint named; the caller keeps the others from that read. A room it no longer
-// serves takes the full read (nil Reread).
-func readKnownRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, since *string,
+// readDeltaRooms reads the state of the reader's direct and group rooms that a row or a change mark after its position
+// touched or that the position was not served (with presence, also those served without their peers), and of the rooms
+// the request names. It keeps the other direct and group rooms as delivered: a write that changes what a sync shows of
+// one leaves a row or marks it (MarkRoomChanges, #325).
+func readDeltaRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, since string,
 ) ([]app.ConversationSyncRoom, map[uuid.UUID]bool, error) {
-	changed, err := readChangedRooms(ctx, bound, req.Known, since)
+	scope, err := bound.q.NativeSyncConversationScope(ctx, since)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read conversation scope: %w", err)
+	}
+	ids := make([]uuid.UUID, 0, len(scope))
+	for _, room := range scope {
+		ids = append(ids, room.RoomID)
+	}
+	changed, err := changedRoomIDs(ctx, bound, ids, since)
 	if err != nil {
 		return nil, nil, err
 	}
-	reread := make(map[uuid.UUID]bool)
-	for _, room := range req.Known {
-		if changed[room.ID] || req.Hinted[room.ID] {
-			reread[room.ID] = true
+	viewer := app.VerdictActor(ctx)
+	read := slices.Clone(req.ConversationRooms)
+	var kept []app.ConversationSyncRoom
+	for _, room := range scope {
+		_, served := req.DeliveredMembers[room.RoomID]
+		switch {
+		case slices.Contains(req.ConversationRooms, room.RoomID): // named, so read already
+		case !served || room.Marked || changed[room.RoomID] || (req.PresenceWait > 0 && req.DeliveredPeers[room.RoomID] == nil):
+			read = append(read, room.RoomID)
+		default:
+			kept = append(kept, app.ConversationSyncRoom{ID: room.RoomID, IsConversation: true, DirectPeer: directPeer(room.PairKey, viewer)})
 		}
 	}
-	if len(reread) == 0 {
-		return nil, reread, nil
+	rooms := make([]app.ConversationSyncRoom, 0, len(read)+len(kept))
+	if len(read) > 0 {
+		fresh, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: viewer, IDs: read}, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		rooms = append(rooms, fresh...)
 	}
-	rooms, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), IDs: slices.Collect(maps.Keys(reread))},
-		req.SelectRooms != nil)
-	if err != nil || len(rooms) != len(reread) {
-		return nil, nil, err
+	reread := make(map[uuid.UUID]bool, len(rooms))
+	for _, room := range rooms {
+		reread[room.ID] = true
 	}
-	return rooms, reread, nil
+	return append(rooms, kept...), reread, nil
+}
+
+// directPeer is the other actor of a direct room's pair key, the reader itself in a direct room with itself.
+func directPeer(pairKey string, viewer uuid.UUID) uuid.UUID {
+	first, second, ok := strings.Cut(pairKey, ":")
+	a, errA := uuid.Parse(first)
+	b, errB := uuid.Parse(second)
+	switch {
+	case !ok || errA != nil || errB != nil:
+		return uuid.Nil
+	case a == viewer:
+		return b
+	case b == viewer:
+		return a
+	}
+	return uuid.Nil
 }
 
 func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead) ([]app.ConversationSyncRoom, error) {
@@ -561,7 +614,7 @@ func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQ
 	for _, summary := range summaries {
 		if len(out) == 0 || out[len(out)-1].ID != summary.ID {
 			out = append(out, app.ConversationSyncRoom{
-				ID: summary.ID, DirectPeer: summary.DirectPeer, IsConversation: summary.IsConversation, State: states[summary.ID],
+				ID: summary.ID, DirectPeer: directPeer(summary.PairKey, query.ActorID), IsConversation: summary.IsConversation, State: states[summary.ID],
 				ViewerName: summary.ViewerName, Others: summary.Others, Activity: summary.Activity,
 			})
 		}

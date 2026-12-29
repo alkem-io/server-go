@@ -33,8 +33,8 @@ func (*classicMarkerPage) ReadConversationContext(context.Context, app.RoomConte
 
 type classicMarkerIdleWakes struct{}
 
-func (classicMarkerIdleWakes) SubscribeActor(uuid.UUID) (<-chan bool, func([]app.ConversationSyncRoom), func() (map[uuid.UUID]bool, bool), func()) {
-	return nil, func([]app.ConversationSyncRoom) {}, func() (map[uuid.UUID]bool, bool) { return nil, true }, func() {}
+func (classicMarkerIdleWakes) SubscribeActor(uuid.UUID) (<-chan bool, func([]app.ConversationSyncRoom), func()) {
+	return nil, func([]app.ConversationSyncRoom) {}, func() {}
 }
 
 func TestClassicMarkerOnlySyncReturnsBothReceiptCategories(t *testing.T) {

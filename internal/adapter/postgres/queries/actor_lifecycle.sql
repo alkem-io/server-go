@@ -91,11 +91,15 @@ UPDATE identity_binding SET sessions_not_before=now()
 WHERE actor_id=sqlc.arg(actor)::uuid;
 
 -- name: DropPreParkingRows :exec
--- The actors' organisation admin notices go with their credentials: nothing would let them read those again (#24).
+-- The actors' organisation admin notices go with their credentials: nothing would let them read those again (#24). The
+-- direct and group rooms where they held a role are marked: a sync shows those members no more (#325).
 WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY(sqlc.arg(actors)::uuid[])),
  notices AS (DELETE FROM notification n WHERE n.recipient_id=ANY(sqlc.arg(actors)::uuid[])
-  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT')))
-DELETE FROM credential WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]) AND resource_id<>ALL(sqlc.arg(actors)::uuid[]);
+  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT'))),
+ dropped AS (DELETE FROM credential WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]) AND resource_id<>ALL(sqlc.arg(actors)::uuid[])
+  RETURNING resource_id)
+UPDATE room r SET change_tx=pg_current_xact_id() FROM (SELECT DISTINCT resource_id FROM dropped) d
+WHERE r.id=d.resource_id AND r.kind IN ('direct','group');
 
 -- name: DropParkedActorRows :exec
 -- A parked organisation's admin notices go with the credentials held on it (#24).

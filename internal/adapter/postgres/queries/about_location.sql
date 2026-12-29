@@ -1,4 +1,7 @@
 -- name: PatchProfile :one
+-- A sync shows an actor's display name in the direct and group rooms where it holds a role, so a new one marks them
+-- (#325).
+WITH patched AS (
 UPDATE profile SET
   display_name=COALESCE(sqlc.narg(display_name)::text,display_name),
   tagline=COALESCE(sqlc.narg(tagline)::text,tagline),
@@ -14,7 +17,14 @@ UPDATE profile SET
   END,
   updated_at=now()
 WHERE entity_id=sqlc.arg(id)::uuid
-RETURNING old.location IS DISTINCT FROM new.location AS location_changed;
+RETURNING entity_id, old.location IS DISTINCT FROM new.location AS location_changed,
+  old.display_name IS DISTINCT FROM new.display_name AS name_changed
+), marked AS (
+UPDATE room r SET change_tx=pg_current_xact_id() FROM patched p, credential c
+WHERE p.name_changed AND c.actor_id=p.entity_id AND c.resource_type='room' AND c.role::text IN ('member','admin')
+  AND r.id=c.resource_id AND r.kind IN ('direct','group')
+)
+SELECT location_changed FROM patched;
 
 -- name: AboutLocationToGeocode :one
 SELECT p.location FROM profile p JOIN entity e ON e.id=p.entity_id

@@ -270,7 +270,7 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 ) (map[string]any, error) {
 	var ready <-chan bool
 	if req.Since != nil && wait > 0 {
-		wake, watch, _, cancel := s.wakes.SubscribeActor(sess.ActorID)
+		wake, watch, cancel := s.wakes.SubscribeActor(sess.ActorID)
 		ready, req.WatchRooms = wake, watch
 		if req.SnapshotOnly {
 			watch(nil)

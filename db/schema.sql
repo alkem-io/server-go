@@ -1693,6 +1693,10 @@ CREATE TABLE room (
   provisioned_at timestamptz,
   CONSTRAINT room_kind_check CHECK (kind IN ('comments','updates','direct','group')),
   entity_type public.authz_entity_type NOT NULL DEFAULT 'room' CHECK (entity_type='room'),
+  -- A direct or group room's change mark (#325; train:sync-fanout direction of 2026-12-29): the last transaction that
+  -- changed what a sync shows of the room without a message row, such as its name, a member's role, display name or
+  -- avatar, or a reader's tags.
+  change_tx      xid8,
   FOREIGN KEY (id,entity_type) REFERENCES entity(id,entity_type) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 );
 

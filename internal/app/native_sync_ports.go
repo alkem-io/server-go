@@ -140,14 +140,15 @@ type ConversationSyncRead struct {
 	Limit             int
 	// DeliveredMembers has every room the device was served, with the members delivered in it.
 	DeliveredMembers map[uuid.UUID][]uuid.UUID
+	// DeliveredPeers has the joined members each served direct or group room had when it was last read.
+	DeliveredPeers map[uuid.UUID][]uuid.UUID
 	// SelectRooms receives the current authorized list before timelines are read
 	// and selects only this request's windows and explicit subscriptions.
 	SelectRooms func([]ConversationSyncRoom) map[uuid.UUID]ConversationSyncWindow
 	WatchRooms  func([]ConversationSyncRoom)
-	// Known holds the rooms of this request's last read when a stream wake named only rooms of it (Hinted). The read
-	// then reads again only the rooms with a row Since does not show or a hint, and reports them in Reread.
-	Known  []ConversationSyncRoom
-	Hinted map[uuid.UUID]bool
+	// KeepDelivered reads, of the rooms DeliveredMembers lists, only those with a row or a change mark Since does not
+	// show, besides the rooms not served yet and the named ones; it keeps the others as delivered (Reread, #325).
+	KeepDelivered bool
 }
 
 type ConversationSyncWindow struct {
@@ -208,8 +209,8 @@ type ConversationSyncPage struct {
 	RoomFacts   *SyncRoomFacts
 	Left        []MessageRecord
 	Typing      map[uuid.UUID]json.RawMessage
-	// Reread lists the rooms a read with Known read again; nil after a full read. Rooms holds only those, and the
-	// caller keeps the others from its last read.
+	// Reread lists the rooms a KeepDelivered read read again; nil after a full read. Rooms holds those first, with
+	// their room data, then the kept ones, with only their identity, direct peer and room account data.
 	Reread map[uuid.UUID]bool
 }
 

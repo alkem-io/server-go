@@ -141,11 +141,15 @@ func (q *Queries) DropParkedActorRows(ctx context.Context, actors []uuid.UUID) e
 const DropPreParkingRows = `-- name: DropPreParkingRows :exec
 WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY($1::uuid[])),
  notices AS (DELETE FROM notification n WHERE n.recipient_id=ANY($1::uuid[])
-  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT')))
-DELETE FROM credential WHERE actor_id=ANY($1::uuid[]) AND resource_id<>ALL($1::uuid[])
+  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT'))),
+ dropped AS (DELETE FROM credential WHERE actor_id=ANY($1::uuid[]) AND resource_id<>ALL($1::uuid[])
+  RETURNING resource_id)
+UPDATE room r SET change_tx=pg_current_xact_id() FROM (SELECT DISTINCT resource_id FROM dropped) d
+WHERE r.id=d.resource_id AND r.kind IN ('direct','group')
 `
 
-// The actors' organisation admin notices go with their credentials: nothing would let them read those again (#24).
+// The actors' organisation admin notices go with their credentials: nothing would let them read those again (#24). The
+// direct and group rooms where they held a role are marked: a sync shows those members no more (#325).
 func (q *Queries) DropPreParkingRows(ctx context.Context, actors []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, DropPreParkingRows, actors)
 	return err

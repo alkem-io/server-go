@@ -74,7 +74,7 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	sync := &matrixclient.SyncRoutes{Envelopes: envelopes, Tokens: tokens, Logger: logger,
 		MaxTimeout: 30 * time.Second, MaxRequestBytes: matrixConfig.MaxRequestBytes, Deliveries: store}
 	wakes := postgres.NewNativeStreamWakes(source, logger)
-	connected, _, _, unsubscribe := wakes.SubscribeActor(uuid.Nil)
+	connected, _, unsubscribe := wakes.SubscribeActor(uuid.Nil)
 	go wakes.Run(ctx)
 	defer unsubscribe()
 	select {
