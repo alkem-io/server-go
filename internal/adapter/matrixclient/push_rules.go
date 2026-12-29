@@ -24,8 +24,9 @@ type pushRulesContent struct {
 
 // pushRules is the reader's ruleset on the wire. The rooms are sorted, so the content is the same whatever order the
 // tags were read in; the internal tags and settings never appear as such.
-func (m MatrixIDs) pushRules(actor uuid.UUID, muted, mentionsOnly []uuid.UUID, settings kind.PushSettings) (pushRulesContent, error) {
-	global, err := settings.Ruleset(m.User(actor), actor.String(), m.sortedRooms(muted), m.sortedRooms(mentionsOnly))
+func (m MatrixIDs) pushRules(actor uuid.UUID, state app.ConversationSyncPage) (pushRulesContent, error) {
+	global, err := state.PushSettings.Ruleset(m.User(actor), actor.String(), m.sortedRooms(state.MutedRooms),
+		m.sortedRooms(state.MentionsOnlyRooms), m.sortedRooms(state.AllMessagesRooms))
 	return pushRulesContent{Global: global}, err
 }
 
@@ -58,11 +59,11 @@ func (s *SyncRoutes) pushRuleRoutes(r chi.Router) {
 
 // readPushRules is the reader's global ruleset.
 func (s *SyncRoutes) readPushRules(ctx context.Context, actor uuid.UUID) (map[string][]kind.PushRule, error) {
-	muted, mentionsOnly, settings, err := s.RoomTags.ReadMatrixPushState(ctx)
+	state, err := s.RoomTags.ReadMatrixPushState(ctx)
 	if err != nil {
 		return nil, messageError(ctx, s.Logger, err)
 	}
-	rules, err := s.IDs.pushRules(actor, muted, mentionsOnly, settings)
+	rules, err := s.IDs.pushRules(actor, state)
 	if err != nil {
 		return nil, messageError(ctx, s.Logger, err)
 	}
@@ -266,16 +267,19 @@ func validActions(actions []any) bool {
 var unrecognizedRule = &Error{Status: http.StatusMethodNotAllowed, Code: "M_UNRECOGNIZED", Message: "unrecognized request"}
 
 func (s *SyncRoutes) writeMuteRule(w http.ResponseWriter, r *http.Request) {
-	s.writeRoomRule(w, r, app.MatrixMutedTag, acceptMuteRule)
+	s.writeRoomRule(w, r, app.MatrixMutedTag, func(raw []byte, room string) (string, error) {
+		return app.MatrixMutedTag, acceptMuteRule(raw, room)
+	})
 }
 
+// writeMentionsRule keeps a room's one room rule: DELETE clears it in either form.
 func (s *SyncRoutes) writeMentionsRule(w http.ResponseWriter, r *http.Request) {
-	s.writeRoomRule(w, r, app.MatrixMentionsOnlyTag, acceptMentionsRule)
+	s.writeRoomRule(w, r, app.MatrixMentionsOnlyTag, acceptRoomRule)
 }
 
-// writeRoomRule stores a per-room push rule as the reader's private room tag: PUT sets the tag when accept admits the
-// body, DELETE clears it, both under the room READ verdict of a tag write.
-func (s *SyncRoutes) writeRoomRule(w http.ResponseWriter, r *http.Request, tag string, accept func(raw []byte, roomID string) error) {
+// writeRoomRule stores a per-room push rule as the reader's private room tag: PUT sets the tag accept names for the
+// body, DELETE clears tag, both under the room READ verdict of a tag write.
+func (s *SyncRoutes) writeRoomRule(w http.ResponseWriter, r *http.Request, tag string, accept func(raw []byte, roomID string) (string, error)) {
 	ctx, _, err := verifiedWriteContext(r.Context())
 	if err != nil {
 		WriteError(w, err)
@@ -295,7 +299,7 @@ func (s *SyncRoutes) writeRoomRule(w http.ResponseWriter, r *http.Request, tag s
 	if r.Method == http.MethodPut {
 		raw, err := readSendBody(w, r, s.MaxRequestBytes)
 		if err == nil {
-			err = accept(raw, id)
+			tag, err = accept(raw, id)
 		}
 		if err != nil {
 			WriteError(w, err)
@@ -329,19 +333,29 @@ func acceptMuteRule(raw []byte, room string) error {
 	return nil
 }
 
-// acceptMentionsRule admits Element's per-room "Mentions and keywords only": the room rule with no notify action (#375).
-// A room rule that notifies has no stored form.
-func acceptMentionsRule(raw []byte, _ string) error {
+// acceptRoomRule admits Element's per-room levels as their tag: "Mentions and keywords only", the room rule with no
+// notify action (#375), and "All messages", the room rule that notifies, with or without the default sound (#450).
+func acceptRoomRule(raw []byte, _ string) (string, error) {
 	var rule struct {
 		Actions []any `json:"actions"`
 	}
 	if _, err := app.DecodeStrictJSON(raw, &rule, "actions"); err != nil || rule.Actions == nil {
-		return BadJSON("invalid push rule")
+		return "", BadJSON("invalid push rule")
 	}
-	if !silent(rule.Actions) {
-		return unrecognizedRule
+	switch {
+	case silent(rule.Actions):
+		return app.MatrixMentionsOnlyTag, nil
+	case len(rule.Actions) == 1 && rule.Actions[0] == "notify",
+		len(rule.Actions) == 2 && rule.Actions[0] == "notify" && defaultSound(rule.Actions[1]):
+		return app.MatrixAllMessagesTag, nil
 	}
-	return nil
+	return "", unrecognizedRule
+}
+
+// defaultSound is whether an action is the tweak that plays the default sound.
+func defaultSound(action any) bool {
+	tweak, ok := action.(map[string]any)
+	return ok && len(tweak) == 2 && tweak["set_tweak"] == "sound" && tweak["value"] == "default"
 }
 
 // silent is a rule's actions that notify nothing: none, or the legacy dont_notify.

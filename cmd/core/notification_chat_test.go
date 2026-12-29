@@ -824,6 +824,47 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 			stack.ids.User(recipient), event))
 		require.NotEqual(t, event, edit)
 		require.Equal(t, "high", prio, "an edit newly mentioning the recipient pushes the edit event, highlighted")
+		// One matcher decides a keyword for the push and the count alike (seed 2026-12-29): "foo" inside "éfoo" has no word
+		// boundary before it, so neither highlights.
+		rules := "/_matrix/client/v3/pushrules/global/"
+		put := func(path, body string) {
+			t.Helper()
+			stack.call(t, stack.core, http.MethodPut, rules+path, "recipient", "application/json", []byte(body), http.StatusOK)
+		}
+		groupUnread := func() app.ConversationUnread {
+			t.Helper()
+			var sync struct {
+				Rooms struct {
+					Join map[string]struct {
+						Unread app.ConversationUnread `json:"unread_notifications"`
+					}
+				}
+			}
+			require.NoError(t, json.Unmarshal(stack.call(t, stack.core, http.MethodGet, "/_matrix/client/v3/sync", "recipient", "", nil, http.StatusOK), &sync))
+			return sync.Rooms.Join[stack.ids.Room(otherGroup)].Unread
+		}
+		put("content/foo", `{"pattern":"foo","actions":["notify",{"set_tweak":"highlight"}]}`)
+		counted := groupUnread()
+		_, prio = pushedAs("pusher-keyword-inside", `{"msgtype":"m.text","body":"éfoo"}`)
+		require.Equal(t, "low", prio, "a keyword inside a word does not highlight the push")
+		require.Equal(t, app.ConversationUnread{Notifications: counted.Notifications + 1, Highlights: counted.Highlights}, groupUnread(), "nor the count")
+		_, prio = pushedAs("pusher-keyword", `{"msgtype":"m.text","body":"a foo"}`)
+		require.Equal(t, "high", prio, "the keyword highlights the push")
+		require.Equal(t, app.ConversationUnread{Notifications: counted.Notifications + 2, Highlights: counted.Highlights + 1}, groupUnread(), "and the count")
+		stack.call(t, stack.core, http.MethodDelete, rules+"content/foo", "recipient", "", nil, http.StatusOK)
+		// Element X's per-room "All messages" under a silent account default notifies again (seed 2026-12-29, #450).
+		put("underride/.m.rule.message/enabled", `{"enabled":false}`)
+		_, silenced := latest(otherGroup, recipient)
+		stack.send(t, otherGroup, "pusher-silenced", plain, http.StatusOK)
+		intake(otherGroup)
+		_, still := latest(otherGroup, recipient)
+		require.Equal(t, silenced, still, "without the message rule a group message pushes nothing")
+		roomRule := rules + "room/" + url.PathEscape(stack.ids.Room(otherGroup))
+		put(strings.TrimPrefix(roomRule, rules), `{"actions":["notify",{"set_tweak":"sound","value":"default"}]}`)
+		_, prio = pushedAs("pusher-all-messages", string(plain))
+		require.Equal(t, "high", prio, "an all-messages room rule pushes every message, with its sound")
+		stack.call(t, stack.core, http.MethodDelete, roomRule, "recipient", "", nil, http.StatusOK)
+		put("underride/.m.rule.message/enabled", `{"enabled":true}`)
 		_, before = latest(otherGroup, recipient)
 		stack.send(t, otherGroup, "pusher-notice", []byte(`{"msgtype":"m.notice","body":"bot"}`), http.StatusOK)
 		intake(otherGroup)

@@ -23,9 +23,9 @@ const (
 )
 
 type MatrixRoomTags interface {
-	// ReadMatrixPushState is what the reader's push rules are made of: muted and mentions-only rooms and the
-	// account-level settings (#375).
-	ReadMatrixPushState(context.Context) (muted, mentionsOnly []uuid.UUID, settings kind.PushSettings, err error)
+	// ReadMatrixPushState is what the reader's push rules are made of: its muted, mentions-only and all-messages rooms
+	// and its account-level settings (#375), on a page's MutedRooms, MentionsOnlyRooms, AllMessagesRooms and PushSettings.
+	ReadMatrixPushState(context.Context) (app.ConversationSyncPage, error)
 	// ChangeMatrixPushSettings applies change to the reader's account-level push settings and wakes its syncs.
 	ChangeMatrixPushSettings(ctx context.Context, change func(*kind.PushSettings) error) error
 	ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error)

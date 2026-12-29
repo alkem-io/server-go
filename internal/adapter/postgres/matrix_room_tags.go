@@ -34,20 +34,26 @@ func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.Ra
 	})
 }
 
-// wireRoomTags is a room's tags as clients see them: without the mentions-only tag, which reaches the wire only as its
-// room rule (#375). The mute tag stays visible while the shipped client-web reads its mute from it (seed decision
+// wireRoomTags is a room's tags as clients see them: without the room rule's tags, which reach the wire only as the room
+// rule (#375, #450). The mute tag stays visible while the shipped client-web reads its mute from it (seed decision
 // 2026-12-29, option A); it leaves the wire once client-web reads the override rule.
 func wireRoomTags(stored json.RawMessage) (json.RawMessage, error) {
 	tags, err := decodeMatrixRoomTags(stored)
 	if err != nil {
 		return nil, err
 	}
-	if _, internal := tags.Tags[app.MatrixMentionsOnlyTag]; !internal {
+	_, mentions := tags.Tags[app.MatrixMentionsOnlyTag]
+	_, all := tags.Tags[app.MatrixAllMessagesTag]
+	if !mentions && !all {
 		return stored, nil
 	}
 	delete(tags.Tags, app.MatrixMentionsOnlyTag)
+	delete(tags.Tags, app.MatrixAllMessagesTag)
 	return json.Marshal(tags)
 }
+
+// roomRuleTags are the two stored forms of a room's one room rule: setting either clears the other, clearing clears both.
+var roomRuleTags = []string{app.MatrixMentionsOnlyTag, app.MatrixAllMessagesTag}
 
 func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string, value *app.MatrixRoomTag) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
@@ -58,7 +64,7 @@ func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string
 		if err != nil {
 			return err
 		}
-		if err := bound.changeMatrixRoomTag(ctx, room, kind, tag, value); err != nil || tag != app.MatrixMutedTag && tag != app.MatrixMentionsOnlyTag {
+		if err := bound.changeMatrixRoomRule(ctx, room, kind, tag, value); err != nil || tag != app.MatrixMutedTag && !slices.Contains(roomRuleTags, tag) {
 			return err
 		}
 		// A notification level changes the reader's push rules and counts on every device.
@@ -112,6 +118,32 @@ func decodeMatrixRoomTags(raw []byte) (matrixRoomTags, error) {
 		return matrixRoomTags{}, fmt.Errorf("invalid stored room tags: %w", domain.ErrInvalid)
 	}
 	return value, nil
+}
+
+// changeMatrixRoomRule changes a tag; a room rule's tag also clears the rule's other form, and clearing finds either.
+func (s *BoundStore) changeMatrixRoomRule(ctx context.Context, room, kind uuid.UUID, tag string, value *app.MatrixRoomTag) error {
+	if !slices.Contains(roomRuleTags, tag) {
+		return s.changeMatrixRoomTag(ctx, room, kind, tag, value)
+	}
+	found := false
+	for _, form := range roomRuleTags {
+		set := value
+		if form != tag {
+			set = nil
+		}
+		err := s.changeMatrixRoomTag(ctx, room, kind, form, set)
+		if set == nil && errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+	}
+	if !found {
+		return domain.ErrNotFound
+	}
+	return nil
 }
 
 func (s *BoundStore) changeMatrixRoomTag(ctx context.Context, room, kind uuid.UUID, tag string, value *app.MatrixRoomTag) error {

@@ -28,8 +28,8 @@ type tagStoreFixture struct {
 	marked json.RawMessage
 }
 
-func (*tagStoreFixture) ReadMatrixPushState(context.Context) (muted, mentionsOnly []uuid.UUID, settings kind.PushSettings, err error) {
-	return nil, nil, kind.PushSettings{}, nil
+func (*tagStoreFixture) ReadMatrixPushState(context.Context) (app.ConversationSyncPage, error) {
+	return app.ConversationSyncPage{}, nil
 }
 
 func (*tagStoreFixture) ChangeMatrixPushSettings(context.Context, func(*kind.PushSettings) error) error {

@@ -355,7 +355,7 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	require.Empty(t, roomRules())
 
 	rule := "/v3/pushrules/global/room/" + url.PathEscape(roomID)
-	request(http.MethodPut, rule, `{"actions":["notify"]}`, http.StatusMethodNotAllowed)
+	request(http.MethodPut, rule, `{"actions":["notify",{"set_tweak":"highlight"}]}`, http.StatusMethodNotAllowed)
 	request(http.MethodPut, "/v3/pushrules/global/room/"+url.PathEscape(ids.Room(foreign)), `{"actions":[]}`, http.StatusForbidden)
 	both(every, "a refused rule stores nothing")
 	for _, actions := range []string{`[]`, `["dont_notify"]`} {
@@ -406,6 +406,22 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	toggle("underride/.m.rule.message/enabled", `{"enabled":false}`)
 	require.JSONEq(t, `{"enabled":false}`, string(request(http.MethodGet, "/v3/pushrules/global/underride/.m.rule.message/enabled", "", http.StatusOK)))
 	both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "without the message rule a plain group message does not count")
+	// Element X's per-room "All messages" under that default is a room rule that notifies (seed 2026-12-29, #450).
+	loud := `["notify",{"set_tweak":"sound","value":"default"}]`
+	request(http.MethodPut, rule, `{"actions":`+loud+`}`, http.StatusOK)
+	allMessages := roomRules()
+	require.Len(t, allMessages, 1)
+	require.JSONEq(t, fmt.Sprintf(`{"rule_id":%q,"default":false,"enabled":true,"actions":%s}`, roomID, loud), string(allMessages[0]))
+	require.NotContains(t, string(request(http.MethodGet, tags, "", http.StatusOK)), app.MatrixAllMessagesTag)
+	both(every, "an all-messages room rule counts the plain message again")
+	request(http.MethodPut, rule, `{"actions":[]}`, http.StatusOK)
+	require.Len(t, roomRules(), 1)
+	both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "a room has one room rule: mentions only replaces all messages")
+	request(http.MethodPut, rule, `{"actions":["notify"]}`, http.StatusOK)
+	both(every, "all messages replaces mentions only")
+	request(http.MethodDelete, rule, "", http.StatusOK)
+	require.Empty(t, roomRules(), "deleting the room rule clears it in either form")
+	both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "without its room rule the room follows the account's rules again")
 	toggle("override/.m.rule.is_user_mention/actions", `{"actions":["notify"]}`)
 	require.JSONEq(t, `{"actions":["notify"]}`, string(request(http.MethodGet, "/v3/pushrules/global/override/.m.rule.is_user_mention/actions", "", http.StatusOK)))
 	both(app.ConversationUnread{Notifications: 2}, "a mention rule that only notifies does not highlight")

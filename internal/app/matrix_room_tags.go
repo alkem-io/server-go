@@ -6,6 +6,11 @@ const MatrixMutedTag = "io.alkemio.muted"
 // that mention the reader (and rings) notify in that room (#375). A mute wins over it.
 const MatrixMentionsOnlyTag = "io.alkemio.mentions_only"
 
+// MatrixAllMessagesTag is the private tag Matrix's per-room "All messages" rule is stored as: a room rule that notifies,
+// so every message there notifies whatever the account's rules say (Element X writes it under a mentions-only default,
+// seed 2026-12-29, #450). A room has one room rule: setting either form clears the other. A mute wins over both.
+const MatrixAllMessagesTag = "io.alkemio.all_messages"
+
 // MatrixRoomTag is a private Matrix tag's optional position within that tag.
 type MatrixRoomTag struct {
 	Order *float64 `json:"order,omitempty"`

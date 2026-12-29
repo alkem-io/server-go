@@ -203,6 +203,7 @@ type ConversationSyncPage struct {
 	Preferences       map[string]json.RawMessage
 	MutedRooms        []uuid.UUID
 	MentionsOnlyRooms []uuid.UUID
+	AllMessagesRooms  []uuid.UUID
 	PushSettings      kind.PushSettings // the reader's account-level push rules, read with the room tags
 	Rooms             []ConversationSyncRoom
 	RoomFacts         *SyncRoomFacts
