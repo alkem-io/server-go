@@ -44,9 +44,9 @@ type MatrixSync struct {
 	// TypingHorizon (MATRIX_SYNC_TYPING_HORIZON) is parsed and validated but read nowhere else, and stays for the same
 	// reason; Core keeps a room's typing entries for MaxWait past their expiry (cmd/core/main.go, redisadapter.NewTyping).
 	TypingHorizon time.Duration
-	// DBSlots (MATRIX_SYNC_DB_SLOTS) is how many sync reads may hold a database connection at once. It is at least 1
-	// and at most DATABASE_POOL_MAX - 1, so a wake burst never takes the last connection from the rest of Core (user,
-	// 2026-12-29). Half the pool, and at least 1, by default.
+	// DBSlots (MATRIX_SYNC_DB_SLOTS) is how many sync reads may hold a database connection at once: from half of
+	// DATABASE_POOL_MAX, rounded up, to one less than it, or 1 for a pool of 1 (user, 2026-12-29). A wake burst never
+	// takes the last connection from the rest of Core. The lower bound by default.
 	DBSlots int
 }
 
@@ -77,11 +77,14 @@ func loadMatrix(inputs *Inputs) (Matrix, error) {
 	return m, m.Validate()
 }
 
-// syncDBSlots reads MATRIX_SYNC_DB_SLOTS against the pool size: from 1 to poolMax - 1, half the pool by default.
+// syncDBSlots reads MATRIX_SYNC_DB_SLOTS against the pool size N: from ceil(N/2) to max(N-1, 1), the lower bound by
+// default. A value outside that range stops startup; it is never clamped.
 func syncDBSlots(inputs *Inputs, poolMax int) (int, error) {
-	slots := inputs.Int("MATRIX_SYNC_DB_SLOTS", max(1, poolMax/2))
-	if slots < 1 || slots > poolMax-1 {
-		return 0, logging.Diagnostic("MATRIX_SYNC_DB_SLOTS must be at least 1 and at most DATABASE_POOL_MAX - 1")
+	lower, upper := (poolMax+1)/2, max(poolMax-1, 1)
+	slots := inputs.Int("MATRIX_SYNC_DB_SLOTS", lower)
+	if slots < lower || slots > upper {
+		return 0, logging.Diagnostic("MATRIX_SYNC_DB_SLOTS must be from " + strconv.Itoa(lower) + " to " + strconv.Itoa(upper) +
+			": at least half of DATABASE_POOL_MAX (" + strconv.Itoa(poolMax) + "), rounded up, and at most one less than it")
 	}
 	return slots, nil
 }
