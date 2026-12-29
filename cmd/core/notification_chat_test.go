@@ -667,6 +667,25 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		rules(http.MethodPut, "underride/.m.rule.room_one_to_one/actions", `{"actions":[]}`)
 		require.Equal(t, directBefore, settled(direct, "toggle-direct", string(plain), "direct"), "a one-to-one rule that does not notify silences direct messages")
 		rules(http.MethodPut, "underride/.m.rule.room_one_to_one/actions", `{"actions":["notify",{"set_tweak":"sound","value":"default"}]}`)
+		// A group-chat mention follows the same rules: with the mention and message rules off, only a group of two's
+		// one-to-one rule notifies.
+		rules(http.MethodPut, "underride/.m.rule.message/enabled", `{"enabled":false}`)
+		rules(http.MethodPut, "override/.m.rule.is_user_mention/enabled", `{"enabled":false}`)
+		silentMention := func(room uuid.UUID, txn string) int {
+			t.Helper()
+			stack.send(t, room, txn, []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"silent mention","m.mentions":{"user_ids":[%q]}}`,
+				stack.ids.User(recipient))), http.StatusOK)
+			intake(room)
+			settle(recipient)
+			var count int
+			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+				WHERE o.aggregate_id=$1 AND d.purpose='mention' AND d.channel='push' AND d.recipient_id=$2`, room, recipient).Scan(&count))
+			return count
+		}
+		require.Zero(t, silentMention(otherGroup, "toggle-mention-three"), "a group of three's mention notifies no one with those rules off")
+		require.Equal(t, 1, silentMention(pair, "toggle-mention-pair"), "a group of two's mention notifies through the one-to-one rule")
+		rules(http.MethodPut, "override/.m.rule.is_user_mention/enabled", `{"enabled":true}`)
+		rules(http.MethodPut, "underride/.m.rule.message/enabled", `{"enabled":true}`)
 
 		master := convRoom(t, pool, sender, recipient, false)
 		rules(http.MethodPut, "override/.m.rule.master/enabled", `{"enabled":true}`)

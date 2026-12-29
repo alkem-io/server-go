@@ -227,7 +227,7 @@ func mentionedUsers(fact ChatNotificationFact, room ChatNotificationSource, _ Co
 	audience := recipientsNamed(fact.Mentioned...).users().except(room.Author).when(room.Kind != "direct")
 	if room.Kind == "group" { // no setting of its own yet: in-app and push follow "You are mentioned", and it sends no e-mail
 		audience.MuteRoom, audience.NoEmail = fact.Room, true
-		audience.Push, audience.Mentioned = &PushEvent{Body: room.Body, Edit: fact.Edit != nil}, append([]uuid.UUID{}, fact.Mentioned...)
+		audience.Push, audience.Mentioned = &PushEvent{OneToOne: room.Joined == 2, Body: room.Body, Edit: fact.Edit != nil}, append([]uuid.UUID{}, fact.Mentioned...)
 	}
 	return audience
 }
