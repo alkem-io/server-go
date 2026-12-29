@@ -224,6 +224,7 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 	require.NotEmpty(t, assertion)
 	runtimeStartupRequest(t, client, "http://"+internal+gatewayGraphQL, nil, assertion, space, actor, true)
 	gateway := runtimeStartupFileAccess(t, owner, runtimeURL, address, internal, capture.PublicURL, cookie, space, actor)
+	runtimeStartupCalendarDownload(t, owner, gateway, cookie, space, actor)
 	runtimeStartupRefresh(t, address, cookies.Store, cookie, sid, hydraContainer)
 	t.Run("Kratos login backoff through Traefik", func(t *testing.T) {
 		runtimeStartupLoginBackoff(t, gateway, capture.AdminURL, rdb)
@@ -295,6 +296,38 @@ func runtimeStartupCaptureBackendLoss(t *testing.T, client *http.Client, address
 	require.NoError(t, err)
 	require.Contains(t, string(logs), "Kratos capture database interrupted, retrying")
 	require.Contains(t, string(logs), "PostgreSQL SQLSTATE 57P01")
+}
+
+// runtimeStartupCalendarDownload follows an event's calendar link through the gateway with the browser's session: the
+// reader gets the ICS file from Core's mounted route, and a request without the session is sent to sign in (#91).
+func runtimeStartupCalendarDownload(t *testing.T, owner *pgxpool.Pool, gateway string, cookie *http.Cookie, space, actor uuid.UUID) {
+	t.Helper()
+	var event uuid.UUID
+	require.NoError(t, owner.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,starts_on,roll_up,published_by)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Runtime event',NULL,NULL,$2),'event','2030-05-02',false,$2) RETURNING id`,
+		space, actor).Scan(&event))
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(session *http.Cookie) (int, http.Header, string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gateway+app.CalendarICSPath(event), nil)
+		require.NoError(t, err)
+		if session != nil {
+			request.AddCookie(session)
+		}
+		response, err := client.Do(request)
+		require.NoError(t, err)
+		defer func() { _ = response.Body.Close() }()
+		body, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		return response.StatusCode, response.Header, string(body)
+	}
+	code, header, body := get(cookie)
+	require.Equal(t, http.StatusOK, code, body)
+	require.Equal(t, "text/calendar; charset=utf-8", header.Get("Content-Type"))
+	require.Contains(t, body, "UID:"+event.String()+"\r\n")
+	code, header, _ = get(nil)
+	require.Equal(t, http.StatusFound, code)
+	require.Equal(t, "/login?returnUrl="+url.QueryEscape(app.CalendarICSPath(event)), header.Get("Location"))
 }
 
 func runtimeStartupGateway(t *testing.T, core, private, files, kratos, cookieName string) string {
