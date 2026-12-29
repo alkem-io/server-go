@@ -1058,12 +1058,13 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  -- Space.host is the owner of the hosting account.
  SELECT r.id,r.target_parent AS host FROM stored_references r WHERE r.role='host'
 ), collection_parent AS MATERIALIZED (
+ -- the page's boards, by key; the request's read privilege is read once for them all, never once per page row
  SELECT p.id,p.entity_type,p.content_kind,p.sort_order,p.stage_id,p.published_by
- FROM base h CROSS JOIN input i
+ FROM base h
  CROSS JOIN LATERAL (SELECT p.id,p.entity_type,p.content_kind,p.sort_order,p.stage_id,p.published_by
   FROM post p WHERE h.entity_type=p.entity_type AND p.id=h.id
    AND p.content_kind::text=ANY($46::text[]) OFFSET 0) p
- WHERE cardinality($46::text[])>0 AND (h.held IS NULL OR i.read_privilege=ANY(h.held))
+ WHERE cardinality($46::text[])>0 AND (h.held IS NULL OR (SELECT i.read_privilege FROM input i)=ANY(h.held))
 ), collection_child AS MATERIALIZED (
  -- Selected board roots are page rows. Their direct child posts have no outer page cursor.
  SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by

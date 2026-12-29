@@ -1,12 +1,14 @@
 package postgres
 
 import (
+	"context"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
@@ -41,4 +43,75 @@ func TestAnIDReachedAsActorAndParentAnswersBothFaces(t *testing.T) {
 	require.True(t, actor.Details.IsActor)
 	require.Contains(t, actor.Details.ReadFieldVerdicts, "id")
 	require.NotContains(t, actor.Details.ReadFieldVerdicts, "displayName", "the actor selection does not ask it")
+}
+
+// A board task the page reaches as a child (of a keyed board) and as a parent (of a keyed document) answers one node face
+// (#452), with the child's role: a reader gets its board-child extras and the display name the page asks. A child
+// reference discloses only on READ and another reference on READ_META; no rule grants a post READ_META without its READ
+// (pinned here), so the face is disclosed to exactly the task's readers, and an outsider gets its identity only.
+func TestABoardTaskReachedAsChildAndParentAnswersOneFace(t *testing.T) {
+	t.Parallel()
+	f, ctx := newActorFactsFixture(t)
+	owner, outsider := f.actors[0], f.actors[1]
+	store := registeredStore(t, pgscope.New(f.pool))
+	var grants, implications int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM grant_rule WHERE privilege='READ_META'
+  AND (cascade OR target_type IN ('post','document'))),
+ (SELECT count(*) FROM implication WHERE output='READ_META' AND target_type='post' AND source<>'READ')`).Scan(&grants, &implications))
+	require.Zero(t, grants, "no grant reaches a post's READ_META on its own")
+	require.Zero(t, implications, "a post's READ_META is implied by its READ alone")
+	var space, board, task, document uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),NULL,'Overlap',
+ '{"parent_rights_policy":"closed","visibility":"active"}',(SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),$1)`,
+		owner).Scan(&space))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind) VALUES(
+ create_entity_with_profile('post',$1,NULL,'Overlap board',p_created_by=>$2),'task_board','task') RETURNING id`, space, owner).Scan(&board))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) VALUES(
+ create_entity_with_profile('post',$1,NULL,'Overlap task',p_created_by=>$2),'task') RETURNING id`, board, owner).Scan(&task))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role) SELECT
+ create_entity_with_profile('document',$1,NULL,'Overlap document',p_created_by=>$2,p_doc_type=>'excalidraw'),'excalidraw','content'
+ RETURNING id`, task, owner).Scan(&document))
+	query := app.SubtreeQuery{IDs: []uuid.UUID{board, document}, Keyed: true, Selection: app.SpaceSelection{
+		Fields: []string{"id", "displayName"}, Parents: true, PostFields: app.PostReadFields{Tasks: true}}}
+	params, _ := store.fullPageParams(&query, nil, nil, 2)
+	read := func(viewer uuid.UUID) (*app.SubtreeListing, []sqlc.ReadKeyedFacesRow) {
+		t.Helper()
+		bound := app.WithActor(ctx, app.ActorContext{Requester: viewer, Effective: viewer})
+		var rows []sqlc.ReadKeyedFacesRow
+		require.NoError(t, store.WithReadTransaction(bound, func(ctx context.Context, b *BoundStore) error {
+			keyed, err := b.q.ReadKeyedFaces(ctx, sqlc.ReadKeyedFacesParams(params))
+			for _, r := range keyed {
+				if r.ID != nil && *r.ID == task {
+					rows = append(rows, r)
+				}
+			}
+			return err
+		}))
+		page, err := store.ReadSubtreePage(bound, query, nil, nil, 2)
+		require.NoError(t, err)
+		return page, rows
+	}
+	page, rows := read(owner)
+	require.Len(t, rows, 1, "the task answers one face")
+	require.NotNil(t, rows[0].Ref)
+	require.Equal(t, "child", *rows[0].Ref, "with the child's role")
+	header := page.Headers[task]
+	require.NotNil(t, header)
+	require.True(t, header.Has("READ") && header.Has("READ_META"))
+	require.NotNil(t, header.PostExtras, "a reader gets the board child's extras")
+	require.True(t, header.PostExtras.BoardChild)
+	require.True(t, header.Details.ReadFieldVerdicts["displayName"])
+	require.NotNil(t, header.DisplayName)
+	require.Equal(t, "Overlap task", *header.DisplayName)
+	require.ElementsMatch(t, []uuid.UUID{board, document}, page.Rows, "only the keys are listed")
+	page, rows = read(outsider)
+	require.LessOrEqual(t, len(rows), 1, "the task answers at most one row")
+	for _, r := range rows {
+		require.Nil(t, r.Ref, "an outsider gets the task's identity only")
+	}
+	if header := page.Headers[task]; header != nil {
+		require.False(t, header.Has("READ") || header.Has("READ_META"))
+		require.Nil(t, header.DisplayName)
+		require.Nil(t, header.PostExtras)
+	}
 }

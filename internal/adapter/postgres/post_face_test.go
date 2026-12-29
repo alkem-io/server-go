@@ -182,7 +182,8 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // undeclared fields, choice sets, first phases, label tiers and the chain's edges are joined as typed rows (-16).
 // 1258: an id reached as an actor and as another reference answers its node face and its actor face, never one picked by
 // the plan, and reads its labels and meta carriers once for both (+8).
-const sharedStatementPlanNodes = 1258
+// 1257: the page's boards read the request's read privilege once instead of joining the input per page row (-1).
+const sharedStatementPlanNodes = 1257
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.
