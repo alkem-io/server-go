@@ -8,7 +8,6 @@ linters:
   enable:
     - errcheck
     - errorlint         # Catches direct error comparisons that fail on wrapped errors
-    - forbidigo
     - govet
     - ineffassign
     - staticcheck       # Includes stylecheck rules for error strings
@@ -26,10 +25,6 @@ linters:
     - prealloc
     - whitespace
   settings:
-    forbidigo:
-      forbid:
-        - pattern: ^graphql\.CollectFields$
-          msg: collect through the resolver's collectFields; gqlgen's request cache answers a selection set at a dead set's address with the dead set's fields (#443)
     depguard:
       rules:
         no_reflect_or_unsafe_in_app:
@@ -82,9 +77,6 @@ linters:
         - name: error-strings    # Error strings should not be capitalized or end with punctuation
   exclusions:
     presets: []  # No default exclusions - we want all linter warnings
-    rules:
-      - path: _test\.go  # tests collect gqlgen's own sets to see what it sees
-        linters: [forbidigo]
 
 formatters:
   enable:

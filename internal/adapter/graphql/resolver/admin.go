@@ -7,6 +7,7 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/google/uuid"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
@@ -70,8 +71,8 @@ func (r *mutationResolver) SetPlatformWellKnownVirtualContributor(ctx context.Co
 
 func (r *queryResolver) DeletePreflight(ctx context.Context, id uuid.UUID) (*model.DeletePreflight, error) {
 	operation, selections := graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections
-	nodes := childSelections(ctx, childSelections(ctx, childSelections(ctx, selections, "blockers"), "samples"), "node")
-	p, err := r.Svc.DeletePreflight.Preflight(ctx, id, nodeSelection(operation, nodes))
+	nodes := childSelections(ctx, childSelections(ctx, childSelections(ctx, []ast.SelectionSet{selections}, "blockers"), "samples"), "node")
+	p, err := r.Svc.DeletePreflight.Preflight(ctx, id, nodeSelection(operation, nodes...))
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +88,7 @@ func (r *queryResolver) DeletePreflight(ctx context.Context, id uuid.UUID) (*mod
 			if url == nil {
 				continue
 			}
-			node, err := boundedNode(operation, nodes, header, p.Headers)
+			node, err := boundedNode(operation, header, p.Headers, nodes...)
 			if err != nil {
 				return nil, err
 			}
@@ -101,10 +102,10 @@ func (r *queryResolver) DeletePreflight(ctx context.Context, id uuid.UUID) (*mod
 
 func (r *queryResolver) AuditEntries(ctx context.Context, subject, initiator *uuid.UUID, category *string, from, to *time.Time, first *int, after *string) (*model.AuditEntryConnection, error) {
 	operation := graphql.GetOperationContext(ctx)
-	nodes := childSelections(ctx, childSelections(ctx, graphql.GetFieldContext(ctx).Field.Selections, "edges"), "node")
+	nodes := childSelections(ctx, childSelections(ctx, []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "edges"), "node")
 	faces := childSelections(ctx, nodes, "initiator", "effectiveActor", "subject")
 	page, err := r.Svc.AuditRead.Entries(ctx, app.AuditQuery{Subject: subject, Initiator: initiator, Category: category, From: from, To: to},
-		firstOr(first), after, app.AuditFaces{Selection: nodeSelection(operation, faces), Subjects: len(childSelections(ctx, nodes, "subject")) > 0,
+		firstOr(first), after, app.AuditFaces{Selection: nodeSelection(operation, faces...), Subjects: len(childSelections(ctx, nodes, "subject")) > 0,
 			Initiators: len(childSelections(ctx, nodes, "initiator")) > 0, EffectiveActors: len(childSelections(ctx, nodes, "effectiveActor")) > 0})
 	if err != nil {
 		return nil, err
@@ -119,7 +120,7 @@ func (r *queryResolver) AuditEntries(ctx context.Context, subject, initiator *uu
 			if header == nil {
 				header = page.Headers.Actor(*e.Subject)
 			}
-			if entry.Subject, err = boundedNode(operation, faces, header, page.Headers); err != nil {
+			if entry.Subject, err = boundedNode(operation, header, page.Headers, faces...); err != nil {
 				return nil, err
 			}
 		}

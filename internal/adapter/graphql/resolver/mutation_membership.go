@@ -74,15 +74,9 @@ func (r *mutationResolver) Leave(ctx context.Context, resource uuid.UUID, actor 
 
 // actorPageSelection is the actor-face selection under a page's path (candidates: edges.node; members: edges.node.actor).
 func actorPageSelection(ctx context.Context, path ...string) app.SpaceSelection {
-	operation, level := graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections
+	operation, level := graphql.GetOperationContext(ctx), []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}
 	for _, name := range path {
-		next := ast.SelectionSet{}
-		for _, field := range collectFields(operation, level, nil) {
-			if field.Name == name {
-				next = append(next, field.Selections...)
-			}
-		}
-		level = next
+		level = selectedChildren(operation, level, name)
 	}
 	selection := app.SpaceSelection{Fields: []string{}, Can: []string{}}
 	selectActorFace(operation, level, &selection)

@@ -5,6 +5,7 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/google/uuid"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
@@ -26,13 +27,13 @@ func (r *mutationResolver) AdminChangeEmail(ctx context.Context, user uuid.UUID,
 		return result, nil
 	}
 	operation := graphql.GetOperationContext(ctx)
-	selections := selectedChildren(operation, graphql.GetFieldContext(ctx).Field.Selections, "user")
+	selections := selectedChildren(operation, []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "user")
 	if len(selections) != 0 {
-		node, headers, err := r.Svc.Boot.Node(ctx, user, nodeSelection(operation, selections))
+		node, headers, err := r.Svc.Boot.Node(ctx, user, nodeSelection(operation, selections...))
 		if err != nil {
 			return nil, err
 		}
-		face, err := boundedNode(operation, selections, node, headers)
+		face, err := boundedNode(operation, node, headers, selections...)
 		if err != nil {
 			return nil, err
 		}

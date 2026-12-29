@@ -5,6 +5,7 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/google/uuid"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
@@ -45,14 +46,14 @@ func (r *mutationResolver) DeleteFile(ctx context.Context, id uuid.UUID) (*model
 func (r *mutationResolver) deleteResult(ctx context.Context, deleted, parent uuid.UUID) (*model.DeleteResult, error) {
 	result := &model.DeleteResult{DeletedID: deleted}
 	operation := graphql.GetOperationContext(ctx)
-	for _, field := range collectFields(operation, graphql.GetFieldContext(ctx).Field.Selections, nil) {
+	for _, field := range graphql.CollectFields(operation, graphql.GetFieldContext(ctx).Field.Selections, nil) {
 		if field.Name != "parent" {
 			continue
 		}
 		// The deletion has committed: a failed parent lookup fails that field only, never the answered deletedId.
 		n, headers, err := r.Svc.Boot.Node(ctx, parent, nodeSelection(operation, field.Selections))
 		if err == nil {
-			result.Parent, err = boundedNode(operation, field.Selections, n, headers)
+			result.Parent, err = boundedNode(operation, n, headers, field.Selections)
 		}
 		if err != nil {
 			graphql.AddError(graphql.WithPathContext(ctx, graphql.NewPathWithField(field.Alias)), err)
@@ -93,7 +94,7 @@ func (r *queryResolver) Files(ctx context.Context, resource uuid.UUID, includeSu
 		if err != nil {
 			return err
 		}
-		files := childSelections(ctx, childSelections(ctx, graphql.GetFieldContext(ctx).Field.Selections, "edges"), "node")
+		files := childSelections(ctx, childSelections(ctx, []ast.SelectionSet{graphql.GetFieldContext(ctx).Field.Selections}, "edges"), "node")
 		folders, uploaders := childSelections(ctx, files, "folder"), childSelections(ctx, files, "uploadedBy")
 		var actors, items []uuid.UUID
 		for _, file := range page.Files {
@@ -105,7 +106,7 @@ func (r *queryResolver) Files(ctx context.Context, resource uuid.UUID, includeSu
 			}
 		}
 		operation := graphql.GetOperationContext(ctx)
-		faces, err = r.Svc.Boot.Faces(ctx, actors, items, app.MergeSelections(nodeSelection(operation, folders), nodeSelection(operation, uploaders)))
+		faces, err = r.Svc.Boot.Faces(ctx, actors, items, app.MergeSelections(nodeSelection(operation, folders...), nodeSelection(operation, uploaders...)))
 		return err
 	})
 	if err != nil {

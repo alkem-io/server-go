@@ -26,7 +26,7 @@ func (r *queryResolver) Viewer(ctx context.Context) (*model.Viewer, error) {
 	return viewerModel(operation, document, actor, settings)
 }
 
-func viewerModel(operation *graphql.OperationContext, document *app.ViewerDocument, actor ast.SelectionSet, settings []string) (*model.Viewer, error) {
+func viewerModel(operation *graphql.OperationContext, document *app.ViewerDocument, actor []ast.SelectionSet, settings []string) (*model.Viewer, error) {
 	identity := document.Identity
 	result := &model.Viewer{
 		ID: document.ID,
@@ -164,19 +164,19 @@ func accountSummary(account *app.ViewerAccount, headers app.BootDocument) (*mode
 }
 
 // selectsField reports whether a selection names the field (aliases and fragments included).
-func selectsField(operation *graphql.OperationContext, selections ast.SelectionSet, name string) bool {
-	return slices.ContainsFunc(collectFields(operation, selections, nil), func(f graphql.CollectedField) bool { return f.Name == name })
+func selectsField(operation *graphql.OperationContext, name string, parts ...ast.SelectionSet) bool {
+	return slices.ContainsFunc(collectParts(operation, parts, nil), func(f graphql.CollectedField) bool { return f.Name == name })
 }
 
 // viewerSelection is the viewer's actor face (ActorFields nil without actor data), its selections and the settings it reads.
-func viewerSelection(operation *graphql.OperationContext, selections ast.SelectionSet) (app.SpaceSelection, ast.SelectionSet, []string, *app.ViewerRecentSelection) {
-	var homeCard, recentCards ast.SelectionSet
+func viewerSelection(operation *graphql.OperationContext, parts ...ast.SelectionSet) (app.SpaceSelection, []ast.SelectionSet, []string, *app.ViewerRecentSelection) {
+	var homeCard, recentCards, actor []ast.SelectionSet
 	var first int
-	selection, actor, settings, home := app.SpaceSelection{Fields: []string{}, Can: []string{}}, ast.SelectionSet{}, []string{}, []string{}
-	for _, field := range collectFields(operation, selections, nil) {
+	selection, settings, home := app.SpaceSelection{Fields: []string{}, Can: []string{}}, []string{}, []string{}
+	for _, field := range collectParts(operation, parts, nil) {
 		switch field.Name {
 		case "actor":
-			actor = append(actor, field.Selections...)
+			actor = append(actor, field.Selections)
 		case "account": // a selected Viewer.account is an account read, its id alone included; its merged children as Actor.account's
 			addAccountFields(operation, field.Selections, &selection)
 		case "platformRoles", "platformPrivileges":
@@ -184,13 +184,13 @@ func viewerSelection(operation *graphql.OperationContext, selections ast.Selecti
 		case "recentSpaces":
 			size, _ := recentFirst(field.ArgumentMap(operation.Variables)["first"]) // validated before any root read
 			first = max(first, size)
-			for _, card := range collectFields(operation, field.Selections, []string{"RecentSpace"}) {
+			for _, card := range graphql.CollectFields(operation, field.Selections, []string{"RecentSpace"}) {
 				if card.Name == "space" {
-					recentCards = append(recentCards, card.Selections...)
+					recentCards = append(recentCards, card.Selections)
 				}
 			}
 		case "homeSpace":
-			homeCard = append(homeCard, field.Selections...)
+			homeCard = append(homeCard, field.Selections)
 			home = []string{"settings.home_space.id"}
 			fallthrough
 		case "language":
@@ -206,12 +206,12 @@ func viewerSelection(operation *graphql.OperationContext, selections ast.Selecti
 		selection.ActorFields = append(make([]string, 0, len(fields)), slices.Compact(slices.Sorted(slices.Values(fields)))...)
 	}
 	if len(homeCard) > 0 {
-		space := spaceSelection(operation, homeCard)
+		space := spaceSelection(operation, homeCard...)
 		selection.Fields, selection.Facets = space.Fields, space.Facets
 	}
 	var recent *app.ViewerRecentSelection
 	if first > 0 {
-		recent = &app.ViewerRecentSelection{First: first, SpaceSelection: spaceSelection(operation, recentCards)}
+		recent = &app.ViewerRecentSelection{First: first, SpaceSelection: spaceSelection(operation, recentCards...)}
 	}
 	return selection, actor, settings, recent
 }
@@ -223,9 +223,9 @@ var platformFields = append([]string{"memberships", "organizations", "associates
 
 // platformSelection is what an actor face asks of its relation fields: their names, the relation fields asked of the actors
 // they list (riding the same statement), and the faces of the spaces and actors they list; nil when none is selected.
-func platformSelection(operation *graphql.OperationContext, actor ast.SelectionSet) *app.PlatformSelection {
+func platformSelection(operation *graphql.OperationContext, actor ...ast.SelectionSet) *app.PlatformSelection {
 	var selection *app.PlatformSelection
-	for _, field := range collectFields(operation, actor, nil) {
+	for _, field := range collectParts(operation, actor, nil) {
 		if !slices.Contains(platformFields, field.Name) {
 			continue
 		}
@@ -234,18 +234,18 @@ func platformSelection(operation *graphql.OperationContext, actor ast.SelectionS
 			selection = &app.PlatformSelection{Targets: app.SpaceSelection{Fields: []string{"id"}, Can: []string{}, ActorFields: []string{"id"}}}
 		}
 		selection.Fields = append(selection.Fields, app.DetailReadField(field.Name))
-		if hosted := hostedSelection(operation, ast.SelectionSet{field.Field}); hosted != nil { // the hosted rows' faces
-			selection.Targets = app.MergeSelections(selection.Targets, *hosted)
+		if field.Name == "hosted" { // the hosted rows' faces
+			selection.Targets = app.MergeSelections(selection.Targets, hostedRows(operation, field))
 			continue
 		}
-		listed := field.Selections // spacesLed, spacesMemberOf, associates, admins, owners list their faces directly
+		listed := []ast.SelectionSet{field.Selections} // spacesLed, spacesMemberOf, associates, admins, owners list their faces directly
 		switch field.Name {
 		case "memberships":
-			listed = selectedChildren(operation, field.Selections, "space")
+			listed = selectedChildren(operation, listed, "space")
 		case "organizations":
-			listed = selectedChildren(operation, field.Selections, "organization")
+			listed = selectedChildren(operation, listed, "organization")
 		}
-		listedFaces := nodeSelection(operation, listed)
+		listedFaces := nodeSelection(operation, listed...)
 		selection.Targets = app.MergeSelections(selection.Targets, listedFaces)
 		if listedFaces.Account { // the account demand stays with the relation field that selected it
 			selection.AccountFields = append(selection.AccountFields, field.Name)
@@ -264,24 +264,29 @@ func platformSelection(operation *graphql.OperationContext, actor ast.SelectionS
 
 // hostedSelection collects the space, catalogue and actor fields of the account's hosted rows in one page.
 func hostedSelection(operation *graphql.OperationContext, selections ast.SelectionSet) *app.SpaceSelection {
-	for _, field := range collectFields(operation, selections, nil) {
-		if field.Name != "hosted" {
-			continue
+	for _, field := range graphql.CollectFields(operation, selections, nil) {
+		if field.Name == "hosted" {
+			selection := hostedRows(operation, field)
+			return &selection
 		}
-		spaces, agents := ast.SelectionSet{}, ast.SelectionSet{}
-		for _, kind := range collectFields(operation, field.Selections, nil) {
-			if kind.Name == "agents" {
-				agents = append(agents, kind.Selections...)
-			} else {
-				spaces = append(spaces, kind.Selections...)
-			}
-		}
-		selection := spaceSelection(operation, spaces)
-		fields, facets := actorFieldsAndFacets(operation, agents) // beside the packs' and homepages' hosts
-		selection.ActorFields, selection.ActorFacets = append(selection.ActorFields, fields...), append(selection.ActorFacets, facets...)
-		return &selection
 	}
 	return nil
+}
+
+// hostedRows is what an account's hosted field selects of its rows: the spaces' and catalogues' faces and the agents'.
+func hostedRows(operation *graphql.OperationContext, hosted graphql.CollectedField) app.SpaceSelection {
+	var spaces, agents []ast.SelectionSet
+	for _, kind := range graphql.CollectFields(operation, hosted.Selections, nil) {
+		if kind.Name == "agents" {
+			agents = append(agents, kind.Selections)
+		} else {
+			spaces = append(spaces, kind.Selections)
+		}
+	}
+	selection := spaceSelection(operation, spaces...)
+	fields, facets := actorFieldsAndFacets(operation, agents) // beside the packs' and homepages' hosts
+	selection.ActorFields, selection.ActorFacets = append(selection.ActorFields, fields...), append(selection.ActorFacets, facets...)
+	return selection
 }
 
 func (r *Resolver) AccountSummary() generated.AccountSummaryResolver {

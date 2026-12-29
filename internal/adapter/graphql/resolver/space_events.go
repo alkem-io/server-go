@@ -23,13 +23,13 @@ func (r *queryResolver) SpaceEvents(ctx context.Context, space uuid.UUID, from, 
 	operation := graphql.GetOperationContext(ctx)
 	nodes := connectionNodes(ctx)
 	selections := slices.Clone(nodes)
-	for _, field := range collectFields(operation, nodes, []string{"Post", "Node"}) {
+	for _, field := range collectParts(operation, nodes, []string{"Post", "Node"}) {
 		if field.Name == "space" {
-			selections = append(selections, field.Selections...)
+			selections = append(selections, field.Selections)
 		}
 	}
 	window := app.SpaceEventWindow{Space: space, From: from, To: to, IncludeChildren: includeSubspaces == nil || *includeSubspaces}
-	page, err := r.Svc.SpaceEvents.Page(ctx, window, size, after, nodeSelection(operation, selections))
+	page, err := r.Svc.SpaceEvents.Page(ctx, window, size, after, nodeSelection(operation, selections...))
 	if err != nil {
 		return nil, err
 	}

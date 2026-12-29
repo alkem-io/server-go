@@ -39,41 +39,41 @@ func (r *queryResolver) Config(ctx context.Context) (*model.Config, error) {
 func (r *queryResolver) Node(ctx context.Context, id uuid.UUID) (model.Node, error) {
 	operation, selections := graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections
 	selection := nodeSelection(operation, selections)
-	selection.UserCredentialFields = actorFields(operation, selections, "Node", "Actor", "User")
-	if err := selectCardResponses(ctx, selections, &selection); err != nil {
+	selection.UserCredentialFields = actorFields(operation, []ast.SelectionSet{selections}, "Node", "Actor", "User")
+	if err := selectCardResponses(ctx, []ast.SelectionSet{selections}, &selection); err != nil {
 		return nil, err
 	}
 	n, headers, err := r.Svc.Boot.Node(ctx, id, selection)
 	if err != nil {
 		return nil, err
 	}
-	return boundedNode(operation, selections, n, headers)
+	return boundedNode(operation, n, headers, selections)
 }
 
 func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.ResolveResult, error) {
 	field := graphql.GetFieldContext(ctx).Field
 	operation := graphql.GetOperationContext(ctx)
-	var nodes, actorNodes ast.SelectionSet
+	var nodes, actorNodes []ast.SelectionSet
 	var gated []string
-	nodeFields := map[string]ast.SelectionSet{}
-	for _, part := range collectFields(operation, field.Selections, nil) {
+	nodeFields := map[string][]ast.SelectionSet{}
+	for _, part := range graphql.CollectFields(operation, field.Selections, nil) {
 		switch part.Name {
 		case "homepage":
-			nodeFields[part.Name] = part.Selections
-			nodes = append(nodes, part.Selections...)
+			nodeFields[part.Name] = []ast.SelectionSet{part.Selections}
+			nodes = append(nodes, part.Selections)
 		case "space":
-			nodeFields[part.Name] = part.Selections
-			nodes, gated = append(nodes, part.Selections...), append(gated, part.Name)
+			nodeFields[part.Name] = []ast.SelectionSet{part.Selections}
+			nodes, gated = append(nodes, part.Selections), append(gated, part.Name)
 		case "ancestors", "closestReadable":
 			gated = append(gated, part.Name)
 			fallthrough
 		case "node":
-			nodes = append(nodes, part.Selections...)
-			actorNodes = append(actorNodes, part.Selections...)
-			nodeFields[part.Name] = append(nodeFields[part.Name], part.Selections...)
+			nodes = append(nodes, part.Selections)
+			actorNodes = append(actorNodes, part.Selections)
+			nodeFields[part.Name] = append(nodeFields[part.Name], part.Selections)
 		}
 	}
-	selection := spaceSelection(operation, nodes)
+	selection := spaceSelection(operation, nodes...)
 	selectActorFace(operation, actorNodes, &selection)
 	selectPageMembership(operation, actorNodes, &selection) // an organization's flags need its standing, as node(id) reads them
 	if err := selectCardResponses(ctx, nodeFields["node"], &selection); err != nil {
@@ -88,18 +88,18 @@ func (r *queryResolver) Resolve(ctx context.Context, raw string) (*model.Resolve
 	return projectResolution(operation, nodeFields, resolved)
 }
 
-func projectResolution(operation *graphql.OperationContext, selected map[string]ast.SelectionSet, resolved *app.BootResolution) (*model.ResolveResult, error) {
+func projectResolution(operation *graphql.OperationContext, selected map[string][]ast.SelectionSet, resolved *app.BootResolution) (*model.ResolveResult, error) {
 	result := &model.ResolveResult{MatchedPrefix: resolved.MatchedPrefix, Remainder: resolved.Remainder, State: model.ResolveState(resolved.State), Ancestors: []model.Node{}}
 	var err error
 	if fields := selected["node"]; len(fields) != 0 {
-		result.Node, err = boundedNode(operation, fields, resolved.Node, resolved.Headers)
+		result.Node, err = boundedNode(operation, resolved.Node, resolved.Headers, fields...)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if fields := selected["ancestors"]; len(fields) != 0 {
 		for _, ancestor := range resolved.Ancestors {
-			node, err := boundedNode(operation, fields, ancestor, resolved.Headers)
+			node, err := boundedNode(operation, ancestor, resolved.Headers, fields...)
 			if err != nil {
 				return nil, err
 			}
@@ -107,7 +107,7 @@ func projectResolution(operation *graphql.OperationContext, selected map[string]
 		}
 	}
 	if fields := selected["closestReadable"]; len(fields) != 0 {
-		result.ClosestReadable, err = boundedNode(operation, fields, resolved.ClosestReadable, resolved.Headers)
+		result.ClosestReadable, err = boundedNode(operation, resolved.ClosestReadable, resolved.Headers, fields...)
 		if err != nil {
 			return nil, err
 		}
@@ -298,10 +298,10 @@ func (r *queryResolver) ReadMeta(ctx context.Context, ids []uuid.UUID) ([]model.
 	operation, selection := graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections
 	var fields []string
 	var filters app.FacetFilters
-	for _, entry := range collectFields(operation, selection, []string{"ReadMetaEntry"}) {
+	for _, entry := range graphql.CollectFields(operation, selection, []string{"ReadMetaEntry"}) {
 		if entry.Name == "meta" {
 			filters = append(filters, aboutFacetFilters(operation, entry.Selections)...)
-			for _, field := range collectFields(operation, entry.Selections, []string{"About"}) {
+			for _, field := range graphql.CollectFields(operation, entry.Selections, []string{"About"}) {
 				if !strings.HasPrefix(field.Name, "__") {
 					fields = append(fields, field.Name)
 				}
@@ -649,7 +649,7 @@ func (r *queryResolver) Library(ctx context.Context, filter model.LibraryFilter,
 		n = *first
 	}
 	query := app.TemplateQuery{Scope: filter.Scope, Kinds: templateKinds(filter.Kinds...), Terms: filter.Terms}
-	page, err := r.Svc.Boot.Templates(ctx, query, &n, after, spaceSelection(graphql.GetOperationContext(ctx), connectionNodes(ctx)))
+	page, err := r.Svc.Boot.Templates(ctx, query, &n, after, spaceSelection(graphql.GetOperationContext(ctx), connectionNodes(ctx)...))
 	if err != nil {
 		return nil, err
 	}
@@ -689,20 +689,20 @@ func (r *queryResolver) Templates(ctx context.Context, scope uuid.UUID, kind *mo
 }
 
 func (r *queryResolver) TemplateDefaults(ctx context.Context, scope uuid.UUID) ([]model.TemplateDefault, error) {
-	selections := ast.SelectionSet{}
-	for _, field := range collectFields(graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections, nil) {
+	var selections []ast.SelectionSet
+	for _, field := range graphql.CollectFields(graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections, nil) {
 		if field.Name == "template" {
-			selections = append(selections, field.Selections...)
+			selections = append(selections, field.Selections)
 		}
 		if field.Name == "stage" {
-			for _, stageField := range collectFields(graphql.GetOperationContext(ctx), field.Selections, nil) {
+			for _, stageField := range graphql.CollectFields(graphql.GetOperationContext(ctx), field.Selections, nil) {
 				if stageField.Name == "defaultTemplate" {
-					selections = append(selections, stageField.Selections...)
+					selections = append(selections, stageField.Selections)
 				}
 			}
 		}
 	}
-	defaults, headers, err := r.Svc.Boot.TemplateDefaults(ctx, scope, spaceSelection(graphql.GetOperationContext(ctx), selections))
+	defaults, headers, err := r.Svc.Boot.TemplateDefaults(ctx, scope, spaceSelection(graphql.GetOperationContext(ctx), selections...))
 	if err != nil {
 		return nil, err
 	}

@@ -23,7 +23,7 @@ func prepareExplorerSelection(ctx context.Context, operation *graphql.OperationC
 	default:
 		return domain.ErrUnavailable
 	}
-	for _, field := range collectFields(operation, operation.Operation.SelectionSet, nil) {
+	for _, field := range graphql.CollectFields(operation, operation.Operation.SelectionSet, nil) {
 		if operation.Operation.Operation == ast.Query {
 			if err := checkRootArguments(ctx, operation, field); err != nil {
 				return err
@@ -38,7 +38,7 @@ func prepareExplorerSelection(ctx context.Context, operation *graphql.OperationC
 
 // checkExplorerFields validates nested page arguments and the single-template document selection.
 func checkExplorerFields(ctx context.Context, operation *graphql.OperationContext, selections ast.SelectionSet, inList bool) error {
-	for _, field := range collectFields(operation, selections, fragmentTypes(operation, selections)) {
+	for _, field := range graphql.CollectFields(operation, selections, fragmentTypes(operation, selections)) {
 		if field.ObjectDefinition.Name == "Viewer" && field.Name == "recentSpaces" {
 			if err := checkRecentSpaces(ctx, operation, field); err != nil {
 				return err
@@ -60,15 +60,17 @@ func listField(field graphql.CollectedField) bool {
 
 // fragmentTypes are the type conditions of a selection's fragments, nested ones included, so every fragment's fields are
 // walked.
-func fragmentTypes(operation *graphql.OperationContext, selections ast.SelectionSet) []string {
+func fragmentTypes(operation *graphql.OperationContext, parts ...ast.SelectionSet) []string {
 	var types []string
-	for _, selection := range selections {
-		switch s := selection.(type) {
-		case *ast.InlineFragment:
-			types = append(append(types, s.TypeCondition), fragmentTypes(operation, s.SelectionSet)...)
-		case *ast.FragmentSpread:
-			if fragment := operation.Doc.Fragments.ForName(s.Name); fragment != nil {
-				types = append(append(types, fragment.TypeCondition), fragmentTypes(operation, fragment.SelectionSet)...)
+	for _, part := range parts {
+		for _, selection := range part {
+			switch s := selection.(type) {
+			case *ast.InlineFragment:
+				types = append(append(types, s.TypeCondition), fragmentTypes(operation, s.SelectionSet)...)
+			case *ast.FragmentSpread:
+				if fragment := operation.Doc.Fragments.ForName(s.Name); fragment != nil {
+					types = append(append(types, fragment.TypeCondition), fragmentTypes(operation, fragment.SelectionSet)...)
+				}
 			}
 		}
 	}

@@ -18,7 +18,7 @@ func (r *queryResolver) Search(ctx context.Context, input model.SearchInput) ([]
 	}
 	// One request ranks up to five buckets: an operation may not multiply that by aliasing the root.
 	searches, operation := 0, graphql.GetOperationContext(ctx)
-	for _, field := range collectFields(operation, operation.Operation.SelectionSet, []string{"Query"}) {
+	for _, field := range graphql.CollectFields(operation, operation.Operation.SelectionSet, []string{"Query"}) {
 		if field.Name == "search" {
 			searches++
 		}
@@ -54,7 +54,7 @@ func (r *queryResolver) Search(ctx context.Context, input model.SearchInput) ([]
 }
 
 func searchSelection(ctx context.Context) (app.SpaceSelection, bool) {
-	var nodes ast.SelectionSet
+	var nodes []ast.SelectionSet
 	count, parents := false, false
 	operation := graphql.GetOperationContext(ctx)
 	for _, field := range graphql.CollectFieldsCtx(ctx, nil) {
@@ -62,14 +62,14 @@ func searchSelection(ctx context.Context) (app.SpaceSelection, bool) {
 		if field.Name != "hits" {
 			continue
 		}
-		for _, child := range collectFields(operation, field.Selections, nil) {
+		for _, child := range graphql.CollectFields(operation, field.Selections, nil) {
 			if child.Name == "node" || child.Name == "space" || child.Name == "parentPost" {
-				nodes = append(nodes, child.Selections...)
+				nodes = append(nodes, child.Selections)
 				parents = parents || child.Name == "space"
 			}
 		}
 	}
-	selection := nodeSelection(operation, nodes)
+	selection := nodeSelection(operation, nodes...)
 	selection.Parents = selection.Parents || parents
 	return selection, count
 }
