@@ -47,13 +47,19 @@ func TestAnIDReachedAsActorAndParentAnswersBothFaces(t *testing.T) {
 
 // A board task the page reaches as a child (of a keyed board) and as a parent (of a keyed document) answers one node face
 // (#452), with the child's role: a reader gets its board-child extras and the display name the page asks. A child
-// reference discloses only on READ and another reference on READ_META; no rule grants a post READ_META without its READ
-// (pinned here), so the face is disclosed to exactly the task's readers, and an outsider gets its identity only.
+// reference alone discloses only on READ; a node another reference also reached discloses on READ_META, as that reference
+// does (the authorization ruling for #452: a field's verdict is the node's tier, not the path that reached it). No rule
+// grants a post READ_META without its READ (pinned here), so a viewer holding READ_META but not READ on the task is built
+// with targeted grants: the task's READ_META fields are served on its one face, its READ fields are refused, and it gets no
+// board-child extras. An outsider gets its identity only.
 func TestABoardTaskReachedAsChildAndParentAnswersOneFace(t *testing.T) {
 	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
-	owner, outsider := f.actors[0], f.actors[1]
+	owner, viewer := f.actors[0], f.actors[1]
 	store := registeredStore(t, pgscope.New(f.pool))
+	var outsider uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_user_graph($1,$1||'@test.invalid','Overlap','Outsider','Overlap outsider')->>'user_id')::uuid`,
+		"overlap-"+uuid.NewString()).Scan(&outsider))
 	var grants, implications int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM grant_rule WHERE privilege='READ_META'
   AND (cascade OR target_type IN ('post','document'))),
@@ -71,8 +77,15 @@ func TestABoardTaskReachedAsChildAndParentAnswersOneFace(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role) SELECT
  create_entity_with_profile('document',$1,NULL,'Overlap document',p_created_by=>$2,p_doc_type=>'excalidraw'),'excalidraw','content'
  RETURNING id`, task, owner).Scan(&document))
+	// the viewer reads the board and the document, and holds READ_META but not READ on the task: targeted grants on this
+	// test's own database, never cascading
+	_, err := f.pool.Exec(ctx, `INSERT INTO criterion(id,subject_match,mode,resource,view) VALUES(900001,'identity','exact',$1,'direct')`, viewer)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `INSERT INTO grant_rule(id,target_id,criterion,privilege,cascade)
+ VALUES(900001,$1,900001,'READ',false),(900002,$2,900001,'READ',false),(900003,$3,900001,'READ_META',false)`, board, document, task)
+	require.NoError(t, err)
 	query := app.SubtreeQuery{IDs: []uuid.UUID{board, document}, Keyed: true, Selection: app.SpaceSelection{
-		Fields: []string{"id", "displayName"}, Parents: true, PostFields: app.PostReadFields{Tasks: true}}}
+		Fields: []string{"id", "displayName", "space", "closestReadable"}, Parents: true, PostFields: app.PostReadFields{Tasks: true}}}
 	params, _ := store.fullPageParams(&query, nil, nil, 2)
 	read := func(viewer uuid.UUID) (*app.SubtreeListing, []sqlc.ReadKeyedFacesRow) {
 		t.Helper()
@@ -104,6 +117,19 @@ func TestABoardTaskReachedAsChildAndParentAnswersOneFace(t *testing.T) {
 	require.NotNil(t, header.DisplayName)
 	require.Equal(t, "Overlap task", *header.DisplayName)
 	require.ElementsMatch(t, []uuid.UUID{board, document}, page.Rows, "only the keys are listed")
+	page, rows = read(viewer)
+	require.Len(t, rows, 1, "the task answers one face")
+	require.NotNil(t, rows[0].Ref, "its parent reference discloses it on READ_META")
+	require.Equal(t, "child", *rows[0].Ref)
+	header = page.Headers[task]
+	require.NotNil(t, header)
+	require.True(t, header.Has("READ_META"))
+	require.False(t, header.Has("READ"), "the viewer holds READ_META but not READ on the task")
+	require.True(t, header.Details.ReadFieldVerdicts["space"], "a READ_META field is served")
+	require.True(t, header.Details.ReadFieldVerdicts["closestReadable"], "a READ_META field is served")
+	require.False(t, header.Details.ReadFieldVerdicts["displayName"], "a READ field is refused")
+	require.Nil(t, header.DisplayName)
+	require.Nil(t, header.PostExtras, "no board-child extras without READ")
 	page, rows = read(outsider)
 	require.LessOrEqual(t, len(rows), 1, "the task answers at most one row")
 	for _, r := range rows {
