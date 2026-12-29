@@ -136,6 +136,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	documents.Page = boot.DocumentPage // where a signing return lands
 	posts := &app.PostService{Repository: store, Boot: boot, Tx: store, Schemas: registry.Schemas, EditSchemas: editSchemas}
 	reader.Posts = posts
+	vcInvocations.Posts = posts
 	mac := hmac.New(sha256.New, devtoken.DecodeKey(cfg.Identity.Session.SigningKey))
 	_, _ = mac.Write([]byte("alkemio/notification-preview/continuation/v1"))
 	previewKey, err := secretbox.NewKey(app.MCPCursorKeyVersion, mac.Sum(nil))

@@ -21,7 +21,7 @@ WITH requests AS MATERIALIZED (
   COALESCE((SELECT max(t.last_message_at) FROM entity te JOIN room t ON t.id=te.id WHERE te.parent_id=e.id),e.created_at)
  ELSE e.created_at END AS activity{{- end }}
 {{- if . }}
- FROM requests r
+ FROM (SELECT * FROM requests WHERE NOT sqlc.arg(parent_only)::boolean) r
  CROSS JOIN LATERAL (
   -- A named stage supplies the post keys. Check those posts still belong to the requested space.
   SELECT e.id,e.parent_id,e.created_at,p.sort_order,p.content_kind,p.response_kind,p.stage_id,

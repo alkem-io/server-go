@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/domain"
 )
 
 const VCInvocationHandler = "ai.invocation"
@@ -33,6 +35,7 @@ type VCCompletion struct {
 }
 
 type VCInvocationInput struct {
+	LinkedSpace    bool            `json:"-"`
 	Engine         string          `json:"engine"`
 	UserID         uuid.UUID       `json:"userID"`
 	PersonaID      uuid.UUID       `json:"personaID"`
@@ -70,6 +73,7 @@ type VCInvocationRepository interface {
 }
 
 type VCInvocations struct {
+	Posts      *PostService
 	Repository VCInvocationRepository
 	Actor      uuid.UUID
 }
@@ -99,7 +103,28 @@ func (s VCInvocations) Handle(ctx context.Context, event OutboxMessage) error {
 }
 
 func (s VCInvocations) Input(ctx context.Context, ref VCInvocationRef) (VCInvocationInput, error) {
-	return s.Repository.ReadVCInvocationInput(s.systemContext(ctx), ref)
+	input, err := s.Repository.ReadVCInvocationInput(s.systemContext(ctx), ref)
+	if err != nil || !input.LinkedSpace {
+		return input, err
+	}
+	// A saved selection can predate an audience change. Check the
+	// public post reader before exposing the collection, on
+	// retries as well as on the first fetch. A space preview is insufficient.
+	if s.Posts == nil || input.KnowledgeID == nil {
+		return VCInvocationInput{}, domain.ErrUnavailable
+	}
+	public := WithActor(ctx, ActorContext{Anonymous: true})
+	_, err = s.Posts.Read(public, PostFilter{Parent: input.KnowledgeID, Order: "MANUAL"}, 1, nil, nil, PostReadFields{ParentOnly: true, Selected: []string{}})
+	if err == nil {
+		return input, nil
+	}
+	if !errors.Is(err, domain.ErrForbidden) && !errors.Is(err, domain.ErrNotFound) {
+		return VCInvocationInput{}, err
+	}
+	if err := s.Complete(ctx, VCCompletion{VCInvocationRef: ref, Version: 1, Failed: true}); err != nil {
+		return VCInvocationInput{}, err
+	}
+	return VCInvocationInput{}, domain.ErrNotFound
 }
 
 func (s VCInvocations) Complete(ctx context.Context, completion VCCompletion) error {

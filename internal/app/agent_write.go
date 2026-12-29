@@ -13,7 +13,17 @@ import (
 type AgentPersona struct {
 	ID             uuid.UUID
 	Kind           string
+	Engine         string
+	Knowledge      *uuid.UUID
 	Config, Policy json.RawMessage
+}
+
+// EffectiveKnowledge keeps website-backed guidance independent of its stored selection.
+func (persona AgentPersona) EffectiveKnowledge() *uuid.UUID {
+	if persona.Engine == "guidance" {
+		return nil
+	}
+	return persona.Knowledge
 }
 
 type AgentWrite struct {
