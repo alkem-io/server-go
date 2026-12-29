@@ -72,7 +72,7 @@ func TestMatrixRequestLimitIsRequiredWithoutAnEnableFlag(t *testing.T) {
 }
 
 // The sync reads' database slots run from half the pool, rounded up, to one less than it, or 1 for a pool of 1, and
-// default to the lower bound (user, 2026-12-29). A value outside the range stops startup and is never clamped.
+// default to the upper bound (user, 2026-12-29). A value outside the range stops startup and is never clamped.
 func TestMatrixSyncDBSlotsStayWithinThePool(t *testing.T) {
 	for _, tc := range []struct {
 		pool, lower, upper int
@@ -81,7 +81,7 @@ func TestMatrixSyncDBSlotsStayWithinThePool(t *testing.T) {
 		require.NoError(t, os.Unsetenv("MATRIX_SYNC_DB_SLOTS"))
 		slots, err := syncDBSlots(&Inputs{}, tc.pool)
 		require.NoError(t, err)
-		require.Equal(t, tc.lower, slots, "pool %d defaults to its lower bound", tc.pool)
+		require.Equal(t, tc.upper, slots, "pool %d defaults to its upper bound", tc.pool)
 		for _, ok := range []int{tc.lower, tc.upper} {
 			t.Setenv("MATRIX_SYNC_DB_SLOTS", strconv.Itoa(ok))
 			slots, err := syncDBSlots(&Inputs{}, tc.pool)
@@ -106,7 +106,7 @@ func TestMatrixSyncDBSlotsStayWithinThePool(t *testing.T) {
 	require.NoError(t, os.Unsetenv("MATRIX_SYNC_DB_SLOTS"))
 	cfg, err := LoadCore()
 	require.NoError(t, err)
-	require.Equal(t, 8, cfg.Matrix.Sync.DBSlots)
+	require.Equal(t, 15, cfg.Matrix.Sync.DBSlots)
 }
 
 // A malformed sync duration is refused at load even before identity decides whether the sync runtime is required.

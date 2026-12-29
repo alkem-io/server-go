@@ -46,7 +46,7 @@ type MatrixSync struct {
 	TypingHorizon time.Duration
 	// DBSlots (MATRIX_SYNC_DB_SLOTS) is how many sync reads may hold a database connection at once: from half of
 	// DATABASE_POOL_MAX, rounded up, to one less than it, or 1 for a pool of 1 (user, 2026-12-29). A wake burst never
-	// takes the last connection from the rest of Core. The lower bound by default.
+	// takes the last connection from the rest of Core. The upper bound by default.
 	DBSlots int
 }
 
@@ -77,11 +77,11 @@ func loadMatrix(inputs *Inputs) (Matrix, error) {
 	return m, m.Validate()
 }
 
-// syncDBSlots reads MATRIX_SYNC_DB_SLOTS against the pool size N: from ceil(N/2) to max(N-1, 1), the lower bound by
+// syncDBSlots reads MATRIX_SYNC_DB_SLOTS against the pool size N: from ceil(N/2) to max(N-1, 1), the upper bound by
 // default. A value outside that range stops startup; it is never clamped.
 func syncDBSlots(inputs *Inputs, poolMax int) (int, error) {
 	lower, upper := (poolMax+1)/2, max(poolMax-1, 1)
-	slots := inputs.Int("MATRIX_SYNC_DB_SLOTS", lower)
+	slots := inputs.Int("MATRIX_SYNC_DB_SLOTS", upper)
 	if slots < lower || slots > upper {
 		return 0, logging.Diagnostic("MATRIX_SYNC_DB_SLOTS must be from " + strconv.Itoa(lower) + " to " + strconv.Itoa(upper) +
 			": at least half of DATABASE_POOL_MAX (" + strconv.Itoa(poolMax) + "), rounded up, and at most one less than it")
