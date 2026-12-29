@@ -10,24 +10,34 @@ JOIN entity_type_config c ON c.entity_type = 'platform'
 WHERE t.namespace = 'push' AND t.kind = 'setting' AND t.name = 'transport.' || sqlc.arg('transport')::text;
 
 -- name: UpsertPushSubscription :one
-INSERT INTO push_subscription(user_id, transport_id, endpoint, keys, user_agent, status, last_active_at)
+INSERT INTO push_subscription(user_id, transport_id, endpoint, keys, user_agent, status, last_active_at, app, device_id)
 VALUES (sqlc.arg('actor')::uuid, sqlc.arg('transport_id')::uuid, sqlc.arg('endpoint')::text,
-        sqlc.narg('keys')::jsonb, sqlc.narg('user_agent')::text, 'active', statement_timestamp())
+        sqlc.narg('keys')::jsonb, sqlc.narg('user_agent')::text, 'active', statement_timestamp(),
+        sqlc.narg('app')::text, sqlc.narg('device')::text)
 ON CONFLICT(endpoint) DO UPDATE SET
     user_id = EXCLUDED.user_id,
     transport_id = EXCLUDED.transport_id,
     keys = EXCLUDED.keys,
+    app = EXCLUDED.app,
+    device_id = EXCLUDED.device_id,
     user_agent = COALESCE(EXCLUDED.user_agent, push_subscription.user_agent),
     status = CASE WHEN sqlc.arg('class')::text = 'browser' AND push_subscription.status = 'disabled'
                   THEN 'disabled' ELSE 'active' END,
     last_active_at = EXCLUDED.last_active_at
 WHERE (SELECT old.options->>'class' FROM attribute_type old WHERE old.id = push_subscription.transport_id) = sqlc.arg('class')::text
-RETURNING id, status, user_agent;
+RETURNING id, status, user_agent, app;
 
 -- name: ListPushSubscriptions :many
-SELECT p.id, substr(t.name, length('transport.') + 1)::text AS transport, p.status, p.user_agent
+-- A registration bound to a device whose grant is no longer live is never sent to (NotificationPushTargets), so it is
+-- not listed either. The caller's live devices are read once.
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id = $1 AND a.actor_id = $1 AND a.value->>'state' = 'live'
+      AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+)
+SELECT p.id, substr(t.name, length('transport.') + 1)::text AS transport, p.status, p.user_agent, p.app
 FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
-WHERE p.user_id = $1
+WHERE p.user_id = $1 AND (p.device_id IS NULL OR p.device_id IN (SELECT state_key FROM live_devices))
 ORDER BY p.created_at DESC, p.id DESC;
 
 -- name: OwnedPushSubscription :one
@@ -43,7 +53,13 @@ UPDATE push_subscription SET status = sqlc.arg('status')::text
 WHERE id = sqlc.arg('id')::uuid AND user_id = sqlc.arg('actor')::uuid RETURNING id;
 
 -- name: DeletePushSubscription :one
-DELETE FROM push_subscription WHERE id = sqlc.arg('id')::uuid AND user_id = sqlc.arg('actor')::uuid RETURNING id;
+-- A device-bound caller deletes only a registration still bound to its own device: another session may have registered
+-- the same endpoint since, and the compare runs on the row the delete finds (#270).
+DELETE FROM push_subscription WHERE id = sqlc.arg('id')::uuid AND user_id = sqlc.arg('actor')::uuid
+  AND (sqlc.narg('device')::text IS NULL OR device_id = sqlc.narg('device')::text) RETURNING id;
+
+-- name: DeleteDevicePushSubscriptions :exec
+DELETE FROM push_subscription WHERE user_id = sqlc.arg('actor')::uuid AND device_id = sqlc.arg('device')::text;
 
 -- name: TrimPushSubscriptions :exec
 DELETE FROM push_subscription p WHERE p.id IN (
@@ -57,7 +73,15 @@ DELETE FROM push_subscription p WHERE p.id IN (
 );
 
 -- name: NotificationPushTargets :many
-SELECT d.id,d.transport_id,(t.options->>'adapter')::text AS adapter,(t.options->>'class')::text AS class,d.endpoint,d.keys
+-- live is false for a registration bound to a device whose grant is not live: a subscribePush that committed after its
+-- device's logout. The sender treats it as gone, so it is deleted without a send. The recipient's live devices are read once.
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id=$1::uuid AND a.actor_id=$1::uuid AND a.value->>'state'='live'
+      AND a.attribute_type_id=(SELECT id FROM attribute_type WHERE namespace='core' AND name='matrix_device')
+)
+SELECT d.id,d.transport_id,(t.options->>'adapter')::text AS adapter,(t.options->>'class')::text AS class,d.endpoint,d.keys,d.app,
+       (d.device_id IS NULL OR d.device_id IN (SELECT state_key FROM live_devices))::boolean AS live
 FROM push_subscription d JOIN attribute_type t ON t.id=d.transport_id
 WHERE d.user_id=$1::uuid AND d.status='active';
 

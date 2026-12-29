@@ -14,6 +14,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 const delayedCallKind = "delayed_call_leave"
@@ -68,11 +69,33 @@ func (s *BoundStore) writeCallEvent(ctx context.Context, event app.CallEvent) (u
 		return uuid.Nil, err
 	}
 	if result.Outcome == app.MessageInserted {
+		if err := s.recordCallRing(ctx, event, *result.RecordID); err != nil {
+			return uuid.Nil, err
+		}
 		err = s.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
 			RoomID: event.Room, WakeChannel: pgscope.NativeStreamChannel,
 		})
 	}
 	return *result.RecordID, err
+}
+
+// recordCallRing commits the ringing fact in the signal's transaction; the call purpose decides who rings (#265).
+func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, message uuid.UUID) error {
+	var ring struct {
+		NotifyType       string `json:"notify_type"`
+		NotificationType string `json:"notification_type"`
+	}
+	if event.StateKey != nil || json.Unmarshal(event.Content, &ring) != nil || !app.RTCRings(event.Type, ring.NotifyType, ring.NotificationType) {
+		return nil
+	}
+	_, refs := chatFactActors(ctx, event.Room, nil)
+	payload, _ := json.Marshal(struct {
+		RoomID    uuid.UUID    `json:"room_id"`
+		MessageID uuid.UUID    `json:"message_id"`
+		Refs      chatFactRefs `json:"refs"`
+	}{event.Room, message, refs})
+	tx := transaction{BoundStore: s}
+	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: kind.ChatCallRingingKind, AggregateID: event.Room, Payload: payload}}, nil, nil)
 }
 
 // callSignalRetryKey is the retry key of a call signal sent through PUT /send: one device's request, named by its

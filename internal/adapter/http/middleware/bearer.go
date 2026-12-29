@@ -22,6 +22,7 @@ type BearerIdentity struct {
 	IssuedAt        *time.Time
 	AuthenticatedAt *time.Time
 	AAL2            bool
+	Device          *app.MatrixDevice
 }
 
 // HydraBearer validates RS256 Hydra access/id tokens for the M2M path
@@ -84,9 +85,11 @@ func (b *HydraBearer) Verify(ctx context.Context, raw string) (BearerIdentity, e
 		Email           string            `json:"email"`
 		EmailVerified   bool              `json:"email_verified"`
 		AuthenticatedAt int64             `json:"alkemio_authenticated_at"`
+		Scopes          []string          `json:"scp"`
 		Extra           struct {
-			AuthenticatedAt int64  `json:"alkemio_authenticated_at"`
-			ACR             string `json:"acr"`
+			AuthenticatedAt  int64     `json:"alkemio_authenticated_at"`
+			ACR              string    `json:"acr"`
+			ConsentRequestID uuid.UUID `json:"consent_request_id"`
 		} `json:"ext"`
 	}
 	if err := tok.Claims(&claims); err != nil {
@@ -98,6 +101,11 @@ func (b *HydraBearer) Verify(ctx context.Context, raw string) (BearerIdentity, e
 	// Hydra subject IS the Kratos identity id; best-effort (L3).
 	kratosID, _ := uuid.Parse(tok.Subject)
 	identity := BearerIdentity{ClientID: claims.ClientID, ActorID: claims.ActorID, KratosID: kratosID, AAL2: claims.Extra.ACR == "aal2"}
+	// Only a device-bound grant carries a family (app.ClaimConsentRequestID); its device is its one Matrix device scope.
+	// A family without a readable device leaves the ID empty, which matches no device grant.
+	if claims.Extra.ConsentRequestID != uuid.Nil {
+		identity.Device = &app.MatrixDevice{ID: matrixDeviceScope(claims.Scopes), Family: claims.Extra.ConsentRequestID}
+	}
 	if claims.EmailVerified {
 		identity.VerifiedEmail = strings.ToLower(claims.Email)
 	}
@@ -114,4 +122,19 @@ func (b *HydraBearer) Verify(ctx context.Context, raw string) (BearerIdentity, e
 		identity.AuthenticatedAt = &at
 	}
 	return identity, nil
+}
+
+// matrixDeviceScope is the device ID of the one Matrix device scope (Matrix client-server API, OAuth 2.0 device ID
+// scope), or empty.
+func matrixDeviceScope(scopes []string) string {
+	var device string
+	for _, scope := range scopes {
+		if id, ok := strings.CutPrefix(scope, "urn:matrix:client:device:"); ok {
+			if device != "" {
+				return ""
+			}
+			device = id
+		}
+	}
+	return device
 }

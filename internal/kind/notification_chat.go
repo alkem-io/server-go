@@ -11,11 +11,17 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 const ChatNotificationSourceKind = "chat.message.changed.v1"
 const ChatMentionPurpose = "mention"
+
+// ChatCallRingingKind is a ringing call signal; ChatCallPurpose rings the room's other members on their call-capable
+// push registrations at once (#265).
+const ChatCallRingingKind = "chat.call.ringing.v1"
+const ChatCallPurpose = "user_conversation_call"
 
 var ErrNotificationSourceRemoved = errors.New("notification source removed")
 
@@ -76,6 +82,7 @@ func init() {
 		chatNotice{"Reply to your comment", "replied to your comment", ""}))})
 	RegisterNotification("space_communication_updates", NotificationHandler{Resolve: chatNoticeFor(updateRecipients, false, chatCopy("updates",
 		chatNotice{"Update in ", "shared a new update in", "New update posted in "}))})
+	RegisterNotification(ChatCallPurpose, NotificationHandler{Resolve: chatNoticeFor(callRecipients, false, callRing)})
 	for _, roomKind := range []string{"direct", "group"} {
 		purpose := "user_conversation_message_" + roomKind
 		RegisterNotification(purpose, NotificationHandler{Resolve: chatNoticeFor(chatParticipants(roomKind), false, nil), Due: chatDigest(roomKind, purpose)})
@@ -111,12 +118,31 @@ func chatParticipants(roomKind string) chatRecipients {
 	return func(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
 		audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
 			when(room.Kind == roomKind && room.AuthorType != "virtual_contributor" && room.AuthorType != "agent")
-		audience.MuteRoom = fact.Room
+		audience.MuteRoom, audience.Mentioned = fact.Room, append([]uuid.UUID{}, fact.Mentioned...)
 		if room.Kind == roomKind && roomKind == "group" && len(fact.Mentioned) > 0 {
 			audience.SupersededBy = ChatMentionPurpose
 		}
 		return audience
 	}
+}
+
+// A muted conversation does not ring (FC-CHAT-MUTE); the caller's own devices do not either.
+func callRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
+	audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).when(room.Kind == "direct" || room.Kind == "group")
+	audience.MuteRoom = fact.Room
+	return audience
+}
+
+func callRing(ctx context.Context, read NotificationFaces, _ string, fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) (NotificationRenderer, error) {
+	faces, err := read(ctx, room.Author)
+	payload, _ := json.Marshal(map[string]any{"title": "", "body": "", "url": "/?chat=" + fact.Room.String(), "room": fact.Room,
+		"event": fact.Message, "caller": room.Author, "caller_name": faces[room.Author].DisplayName})
+	return func(_ context.Context, input NotificationRenderInput) (json.RawMessage, error) {
+		if input.Channel != "push" {
+			return nil, domain.ErrInvalid
+		}
+		return payload, nil
+	}, err
 }
 
 func mentionedUsers(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
@@ -211,7 +237,11 @@ func chatDigest(roomKind, purpose string) NotificationDue {
 			body, subject = count+" messages "+place, count+" new messages "+place
 		}
 		if input.Channel == "push" {
-			return json.Marshal(map[string]string{"title": title, "body": body, "url": path, "tag": "messaging-digest-" + roomKind})
+			push := map[string]any{"title": title, "body": body, "url": path, "tag": "messaging-digest-" + roomKind}
+			if len(rooms) == 1 { // a configured push app opens this room (#264)
+				push["room"] = room.ID
+			}
+			return json.Marshal(push)
 		}
 		return renderNotificationEmail(purpose, "", noticeCopy{Subject: NotificationFace{DisplayName: subject},
 			FirstName: firstName, SubjectURL: origin, UnreadRooms: rooms, Preferences: origin + "/user/me/settings/notifications"})

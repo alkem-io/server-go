@@ -73,6 +73,9 @@ internal/app/oidc_device_grant.go:DeviceGrantRef.ClientID
 internal/app/outbox.go:DeadLetter.Subject
 # Reason: Configured COLLAB key label selects the dedicated JWS signing key by kid, not an entity UUID.
 internal/config/document_open.go:CollabSessions.KeyID
+# Reason: Apple Developer key id and team id, ten-character labels Apple assigns to an APNs signing key and its team (#264); not entity UUIDs.
+internal/config/notification.go:PushApp.KeyID
+internal/config/notification.go:PushApp.TeamID
 # Reason: OAuth client_id is an opaque protocol identifier returned by Hydra introspection.
 internal/app/oidc_matrix_auth.go:HydraIntrospection.ClientID
 # Reason: OAuth client_id is an opaque protocol identifier retained in a verified grant.
@@ -115,6 +118,10 @@ internal/app/session.go:SessionResolution.SessionID
 internal/adapter/postgres/matrix_device_repo.go:DeviceGrantRepo.DeviceGrant.deviceID
 # Reason: Stored device identifiers retain the opaque Matrix C-S device_id.
 internal/adapter/postgres/matrix_device_repo.go:decodeDeviceGrant.deviceID
+# Reason: Matrix C-S device_id of the caller's device grant, read for a device-bound push registration (#270); an opaque protocol identifier.
+internal/adapter/postgres/notification_repo.go:BoundStore.DeviceGrant.deviceID
+# Reason: Matrix C-S device_id named by a device-bound bearer's device scope (#270); an opaque protocol identifier.
+internal/app/actor.go:MatrixDevice.ID
 # Reason: OAuth client_id is an opaque provider protocol identifier.
 internal/adapter/postgres/matrix_device_repo.go:DeviceGrantRepo.ClaimingDeviceGrants.clientID
 # Reason: The durable grant family retains the opaque OAuth client_id.

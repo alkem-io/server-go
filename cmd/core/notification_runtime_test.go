@@ -37,6 +37,7 @@ import (
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/push"
@@ -225,7 +226,7 @@ func assertSecondFactorNoticeSent(t *testing.T, pool *pgxpool.Pool, store *postg
 	t.Cleanup(func() { require.NoError(t, listener.Close()) })
 	providers := config.NotificationProviders{}
 	providers.SMTP.Address, providers.SMTP.From = listener.Addr().String(), from
-	worker, err := notificationDeliveryWorker(ctx, store, bindings, providers, nil, origin, emptyTestEmailBlacklist)
+	worker, err := notificationDeliveryWorker(ctx, store, bindings, providers, nil, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	worker.Policy = fixtureDeliveryPolicy
 	consumer := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: core, Logger: zap.NewNop(), Origin: origin}
@@ -360,7 +361,7 @@ func TestNotificationStartupBacklogDeliversContact(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, listener.Close()) })
 	var cfg config.Config
 	configureCoreNotificationFixture(t, &cfg, listener.Addr().String())
-	delivery, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, emptyTestEmailBlacklist)
+	delivery, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	delivery.Policy = fixtureDeliveryPolicy
 	key := (app.NotificationDelivery{OutboxID: id, Purpose: "message_received", DestinationKey: recipient.String(), Channel: "email"}).ProviderKey()
@@ -455,7 +456,7 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	})
 	require.NoError(t, err)
 	providers.FCM.ServiceAccount, providers.FCM.Project = credentials, "fixture"
-	transports, err := loadNotificationTransports(ctx, store, providers, &public, emptyTestEmailBlacklist)
+	transports, err := loadNotificationTransports(ctx, store, providers, &public, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	require.NoError(t, transports.validate(ctx, map[string]bool{"push": true}))
 	transports.senders["webpush"] = (push.WebPush{Client: server.Client(), Subscriber: providers.WebPush.Subject,
@@ -550,33 +551,33 @@ func TestNotificationProviderStartupRequiresDeclaredAdapters(t *testing.T) {
  VALUES ('fixture','fixture_digest','notification','value','{}',jsonb_build_object('source_kinds',jsonb_build_array($1::text),'channels',jsonb_build_array('push')))`, event)
 	require.NoError(t, err)
 	var providers config.NotificationProviders
-	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, nil, "https://alkemio.example.test", emptyTestEmailBlacklist)
+	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, nil, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.ErrorContains(t, err, "requires a configured sender")
 	_, err = pool.Exec(ctx, "UPDATE attribute_type SET name='unimplemented' WHERE namespace='fixture' AND name='fixture_digest'")
 	require.NoError(t, err)
-	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, nil, "https://alkemio.example.test", emptyTestEmailBlacklist)
+	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, nil, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.ErrorIs(t, err, domain.ErrKindUnbound)
 	_, err = pool.Exec(ctx, "UPDATE attribute_type SET name='fixture_digest' WHERE namespace='fixture' AND name='unimplemented'")
 	require.NoError(t, err)
 	private, public, err := webpush.GenerateVAPIDKeys()
 	require.NoError(t, err)
 	providers.WebPush.Subject, providers.WebPush.PrivateKey = "fixture@example.test", private
-	worker, err := notificationDeliveryWorker(ctx, store, bindings, providers, &public, "https://alkemio.example.test", emptyTestEmailBlacklist)
+	worker, err := notificationDeliveryWorker(ctx, store, bindings, providers, &public, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	require.NotNil(t, worker, "Web Push starts without optional native credentials")
 	_, err = pool.Exec(ctx, `UPDATE attribute_type SET options=jsonb_set(options,'{adapter}','"unknown"')
 WHERE namespace='push' AND name='transport.apns'`)
 	require.NoError(t, err)
-	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, &public, "https://alkemio.example.test", emptyTestEmailBlacklist)
+	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, &public, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.ErrorContains(t, err, "notification push adapter")
-	_, err = notificationDeliveryWorker(ctx, store, []kind.Binding{{Kind: "fixture.missing.v1", Capability: app.NotificationCapability, Owner: "core"}}, providers, nil, "https://alkemio.example.test", emptyTestEmailBlacklist)
+	_, err = notificationDeliveryWorker(ctx, store, []kind.Binding{{Kind: "fixture.missing.v1", Capability: app.NotificationCapability, Owner: "core"}}, providers, nil, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.ErrorContains(t, err, "has no purpose")
 	providers.APNs.Key = []byte("invalid")
-	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, &public, "https://alkemio.example.test", emptyTestEmailBlacklist)
+	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, &public, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.ErrorContains(t, err, "P-256 private key")
 	providers.APNs.Key = nil
 	providers.FCM.ServiceAccount = []byte("{}")
-	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, &public, "https://alkemio.example.test", emptyTestEmailBlacklist)
+	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, &public, "https://alkemio.example.test", matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.ErrorContains(t, err, "FCM service account")
 }
 
@@ -586,16 +587,16 @@ func TestIssuedInvitationStartupRequiresSMTP(t *testing.T) {
 	const origin = "https://alkemio.example.test"
 	bindings := []kind.Binding{{Kind: "membership.requested.v1", Capability: app.NotificationCapability, Owner: "core"}}
 	var providers config.NotificationProviders
-	_, err := notificationDeliveryWorker(ctx, store, bindings, providers, nil, origin, emptyTestEmailBlacklist)
+	_, err := notificationDeliveryWorker(ctx, store, bindings, providers, nil, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.ErrorContains(t, err, "requires SMTP")
 	var cfg config.Config
 	configureCoreNotificationFixture(t, &cfg, "127.0.0.1:1025")
 	providers = cfg.Notifications
 	providers.SupportEmail = ""
-	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, cfg.Public.Boot.VAPIDPublicKey, origin, emptyTestEmailBlacklist)
+	_, err = notificationDeliveryWorker(ctx, store, bindings, providers, cfg.Public.Boot.VAPIDPublicKey, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.ErrorContains(t, err, "organization_invitations.support_email")
 	providers.SupportEmail = cfg.Notifications.SupportEmail
-	worker, err := notificationDeliveryWorker(ctx, store, bindings, providers, cfg.Public.Boot.VAPIDPublicKey, origin, emptyTestEmailBlacklist)
+	worker, err := notificationDeliveryWorker(ctx, store, bindings, providers, cfg.Public.Boot.VAPIDPublicKey, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	require.NotNil(t, worker)
 

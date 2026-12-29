@@ -96,11 +96,11 @@ func (r *viewerResolver) Unread(ctx context.Context, _ *model.Viewer) (*model.Un
 	return result, nil
 }
 
-func (r *mutationResolver) SubscribePush(ctx context.Context, transport, endpoint string, keys any, userAgent *string) (*model.PushSubscription, error) {
+func (r *mutationResolver) SubscribePush(ctx context.Context, transport, endpoint string, keys any, userAgent, pushApp *string) (*model.PushSubscription, error) {
 	if err := mounted(r.Svc.Notifications); err != nil {
 		return nil, err
 	}
-	input := app.PushRegistration{Transport: transport, Endpoint: endpoint, UserAgent: userAgent}
+	input := app.PushRegistration{Transport: transport, Endpoint: endpoint, UserAgent: userAgent, App: pushApp}
 	if keys != nil {
 		input.Keys, _ = json.Marshal(keys)
 	}
@@ -195,7 +195,7 @@ func firstOr(first *int) int {
 }
 
 func pushModel(s app.PushSub) model.PushSubscription {
-	return model.PushSubscription{ID: s.ID, Transport: s.Transport, Status: s.Status, UserAgent: s.UserAgent}
+	return model.PushSubscription{ID: s.ID, Transport: s.Transport, Status: s.Status, UserAgent: s.UserAgent, App: s.App}
 }
 
 func lowerEnums[T ~string](values []T) []string {

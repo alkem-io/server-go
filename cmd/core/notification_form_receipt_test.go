@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/kind"
@@ -47,7 +48,7 @@ func TestCommittedFormResponseReceiptThroughSMTP(t *testing.T) {
 	privateKey, publicKey, err := webpush.GenerateVAPIDKeys()
 	require.NoError(t, err)
 	providers.WebPush.Subject, providers.WebPush.PrivateKey = sender, privateKey
-	worker, err := notificationDeliveryWorker(ctx, f.store, bindings, providers, &publicKey, origin, emptyTestEmailBlacklist)
+	worker, err := notificationDeliveryWorker(ctx, f.store, bindings, providers, &publicKey, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	worker.Policy = fixtureDeliveryPolicy
 	consumer := &app.NotificationConsumer{Apply: f.store.MaterializeNotification, Actor: f.coreActor, Logger: zap.NewNop(), Origin: origin}

@@ -91,6 +91,7 @@ type notificationPurposePlan struct {
 	render       kind.NotificationRenderer
 	replaceKey   *uuid.UUID
 	muteRoom     uuid.UUID
+	mentioned    []uuid.UUID
 	excludePush  *uuid.UUID
 	supersededBy string
 	noEmail      bool
@@ -143,7 +144,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			return nil, nil, err
 		}
 		plan := notificationPurposePlan{render: render,
-			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom,
+			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom, mentioned: audience.Mentioned,
 			supersededBy: audience.SupersededBy, noEmail: audience.NoEmail}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
@@ -166,16 +167,26 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			actors, rooms = append(actors, row.RecipientID), append(rooms, room)
 		}
 	}
-	muted, err := s.mutedRoomPairs(ctx, actors, rooms)
+	levels, err := s.roomLevelPairs(ctx, actors, rooms)
 	if err != nil {
 		return nil, nil, err
 	}
 	return slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool {
-		return muted[[2]uuid.UUID{row.RecipientID, plans[row.PurposeID].muteRoom}]
+		plan := plans[row.PurposeID]
+		return levels[[2]uuid.UUID{row.RecipientID, plan.muteRoom}].silences(plan, row.RecipientID)
 	}), plans, nil
 }
 
-func (s *BoundStore) mutedRoomPairs(ctx context.Context, actors, rooms []uuid.UUID) (map[[2]uuid.UUID]bool, error) {
+// roomLevel is a reader's notification level of a room, translated from Matrix push rules into private tags.
+type roomLevel struct{ muted, mentionsOnly bool }
+
+// silences drops the reader: a mute always, mentions-only unless the message mentions the reader (#375); a purpose that
+// names no mentions, a ring, passes mentions-only.
+func (l roomLevel) silences(plan notificationPurposePlan, reader uuid.UUID) bool {
+	return l.muted || l.mentionsOnly && plan.mentioned != nil && !slices.Contains(plan.mentioned, reader)
+}
+
+func (s *BoundStore) roomLevelPairs(ctx context.Context, actors, rooms []uuid.UUID) (map[[2]uuid.UUID]roomLevel, error) {
 	if len(rooms) == 0 {
 		return nil, nil
 	}
@@ -183,17 +194,17 @@ func (s *BoundStore) mutedRoomPairs(ctx context.Context, actors, rooms []uuid.UU
 	if err != nil {
 		return nil, err
 	}
-	muted := make(map[[2]uuid.UUID]bool, len(rows))
+	levels := make(map[[2]uuid.UUID]roomLevel, len(rows))
 	for _, row := range rows {
 		tags, err := decodeMatrixRoomTags(row.Value)
 		if err != nil {
 			return nil, err
 		}
-		if _, mutedTag := tags.Tags[app.MatrixMutedTag]; mutedTag {
-			muted[[2]uuid.UUID{row.ActorID, row.RoomID}] = true
-		}
+		_, muted := tags.Tags[app.MatrixMutedTag]
+		_, mentionsOnly := tags.Tags[app.MatrixMentionsOnlyTag]
+		levels[[2]uuid.UUID{row.ActorID, row.RoomID}] = roomLevel{muted, mentionsOnly}
 	}
-	return muted, nil
+	return levels, nil
 }
 
 func (s *BoundStore) notificationReads() kind.NotificationReads {
@@ -604,7 +615,7 @@ func (s *Store) NotificationPushTargets(ctx context.Context, recipient uuid.UUID
 		targets := make([]app.NotificationPushTarget, 0, len(rows))
 		for _, row := range rows {
 			targets = append(targets, app.NotificationPushTarget{ID: row.ID, TransportID: row.TransportID, Adapter: row.Adapter, Class: row.Class,
-				Endpoint: row.Endpoint, Keys: row.Keys})
+				Endpoint: row.Endpoint, Keys: row.Keys, App: row.App, Live: row.Live})
 		}
 		return targets, mapErr(err)
 	})
@@ -718,7 +729,7 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	for i, room := range rooms {
 		actors[i], ids[i] = recipient, room.ID
 	}
-	muted, err := s.mutedRoomPairs(ctx, actors, ids)
+	levels, err := s.roomLevelPairs(ctx, actors, ids)
 	if err != nil {
 		return nil, "", err
 	}
@@ -726,7 +737,7 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	for _, room := range rooms {
 		names[room.ID] = room.Name
 	}
-	ids = slices.DeleteFunc(ids, func(room uuid.UUID) bool { return muted[[2]uuid.UUID{recipient, room}] })
+	ids = slices.DeleteFunc(ids, func(room uuid.UUID) bool { return levels[[2]uuid.UUID{recipient, room}].muted })
 	if len(ids) == 0 {
 		return nil, "", nil
 	}
@@ -739,7 +750,13 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	})
 	result := make([]kind.NotificationUnreadRoom, 0, len(unread))
 	for _, row := range unread {
-		result = append(result, kind.NotificationUnreadRoom{ID: row.RoomID, Name: names[row.RoomID], Count: row.Notifications})
+		count := row.Notifications
+		if levels[[2]uuid.UUID{recipient, row.RoomID}].mentionsOnly { // only its mentions count (#375)
+			count = row.Highlights
+		}
+		if count > 0 {
+			result = append(result, kind.NotificationUnreadRoom{ID: row.RoomID, Name: names[row.RoomID], Count: count})
+		}
 	}
 	return result, rooms[0].FirstName, err
 }
@@ -842,7 +859,7 @@ func (r *notificationRepo) ListPush(ctx context.Context, userID uuid.UUID) ([]ap
 		}
 		out := make([]app.PushSub, len(rows))
 		for i, row := range rows {
-			out[i] = app.PushSub{ID: row.ID, Transport: row.Transport, Status: row.Status, UserAgent: row.UserAgent}
+			out[i] = app.PushSub{ID: row.ID, Transport: row.Transport, Status: row.Status, UserAgent: row.UserAgent, App: row.App}
 		}
 		return out, nil
 	})
@@ -864,12 +881,12 @@ func (s *BoundStore) OwnedPush(ctx context.Context, actor, id uuid.UUID) (app.Pu
 func (s *BoundStore) BindPush(ctx context.Context, actor uuid.UUID, input app.PushRegistration, transport app.PushTransport) (app.PushSub, error) {
 	row, err := s.q.UpsertPushSubscription(ctx, sqlc.UpsertPushSubscriptionParams{
 		Actor: actor, TransportID: transport.ID, Endpoint: input.Endpoint, Keys: input.Keys, UserAgent: input.UserAgent,
-		Class: transport.Class,
+		App: input.App, Device: input.Device, Class: transport.Class,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return app.PushSub{}, domain.ErrConflict
 	}
-	return app.PushSub{ID: row.ID, Transport: input.Transport, Status: row.Status, UserAgent: row.UserAgent}, mapErr(err)
+	return app.PushSub{ID: row.ID, Transport: input.Transport, Status: row.Status, UserAgent: row.UserAgent, App: row.App}, mapErr(err)
 }
 
 func (s *BoundStore) SetPushStatus(ctx context.Context, actor, id uuid.UUID, status string) error {
@@ -877,9 +894,17 @@ func (s *BoundStore) SetPushStatus(ctx context.Context, actor, id uuid.UUID, sta
 	return mapErr(err)
 }
 
-func (s *BoundStore) DeletePush(ctx context.Context, actor, id uuid.UUID) error {
-	_, err := s.q.DeletePushSubscription(ctx, sqlc.DeletePushSubscriptionParams{ID: id, Actor: actor})
+func (s *BoundStore) DeletePush(ctx context.Context, actor, id uuid.UUID, device *string) error {
+	_, err := s.q.DeletePushSubscription(ctx, sqlc.DeletePushSubscriptionParams{ID: id, Actor: actor, Device: device})
 	return mapErr(err)
+}
+
+func (s *BoundStore) DeviceGrant(ctx context.Context, effectiveID uuid.UUID, deviceID string) (*app.DeviceGrant, error) {
+	raw, err := s.q.MatrixDeviceGrant(ctx, sqlc.MatrixDeviceGrantParams{EffectiveID: effectiveID, DeviceID: deviceID})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	return decodeDeviceGrant(effectiveID, deviceID, raw)
 }
 
 func (s *BoundStore) TrimPush(ctx context.Context, actor, keep uuid.UUID, transport app.PushTransport) error {

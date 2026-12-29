@@ -63,7 +63,9 @@ func TestGroupChatMentionReplacesTheDigestForTheMentioned(t *testing.T) {
 	refs := `"refs":{"actors":["` + author.String() + `"],"rooms":["` + room.String() + `"],"messages":["` + message.String() + `"]}`
 
 	_, render := resolve("mention", "group", " Design  team ", mentioned, author)
-	require.JSONEq(t, `{"title":"You were mentioned","body":"Ada mentioned you in Design team","url":"/?chat=`+room.String()+`"}`, rendered(render, "push"))
+	// The room and message ids let a native app open the event (#264).
+	require.JSONEq(t, `{"title":"You were mentioned","body":"Ada mentioned you in Design team","url":"/?chat=`+room.String()+
+		`","room":"`+room.String()+`","event":"`+message.String()+`"}`, rendered(render, "push"))
 	require.JSONEq(t, `{`+refs+`,"chat_name":"Design team"}`, rendered(render, "inapp"))
 
 	for _, name := range []string{"", "group-conversation-3-members"} {

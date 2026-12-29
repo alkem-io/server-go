@@ -2,6 +2,7 @@ package push
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
@@ -23,6 +25,11 @@ type APNs struct {
 	Endpoint string
 	Topic    string
 	Tokens   oauth2.TokenSource
+	// App marks a configured push app (#264): it gets the structured payload. A VoIP app is a PushKit topic that only
+	// calls reach, and its push carries the call alone (#265).
+	App    bool
+	VoIP   bool
+	Matrix matrixclient.MatrixIDs
 }
 
 func NewAPNs(client *http.Client, endpoint, topic, team, keyName string, keyPEM []byte) (*APNs, error) {
@@ -38,15 +45,29 @@ func (s APNs) Send(ctx context.Context, device, deliveryKey string, _, content j
 	var message app.PushMessage
 	_ = json.Unmarshal(content, &message)
 	endpoint := s.Endpoint + "/3/device/" + url.PathEscape(device)
-	alert := map[string]string{"title": message.Title, "body": message.Body}
-	aps := map[string]any{"alert": alert}
-	if message.Badge != nil {
-		aps["badge"] = *message.Badge
-	}
-	payload := map[string]any{"aps": aps, "url": message.URL}
 	headers := map[string]string{
 		"apns-topic": s.Topic, "apns-push-type": "alert",
 		"apns-id": uuid.NewSHA1(uuid.NameSpaceOID, []byte(deliveryKey)).String(),
+	}
+	payload := map[string]any{}
+	if s.VoIP {
+		headers["apns-push-type"], headers["apns-priority"] = "voip", "10"
+	} else {
+		alert := map[string]string{"title": message.Title, "body": message.Body}
+		aps := map[string]any{"alert": alert}
+		if message.Badge != nil {
+			aps["badge"] = *message.Badge
+		}
+		payload["aps"], payload["url"] = aps, message.URL
+	}
+	if s.App {
+		keys := structured(s.Matrix, message)
+		if aps, alert := payload["aps"].(map[string]any); alert {
+			aps["sound"], aps["mutable-content"], aps["thread-id"] = "default", 1, cmp.Or(keys["room_id"], message.Tag, message.Purpose)
+		}
+		for key, value := range keys {
+			payload[key] = value
+		}
 	}
 	client := nativePushClient{s.Client, s.Tokens, "bearer", 5 * time.Second}
 	return client.send(ctx, endpoint, payload, headers, apnsEndpointGone)
@@ -62,7 +83,9 @@ func apnsEndpointGone(status int, body io.Reader) bool {
 	var refusal struct {
 		Reason string `json:"reason"`
 	}
-	return json.NewDecoder(io.LimitReader(body, 4096)).Decode(&refusal) == nil && refusal.Reason == "BadDeviceToken"
+	// DeviceTokenNotForTopic: the token belongs to another app, and no send to this topic can succeed (#265).
+	return json.NewDecoder(io.LimitReader(body, 4096)).Decode(&refusal) == nil &&
+		(refusal.Reason == "BadDeviceToken" || refusal.Reason == "DeviceTokenNotForTopic")
 }
 
 type nativePushClient struct {

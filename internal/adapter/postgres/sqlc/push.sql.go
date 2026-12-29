@@ -11,17 +11,35 @@ import (
 	"github.com/google/uuid"
 )
 
+const DeleteDevicePushSubscriptions = `-- name: DeleteDevicePushSubscriptions :exec
+DELETE FROM push_subscription WHERE user_id = $1::uuid AND device_id = $2::text
+`
+
+type DeleteDevicePushSubscriptionsParams struct {
+	Actor  uuid.UUID
+	Device string
+}
+
+func (q *Queries) DeleteDevicePushSubscriptions(ctx context.Context, arg DeleteDevicePushSubscriptionsParams) error {
+	_, err := q.db.Exec(ctx, DeleteDevicePushSubscriptions, arg.Actor, arg.Device)
+	return err
+}
+
 const DeletePushSubscription = `-- name: DeletePushSubscription :one
-DELETE FROM push_subscription WHERE id = $1::uuid AND user_id = $2::uuid RETURNING id
+DELETE FROM push_subscription WHERE id = $1::uuid AND user_id = $2::uuid
+  AND ($3::text IS NULL OR device_id = $3::text) RETURNING id
 `
 
 type DeletePushSubscriptionParams struct {
-	ID    uuid.UUID
-	Actor uuid.UUID
+	ID     uuid.UUID
+	Actor  uuid.UUID
+	Device *string
 }
 
+// A device-bound caller deletes only a registration still bound to its own device: another session may have registered
+// the same endpoint since, and the compare runs on the row the delete finds (#270).
 func (q *Queries) DeletePushSubscription(ctx context.Context, arg DeletePushSubscriptionParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, DeletePushSubscription, arg.ID, arg.Actor)
+	row := q.db.QueryRow(ctx, DeletePushSubscription, arg.ID, arg.Actor, arg.Device)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -49,9 +67,14 @@ func (q *Queries) FindPushTransport(ctx context.Context, transport string) (Find
 }
 
 const ListPushSubscriptions = `-- name: ListPushSubscriptions :many
-SELECT p.id, substr(t.name, length('transport.') + 1)::text AS transport, p.status, p.user_agent
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id = $1 AND a.actor_id = $1 AND a.value->>'state' = 'live'
+      AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+)
+SELECT p.id, substr(t.name, length('transport.') + 1)::text AS transport, p.status, p.user_agent, p.app
 FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
-WHERE p.user_id = $1
+WHERE p.user_id = $1 AND (p.device_id IS NULL OR p.device_id IN (SELECT state_key FROM live_devices))
 ORDER BY p.created_at DESC, p.id DESC
 `
 
@@ -60,8 +83,11 @@ type ListPushSubscriptionsRow struct {
 	Transport string
 	Status    string
 	UserAgent *string
+	App       *string
 }
 
+// A registration bound to a device whose grant is no longer live is never sent to (NotificationPushTargets), so it is
+// not listed either. The caller's live devices are read once.
 func (q *Queries) ListPushSubscriptions(ctx context.Context, userID uuid.UUID) ([]ListPushSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, ListPushSubscriptions, userID)
 	if err != nil {
@@ -76,6 +102,7 @@ func (q *Queries) ListPushSubscriptions(ctx context.Context, userID uuid.UUID) (
 			&i.Transport,
 			&i.Status,
 			&i.UserAgent,
+			&i.App,
 		); err != nil {
 			return nil, err
 		}
@@ -113,7 +140,13 @@ func (q *Queries) NotificationPushAdapters(ctx context.Context) ([]string, error
 }
 
 const NotificationPushTargets = `-- name: NotificationPushTargets :many
-SELECT d.id,d.transport_id,(t.options->>'adapter')::text AS adapter,(t.options->>'class')::text AS class,d.endpoint,d.keys
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id=$1::uuid AND a.actor_id=$1::uuid AND a.value->>'state'='live'
+      AND a.attribute_type_id=(SELECT id FROM attribute_type WHERE namespace='core' AND name='matrix_device')
+)
+SELECT d.id,d.transport_id,(t.options->>'adapter')::text AS adapter,(t.options->>'class')::text AS class,d.endpoint,d.keys,d.app,
+       (d.device_id IS NULL OR d.device_id IN (SELECT state_key FROM live_devices))::boolean AS live
 FROM push_subscription d JOIN attribute_type t ON t.id=d.transport_id
 WHERE d.user_id=$1::uuid AND d.status='active'
 `
@@ -125,8 +158,12 @@ type NotificationPushTargetsRow struct {
 	Class       string
 	Endpoint    string
 	Keys        []byte
+	App         *string
+	Live        bool
 }
 
+// live is false for a registration bound to a device whose grant is not live: a subscribePush that committed after its
+// device's logout. The sender treats it as gone, so it is deleted without a send. The recipient's live devices are read once.
 func (q *Queries) NotificationPushTargets(ctx context.Context, dollar_1 uuid.UUID) ([]NotificationPushTargetsRow, error) {
 	rows, err := q.db.Query(ctx, NotificationPushTargets, dollar_1)
 	if err != nil {
@@ -143,6 +180,8 @@ func (q *Queries) NotificationPushTargets(ctx context.Context, dollar_1 uuid.UUI
 			&i.Class,
 			&i.Endpoint,
 			&i.Keys,
+			&i.App,
+			&i.Live,
 		); err != nil {
 			return nil, err
 		}
@@ -256,19 +295,22 @@ func (q *Queries) TrimPushSubscriptions(ctx context.Context, arg TrimPushSubscri
 }
 
 const UpsertPushSubscription = `-- name: UpsertPushSubscription :one
-INSERT INTO push_subscription(user_id, transport_id, endpoint, keys, user_agent, status, last_active_at)
+INSERT INTO push_subscription(user_id, transport_id, endpoint, keys, user_agent, status, last_active_at, app, device_id)
 VALUES ($1::uuid, $2::uuid, $3::text,
-        $4::jsonb, $5::text, 'active', statement_timestamp())
+        $4::jsonb, $5::text, 'active', statement_timestamp(),
+        $6::text, $7::text)
 ON CONFLICT(endpoint) DO UPDATE SET
     user_id = EXCLUDED.user_id,
     transport_id = EXCLUDED.transport_id,
     keys = EXCLUDED.keys,
+    app = EXCLUDED.app,
+    device_id = EXCLUDED.device_id,
     user_agent = COALESCE(EXCLUDED.user_agent, push_subscription.user_agent),
-    status = CASE WHEN $6::text = 'browser' AND push_subscription.status = 'disabled'
+    status = CASE WHEN $8::text = 'browser' AND push_subscription.status = 'disabled'
                   THEN 'disabled' ELSE 'active' END,
     last_active_at = EXCLUDED.last_active_at
-WHERE (SELECT old.options->>'class' FROM attribute_type old WHERE old.id = push_subscription.transport_id) = $6::text
-RETURNING id, status, user_agent
+WHERE (SELECT old.options->>'class' FROM attribute_type old WHERE old.id = push_subscription.transport_id) = $8::text
+RETURNING id, status, user_agent, app
 `
 
 type UpsertPushSubscriptionParams struct {
@@ -277,6 +319,8 @@ type UpsertPushSubscriptionParams struct {
 	Endpoint    string
 	Keys        []byte
 	UserAgent   *string
+	App         *string
+	Device      *string
 	Class       string
 }
 
@@ -284,6 +328,7 @@ type UpsertPushSubscriptionRow struct {
 	ID        uuid.UUID
 	Status    string
 	UserAgent *string
+	App       *string
 }
 
 func (q *Queries) UpsertPushSubscription(ctx context.Context, arg UpsertPushSubscriptionParams) (UpsertPushSubscriptionRow, error) {
@@ -293,9 +338,16 @@ func (q *Queries) UpsertPushSubscription(ctx context.Context, arg UpsertPushSubs
 		arg.Endpoint,
 		arg.Keys,
 		arg.UserAgent,
+		arg.App,
+		arg.Device,
 		arg.Class,
 	)
 	var i UpsertPushSubscriptionRow
-	err := row.Scan(&i.ID, &i.Status, &i.UserAgent)
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.UserAgent,
+		&i.App,
+	)
 	return i, err
 }

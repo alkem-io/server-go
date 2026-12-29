@@ -51,7 +51,10 @@ type NotificationReads struct {
 }
 
 type NotificationAudience struct {
-	MuteRoom    uuid.UUID         `json:"-"`
+	MuteRoom uuid.UUID `json:"-"`
+	// Mentioned, when not nil, is who the message mentions: in MuteRoom set to mentions only (#375) a recipient outside it
+	// is dropped. Nil, as for a ring, passes that rule, as the MSC4075 ring override precedes room rules.
+	Mentioned   []uuid.UUID       `json:"-"`
 	Recipients  []uuid.UUID       `json:"recipients,omitempty"`
 	ResourceID  *uuid.UUID        `json:"resource_id,omitempty"`
 	Roles       []credential.Role `json:"roles,omitempty"`

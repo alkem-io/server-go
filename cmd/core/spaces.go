@@ -162,23 +162,24 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 		Boot:             boot,
 		Viewer:           viewer,
 		ActorAdmission:   &app.ActorResolver{Actors: store},
-		Notifications:    &app.NotificationService{Repo: store.Notifications(), Reader: reader, Origin: cfg.Identity.PublicBaseURL, PreviewCursorKey: previewKey},
-		MatrixAccess:     matrixAccess,
-		SpaceCreate:      &app.Creation{Repo: store, Documents: documents, SealSecret: config.SealPersonaSecret},
-		ActorDirectory:   &app.ActorDirectory{Repo: store, Reader: store, MentionRooms: store},
-		DeletePreflight:  &app.DeletePreflightService{Repo: store, Reader: store},
-		ActorLifecycle:   &app.ActorLifecycle{Repository: store},
-		ActorAdmin:       &app.ActorAdminService{Repo: store},
-		Ops:              ops,
-		Search:           query,
-		AuditRead:        &app.AuditReadService{Repo: store, Reader: store},
-		IdentityRead:     &app.IdentityReadService{Access: store.Credentials(), Provider: provider},
-		Plan:             &app.PlanService{Repo: store.Plans(), Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}},
-		Promotion:        &app.PromotionService{Write: store.WithPromotion},
-		ContactMessage:   &app.ContactMessageService{Tx: store, Acting: store},
-		Guard:            &app.AuthzGuard{Access: store.Credentials(), Logger: logger},
-		Offers:           &app.OfferService{Repository: store, CoreServiceActor: coreActor},
-		MembershipRoles:  &app.MembershipRoleService{Tx: store, Candidates: store, Reader: store},
+		Notifications: &app.NotificationService{Repo: store.Notifications(), Reader: reader, Origin: cfg.Identity.PublicBaseURL, PreviewCursorKey: previewKey,
+			PushApps: cfg.Notifications.AppTransports()},
+		MatrixAccess:    matrixAccess,
+		SpaceCreate:     &app.Creation{Repo: store, Documents: documents, SealSecret: config.SealPersonaSecret},
+		ActorDirectory:  &app.ActorDirectory{Repo: store, Reader: store, MentionRooms: store},
+		DeletePreflight: &app.DeletePreflightService{Repo: store, Reader: store},
+		ActorLifecycle:  &app.ActorLifecycle{Repository: store},
+		ActorAdmin:      &app.ActorAdminService{Repo: store},
+		Ops:             ops,
+		Search:          query,
+		AuditRead:       &app.AuditReadService{Repo: store, Reader: store},
+		IdentityRead:    &app.IdentityReadService{Access: store.Credentials(), Provider: provider},
+		Plan:            &app.PlanService{Repo: store.Plans(), Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}},
+		Promotion:       &app.PromotionService{Write: store.WithPromotion},
+		ContactMessage:  &app.ContactMessageService{Tx: store, Acting: store},
+		Guard:           &app.AuthzGuard{Access: store.Credentials(), Logger: logger},
+		Offers:          &app.OfferService{Repository: store, CoreServiceActor: coreActor},
+		MembershipRoles: &app.MembershipRoleService{Tx: store, Candidates: store, Reader: store},
 		Membership: &app.MembershipService{Repository: store, Repo: store, Reader: store, Boot: &app.BootService{Reader: reader, Repository: store, Domain: cfg.Public.Domain, Documents: documents},
 			Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}},
 		TemplateWrites: &app.TemplateWriteService{Tx: store, Snapshot: store, Documents: documents},
@@ -225,7 +226,7 @@ func (s *spacesServices) loadPublicConfig(ctx context.Context, store *postgres.S
 	if err != nil {
 		return logging.Diagnostic("public configuration").Wrap(err)
 	}
-	delivery, err := notificationDeliveryWorker(ctx, store, s.outbox.bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, cfg.Identity.PublicBaseURL, publicConfig.BlocksNotificationEmail)
+	delivery, err := notificationDeliveryWorker(ctx, store, s.outbox.bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, cfg.Identity.PublicBaseURL, matrixclient.MatrixIDs{Server: cfg.Matrix.ServerName}, publicConfig.BlocksNotificationEmail)
 	if err != nil {
 		return logging.Diagnostic("notification transports").Wrap(err)
 	}

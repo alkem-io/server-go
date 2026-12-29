@@ -197,13 +197,14 @@ type MatrixPresence struct {
 }
 
 type ConversationSyncPage struct {
-	Next        ConversationSnapshot
-	Preferences map[string]json.RawMessage
-	MutedRooms  []uuid.UUID
-	Rooms       []ConversationSyncRoom
-	RoomFacts   *SyncRoomFacts
-	Left        []MessageRecord
-	Typing      map[uuid.UUID]json.RawMessage
+	Next              ConversationSnapshot
+	Preferences       map[string]json.RawMessage
+	MutedRooms        []uuid.UUID
+	MentionsOnlyRooms []uuid.UUID
+	Rooms             []ConversationSyncRoom
+	RoomFacts         *SyncRoomFacts
+	Left              []MessageRecord
+	Typing            map[uuid.UUID]json.RawMessage
 }
 
 // ConversationThreadRead selects roots by their newest thread reply.

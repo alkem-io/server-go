@@ -31,10 +31,14 @@ func (s *Store) LeaveNativeConversation(ctx context.Context, room uuid.UUID) err
 	}))
 }
 
+// clearConversationMute ends the member's notification level of the room: the mute and mentions only (#375).
 func (s *BoundStore) clearConversationMute(ctx context.Context, room, member uuid.UUID) error {
-	return s.q.RemoveMatrixMemberRoomTag(ctx, sqlc.RemoveMatrixMemberRoomTagParams{
-		Room: room, Member: member, Tag: app.MatrixMutedTag,
-	})
+	for _, tag := range []string{app.MatrixMutedTag, app.MatrixMentionsOnlyTag} {
+		if err := s.q.RemoveMatrixMemberRoomTag(ctx, sqlc.RemoveMatrixMemberRoomTagParams{Room: room, Member: member, Tag: tag}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *BoundStore) recordConversationMembership(ctx context.Context, room, member uuid.UUID, membership string) error {

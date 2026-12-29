@@ -3655,6 +3655,8 @@ type PushSubscription struct {
 	Status       string
 	LastActiveAt *time.Time
 	CreatedAt    time.Time
+	App          *string
+	DeviceID     *string
 }
 
 type ReadMarker struct {

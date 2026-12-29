@@ -57,7 +57,7 @@ func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
 	require.Empty(t, result.Errors, response.Body.String())
 	require.Equal(t, publicKey, result.Data.Config.VAPIDPublicKey)
-	require.Len(t, result.Data.Config.NotificationKinds, 50, response.Body.String())
+	require.Len(t, result.Data.Config.NotificationKinds, 51, response.Body.String())
 	byType := make(map[string]purpose, len(result.Data.Config.NotificationKinds))
 	for _, declaration := range result.Data.Config.NotificationKinds {
 		byType[declaration.Type] = declaration
@@ -81,6 +81,10 @@ func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
 	require.Equal(t, []string{"inapp"}, byType["template_defaults_cleared"].Channels)
 	require.Equal(t, []string{"inapp"}, byType["template_defaults_cleared"].Locked)
 	require.ElementsMatch(t, []string{"inapp", "email", "push"}, byType["signup_welcome"].Locked)
+	// A ring is pushed at once and is silenced by muting its room, not in the settings (#265).
+	require.Equal(t, []string{"push"}, byType["user_conversation_call"].Channels)
+	require.Equal(t, []string{"push"}, byType["user_conversation_call"].Locked)
+	require.Zero(t, byType["user_conversation_call"].Push)
 
 	invalid := notificationHTTPFixture{handler: server}.request(t, uuid.Nil, `{config{notificationKinds{debounce(channel:"sms"){quiet}}}}`, nil)
 	require.NotEmpty(t, invalid.Errors)

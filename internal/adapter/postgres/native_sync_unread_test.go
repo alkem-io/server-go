@@ -299,3 +299,100 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 	request(http.MethodDelete, rule, "")
 	both(app.ConversationUnread{Notifications: 2, Highlights: 2}, "deleting the rule restores the counts")
 }
+
+// Element's per-room "Mentions and keywords only" is the room push rule with no notify action (#375): it is stored as the
+// reader's room tag, listed back as the room rule, and counts a message only when it mentions the reader, while a ring
+// still counts and a mute counts nothing.
+func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
+	sender, viewer, stranger := creationTestActors(t, pool)
+	conversations := app.ConversationService{Rooms: store}
+	room, err := conversations.CreateConversation(conversationCreateActor(ctx, sender), app.CreateConversationInput{Invitees: []uuid.UUID{viewer}})
+	require.NoError(t, err)
+	foreign, err := conversations.CreateConversation(conversationCreateActor(ctx, sender), app.CreateConversationInput{Invitees: []uuid.UUID{stranger}})
+	require.NoError(t, err)
+	insert := func(at int64, name, payload string) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,$2,id,$3,$5::jsonb FROM attribute_type WHERE namespace='native' AND kind='message' AND name=$4`, room, at, sender, name, payload)
+		require.NoError(t, err)
+	}
+	const refs = `"refs":{"actors":[],"subjects":[]}`
+	insert(1, "text", `{"body":"plain",`+refs+`}`)
+	insert(2, "text", fmt.Sprintf(`{"body":"mention",%s,"mentions":{"actors":[%q]}}`, refs, viewer))
+	insert(3, "call_notify", `{"type":"org.matrix.msc4075.rtc.notification","content":{"notification_type":"ring"},`+refs+`}`)
+	var system uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1`).Scan(&system))
+	ids := matrixclient.MatrixIDs{Server: "mentions.test", System: system}
+	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens,
+		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Preferences: store, Deliveries: store}
+	router := chi.NewRouter()
+	router.Route("/_matrix/client", func(r chi.Router) {
+		routes.ConversationStrictRoutes(store, nil)(r)
+		routes.Sliding(r, store, nil, nil)
+	})
+	request := func(method, path, body string, status int) []byte {
+		t.Helper()
+		actorCtx := conversationCreateActor(ctx, viewer)
+		identity, _ := app.MessageIdentityFrom(actorCtx)
+		identity.DeviceID = "mentions-fixture"
+		actorCtx = app.WithMessageIdentity(actorCtx, identity)
+		actorCtx = matrixclient.WithSession(actorCtx, matrixclient.Session{ActorID: viewer, DeviceID: identity.DeviceID, Authority: identity.Authority})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(actorCtx, method, "/_matrix/client"+path, strings.NewReader(body)))
+		require.Equal(t, status, w.Code, "%s: %s", path, w.Body)
+		return w.Body.Bytes()
+	}
+	roomID := ids.Room(room)
+	both := func(want app.ConversationUnread, what string) {
+		t.Helper()
+		var full struct {
+			Rooms struct {
+				Join map[string]struct {
+					Unread app.ConversationUnread `json:"unread_notifications"`
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/sync", "", http.StatusOK), &full))
+		var window struct {
+			Rooms map[string]app.ConversationUnread
+		}
+		body := fmt.Sprintf(`{"conn_id":"mentions","room_subscriptions":{%q:{}}}`, roomID)
+		require.NoError(t, json.Unmarshal(request(http.MethodPost, "/unstable/org.matrix.simplified_msc3575/sync", body, http.StatusOK), &window))
+		require.Equal(t, want, full.Rooms.Join[roomID].Unread, "classic: "+what)
+		require.Equal(t, want, window.Rooms[roomID], "sliding: "+what)
+	}
+	roomRules := func() []json.RawMessage {
+		t.Helper()
+		var rules struct{ Global map[string][]json.RawMessage }
+		require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/pushrules/", "", http.StatusOK), &rules))
+		return rules.Global["room"]
+	}
+	every := app.ConversationUnread{Notifications: 3, Highlights: 1}
+	both(every, "a room without a rule counts the message, the mention and the ring")
+	require.Empty(t, roomRules())
+
+	rule := "/v3/pushrules/global/room/" + url.PathEscape(roomID)
+	request(http.MethodPut, rule, `{"actions":["notify"]}`, http.StatusMethodNotAllowed)
+	request(http.MethodPut, "/v3/pushrules/global/room/"+url.PathEscape(ids.Room(foreign)), `{"actions":[]}`, http.StatusForbidden)
+	both(every, "a refused rule stores nothing")
+	for _, actions := range []string{`[]`, `["dont_notify"]`} {
+		request(http.MethodPut, rule, `{"actions":`+actions+`}`, http.StatusOK)
+		listed := roomRules()
+		require.Len(t, listed, 1)
+		require.JSONEq(t, fmt.Sprintf(`{"rule_id":%q,"default":false,"enabled":true,"actions":[]}`, roomID), string(listed[0]))
+		both(app.ConversationUnread{Notifications: 2, Highlights: 1}, "mentions-only counts the mention and the ring, not the plain message")
+	}
+	tag := "/v3/user/" + url.PathEscape(ids.User(viewer)) + "/rooms/" + url.PathEscape(roomID) + "/tags/" + app.MatrixMutedTag
+	request(http.MethodPut, tag, "{}", http.StatusOK)
+	both(app.ConversationUnread{}, "a mute under the room rule counts nothing")
+	request(http.MethodDelete, tag, "", http.StatusOK)
+	request(http.MethodDelete, rule, "", http.StatusOK)
+	require.Empty(t, roomRules())
+	both(every, "deleting the rule restores the counts")
+}

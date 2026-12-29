@@ -27,8 +27,8 @@ type tagStoreFixture struct {
 	marked json.RawMessage
 }
 
-func (*tagStoreFixture) ReadMatrixMutedRooms(context.Context) ([]uuid.UUID, error) {
-	return nil, nil
+func (*tagStoreFixture) ReadMatrixRoomLevels(context.Context) (muted, mentionsOnly []uuid.UUID, err error) {
+	return nil, nil, nil
 }
 
 func (*tagStoreFixture) ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error) {

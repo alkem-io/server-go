@@ -29,6 +29,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
@@ -438,7 +439,7 @@ func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *d
 		actor   uuid.UUID
 	}
 	captured := make(map[receiptKey]app.NotificationDelivery)
-	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, emptyTestEmailBlacklist)
+	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	worker.Policy = fixtureDeliveryPolicy
 	send := worker.Send
@@ -593,7 +594,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 	handler := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: core, Logger: logger, Origin: origin}
 	outbox := coreOutbox{bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: handler},
 		deadLetters: store, backoff: []time.Duration{time.Second}}
-	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, emptyTestEmailBlacklist)
+	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	worker.Policy = fixtureDeliveryPolicy
 	var pushReceived atomic.Int32

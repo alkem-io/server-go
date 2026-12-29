@@ -405,7 +405,8 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(app.WithActor(t.Context(), app.ActorContext{Requester: workerActor, Effective: workerActor}), 30*time.Second)
 	defer cancel()
 	worker := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: workerActor, Logger: zap.NewNop(), Origin: origin}
-	consumer, err := broker.Consumer(ctx, "chat-mute-"+uuid.NewString(), []kind.Binding{{Kind: source}}, worker, store, []time.Duration{time.Second})
+	consumer, err := broker.Consumer(ctx, "chat-mute-"+uuid.NewString(), []kind.Binding{{Kind: source}, {Kind: kind.ChatCallRingingKind}}, worker, store,
+		[]time.Duration{time.Second})
 	require.NoError(t, err)
 	done := make(chan error, 1)
 	go func() { done <- consumer.Run(ctx) }()
@@ -419,8 +420,8 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			var pending int
-			err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind=$1 AND aggregate_id=$2
-				AND NOT notification_intake_complete`, source, room).Scan(&pending)
+			err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind IN ($1,$3) AND aggregate_id=$2
+				AND NOT notification_intake_complete`, source, room, kind.ChatCallRingingKind).Scan(&pending)
 			return err == nil && pending == 0
 		}, 5*time.Second, 20*time.Millisecond)
 	}
@@ -531,6 +532,56 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		sent, notices = mentions(unmuted)
 		require.Equal(t, 1, sent, "an unmuted member mentioned in the same message gets the mention push")
 		require.Equal(t, 1, notices)
+	})
+
+	// Element's per-room "Mentions and keywords only" (#375) alerts a message that mentions the reader and no other; a
+	// ring alerts the other members at once (#265), through mentions-only but not through a mute.
+	t.Run("mentions_only_alerts_mentions_and_rings", func(t *testing.T) {
+		quiet := convRoom(t, pool, sender, recipient, false)
+		rule := "/_matrix/client/v3/pushrules/global/room/" + url.PathEscape(stack.ids.Room(quiet))
+		stack.call(t, stack.core, http.MethodPut, rule, "recipient", "application/json", []byte(`{"actions":[]}`), http.StatusOK)
+		before, _ := deliveries(recipient, "group", "push")
+		stack.send(t, quiet, "quiet-plain", plain, http.StatusOK)
+		intake(quiet)
+		settle(recipient)
+		count, _ := deliveries(recipient, "group", "push")
+		require.Equal(t, before, count, "a plain message in a mentions-only room starts no digest")
+		stack.send(t, otherGroup, "quiet-other", plain, http.StatusOK)
+		stack.send(t, quiet, "quiet-plain-again", plain, http.StatusOK)
+		intake(otherGroup)
+		intake(quiet)
+		settle(recipient)
+		count, path := deliveries(recipient, "group", "push")
+		require.Equal(t, before+1, count)
+		require.Equal(t, "/?chat="+otherGroup.String(), path, "the digest leaves out the mentions-only room's plain messages")
+		stack.send(t, quiet, "quiet-mention", []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"quiet mention","m.mentions":{"user_ids":[%q]}}`,
+			stack.ids.User(recipient))), http.StatusOK)
+		intake(quiet)
+		settle(recipient)
+		pushed := func(purpose string, actor uuid.UUID) (n int) {
+			t.Helper()
+			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+				WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.channel='push' AND d.recipient_id=$3`, quiet, purpose, actor).Scan(&n))
+			return n
+		}
+		require.Equal(t, 1, pushed("mention", recipient), "a mention in a mentions-only room alerts")
+		rings := func(actor uuid.UUID) int { return pushed(kind.ChatCallPurpose, actor) }
+		// This stack mounts no call routes (no LiveKit); the Matrix route's ring fact is witnessed in testMountedMatrixCall.
+		caller := app.WithMessageIdentity(app.WithActor(ctx, app.ActorContext{Requester: sender, Effective: sender}),
+			app.MessageIdentity{DeviceID: "MUTE-SEND", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
+		ring := func(txn string) {
+			t.Helper()
+			_, err := store.WriteCallEvent(caller, app.CallEvent{Room: quiet, Type: "org.matrix.msc4075.rtc.notification",
+				Content: json.RawMessage(`{"notification_type":"ring","m.mentions":{"room":true}}`), Txn: txn})
+			require.NoError(t, err)
+			intake(quiet)
+		}
+		ring("quiet-ring")
+		require.Equal(t, 1, rings(recipient), "a ring passes the mentions-only rule")
+		require.Zero(t, rings(sender), "the caller is not rung")
+		tag(quiet, app.MatrixMutedTag, http.MethodPut, []byte("{}"))
+		ring("muted-ring")
+		require.Equal(t, 1, rings(recipient), "a muted room does not ring")
 	})
 }
 

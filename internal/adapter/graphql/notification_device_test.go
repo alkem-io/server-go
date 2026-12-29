@@ -28,6 +28,7 @@ import (
 
 type notificationHTTPFixture struct {
 	pool    *pgxpool.Pool
+	store   *postgres.Store
 	handler http.Handler
 }
 
@@ -41,7 +42,7 @@ func newNotificationHTTPFixture(t *testing.T) notificationHTTPFixture {
 	store.SetRegistry(registry)
 	reader := &app.SubtreeService{Repository: store, Faces: store, Accounts: store}
 	services := &app.Services{
-		Notifications: &app.NotificationService{Repo: store.Notifications()},
+		Notifications: &app.NotificationService{Repo: store.Notifications(), PushApps: map[string]string{"messenger.ios": "apns"}},
 		Settings:      &app.SettingsService{Tx: store},
 		Viewer:        &app.ViewerService{Reader: store, Accounts: store},
 		Boot:          &app.BootService{Reader: reader, Repository: store},
@@ -50,7 +51,7 @@ func newNotificationHTTPFixture(t *testing.T) notificationHTTPFixture {
 	executable := generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolver.Resolver{Svc: services}, Directives: resolver.Directives(),
 	})
-	return notificationHTTPFixture{pool: pool, handler: graphadapter.NewServer(executable, false, false)}
+	return notificationHTTPFixture{pool: pool, store: store, handler: graphadapter.NewServer(executable, false, false)}
 }
 
 func (f notificationHTTPFixture) user(t *testing.T) uuid.UUID {
@@ -70,9 +71,14 @@ type notificationGraphResponse struct {
 
 func (f notificationHTTPFixture) request(t *testing.T, actor uuid.UUID, query string, variables map[string]any) notificationGraphResponse {
 	t.Helper()
+	return f.requestAs(t, app.ActorContext{Requester: actor, Effective: actor, Anonymous: actor == uuid.Nil}, query, variables)
+}
+
+func (f notificationHTTPFixture) requestAs(t *testing.T, actor app.ActorContext, query string, variables map[string]any) notificationGraphResponse {
+	t.Helper()
 	payload, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	require.NoError(t, err)
-	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor, Anonymous: actor == uuid.Nil})
+	ctx := app.WithActor(t.Context(), actor)
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(payload))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -234,4 +240,91 @@ func TestNotificationPushDevicesOverHTTP(t *testing.T) {
 		require.NotEqual(t, newest.ID, registered.ID)
 		require.Equal(t, "active", registered.Status)
 	})
+}
+
+// TestNotificationPushAppsAndDeviceBindingOverHTTP: an app id names a configured app of the same transport (#264); a
+// device-bound caller registers for its own live device only and unsubscribes only its own device's row (#270).
+func TestNotificationPushAppsAndDeviceBindingOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newNotificationHTTPFixture(t)
+	owner := f.user(t)
+	const subscribe = `mutation($transport:String!,$endpoint:String!,$app:String) {
+  subscribePush(transport:$transport,endpoint:$endpoint,app:$app){id transport status app}
+}`
+	stored := func(endpoint string) (count int, device *string) {
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*), max(device_id) FROM push_subscription WHERE user_id=$1 AND endpoint=$2`,
+			owner, endpoint).Scan(&count, &device))
+		return count, device
+	}
+	for _, rejected := range []struct{ transport, app string }{{"apns", "unknown.app"}, {"fcm", "messenger.ios"}} {
+		response := f.request(t, owner, subscribe, map[string]any{"transport": rejected.transport, "endpoint": "app-token", "app": rejected.app})
+		require.Len(t, response.Errors, 1, rejected)
+		require.Equal(t, "VALIDATION", response.Errors[0].Extensions.Code, rejected)
+	}
+	count, _ := stored("app-token")
+	require.Zero(t, count, "a refused app stores nothing")
+	var registered model.PushSubscription
+	f.request(t, owner, subscribe, map[string]any{"transport": "apns", "endpoint": "app-token", "app": "messenger.ios"}).read(t, "subscribePush", &registered)
+	require.Equal(t, "messenger.ios", *registered.App)
+	var listed struct{ PushSubscriptions []model.PushSubscription }
+	f.request(t, owner, `{viewer{pushSubscriptions{id transport status app}}}`, nil).read(t, "viewer", &listed)
+	require.Equal(t, []model.PushSubscription{registered}, listed.PushSubscriptions)
+
+	devices := f.store.DeviceGrants()
+	grantCtx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
+	grant := func(id string, state app.DeviceGrantState) app.MatrixDevice {
+		g := app.DeviceGrant{DeviceGrantRef: app.DeviceGrantRef{ClientID: "alkemio-messenger", ConsentRequestID: uuid.New()},
+			RequesterID: owner, EffectiveID: owner, Subject: owner, DeviceID: id}
+		_, err := devices.ClaimDeviceGrant(grantCtx, g)
+		require.NoError(t, err)
+		require.NoError(t, devices.PromoteDeviceGrant(grantCtx, g))
+		if state == app.DeviceGrantRevoked {
+			require.NoError(t, devices.MarkDeviceGrantRevoked(grantCtx, g))
+		}
+		return app.MatrixDevice{ID: id, Family: g.ConsentRequestID}
+	}
+	phone, tablet, gone := grant("PHONE", app.DeviceGrantLive), grant("TABLET", app.DeviceGrantLive), grant("GONE", app.DeviceGrantRevoked)
+	on := func(device *app.MatrixDevice) app.ActorContext {
+		return app.ActorContext{Requester: owner, Effective: owner, Authentication: app.SessionInfo{Authenticated: true, Device: device}}
+	}
+	register := func(device *app.MatrixDevice, endpoint string) notificationGraphResponse {
+		return f.requestAs(t, on(device), subscribe, map[string]any{"transport": "apns", "endpoint": endpoint, "app": "messenger.ios"})
+	}
+	for name, device := range map[string]*app.MatrixDevice{
+		"revoked device": &gone,
+		"another family": {ID: phone.ID, Family: uuid.New()},
+		"unknown device": {ID: "NONE", Family: phone.Family},
+	} {
+		response := register(device, "refused-token")
+		require.Len(t, response.Errors, 1, name)
+		require.Equal(t, "FORBIDDEN", response.Errors[0].Extensions.Code, name)
+	}
+	count, _ = stored("refused-token")
+	require.Zero(t, count, "a refused device stores nothing")
+	var onPhone, onTablet, unbound model.PushSubscription
+	register(&phone, "phone-token").read(t, "subscribePush", &onPhone)
+	register(&tablet, "tablet-token").read(t, "subscribePush", &onTablet)
+	register(nil, "cookie-token").read(t, "subscribePush", &unbound)
+	_, device := stored("phone-token")
+	require.Equal(t, "PHONE", *device)
+	_, device = stored("cookie-token")
+	require.Nil(t, device, "a session without a device binds none")
+
+	unsubscribe := func(device *app.MatrixDevice, id uuid.UUID) notificationGraphResponse {
+		return f.requestAs(t, on(device), disablePushMutation, map[string]any{"id": id})
+	}
+	denied := unsubscribe(&tablet, onPhone.ID)
+	require.Len(t, denied.Errors, 1)
+	require.Equal(t, "NOT_FOUND", denied.Errors[0].Extensions.Code, "another device's registration is not this device's to end")
+	count, _ = stored("phone-token")
+	require.Equal(t, 1, count)
+	var changed bool
+	unsubscribe(&phone, onPhone.ID).read(t, "unsubscribePush", &changed)
+	require.True(t, changed)
+	unsubscribe(nil, onTablet.ID).read(t, "unsubscribePush", &changed)
+	require.True(t, changed, "a session without a device ends any of its actor's registrations")
+	unsubscribe(nil, unbound.ID).read(t, "unsubscribePush", &changed)
+	require.True(t, changed)
+	f.request(t, owner, `{viewer{pushSubscriptions{id transport status app}}}`, nil).read(t, "viewer", &listed)
+	require.Equal(t, []model.PushSubscription{registered}, listed.PushSubscriptions)
 }

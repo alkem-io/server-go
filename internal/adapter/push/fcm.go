@@ -11,6 +11,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
@@ -22,6 +23,10 @@ type FCM struct {
 	Endpoint string
 	Project  string
 	Tokens   oauth2.TokenSource
+	// App marks a configured push app (#264): its data carries the structured keys, and a ringing call goes as a
+	// high-priority data message that wakes the app to ring (#265).
+	App    bool
+	Matrix matrixclient.MatrixIDs
 }
 
 func FCMServiceAccount(ctx context.Context, credentials []byte) (oauth2.TokenSource, error) {
@@ -43,6 +48,15 @@ func (s FCM) Send(ctx context.Context, device, _ string, _, content json.RawMess
 	// Android replaces the tray entry that carries the same tag; an untagged push stacks.
 	if message.Tag != "" {
 		fcmMessage["android"] = map[string]any{"notification": map[string]string{"tag": message.Tag}}
+	}
+	if s.App {
+		data := structured(s.Matrix, message)
+		data["url"] = message.URL
+		fcmMessage["data"] = data
+		if message.Caller != nil {
+			delete(fcmMessage, "notification")
+			fcmMessage["android"] = map[string]any{"priority": "high"}
+		}
 	}
 	payload := map[string]any{"message": fcmMessage}
 	endpoint := s.Endpoint + "/v1/projects/" + url.PathEscape(s.Project) + "/messages:send"

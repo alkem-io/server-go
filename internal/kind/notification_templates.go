@@ -54,9 +54,16 @@ func renderLiveNotice(origin string, notice liveNotice, content liveNoticeMail, 
 				Withheld    []string                 `json:"withheld_roles,omitempty"`
 			}{refs, content.Emoji, content.RoleChanges, content.Outcome, content.ChatName, content.WithheldRoles})
 		case "push":
-			push := map[string]string{"title": notice.title, "body": notice.body, "url": notice.path}
+			push := map[string]any{"title": notice.title, "body": notice.body, "url": notice.path}
 			if content.PushTag != "" {
 				push["tag"] = content.PushTag
+			}
+			// The one room and message a notice concerns, for a configured push app's payload (#264).
+			if rooms, messages := refs["rooms"], refs["messages"]; len(rooms) == 1 {
+				push["room"] = rooms[0]
+				if len(messages) == 1 {
+					push["event"] = messages[0]
+				}
 			}
 			return json.Marshal(push)
 		case "email":

@@ -22,7 +22,7 @@ const (
 )
 
 type MatrixRoomTags interface {
-	ReadMatrixMutedRooms(context.Context) ([]uuid.UUID, error)
+	ReadMatrixRoomLevels(context.Context) (muted, mentionsOnly []uuid.UUID, err error)
 	ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error)
 	SetMatrixRoomTag(context.Context, uuid.UUID, string, *app.MatrixRoomTag) error
 	ReadMatrixMarkedUnread(context.Context, uuid.UUID) (json.RawMessage, error)

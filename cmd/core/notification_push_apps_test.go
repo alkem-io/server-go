@@ -1,0 +1,179 @@
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
+
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/push"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/kind"
+)
+
+type recordedPush struct {
+	token, pushType, topic, priority string
+	body                             map[string]any
+}
+
+// The messenger's registrations (#264, #265, #270): chat goes to the existing app unchanged and to the messenger with
+// its room; a ring goes only to the voip and FCM-app registrations; a logged-out device's registration ends with it,
+// and one that committed after its logout is retired unsent; an app no longer configured is kept and retried.
+func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
+	t.Parallel()
+	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(ctx, pgscope.New(pool), kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+
+	var mu sync.Mutex
+	var sent []recordedPush
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		raw, _ := io.ReadAll(request.Body)
+		var body map[string]any
+		assert.NoError(t, json.Unmarshal(raw, &body))
+		token, _ := strings.CutPrefix(request.URL.Path, "/3/device/")
+		if message, fcm := body["message"].(map[string]any); fcm {
+			token = message["token"].(string)
+		}
+		mu.Lock()
+		sent = append(sent, recordedPush{token, request.Header.Get("apns-push-type"), request.Header.Get("apns-topic"),
+			request.Header.Get("apns-priority"), body})
+		mu.Unlock()
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	take := func() map[string]recordedPush {
+		mu.Lock()
+		defer mu.Unlock()
+		byToken := make(map[string]recordedPush, len(sent))
+		for _, push := range sent {
+			byToken[push.token] = push
+		}
+		sent = nil
+		return byToken
+	}
+
+	devices := store.DeviceGrants()
+	recipientCtx := app.WithActor(ctx, app.ActorContext{Requester: recipient, Effective: recipient})
+	grant := app.DeviceGrant{DeviceGrantRef: app.DeviceGrantRef{ClientID: "alkemio-messenger", ConsentRequestID: uuid.New()},
+		RequesterID: recipient, EffectiveID: recipient, Subject: uuid.New(), DeviceID: "PHONE"}
+	_, err = devices.ClaimDeviceGrant(recipientCtx, grant)
+	require.NoError(t, err)
+	require.NoError(t, devices.PromoteDeviceGrant(recipientCtx, grant))
+	register := func(transport, token string, pushApp, device *string) {
+		_, err := pool.Exec(ctx, `INSERT INTO push_subscription(user_id,transport_id,endpoint,status,last_active_at,app,device_id)
+		 SELECT $1,id,$2,'active',now(),$3,$4 FROM attribute_type WHERE namespace='push' AND name='transport.'||$5`,
+			recipient, token, pushApp, device, transport)
+		require.NoError(t, err)
+	}
+	alertApp, voipApp, fcmApp, removedApp, phone := "messenger.ios", "messenger.ios.voip", "messenger.android", "removed.app", "PHONE"
+	register("apns", "default-token", nil, nil)
+	register("apns", "alert-token", &alertApp, nil)
+	register("apns", "voip-token", &voipApp, nil)
+	register("fcm", "fcm-token", &fcmApp, nil)
+	register("apns", "removed-app-token", &removedApp, nil)
+	register("apns", "phone-token", &alertApp, &phone)
+	require.NoError(t, devices.MarkDeviceGrantRevoked(recipientCtx, grant)) // Matrix logout of PHONE
+	var phoneRows int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE endpoint='phone-token'`).Scan(&phoneRows))
+	require.Zero(t, phoneRows, "the logout transaction deletes the device's registration")
+	register("apns", "late-token", &alertApp, &phone) // a subscribePush that committed after the logout
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	transports, err := loadNotificationTransports(ctx, store, config.NotificationProviders{}, nil, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
+	require.NoError(t, err)
+	ids := matrixclient.MatrixIDs{Server: "alkemio.test"}
+	apnsSender := func(topic string, configured, voip bool) push.APNs {
+		sender, err := push.NewAPNs(server.Client(), server.URL, topic, "team", "key", keyPEM)
+		require.NoError(t, err)
+		sender.App, sender.VoIP, sender.Matrix = configured, voip, ids
+		return *sender
+	}
+	tokens := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})
+	transports.senders["apns"] = apnsSender("net.alkemio.app", false, false).Send
+	transports.apps = map[string]pushApp{
+		alertApp: {send: apnsSender("io.alkem.messenger", true, false).Send},
+		voipApp:  {send: apnsSender("io.alkem.messenger.voip", true, true).Send, voip: true},
+		fcmApp: {send: (push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "fixture", Tokens: tokens, App: true,
+			Matrix: ids}).Send, fcm: true},
+	}
+	worker := app.NotificationDeliveryWorker{Store: store, Send: transports.send, Policy: fixtureDeliveryPolicy}
+	room, event, caller := uuid.New(), uuid.New(), uuid.New()
+	deliver := func(purpose string, payload map[string]any) {
+		var outboxID int64
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`,
+			recipient).Scan(&outboxID))
+		raw, _ := json.Marshal(payload)
+		_, err := pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
+		 VALUES($1,$2,$3,'actor','push',$4)`, outboxID, purpose, recipient, raw)
+		require.NoError(t, err)
+		claimed, err := worker.DeliverNext(ctx)
+		require.NoError(t, err)
+		require.True(t, claimed)
+	}
+
+	deliver("user_conversation_message_direct", map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(),
+		"tag": "messaging-digest-direct", "room": room})
+	chat := take()
+	require.ElementsMatch(t, []string{"default-token", "alert-token", "fcm-token"}, keys(chat), "no chat push reaches PushKit")
+	legacy := chat["default-token"]
+	assert.Equal(t, "net.alkemio.app", legacy.topic)
+	assert.Equal(t, map[string]any{"aps": map[string]any{"alert": map[string]any{"title": "Ann", "body": "sent you a message"},
+		"badge": legacy.body["aps"].(map[string]any)["badge"]}, "url": "/?chat=" + room.String()}, legacy.body, "the existing app's push is unchanged")
+	messenger := chat["alert-token"].body
+	assert.Equal(t, "!"+room.String()+":alkemio.test", messenger["room_id"])
+	assert.Equal(t, "user_conversation_message_direct", messenger["purpose"])
+	assert.Equal(t, map[string]any{"title": "Ann", "body": "sent you a message"}, messenger["aps"].(map[string]any)["alert"])
+	assert.EqualValues(t, 1, messenger["aps"].(map[string]any)["mutable-content"])
+	assert.Equal(t, "!"+room.String()+":alkemio.test", chat["fcm-token"].body["message"].(map[string]any)["data"].(map[string]any)["room_id"])
+	var late, removed int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE endpoint='late-token'), count(*) FILTER (WHERE endpoint='removed-app-token')
+	 FROM push_subscription WHERE user_id=$1`, recipient).Scan(&late, &removed))
+	assert.Zero(t, late, "a registration of a logged-out device is retired unsent")
+	assert.Equal(t, 1, removed, "a registration whose app is no longer configured is kept")
+	assertNotificationDeliveryState(t, ctx, pool, "user_conversation_message_direct", "sent", "", 1)
+
+	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
+		"caller": caller, "caller_name": "Ann"})
+	ring := take()
+	require.ElementsMatch(t, []string{"voip-token", "fcm-token"}, keys(ring), "a ring reaches only call-capable registrations")
+	assert.Equal(t, "voip", ring["voip-token"].pushType)
+	assert.Equal(t, "10", ring["voip-token"].priority)
+	assert.Equal(t, "io.alkem.messenger.voip", ring["voip-token"].topic)
+	assert.Equal(t, map[string]any{"purpose": kind.ChatCallPurpose, "type": "call", "room_id": "!" + room.String() + ":alkemio.test",
+		"event_id": "$" + event.String(), "sender_id": "@" + caller.String() + ":alkemio.test", "sender_name": "Ann"}, ring["voip-token"].body)
+	fcmRing := ring["fcm-token"].body["message"].(map[string]any)
+	assert.Equal(t, map[string]any{"priority": "high"}, fcmRing["android"])
+	assert.NotContains(t, fcmRing, "notification")
+}
+
+func keys(pushes map[string]recordedPush) []string {
+	out := make([]string, 0, len(pushes))
+	for token := range pushes {
+		out = append(out, token)
+	}
+	return out
+}

@@ -40,6 +40,15 @@ type SessionInfo struct {
 	// SignedInAt is the original sign-in instant a support second-factor reset cuts off; a credential without one is
 	// refused once the account has a cutoff.
 	SignedInAt *time.Time `json:"-"`
+	// Device is the Matrix device a device-bound bearer was granted for; a push registration made with it lives and
+	// dies with that device (#270).
+	Device *MatrixDevice `json:"device,omitempty"`
+}
+
+// MatrixDevice is a device-bound token's device scope and grant family, the pair its core/matrix_device row records.
+type MatrixDevice struct {
+	ID     string    `json:"id"`
+	Family uuid.UUID `json:"family"`
 }
 
 type actorCtxKey struct{}

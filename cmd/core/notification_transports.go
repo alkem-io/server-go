@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	"github.com/alkem-io/server-go/internal/adapter/push"
 	"github.com/alkem-io/server-go/internal/adapter/smtp"
@@ -24,13 +25,14 @@ import (
 type notificationTransports struct {
 	store   *postgres.Store
 	senders map[string]app.NotificationSender
+	apps    map[string]pushApp // configured push apps by id (push_apps, #264)
 	origin  string
 
 	supportEmail string
 	blocksEmail  func(context.Context, string) (bool, error)
 }
 
-func notificationDeliveryWorker(ctx context.Context, store *postgres.Store, bindings []kind.Binding, providers config.NotificationProviders, publicKey *string, origin string, blocksEmail func(context.Context, string) (bool, error)) (*app.NotificationDeliveryWorker, error) {
+func notificationDeliveryWorker(ctx context.Context, store *postgres.Store, bindings []kind.Binding, providers config.NotificationProviders, publicKey *string, origin string, matrix matrixclient.MatrixIDs, blocksEmail func(context.Context, string) (bool, error)) (*app.NotificationDeliveryWorker, error) {
 	var sources []string
 	for _, binding := range bindings {
 		if binding.Owner == "core" && binding.Capability == app.NotificationCapability {
@@ -44,7 +46,7 @@ func notificationDeliveryWorker(ctx context.Context, store *postgres.Store, bind
 	if err != nil {
 		return nil, err
 	}
-	transports, err := loadNotificationTransports(ctx, store, providers, publicKey, blocksEmail)
+	transports, err := loadNotificationTransports(ctx, store, providers, publicKey, matrix, blocksEmail)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +85,7 @@ func (s notificationTransports) validate(ctx context.Context, channels map[strin
 	return nil
 }
 
-func loadNotificationTransports(ctx context.Context, store *postgres.Store, providers config.NotificationProviders, publicKey *string, blocksEmail func(context.Context, string) (bool, error)) (notificationTransports, error) {
+func loadNotificationTransports(ctx context.Context, store *postgres.Store, providers config.NotificationProviders, publicKey *string, matrix matrixclient.MatrixIDs, blocksEmail func(context.Context, string) (bool, error)) (notificationTransports, error) {
 	s := notificationTransports{store: store, supportEmail: providers.SupportEmail, blocksEmail: blocksEmail, senders: map[string]app.NotificationSender{
 		"smtp": nil, "webpush": nil, "apns": nil, "fcm": nil,
 	}}
@@ -108,7 +110,40 @@ func loadNotificationTransports(ctx context.Context, store *postgres.Store, prov
 		}
 		s.senders["fcm"] = (push.FCM{Client: http.DefaultClient, Endpoint: "https://fcm.googleapis.com", Project: f.Project, Tokens: tokens}).Send
 	}
-	return s, nil
+	return s, s.loadPushApps(ctx, providers, matrix)
+}
+
+// pushApp is a configured app's sender; calls reach a voip app or an FCM app, every other purpose any app but voip.
+type pushApp struct {
+	send app.NotificationSender
+	voip bool
+	fcm  bool
+}
+
+func (s *notificationTransports) loadPushApps(ctx context.Context, providers config.NotificationProviders, matrix matrixclient.MatrixIDs) error {
+	s.apps = make(map[string]pushApp, len(providers.Apps))
+	for id, configured := range providers.Apps {
+		if configured.Transport == "fcm" {
+			f := providers.FCM
+			if len(f.ServiceAccount) == 0 {
+				return logging.Diagnostic("push_apps " + id + ": an FCM app needs FCM_PROJECT_ID and FCM_SERVICE_ACCOUNT_BASE64")
+			}
+			tokens, err := push.FCMServiceAccount(ctx, f.ServiceAccount)
+			if err != nil {
+				return err
+			}
+			sender := push.FCM{Client: http.DefaultClient, Endpoint: "https://fcm.googleapis.com", Project: f.Project, Tokens: tokens, App: true, Matrix: matrix}
+			s.apps[id] = pushApp{send: sender.Send, fcm: true}
+			continue
+		}
+		sender, err := push.NewAPNs(http.DefaultClient, configured.Endpoint, configured.Topic, configured.TeamID, configured.KeyID, configured.Key)
+		if err != nil {
+			return fmt.Errorf("push_apps %s: %w", id, err)
+		}
+		sender.App, sender.VoIP, sender.Matrix = true, configured.VoIP, matrix
+		s.apps[id] = pushApp{send: sender.Send, voip: configured.VoIP}
+	}
+	return nil
 }
 
 func (s notificationTransports) send(ctx context.Context, row app.NotificationDelivery) error {
@@ -135,29 +170,27 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	if err != nil {
 		return err
 	}
-	apnsPayload := row.Payload
+	var message app.PushMessage
+	_ = json.Unmarshal(row.Payload, &message)
+	message.Purpose = row.Purpose
 	if slices.ContainsFunc(targets, func(target app.NotificationPushTarget) bool { return target.Adapter == "apns" }) {
 		badge, err := s.store.NotificationPushBadge(ctx, *row.Recipient)
 		if err != nil {
 			app.RequestLogger(ctx).Warn("iOS push badge lookup failed", zap.Stringer("recipientID", *row.Recipient), zap.Error(err))
 		} else {
-			var message app.PushMessage
-			if json.Unmarshal(row.Payload, &message) == nil {
-				message.Badge = &badge
-				apnsPayload, _ = json.Marshal(message)
-			}
+			message.Badge = &badge
 		}
 	}
+	call := row.Purpose == kind.ChatCallPurpose
 	var failures error
 	var feedback []app.NotificationPushFeedback
 	delivered := false
 	key := row.ProviderKey()
 	for _, target := range targets {
-		payload := row.Payload
-		if target.Adapter == "apns" {
-			payload = apnsPayload
+		skipped, err := s.sendTarget(ctx, target, call, key, message, row.Payload)
+		if skipped {
+			continue
 		}
-		err := s.sendTo(ctx, target.Adapter, target.Endpoint, key, target.Keys, payload)
 		gone := errors.Is(err, app.ErrNotificationEndpointGone)
 		browser := target.Class == "browser"
 		if gone || (browser && err == nil) {
@@ -179,6 +212,34 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 		return failures
 	}
 	return app.ErrNotificationEndpointGone
+}
+
+// sendTarget sends one registration its form of the message: a configured app the full message, any other registration
+// today's payload plus the iOS badge. skipped is a registration that takes no push of this kind.
+func (s notificationTransports) sendTarget(ctx context.Context, target app.NotificationPushTarget, call bool, key string, message app.PushMessage, stored json.RawMessage) (skipped bool, err error) {
+	var configured pushApp
+	if target.App != nil {
+		configured = s.apps[*target.App]
+	}
+	// iOS ends an app whose VoIP push reports no call, and only a configured app knows what a call push is.
+	if call && !configured.voip && !configured.fcm || !call && configured.voip {
+		return true, nil
+	}
+	switch {
+	case !target.Live:
+		return false, app.ErrNotificationEndpointGone // a registration of a logged-out device is retired unsent
+	case target.App != nil && configured.send == nil:
+		return false, fmt.Errorf("push app %q: %w", *target.App, domain.ErrUnavailable) // kept: a configuration gap is no dead token
+	case configured.send != nil:
+		payload, _ := json.Marshal(message)
+		return false, configured.send(ctx, target.Endpoint, key, target.Keys, payload)
+	}
+	payload := stored
+	if target.Adapter == "apns" && message.Badge != nil {
+		legacy := app.PushMessage{Title: message.Title, Body: message.Body, URL: message.URL, Tag: message.Tag, Badge: message.Badge}
+		payload, _ = json.Marshal(legacy)
+	}
+	return false, s.sendTo(ctx, target.Adapter, target.Endpoint, key, target.Keys, payload)
 }
 
 func (s notificationTransports) sendTo(ctx context.Context, transport, endpoint, key string, keys, payload json.RawMessage) error {

@@ -20,7 +20,7 @@ extend type Viewer {
 
 extend type Mutation {
   markNotifications(ids: [UUID!], categories: [NotificationCategory!], state: NotificationState!): Viewer!
-  subscribePush(transport: String!, endpoint: String!, keys: JSON, userAgent: String): PushSubscription!
+  subscribePush(transport: String!, endpoint: String!, keys: JSON, userAgent: String, app: String): PushSubscription!
   unsubscribePush(id: UUID!): Boolean!
   enablePush(id: UUID!): Boolean!
   resetPushBadgeCount: Boolean!
@@ -81,7 +81,7 @@ type Activity {
   parentPost: Post
 }
 
-type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String }
+type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String, app: String }
 
 type UnreadCounts {
   notifications: Int!

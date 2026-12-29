@@ -356,10 +356,12 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	req(admin, http.MethodPost, roomPath(direct, "/kick"), membership(candidate), http.StatusForbidden)
 	req(admin, http.MethodPost, roomPath(direct, "/invite"), membership(member), http.StatusForbidden)
 	require.NoError(t, store.SetMatrixRoomTag(candidateCtx, direct, app.MatrixMutedTag, &app.MatrixRoomTag{}))
+	require.NoError(t, store.SetMatrixRoomTag(candidateCtx, direct, app.MatrixMentionsOnlyTag, &app.MatrixRoomTag{}))
 	req(candidate, http.MethodPost, roomPath(direct, "/leave"), `{}`, http.StatusOK)
-	muted, err := store.ReadMatrixMutedRooms(candidateCtx)
+	muted, mentionsOnly, err := store.ReadMatrixRoomLevels(candidateCtx)
 	require.NoError(t, err)
 	require.Empty(t, muted)
+	require.Empty(t, mentionsOnly) // #375: leaving ends the room's mentions-only level with its mute
 	req(admin, http.MethodPost, roomPath(direct, "/invite"), membership(candidate), http.StatusOK)
 	assertConversationRole(t, pool, direct, candidate, "admin")
 	// Issue #391, the direct path: a member who leaves and starts the direct conversation again gets the old room

@@ -122,6 +122,13 @@ type PushMessage struct {
 	URL   string `json:"url"`
 	Tag   string `json:"tag,omitempty"`
 	Badge *int64 `json:"badge,omitempty"`
+	// What a configured push app's payload names (#264, #265): the room and message the push concerns, its purpose, and
+	// a ringing call's caller. Registrations without an app receive none of it.
+	Room       *uuid.UUID `json:"room,omitempty"`
+	Event      *uuid.UUID `json:"event,omitempty"`
+	Purpose    string     `json:"purpose,omitempty"`
+	Caller     *uuid.UUID `json:"caller,omitempty"`
+	CallerName string     `json:"caller_name,omitempty"`
 }
 
 type NotificationAddress struct {
@@ -135,6 +142,8 @@ type NotificationPushTarget struct {
 	Class       string
 	Endpoint    string
 	Keys        json.RawMessage
+	App         *string
+	Live        bool // false when bound to a device that logged out: never sent to, retired as gone
 }
 
 type NotificationPushFeedback struct {

@@ -60,7 +60,7 @@ func (c *conversationRoutes) globalAccountData(session Session, page app.Convers
 ) ([]accountDataEvent, error) {
 	events := []accountDataEvent{{directAccountDataType, c.directRooms(chats)}}
 	if page.MutedRooms != nil { // existing sessions need the default rules even when no rooms are muted
-		rules, err := c.IDs.pushRules(session.ActorID, page.MutedRooms)
+		rules, err := c.IDs.pushRules(session.ActorID, page.MutedRooms, page.MentionsOnlyRooms)
 		if err != nil {
 			return nil, err
 		}

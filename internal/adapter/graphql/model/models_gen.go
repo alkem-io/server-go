@@ -1256,6 +1256,7 @@ type PushSubscription struct {
 	Transport string    `json:"transport"`
 	Status    string    `json:"status"`
 	UserAgent *string   `json:"userAgent,omitempty"`
+	App       *string   `json:"app,omitempty"`
 }
 
 type Query struct {

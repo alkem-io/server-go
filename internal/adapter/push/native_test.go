@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/adapter/push"
 	"github.com/alkem-io/server-go/internal/app"
 )
@@ -44,7 +45,8 @@ func TestAPNsSendsAlertAndPreservesProviderIdentity(t *testing.T) {
 		{"acknowledgement lost", 0, "", false},
 		{"bad device token", http.StatusBadRequest, "BadDeviceToken", true},
 		{"gone", http.StatusGone, "Unregistered", true},
-		{"wrong topic", http.StatusBadRequest, "DeviceTokenNotForTopic", false},
+		{"token of another app", http.StatusBadRequest, "DeviceTokenNotForTopic", true}, // #265: no send to this topic can succeed
+		{"other refusal", http.StatusBadRequest, "BadTopic", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
@@ -161,4 +163,90 @@ func TestFCMRefusedTokenExchangeBeforeProviderDispatch(t *testing.T) {
 	err = sender.Send(t.Context(), "device-token", "", nil, nativeMessage)
 	require.ErrorContains(t, err, "401 Unauthorized")
 	require.NotErrorIs(t, err, app.ErrNotificationSendUnknown)
+}
+
+func apnsKey(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	raw, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: raw})
+}
+
+// A configured app (#264) gets the structured payload: sound, a notification-service wake, its room as thread and the
+// Matrix ids of the room and message.
+func TestAPNsConfiguredAppCarriesRoomAndEvent(t *testing.T) {
+	room, event := uuid.New(), uuid.New()
+	keyPEM := apnsKey(t)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		assert.Equal(t, "io.alkem.messenger", request.Header.Get("apns-topic"))
+		assert.Equal(t, "alert", request.Header.Get("apns-push-type"))
+		body, err := io.ReadAll(request.Body)
+		assert.NoError(t, err)
+		assert.JSONEq(t, `{"aps":{"alert":{"title":"Ann","body":"sent you a message"},"badge":2,"sound":"default","mutable-content":1,
+			"thread-id":"!`+room.String()+`:alkemio.test"},"url":"/?chat=`+room.String()+`","purpose":"mention",
+			"room_id":"!`+room.String()+`:alkemio.test","event_id":"$`+event.String()+`"}`, string(body))
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	sender, err := push.NewAPNs(server.Client(), server.URL, "io.alkem.messenger", "team", "key", keyPEM)
+	require.NoError(t, err)
+	sender.App, sender.Matrix = true, matrixclient.MatrixIDs{Server: "alkemio.test"}
+	badge := int64(2)
+	message, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=" + room.String(),
+		Badge: &badge, Room: &room, Event: &event, Purpose: "mention"})
+	require.NoError(t, sender.Send(t.Context(), "device-token", "1:key", nil, message))
+}
+
+// A PushKit topic carries the call alone, as an immediate VoIP push (#265).
+func TestAPNsVoIPAppSendsTheCall(t *testing.T) {
+	room, event, caller := uuid.New(), uuid.New(), uuid.New()
+	keyPEM := apnsKey(t)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		assert.Equal(t, "io.alkem.messenger.voip", request.Header.Get("apns-topic"))
+		assert.Equal(t, "voip", request.Header.Get("apns-push-type"))
+		assert.Equal(t, "10", request.Header.Get("apns-priority"))
+		body, err := io.ReadAll(request.Body)
+		assert.NoError(t, err)
+		assert.JSONEq(t, `{"purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
+			"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","sender_name":"Ann"}`, string(body))
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	sender, err := push.NewAPNs(server.Client(), server.URL, "io.alkem.messenger.voip", "team", "key", keyPEM)
+	require.NoError(t, err)
+	sender.App, sender.VoIP, sender.Matrix = true, true, matrixclient.MatrixIDs{Server: "alkemio.test"}
+	message, _ := json.Marshal(app.PushMessage{URL: "/?chat=" + room.String(), Room: &room, Event: &event, Caller: &caller,
+		CallerName: "Ann", Purpose: "user_conversation_call"})
+	require.NoError(t, sender.Send(t.Context(), "pushkit-token", "1:key", nil, message))
+}
+
+// A configured FCM app gets the structured data; a call goes as a high-priority data-only message (#264, #265).
+func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
+	room, event, caller := uuid.New(), uuid.New(), uuid.New()
+	var bodies []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		body, err := io.ReadAll(request.Body)
+		assert.NoError(t, err)
+		bodies = append(bodies, string(body))
+	}))
+	defer server.Close()
+	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", App: true,
+		Matrix: matrixclient.MatrixIDs{Server: "alkemio.test"}, Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"})}
+	chat, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=x", Tag: "messaging-digest-direct",
+		Room: &room, Purpose: "user_conversation_message_direct"})
+	ring, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller, CallerName: "Ann",
+		Purpose: "user_conversation_call"})
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, chat))
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, ring))
+	require.Len(t, bodies, 2)
+	assert.JSONEq(t, `{"message":{"token":"device-token","notification":{"title":"Ann","body":"sent you a message"},
+		"data":{"url":"/?chat=x","purpose":"user_conversation_message_direct","room_id":"!`+room.String()+`:alkemio.test"},
+		"android":{"notification":{"tag":"messaging-digest-direct"}}}}`, bodies[0])
+	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high"},
+		"data":{"url":"/?chat=x","purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
+		"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","sender_name":"Ann"}}}`, bodies[1])
 }

@@ -25,12 +25,13 @@ func (s *Store) ReadMatrixPreferences(ctx context.Context) (map[string]json.RawM
 	})
 }
 
-func (s *Store) ReadMatrixMutedRooms(ctx context.Context) ([]uuid.UUID, error) {
-	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]uuid.UUID, error) {
+func (s *Store) ReadMatrixRoomLevels(ctx context.Context) (muted, mentionsOnly []uuid.UUID, err error) {
+	page, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.ConversationSyncPage, error) {
 		var page app.ConversationSyncPage
 		err := bound.readMatrixAccountData(ctx, &page, sqlc.NativeMatrixPreferencesParams{GlobalTags: true})
-		return page.MutedRooms, err
+		return page, err
 	})
+	return page.MutedRooms, page.MentionsOnlyRooms, err
 }
 
 func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.ConversationSyncPage, params sqlc.NativeMatrixPreferencesParams) error {
@@ -49,7 +50,7 @@ func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.Conver
 		page.Preferences = make(map[string]json.RawMessage, len(rows))
 	}
 	if params.GlobalTags {
-		page.MutedRooms = []uuid.UUID{}
+		page.MutedRooms, page.MentionsOnlyRooms = []uuid.UUID{}, []uuid.UUID{}
 	}
 	indices := make(map[uuid.UUID]int, len(page.Rooms))
 	for i, room := range page.Rooms {
@@ -83,6 +84,9 @@ func readRoomTagsRow(page *app.ConversationSyncPage, indices map[uuid.UUID]int, 
 	}
 	if _, muted := value.Tags[app.MatrixMutedTag]; global && muted {
 		page.MutedRooms = append(page.MutedRooms, *row.Room)
+	}
+	if _, mentions := value.Tags[app.MatrixMentionsOnlyTag]; global && mentions {
+		page.MentionsOnlyRooms = append(page.MentionsOnlyRooms, *row.Room)
 	}
 	if i, joined := indices[*row.Room]; joined {
 		room := &page.Rooms[i]
@@ -360,12 +364,15 @@ func readConversationUnread(ctx context.Context, bound *BoundStore, rooms []app.
 	}
 	for _, row := range rows {
 		// Like Synapse's .m.rule.call, an incoming ring notifies without a highlight.
-		if row.CallType == callNotify && row.NotifyType != "ring" ||
-			row.CallType == rtcNotification && row.NotificationType != "ring" {
+		if row.CallType != "" && row.CallType != callInvite && !app.RTCRings(row.CallType, row.NotifyType, row.NotificationType) {
 			continue
 		}
 		room := &rooms[index[row.RoomID]]
 		count := app.ConversationUnread{Notifications: row.Notifications, Highlights: row.Highlights}
+		// Under a mentions-only room rule a message notifies only when it mentions the reader; a ring's override still notifies.
+		if room.Tags[app.MatrixMentionsOnlyTag] && row.CallType == "" {
+			count.Notifications = count.Highlights
+		}
 		if row.ThreadRoot == uuid.Nil {
 			room.Unread.Notifications += count.Notifications
 			room.Unread.Highlights += count.Highlights

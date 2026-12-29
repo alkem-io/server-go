@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 
@@ -24,6 +25,7 @@ type PushSub struct {
 	Transport string
 	Status    string
 	UserAgent *string
+	App       *string
 }
 
 type WebPushKeys struct {
@@ -36,6 +38,8 @@ type PushRegistration struct {
 	Endpoint  string
 	Keys      json.RawMessage
 	UserAgent *string
+	App       *string
+	Device    *string // the caller's Matrix device, set by SubscribePush after its grant check
 }
 
 type PushTransport struct {
@@ -50,8 +54,9 @@ type NotificationWriteTx interface {
 	OwnedPush(context.Context, uuid.UUID, uuid.UUID) (PushTransport, error)
 	BindPush(context.Context, uuid.UUID, PushRegistration, PushTransport) (PushSub, error)
 	SetPushStatus(context.Context, uuid.UUID, uuid.UUID, string) error
-	DeletePush(context.Context, uuid.UUID, uuid.UUID) error
+	DeletePush(ctx context.Context, actor, id uuid.UUID, device *string) error
 	TrimPush(context.Context, uuid.UUID, uuid.UUID, PushTransport) error
+	DeviceGrant(ctx context.Context, effectiveID uuid.UUID, deviceID string) (*DeviceGrant, error)
 }
 
 func (s *NotificationService) PushSubscriptions(ctx context.Context) ([]PushSub, error) {
@@ -60,6 +65,25 @@ func (s *NotificationService) PushSubscriptions(ctx context.Context) ([]PushSub,
 		return nil, nil
 	}
 	return s.Repo.ListPush(ctx, actor.Effective)
+}
+
+// bindDevice binds a device-bound caller's registration to its device, which must be live in the token's grant family
+// (#270). Unlocked read: a logout that commits before the insert leaves a row bound to a revoked device, which delivery
+// and the list treat as gone (NotificationPushTargets), so neither order sends to a logged-out device.
+func bindDevice(ctx context.Context, tx NotificationWriteTx, actor ActorContext, input *PushRegistration) error {
+	device := actor.Authentication.Device
+	if device == nil {
+		return nil
+	}
+	grant, err := tx.DeviceGrant(ctx, actor.Effective, device.ID)
+	if errors.Is(err, domain.ErrNotFound) || err == nil && (grant.State != DeviceGrantLive || grant.ConsentRequestID != device.Family) {
+		return domain.ErrForbidden
+	}
+	if err != nil {
+		return err
+	}
+	input.Device = &device.ID
+	return nil
 }
 
 func (s *NotificationService) SubscribePush(ctx context.Context, input PushRegistration) (PushSub, error) {
@@ -77,6 +101,12 @@ func (s *NotificationService) SubscribePush(ctx context.Context, input PushRegis
 			return err
 		}
 		if err := validatePushRegistration(transport, input); err != nil {
+			return err
+		}
+		if input.App != nil && s.PushApps[*input.App] != input.Transport {
+			return domain.ErrInvalid
+		}
+		if err := bindDevice(ctx, tx, actor, &input); err != nil {
 			return err
 		}
 		subscription, err = tx.BindPush(ctx, actor.Effective, input, transport)
@@ -142,7 +172,11 @@ func (s *NotificationService) SetPushEnabled(ctx context.Context, id uuid.UUID, 
 			return err
 		}
 		if device.Class == pushNative && !enable {
-			return tx.DeletePush(ctx, actor.Effective, id)
+			var bound *string
+			if actor.Authentication.Device != nil {
+				bound = &actor.Authentication.Device.ID
+			}
+			return tx.DeletePush(ctx, actor.Effective, id, bound)
 		}
 		if device.Class != pushBrowser {
 			return domain.ErrInvalid
