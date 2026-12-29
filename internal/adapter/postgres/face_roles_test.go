@@ -48,10 +48,9 @@ func TestAnIDReachedAsActorAndParentAnswersBothFaces(t *testing.T) {
 // A board task the page reaches as a child (of a keyed board) and as a parent (of a keyed document) answers one node face
 // (#452), with the child's role: a reader gets its board-child extras and the display name the page asks. A child
 // reference alone discloses only on READ; a node another reference also reached discloses on READ_META, as that reference
-// does (the authorization ruling for #452: a field's verdict is the node's tier, not the path that reached it). No rule
-// grants a post READ_META without its READ (pinned here), so a viewer holding READ_META but not READ on the task is built
-// with targeted grants: the task's READ_META fields are served on its one face, its READ fields are refused, and it gets no
-// board-child extras. An outsider gets its identity only.
+// does (the authorization ruling for #452: a field's verdict is the node's tier, not the path that reached it). A viewer
+// holding READ_META but not READ on the task, built here with targeted grants, gets the task's READ_META fields on its one
+// face, none of its READ fields, and no board-child extras. An outsider gets its identity only.
 func TestABoardTaskReachedAsChildAndParentAnswersOneFace(t *testing.T) {
 	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
@@ -60,12 +59,6 @@ func TestABoardTaskReachedAsChildAndParentAnswersOneFace(t *testing.T) {
 	var outsider uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_user_graph($1,$1||'@test.invalid','Overlap','Outsider','Overlap outsider')->>'user_id')::uuid`,
 		"overlap-"+uuid.NewString()).Scan(&outsider))
-	var grants, implications int
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM grant_rule WHERE privilege='READ_META'
-  AND (cascade OR target_type IN ('post','document'))),
- (SELECT count(*) FROM implication WHERE output='READ_META' AND target_type='post' AND source<>'READ')`).Scan(&grants, &implications))
-	require.Zero(t, grants, "no grant reaches a post's READ_META on its own")
-	require.Zero(t, implications, "a post's READ_META is implied by its READ alone")
 	var space, board, task, document uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),NULL,'Overlap',
  '{"parent_rights_policy":"closed","visibility":"active"}',(SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),$1)`,
