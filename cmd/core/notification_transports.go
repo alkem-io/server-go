@@ -89,15 +89,16 @@ func (s notificationTransports) validate(ctx context.Context, channels map[strin
 }
 
 func loadNotificationTransports(ctx context.Context, store *postgres.Store, providers config.NotificationProviders, publicKey *string, matrix matrixclient.MatrixIDs, blocksEmail func(context.Context, string) (bool, error)) (notificationTransports, error) {
+	public := push.PublicClient() // a person's own push gateway or Web Push endpoint
 	s := notificationTransports{store: store, supportEmail: providers.SupportEmail, blocksEmail: blocksEmail, senders: map[string]app.NotificationSender{
 		"smtp": nil, "webpush": nil, "apns": nil, "fcm": nil,
-		"matrix": push.MatrixGateway{Client: http.DefaultClient, Matrix: matrix}.Send,
+		"matrix": push.MatrixGateway{Client: public, Matrix: matrix}.Send,
 	}}
 	if providers.SMTP.Address != "" {
 		s.senders["smtp"] = smtp.Sender(providers.SMTP).Send
 	}
 	if publicKey != nil && providers.WebPush.Subject != "" && providers.WebPush.PrivateKey != "" {
-		s.senders["webpush"] = (push.WebPush{Client: http.DefaultClient, Subscriber: providers.WebPush.Subject,
+		s.senders["webpush"] = (push.WebPush{Client: public, Subscriber: providers.WebPush.Subject,
 			PublicKey: *publicKey, PrivateKey: providers.WebPush.PrivateKey}).Send
 	}
 	if a := providers.APNs; len(a.Key) > 0 {
@@ -265,12 +266,13 @@ func (s notificationTransports) pushMessage(ctx context.Context, row app.Notific
 }
 
 // covered is the platforms where a live registration of a configured app, or of the Alkemio app, takes the push by its
-// own list (#455).
+// own list and has a sender to take it with (#455).
 func (s notificationTransports) covered(targets []app.NotificationPushTarget, purpose, pushType string) map[string]bool {
 	covered := map[string]bool{}
 	for _, target := range targets {
 		configured, takes := s.takes(target, purpose, pushType, nil)
-		covered[target.Adapter] = covered[target.Adapter] || takes && target.Live && (target.App == nil || configured.send != nil)
+		sends := configured.send != nil || target.App == nil && s.senders[target.Adapter] != nil
+		covered[target.Adapter] = covered[target.Adapter] || takes && target.Live && sends
 	}
 	return covered
 }

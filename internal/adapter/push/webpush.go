@@ -30,6 +30,9 @@ func (s WebPush) Send(ctx context.Context, endpoint, _ string, storedKeys, paylo
 	}
 	response, err := webpush.SendNotificationWithContext(ctx, payload, subscription, options)
 	if err != nil {
+		if errors.Is(err, errNotPublic) {
+			return fmt.Errorf("web push request: %w", err) // refused before anything was sent: a failed send
+		}
 		var network *url.Error
 		if errors.As(err, &network) {
 			return fmt.Errorf("web push request: %w", app.ErrNotificationSendUnknown)

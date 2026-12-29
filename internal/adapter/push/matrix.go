@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -49,6 +50,9 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys, content json
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := noRedirects(g.Client).Do(request)
+	if errors.Is(err, errNotPublic) {
+		return fmt.Errorf("matrix push gateway: %w", err) // refused before anything was sent: a failed send
+	}
 	if err != nil {
 		return fmt.Errorf("matrix push gateway: %w: %w", app.ErrNotificationSendUnknown, err)
 	}

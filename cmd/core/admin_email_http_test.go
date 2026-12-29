@@ -34,6 +34,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/push"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -608,6 +609,13 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	t.Cleanup(pushServer.Close)
+	// The test's Web Push endpoint is on 127.0.0.1, which the production client refuses, so it gets the server's own client.
+	transports, err := loadNotificationTransports(ctx, store, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
+	require.NoError(t, err)
+	transports.origin = origin
+	transports.senders["webpush"] = (push.WebPush{Client: pushServer.Client(), Subscriber: cfg.Notifications.WebPush.Subject,
+		PublicKey: *cfg.Public.Boot.VAPIDPublicKey, PrivateKey: cfg.Notifications.WebPush.PrivateKey}).Send
+	worker.Send = transports.send
 	pushKey, err := ecdh.P256().GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	auth := make([]byte, 16)

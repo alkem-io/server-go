@@ -262,6 +262,12 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	register("apns", "late-alert-token", &alertApp, &phone) // the logged-out phone's: retired unsent, it covers nothing
 	deliver("user_conversation_message_direct", chatPush)
 	require.ElementsMatch(t, []string{"default-token", "fcm-token"}, keys(take()), "with the messenger gone the Alkemio app takes the chat")
+	// An Alkemio app registration on a platform with no Alkemio sender (an app-only APNs setup) covers nothing, so the
+	// messenger takes the notice it could not send (CodeRabbit on bfce257).
+	register("apns", "alert-token", &alertApp, nil)
+	transports.senders["apns"] = nil
+	deliver("space_communication_updates", notice)
+	require.ElementsMatch(t, []string{"alert-token", "fcm-token"}, keys(take()), "with no Alkemio APNs sender the messenger takes the notice")
 	// A call never falls back: an FCM app whose list leaves calls out gets no ring, though no other Android app takes one.
 	fcm := transports.apps[fcmApp]
 	fcm.types, err = pushTypes("push_apps "+fcmApp, []string{app.PushTypeMessage}, false, true)
