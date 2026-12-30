@@ -176,6 +176,22 @@ func TestVectorIsRasterisedAtItsOwnSizeAndFittedToThePreviewWidth(t *testing.T) 
 	}
 	_, _, err = normalizeAsset(t.Context(), engine, "image/svg+xml", vector(image.Pt(6000, 4000)))
 	require.ErrorIs(t, err, ErrInvalidScene)
+	// a crop saved against the vector's own size is drawn by the signing render and the preview, though its raster was fitted
+	doc := yjs.NewDoc("cropped-vector")
+	defer doc.Destroy()
+	doc.GetMap("files").Set("asset", "locator")
+	addRenderElement(doc, map[string]any{
+		"id": "image", "index": "a0", "type": "image", "width": 160., "height": 90., "fileId": "asset", "opacity": 100.,
+		"strokeColor": "transparent", "backgroundColor": "transparent", "scale": yjs.ArrayAny{1., 1.},
+		"crop": yjs.MakeObject("x", 0., "y", 0., "width", 1600., "height", 900., "naturalWidth", 3200., "naturalHeight", 1800.),
+	})
+	load := func(context.Context, string, image.Point, int64) (string, []byte, error) {
+		return "image/svg+xml", vector(image.Pt(3200, 1800)), nil
+	}
+	_, err = Render(t.Context(), doc, load)
+	require.NoError(t, err, "the signing render refused the cropped vector")
+	_, err = RenderPreview(t.Context(), doc, nil, load, func(err error) { t.Errorf("the preview marked the cropped vector: %v", err) })
+	require.NoError(t, err)
 }
 
 func TestDownscaledPhotosKeepTheirCropAndFlipInTheCompleteRender(t *testing.T) {
@@ -226,6 +242,9 @@ func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 	if err := png.Encode(&pngData, pixels); err != nil {
 		t.Fatal(err)
 	}
+	square := func(side int) []byte {
+		return fmt.Appendf(nil, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%[1]d"><rect width="100%%" height="100%%"/></svg>`, side)
+	}
 	for _, tc := range []struct {
 		name  string
 		props map[string]any
@@ -237,6 +256,11 @@ func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 		{"crop leaves stored image", map[string]any{"crop": yjs.MakeObject("x", 3., "y", 0., "width", 2., "height", 2., "naturalWidth", 4., "naturalHeight", 4.)}, pngData.Bytes()},
 		{"dimensions of asset changed", map[string]any{"crop": yjs.MakeObject("x", 1., "y", 0., "width", 2., "height", 2., "naturalWidth", 8., "naturalHeight", 4.)}, pngData.Bytes()},
 		{"crop transform overflows", map[string]any{"crop": yjs.MakeObject("x", 1., "y", 0., "width", math.SmallestNonzeroFloat64, "height", 2., "naturalWidth", 4., "naturalHeight", 4.)}, pngData.Bytes()},
+		// a vector's crop is checked against its own size exactly, as before: same proportions, or within a raster level's
+		// rounding, still disagree
+		{"size of vector changed", map[string]any{"crop": yjs.MakeObject("x", 1., "y", 0., "width", 2., "height", 2., "naturalWidth", 32., "naturalHeight", 32.)}, square(16)},
+		{"vector a unit taller", map[string]any{"crop": yjs.MakeObject("x", 1., "y", 0., "width", 2., "height", 2., "naturalWidth", 16., "naturalHeight", 17.)}, square(16)},
+		{"vector a unit wider", map[string]any{"crop": yjs.MakeObject("x", 1., "y", 0., "width", 2., "height", 2., "naturalWidth", 5., "naturalHeight", 4.)}, square(4)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := yjs.NewDoc(tc.name)
@@ -251,18 +275,22 @@ func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 				props[k] = v
 			}
 			addRenderElement(doc, props)
+			mime := "image/png"
+			if bytes.HasPrefix(tc.data, []byte("<svg")) {
+				mime = "image/svg+xml"
+			}
 			out, err := Render(t.Context(), doc, func(_ context.Context, locator string, _ image.Point, _ int64) (string, []byte, error) {
 				if locator != "locator" {
 					t.Fatal("wrong persisted asset")
 				}
-				return "image/png", tc.data, nil
+				return mime, tc.data, nil
 			})
 			if !errors.Is(err, ErrInvalidScene) || out != nil {
 				t.Fatalf("invalid image did not refuse the signing rendition: %v", err)
 			}
 			var reasons []error
 			out, err = RenderPreview(t.Context(), doc, nil, func(_ context.Context, _ string, _ image.Point, _ int64) (string, []byte, error) {
-				return "image/png", tc.data, nil
+				return mime, tc.data, nil
 			}, func(err error) {
 				reasons = append(reasons, err)
 			})

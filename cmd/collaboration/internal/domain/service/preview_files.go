@@ -80,7 +80,7 @@ func (s previewFileSource) asset(ctx context.Context, locator string, need image
 }
 
 // read reads a verified asset's bytes: a raster image as the smallest cached size level that covers its drawn size, at most the
-// screen level, so the original is never decoded here and its stored size is no bound (#245); a vector image as stored.
+// screen level, so no original larger than a screen copy is decoded here and its stored size is no bound (#245); a vector image as stored.
 func (s previewFileSource) read(ctx context.Context, file port.PreviewFile, mime string, need image.Point, maxBytes int64) (previewAsset, error) {
 	level := ""
 	if mime != "image/svg+xml" {

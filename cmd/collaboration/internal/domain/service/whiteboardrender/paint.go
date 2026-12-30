@@ -140,9 +140,15 @@ func paintImage(paint *paintBuffer, i int, e savedElement, content preparedAsset
 			crop.X+crop.Width > crop.NaturalWidth || crop.Y+crop.Height > crop.NaturalHeight {
 			panic(logging.Diagnostic("invalid saved image crop"))
 		}
-		// The asset may be a size level of the stored image, its sides each rounded to whole pixels.
-		if math.Abs(crop.NaturalWidth*float64(content.size.Y)-crop.NaturalHeight*float64(content.size.X)) > max(crop.NaturalWidth, crop.NaturalHeight) {
-			panic(logging.Diagnostic("saved image crop and stored image proportions disagree"))
+		// A raster's asset may be a size level of the stored image, its sides each rounded to whole pixels, so its proportions
+		// must agree. A vector's asset has its own size, which its crop was saved against.
+		w, h := float64(content.size.X), float64(content.size.Y)
+		disagree := math.Abs(crop.NaturalWidth*h-crop.NaturalHeight*w) > max(crop.NaturalWidth, crop.NaturalHeight)
+		if content.vector {
+			disagree = crop.NaturalWidth != w || crop.NaturalHeight != h
+		}
+		if disagree {
+			panic(logging.Diagnostic("saved image crop and stored image dimensions disagree"))
 		}
 		scaleX, scaleY := e.Width/crop.Width, e.Height/crop.Height
 		ix, iy = -crop.X*scaleX, -crop.Y*scaleY

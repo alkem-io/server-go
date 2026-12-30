@@ -30,10 +30,10 @@ import (
 
 const (
 	// An OOM would terminate the collaboration pod, disconnecting all live editors. The loader reads each raster image as a
-	// cached size level no larger than the screen box, which the file service makes for every image type it accepts, and the
-	// decoder takes no stored image with more pixels than that: it would be an original the file service did not scale, and
-	// this service never decodes an original (#245). Allow up to 16 MiB of compressed input per decoder. A vector keeps
-	// its own path: rasterised at its own size, up to 16 megapixels, and fitted to the preview's width.
+	// cached size level no larger than the screen box, which the file service makes for every image type it accepts, or as
+	// stored when it is already within its level. The decoder takes no stored image with more pixels than a screen copy: it
+	// would be an original the file service did not scale (#245). Allow up to 16 MiB of compressed input per decoder. A
+	// vector keeps its own path: rasterised at its own size, up to 16 megapixels, and fitted to the preview's width.
 	maxSourceBytes  = 16 << 20
 	maxSourcePixels = 16 << 20
 	// The heaviest acceptance boards exceed 96 MiB of Aster allocations.
@@ -322,9 +322,10 @@ func (b boardImages) Load(_ context.Context, key string) ([]byte, error) {
 }
 
 type preparedAsset struct {
-	key  string
-	size image.Point
-	err  error
+	key    string
+	size   image.Point
+	vector bool
+	err    error
 }
 
 type assetImages struct {
@@ -382,7 +383,7 @@ func (a *assetImages) get(ctx context.Context, id string) (preparedAsset, error)
 	if err == nil && len(data) > maxPreparedBytes-a.bytes {
 		err = logging.Diagnostic("prepared whiteboard images exceed the render memory bound").Annotate(ErrInvalidScene)
 	}
-	result := preparedAsset{size: size, err: err}
+	result := preparedAsset{size: size, vector: mime == "image/svg+xml", err: err}
 	if err == nil {
 		result.key = "image-" + strconv.Itoa(len(a.loader))
 		a.loader[result.key] = data
