@@ -2,6 +2,7 @@ package matrixclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,6 +40,8 @@ type deliveredRoom struct {
 	ID            uuid.UUID      `json:"id"`
 	Keys          []deliveredKey `json:"keys"`
 	TimelineDepth int            `json:"timeline_depth,omitempty"`
+	// Peers are a direct or group room's joined members when it was read: its presence peers while it is kept (#325).
+	Peers []uuid.UUID `json:"peers,omitempty"`
 }
 
 // syncConnection is the client's opaque Sliding Sync connection label.
@@ -66,6 +69,7 @@ type syncDelivery struct {
 	value     []byte
 	old       map[uuid.UUID][]deliveredKey
 	depth     map[uuid.UUID]int
+	peers     map[uuid.UUID][]uuid.UUID
 	next      deliveredConnection
 	oldHash   string
 	oldExpiry int64
@@ -111,9 +115,11 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 					}
 					d.old = make(map[uuid.UUID][]deliveredKey, len(old.Rooms))
 					d.depth = make(map[uuid.UUID]int, len(old.Rooms))
+					d.peers = make(map[uuid.UUID][]uuid.UUID, len(old.Rooms))
 					for _, room := range old.Rooms {
 						d.old[room.ID] = room.Keys
 						d.depth[room.ID] = room.TimelineDepth
+						d.peers[room.ID] = room.Peers
 					}
 					return d, nil
 				}
@@ -197,6 +203,35 @@ func (d *syncDelivery) selectedChanges(room uuid.UUID, current []app.SyncStateEv
 	})
 	d.next.Rooms = append(d.next.Rooms, deliveredRoom{ID: room, Keys: keys, TimelineDepth: depth})
 	return append(clears, changes...)
+}
+
+// carry keeps the delivered state of a room this response did not read again, but for its current typists, which it
+// returns when they differ from those delivered.
+func (d *syncDelivery) carry(room uuid.UUID, typing json.RawMessage) json.RawMessage {
+	keys := slices.Clone(d.old[room])
+	sum := sha256.Sum256(typing)
+	key := deliveredKey{deliveredStateKey{Type: typingEventType}, hex.EncodeToString(sum[:])}
+	i := slices.IndexFunc(keys, func(k deliveredKey) bool { return k.Type == typingEventType })
+	switch {
+	case typing == nil || i >= 0 && keys[i] == key:
+		typing = nil
+	case i >= 0:
+		keys[i] = key
+	default:
+		keys = append(keys, key)
+		slices.SortFunc(keys, func(a, b deliveredKey) int {
+			return cmp.Or(strings.Compare(a.Type, b.Type), strings.Compare(a.StateKey, b.StateKey))
+		})
+	}
+	d.next.Rooms = append(d.next.Rooms, deliveredRoom{ID: room, Keys: keys, TimelineDepth: d.depth[room], Peers: d.peers[room]})
+	return typing
+}
+
+// readPeers records the joined members a room read for this response has, for the reads that keep it.
+func (d *syncDelivery) readPeers(room uuid.UUID, peers []uuid.UUID) {
+	if d != nil && len(d.next.Rooms) > 0 && d.next.Rooms[len(d.next.Rooms)-1].ID == room {
+		d.next.Rooms[len(d.next.Rooms)-1].Peers = peers
+	}
 }
 
 func clearComputedDeliveryKey(typ string) bool {

@@ -83,7 +83,7 @@ func TestNativePreferencesAreLatestAndPrivateToActorAndDevice(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, noPrefs)
 
-	sync, err := store.ReadConversationSync(owner, app.ConversationSyncRead{Preferences: true})
+	sync, err := store.ReadConversationSync(owner, app.ConversationSyncRead{Preferences: true, ConversationRooms: []uuid.UUID{}})
 	require.NoError(t, err)
 	assert.Equal(t, prefs, sync.Preferences)
 
