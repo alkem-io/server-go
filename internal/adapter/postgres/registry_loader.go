@@ -298,7 +298,7 @@ func parseOutboxRegistry(rows []sqlc.LoadRegistryOutboxKindsRow, coreHandlers ma
 // addOutboxRetention records a kind's lifetime, which every kind declares: a published row lives that long from
 // publication, its broker copy expires that long after the row's creation, and an unpublished row is abandoned then, so
 // no copy outlives its row. null declares a kind that
-// never expires, the security commands (outbox-contract, user 2026-10-23): it retries until published, its broker
+// never expires, the security commands (the outbox contract): it retries until published, its broker
 // message waits for its consumer, and its row stays for the consumer's source check.
 func (r *RegistryData) addOutboxRetention(wire string, opts *outboxOptions) error {
 	raw := bytes.TrimSpace(opts.Retention.PublishedMaxAgeSeconds)

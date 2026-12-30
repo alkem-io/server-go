@@ -68,7 +68,7 @@ func TestPartitionMaintenancePreservesReadersAndIdentity(t *testing.T) {
 	require.NoError(t, reader.Commit(ctx))
 }
 
-// activity is one table (S25-ACTIVITY-ONE-TABLE): the sweeper maintains notification's partitions only. A busy job is
+// activity is one unpartitioned table: the sweeper maintains notification's partitions only. A busy job is
 // deferred to the next tick without claiming completion, and nothing it does partitions activity.
 func TestSweeperMaintainsOnlyNotificationPartitions(t *testing.T) {
 	t.Parallel()
