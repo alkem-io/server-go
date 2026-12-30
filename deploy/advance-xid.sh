@@ -27,13 +27,15 @@ WHERE a.atttypid = 'xid8'::regtype AND a.attnum > 0 AND NOT a.attisdropped AND r
 SQL
 )
 largest=0
+databases=$(sql -d postgres -c 'SELECT datname FROM pg_database WHERE datallowconn ORDER BY 1') ||
+  fail 'cannot list the databases'
 while IFS= read -r db; do
   query=$(sql -d "$db" -c "$largest_query")
   [[ -n $query ]] || continue
   value=$(sql -d "$db" -c "$query")
   [[ $value =~ ^[0-9]+$ ]] || fail "unexpected largest xid8 in database $db"
   if ((value > largest)); then largest=$value; fi
-done < <(sql -d postgres -c 'SELECT datname FROM pg_database WHERE datallowconn ORDER BY 1')
+done <<< "$databases"
 next=$(sql -d postgres -c 'SELECT pg_snapshot_xmax(pg_current_snapshot())')
 if ((largest < next)); then
   echo 'advance-xid: the transaction counter is past every stored xid8'
