@@ -45,7 +45,9 @@ WITH accounts AS MATERIALIZED (
     UNION SELECT 'TRANSFER_RESOURCE_ACCEPT' WHERE sqlc.arg(details)::boolean) p),false) AS a(target,privilege,allowed,proofs)
  WHERE a.allowed GROUP BY a.target
 ), allowed AS MATERIALIZED (
- SELECT x.id,x.host,x.hosted AS hosted_asked,x.plans AS plans_asked,g.privileges
+ -- the planAssignments verdict, once: the response's plan_assignments and the assignment rows both read it
+ SELECT x.id,x.host,x.hosted AS hosted_asked,x.plans AS plans_asked,g.privileges,
+  COALESCE(g.privileges&&(SELECT array_agg(f.privilege) FROM account_fields f WHERE f.field='planAssignments'),false)::boolean AS plan_assignments
  FROM addressed_accounts x JOIN granted g ON g.target=x.id AND 'READ'=ANY(g.privileges)
 ), licensing_subjects AS MATERIALIZED (
  SELECT id,privileges FROM allowed WHERE sqlc.arg(details)::boolean
@@ -88,7 +90,7 @@ WITH accounts AS MATERIALIZED (
  FROM licensing l WHERE l.kind IS NULL GROUP BY l.account
 ), account_face AS MATERIALIZED (
  SELECT x.id::uuid AS id,x.host::uuid AS host,
- COALESCE(x.privileges&&(SELECT array_agg(f.privilege) FROM account_fields f WHERE field='planAssignments'),false)::boolean AS plan_assignments,
+ x.plan_assignments,
  ('TRANSFER_RESOURCE_ACCEPT'=ANY(x.privileges))::boolean AS can_accept_transfer,
  COALESCE(p.linked,false)::boolean AS subscription_linked,
  -- Limit -1 means unlimited; usage -1 means no declared usage source.
@@ -114,10 +116,10 @@ WITH accounts AS MATERIALIZED (
   FROM (SELECT id,entity_type FROM entity WHERE parent_id=x.id AND v.hosted OFFSET 0) c
   LEFT JOIN LATERAL (SELECT a.id FROM agent a WHERE a.id=c.id OFFSET 0) a ON true) c ON true
 ), assignments AS MATERIALIZED (
- -- the accounts whose plans are selected and whose planAssignments verdict holds (account_face's plan_assignments)
+ -- the accounts whose plans are selected and whose planAssignments verdict holds
  SELECT pa.*,x.plans_asked AS actors FROM allowed x
  CROSS JOIN LATERAL (SELECT * FROM plan_assignment WHERE target_entity_id=x.id OFFSET 0) pa
- WHERE x.plans_asked IS NOT NULL AND x.privileges&&(SELECT array_agg(f.privilege) FROM account_fields f WHERE f.field='planAssignments')
+ WHERE x.plans_asked IS NOT NULL AND x.plan_assignments
 ), plans AS MATERIALIZED (
  -- neither plan table is read without an assignment to answer
  SELECT lp.* FROM license_plan lp WHERE EXISTS(SELECT FROM assignments) AND lp.id=ANY(ARRAY(SELECT DISTINCT plan_id FROM assignments))
