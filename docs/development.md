@@ -2,8 +2,8 @@
 
 This page describes how to build, run, test and ship the Alkemio Go server (module
 `github.com/alkem-io/server-go`). It covers the toolchain, the local stacks, configuration, the Makefile, the
-code generators, the database lifecycle, the quality gates, CI, the container images and the Go conventions the
-checks enforce.
+code generators, the database lifecycle, the quality gates, CI, the container images and the Go conventions
+the checks enforce.
 
 One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
 (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`) and the Kratos capture installer (`cmd/kratos-capture`).
@@ -45,7 +45,7 @@ There are two Compose-based stacks. Both start from an empty database.
    them: Traefik (gateway), PostgreSQL with the native extension, NATS, Redis,
    Elasticsearch, Ory Kratos, Ory Hydra, a development mail inbox, Collabora
    and LiveKit with its helper containers.
-2. Runs `make migrate-up` against the development database.
+2. Runs `make migrate-up MIGRATE_TIMEOUT=5m` against the development database.
 3. Builds Core into `bin/alkemio-server` and starts it on the host in the
    foreground.
 4. Runs the `dev-accounts` Compose service, which creates verified development
@@ -96,7 +96,8 @@ All configuration is read at startup by `internal/config`. There are two sources
 
 The YAML file is one document with up to four top-level sections: `shared`, `core`, `file` and
 `collaboration`. Each service reads `shared` and its own section (`OpenInputs` in
-`internal/config/deployment.go`).
+`internal/config/deployment.go`). `shared` holds the platform time zone (default `Europe/Amsterdam`), the
+lifetime of document drafts and the file cache's reconcile interval.
 
 Rules the loader applies:
 
@@ -105,7 +106,9 @@ Rules the loader applies:
   variable wins.
 - An omitted setting takes its built-in default.
 - An unknown key in a service section fails startup. The accepted keys per
-  service are listed in `serviceSettings` in `internal/config/deployment.go`.
+  service are listed in `serviceSettings` in `internal/config/deployment.go`. A few
+  settings are not among them and come from the environment only: File's
+  `NATS_URL` and `PUBLIC_BASE_URL`, and Collaboration's `PUBLIC_BASE_URL`.
 - A YAML `null` fails startup, except for a small set of optional fields under
   `core.public` and the bucket of a bootstrap storage target.
 - The file must contain exactly one YAML document.
@@ -136,10 +139,10 @@ Run `make <target>` from the repository root.
 
 | Target | What it does |
 |---|---|
-| `build` | `go build ./...`. |
+| `build` | `go build` of every package in the module (`scripts/go-packages.sh`). |
 | `run` | Runs Core from source with `ALKEMIO_CONFIG_PATH`. |
-| `test` | The full test suite with the race detector, then the Python tests under `bench/etl`. Requires live services (see [Tests](#tests)). |
-| `test-coverage`, `check-coverage` | The suite with a coverage profile; `check-coverage` also applies the ratchet. |
+| `test` | The suite of the active packages with the race detector, then the Python tests under `bench/etl`. Requires live services (see [Tests](#tests)). |
+| `test-coverage`, `check-coverage` | The suite with a coverage profile; `check-coverage` also applies the ratchet and runs the `bench/etl` tests. |
 | `test-collaboration` | Builds the File binary and runs the Collaboration round-trip integration test against it. |
 | `test-collaboration-e2e` | Installs the JavaScript client's packages and runs the `e2e`-tagged Collaboration tests; fails when one is skipped. Needs Node. |
 | `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
@@ -152,9 +155,9 @@ Run `make <target>` from the repository root.
 | `migrate-up` | Applies pending embedded migrations. Requires `MIGRATE_TIMEOUT` (for example `30s`) and uses `DATABASE_URL`. |
 | `migrate-version` | Prints the version and dirty flag from `schema_migrations`. |
 | `migrate-down`, `migrate-down-all`, `migrate-create` | Refused. Write the next numbered up SQL file by hand. |
-| `docker`, `docker-collaboration`, `build-collaboration` | Build the Core image, the Collaboration image and the Collaboration binary. |
+| `docker`, `docker-collaboration`, `build-collaboration` | Build the Core image (`alkemio/server-go:latest`), the Collaboration image and the Collaboration binary. |
 | `dev-up`, `dev-down` and variants | The development stack, described above. |
-| `poc-seed`, `poc-fixtures` | Load the proof-of-concept seed and client fixtures from `bench/etl` and `bench/fixtures`. |
+| `poc-seed`, `poc-fixtures` | Load the proof-of-concept seed and client fixtures from `bench/etl` and `bench/fixtures` into `POC_DATABASE_URL`; `poc-seed` needs `POC_SEED_PASSWORD`. |
 
 ## Code generators
 
@@ -174,7 +177,7 @@ generated connection types.
 
 ### Drift check
 
-`make drift-checks` proves that generated code is current. It runs `gen-migration -check` and `gen-privileges -check`,
+`make drift-checks` proves that generated code is current. It runs `gen-migration -check`, `gen-registry -check` and `gen-privileges -check`,
 regenerates the connection schema, the sqlc output and the gqlgen output, and fails on any `git diff` in the generated paths.
 CI runs the same target.
 
@@ -188,11 +191,27 @@ SEED`.
 
 `make gen-migration` renders the seed section from the row files in `db/seed/` and refreshes the bootstrap
 catalogue. For a structural or declaration change, update those sources and add the next numbered
-`migrations/NNNN_description.up.sql` file. Keep released migrations byte-for-byte unchanged. An unreleased
-migration may still be fixed in place. That changes the fingerprint of its version and of every later one, so a
-database already past it is refused until it is re-stamped once, with the statement the fixing pull request gives,
-or recreated. Put a new enum label and the first SQL that uses it in two successive migrations so PostgreSQL can
-commit the label first.
+`migrations/NNNN_name.up.sql` file that takes the database from the previous version to the new state. Put a
+new enum label and the first SQL that uses it in two successive migrations so PostgreSQL can commit the label
+first.
+
+The `released-migrations` gate (`tools/gates/gates.py`, also the first step of the CI `schema` job) freezes the
+history:
+
+- The newest stable release tag (`vX.Y.Z`) in the base's history freezes every migration up to its last
+  version. Changing, renaming or adding a file at or below that version fails. Fetch the release tags first:
+  without one the gate cannot decide and fails.
+- No existing up migration may be removed.
+- A new migration is named `NNNN_name.up.sql` and numbered one above the latest version on the target branch
+  (`GATE_BASE`, default `origin/develop`), consecutively and without duplicates. When another pull request
+  merged the same number first, the gate names the number to renumber to.
+
+A migration that is merged but not yet in a stable release may still be fixed in place. That changes the
+fingerprint of its version and of every later one, so a database already past it is refused until it is
+re-stamped once, with the statement the fixing pull request gives, or recreated. A re-stamp records only the
+new fingerprint; it does not apply the changed SQL. It is enough only for a database that already holds what the
+fixed migration produces; for any other, the fixing pull request gives the statements that bring its schema and
+rows in line before the re-stamp, or the database is recreated.
 
 ### Seed tables in `db/seed`
 
@@ -220,8 +239,11 @@ golang-migrate. The same binary is shipped as the `migration` image.
 
 Each version commits its SQL, clean version row and cumulative SHA-256 fingerprint in one transaction
 (`migrations/runner.go`). A failed version leaves the last committed version intact so the migrator can be
-retried. Run migrations before starting the new Core. Core verifies the fingerprint in the `public` schema
-comment against its embedded chain and refuses to start on a mismatch.
+retried. The migrator brings forward a database at any version of its embedded chain and refuses one whose
+fingerprint is not in the chain, such as a database built from a migration file that has since changed.
+Run migrations before starting the new Core: Core requires the fingerprint in the `public` schema comment to equal
+its latest embedded version's, so it refuses to start on a database at an earlier version as well as on a
+mismatch (`migrations.Check`, `cmd/core/boot.go`).
 
 ### Restoring a database
 
@@ -257,7 +279,8 @@ The migration holds the schema and the declaration rows. Initial data is created
 each creates its item only when it is absent: storage targets from the configuration, the platform assistant,
 the platform's default templates, the host organization, the classification pack, the guidance virtual
 contributor, bootstrap users and their platform roles, the administrator's roles on the host organization, the
-licence plan catalogue, the platform application form and a default space.
+licence plan catalogue, the platform application form, a default space and the archived facts of the seeded
+forum categories (`db/seed/platform/bootstrap/steps.tsv` lists the steps).
 
 A failing step stops startup. Extra bootstrap users can be listed in the configuration
 (`bootstrap.extra_users` in the `core` section, or a file named by `BOOTSTRAP_EXTRA_USERS_CONFIG`); Core
@@ -278,10 +301,13 @@ the Makefile and the CI workflow). CI always runs the full lint.
 
 ### Tests
 
-`make test` runs `go test -race -count=1` over the module. It requires `DATABASE_URL` (a migrated PostgreSQL
-with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, and refuses to start without
-them. The CI coverage run (`scripts/coverage.sh`) counts a skipped test as a failure. Some packages also use
-Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
+`make test` runs `go test -race -count=1` over the active packages, the trust gateway's `e2e` package aside. It
+requires `DATABASE_URL` (a migrated PostgreSQL with the native extension), `NATS_URL` (NATS with JetStream) and
+`REDIS_ADDR`, and refuses to start without them. Any failing test fails it, except one named in
+`db/evaluator-pending.tsv` that fails in the expected way; that list may only shrink and is empty today
+(`tools/gates/evaluator_pending.py`). The CI coverage run (`scripts/coverage.sh`) counts a skipped test as a
+failure. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store
+(`FILE_TEST_MINIO_URL`, `FILE_TEST_MINIO_ACCESS`, `FILE_TEST_MINIO_SECRET`).
 
 Most integration tests take a private database from `testkit.RegistryDatabase`. It is a copy of one migrated
 template named after the migration fingerprint, which the first fixture on a PostgreSQL server builds; no test
@@ -338,12 +364,15 @@ below the number in `coverage.baseline`. The baseline is raised as coverage impr
 | `check-sql-actors` | `scripts/check-sql-actors.py` | Rejects calls of the authorization evaluator functions that pass a caller-supplied identity, outside the reviewed probes in `scripts/sql-actor-probes.json`. Runs its own self-test first. |
 | `check-timestamps` | `tools/gates/check_timestamps.py` | Every sqlc `UPDATE` of a table that has an `updated_at` column sets it explicitly. |
 | `check-search-facts` | `tools/gates/check_search_facts.py` | Every write of a column held in the search index is paired, in `tools/gates/search-facts.tsv`, with the fact the search consumer reads and a named test that proves it. |
+| `check-file-references` | `tools/gates/check_file_references.py` | Every write of a column that can carry a file reference (`internal/fileref/carriers.tsv`) goes through a Go caller that admits the referenced files, or has a reasoned row in `tools/gates/file-reference-exempt.tsv`; a stale exemption fails. Only `internal/fileref` recognises file locators in saved text. |
+| `released-migrations` | `tools/gates/gates.py` | Released migrations are frozen and new ones are numbered in sequence; see [Append-only migrations](#append-only-migrations). |
 | `sql-objects` | `tools/gates/gates.py` | The number of SQL functions and triggers and the total function body lines may not grow compared with the merge base. |
 | `kernel-loops` | `tools/gates/gates.py` | Every loop in `integration/authz/native/kernel.c` uses one of the pinned loop macros, so data-dependent loops check for query cancellation on each iteration. |
 | `sql-plan-baseline` | `tools/gates/gates.py` | `internal/adapter/postgres/sql-plan-baseline.tsv`, an optional list of query-plan exceptions, may not gain or widen entries compared with the merge base. The file does not exist today, so there are no exceptions. |
 | `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly: in any file type through one of its SQL entry points `authz_evaluate`, `authz_evaluate_bound`, `authz_subtree_batch`, `authz_holders`, `authz_file_access`, `matrix_media_access` or `authz_native_check`, and in Go code through `.Decide(`. SQL names are matched case-insensitively and a call may span lines; comments never count, and Go string contents count only for the SQL entry points, which sqlc output and the scope package hold in strings. Tracked files only, test files and Markdown aside. A listed file or prefix that no longer has a call fails, and the list can only shrink or narrow against the merge base. |
 
-The `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
+The `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`; `GATE_BASE` defaults to
+`origin/develop`. CI sets it to the pull request's target branch and `GATE_BRANCH` to its source branch.
 
 `python3 tools/gates/authz_classify.py [--base <ref>]` is not a gate: it prints, as JSON, which authorization
 changes the committed diff from the merge base to `HEAD` carries — privilege checks (lines inside a call of a named
@@ -388,22 +417,23 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | Job | What it runs |
 |---|---|
 | `gate-selftests` | `make check-gate-selftests`. |
-| `gates` | `make check-gates`, after the self-tests pass. |
+| `gates` | `make check-gates` against the pull request's target branch, after the self-tests pass. |
 | `drift` | `make drift-checks`. |
-| `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
+| `schema` | The `released-migrations` gate, then `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
 | `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. In `rest`, the packages `tools/gates/service_free.py` proves to use no shared service run beside each other; all others run one at a time. The `graphql` shard, the shortest, also runs `make test-collaboration test-collaboration-e2e`. Each shard uploads the time of every test (`test-times-<shard>`). |
 | `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
-| `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
+| `sonarqube` | Static analysis scan using `sonar-project.properties`, after `coverage`; comments the coverage and the quality gate on the pull request. Advisory. |
 | `vips` | Checks that the File image's Alpine release (the base of the Dockerfile's `file` stage) is the job's, then runs `make vips-check`. |
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
 | `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
 | `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |
-| `ci-ok` | Fails when any job above, the advisory `sonarqube` and `trivy` aside, failed or was cancelled. The one check to require in branch protection. |
+| `postgres-image` | On `develop` only: publishes the CI image of PostgreSQL with the native extension, tagged with the Git tree of `integration/authz/native/`. Other jobs pull it and build it themselves only when the pull fails (`scripts/ci/native-postgres.sh`). |
+| `ci-ok` | Fails when any job above, the advisory `sonarqube` and `trivy` aside, failed or was cancelled. `develop`'s required checks are listed in [GOVERNANCE.md](../GOVERNANCE.md#pull-requests). |
 | `nightly-issue` | After a failed nightly run, opens the issue "The nightly CI run on develop failed" or comments on it while it is open. |
 
 `lint`, `test` and `vips` start together with `gates`, `schema` and `drift`; `build-image` waits for the last three.
-Draft pull requests skip `lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+Draft pull requests skip `lint`, `test`, `coverage` (and so `sonarqube`), `vips` and `build-image`. The Go version comes from `go.mod` in every job.
 
 Every pull request starts CI, so the required checks always report. `tools/gates/docs_only.py` keeps the heavy steps
 off for a pull request that changes only Markdown, files under `docs/`, workflows other than `ci.yml`, or
@@ -424,8 +454,8 @@ Every job has a time limit.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Pushes every image `scripts/ci/deploy.sh` names to the Scaleway registry, tagged with the commit SHA (PostgreSQL as below), and rolls each one out: PostgreSQL when its image changed, the capture through the Kratos release, then Core, File and Collaboration. Manual runs select dev, test or sandbox. |
-| `build-push-postgres.yml` | called by `build-push-deploy.yml` | Builds and pushes PostgreSQL with the native extension, tagged with the last commit that changed `integration/authz/native/**` or this workflow; skipped when that tag is already pushed. |
+| `build-push-deploy.yml` | push to `develop`, or manual | Pushes every image `scripts/ci/deploy.sh` names to the project's container registry (Scaleway), tagged with the commit SHA (PostgreSQL as below), and rolls each one out: PostgreSQL when its image changed, the capture through the Kratos release, then Core, File and Collaboration. Manual runs select dev, test or sandbox. |
+| `build-push-postgres.yml` | called by `build-push-deploy.yml` | Builds and pushes PostgreSQL with the native extension to the project's container registry, tagged with the last commit that changed `integration/authz/native/**` or this workflow; skipped when that tag is already pushed. |
 | `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs the workflow file as it is in the pull request and checks out no code. |
 | `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, kratos-capture). |
 | `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |

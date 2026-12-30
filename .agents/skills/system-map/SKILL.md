@@ -18,19 +18,21 @@ this page is the short index. When the code and this map disagree, the code wins
 | `migration` | `/bin/alkemio-migrate` | `cmd/tools/migrate` | the only path that applies migrations; Core only checks them |
 | `kratos-capture` | `/bin/kratos-capture` | `cmd/kratos-capture` | installs and verifies the identity-change capture in the Kratos database |
 
-The other `cmd/tools/*` mains are build-time generators and gates run by the Makefile.
+The other `cmd/tools/*` mains are build-time generators and gates run by the Makefile. The one-off legacy importer was
+removed after the production migration (2026-12-14); see git history.
 
 ## Listeners and calls between processes
 
 - Core serves a public router and an internal router on a separate address. File and Collaboration follow
   the same public/internal split.
-- GraphQL has one endpoint under two public paths, `/api/private/graphql` and `/graphql`. The gateway admits
-  both, attaches the caller's identity and forwards to `/internal/app/graphql` on Core's internal listener
-  (`deploy/dev/traefik.yml`). Core's public router mounts both too (`cmd/core/main.go`) and refuses `/graphql`
-  when it arrives with `X-Forwarded-Prefix: /api/public`.
+- GraphQL has one endpoint under two public paths, `/api/private/graphql` and `/graphql`; how the gateway
+  routes them is in the [gateway routing tables](../../../docs/architecture.md#gateway-routing) (router
+  `graphql`). Core's public router mounts both too (`cmd/core/main.go`) and refuses `/graphql` when it arrives
+  with `X-Forwarded-Prefix: /api/public`.
 - Core calls File at `FILE_INTERNAL_URL` and Collaboration at `COLLAB_EDIT_URL`.
 - File calls Core at `CORE_INTERNAL_URL`; Collaboration calls Core at `AUTH_SERVICE_URL`. Both ask Core's
-  internal listener for verdicts: `POST /internal/authz/file` and `POST /internal/authz/entity`.
+  internal listener for verdicts: `POST /internal/authz/file`, `POST /internal/authz/entity` and, for live sessions,
+  `POST /internal/authz/live-access`; File's Matrix media routes ask `/internal/matrix/media/*`.
 - Browsers read file bytes at `/api/files/{file}`.
 
 ## Data stores
@@ -40,9 +42,10 @@ The other `cmd/tools/*` mains are build-time generators and gates run by the Mak
   `plan_cache_mode=force_generic_plan`. When running verdict SQL by hand, prefix `PGOPTIONS='-c jit=off'`.
 - **Authorization rules** are rows seeded from `db/seed/rules/` and evaluated in the database. See
   `docs/authorization.md`.
-- **NATS JetStream**: one stream, `ALKEMIO`; the outbox relay in Core publishes committed `outbox` rows to it.
-  Loss-tolerant live signals use plain subjects under `live.`.
-- **Redis**: sessions, login back-off, app sign-in handoff codes, Matrix typing.
+- **NATS JetStream**: one stream, `ALKEMIO`; the outbox relay in Core publishes committed `outbox` rows to it, with
+  the request's `traceparent`. Loss-tolerant live signals use plain subjects under `live.`.
+- **PostgreSQL `LISTEN`**: one declared channel, `native_stream`, wakes waiting Matrix syncs by room or actor key.
+- **Redis**: sessions, login back-off, app sign-in handoff codes, Matrix typing and its room wake channel.
 - **Blobs**: `fs` or `s3` storage targets declared as rows; credentials only from the environment.
 - **Elasticsearch** (optional): the search index is a rebuildable projection, enabled by `ELASTICSEARCH_URL`; written as `phoenix-entities-v<mapping version>`, read through the alias `phoenix-entities`.
 
@@ -65,7 +68,7 @@ only `internal/config` reads the environment.
 | Actor scoping of transactions | `internal/adapter/postgres/scope/` |
 | HTTP: OIDC, sessions, MCP, file and verdict endpoints | `internal/adapter/http/`, `middleware/` |
 | Matrix client-server routes | `internal/adapter/matrixclient/` |
-| Other outbound adapters | `internal/adapter/{collab,hydra,imaging,kratos,nats,push,redis,search,smtp,storage,trust}` |
+| Other outbound adapters | `internal/adapter/{collab,geoapify,hydra,imaging,kratos,kratoscapture,nats,push,redis,search,smtp,storage,trust}` |
 | Search projection, contribution reporting | `internal/search/`, `internal/reporting/` |
 | Startup seed | `internal/bootstrap/` |
 | Schema, declaration rows, budgets | `db/schema.sql`, `db/seed/`, `db/budgets.tsv` |
@@ -79,7 +82,8 @@ only `internal/config` reads the environment.
 - `make drift-checks` regenerates and fails on any diff in generated paths.
 - `make check-gates` runs the source gates under `cmd/tools/check-*`, `scripts/check-*.py` and
   `tools/gates/`. `make check-gate-selftests` tests the gate scripts themselves.
-- `make schema-check` loads the schema into a throwaway PostgreSQL and runs `db/guard-checks.sql`.
+- `make schema-check` applies the migration chain to a throwaway PostgreSQL, compares the result with `db/schema.sql`
+  and `db/seed/`, and runs `db/guard-checks.sql`.
 - `make test` needs `DATABASE_URL`, `NATS_URL` and `REDIS_ADDR` exported; the Makefile's default database URL
   does not satisfy it. `make dev-up` starts the services and runs Core on the host.
 - `scripts/dev-test.sh <go test arguments>` tests chosen packages: it starts PostgreSQL and NATS from the
@@ -89,10 +93,12 @@ only `internal/config` reads the environment.
 ## CI and delivery
 
 `.github/workflows/ci.yml` runs on pull requests and on pushes to `develop` and `main`: gate self-tests,
-gates, drift, schema, lint, tests in five shards, coverage, the libvips check and vulnerability scans.
-`build-push-deploy.yml` builds and pushes the six images to the Scaleway registry on a push to `develop`;
-`build-release-docker-hub.yml` publishes release images to Docker Hub for a `vX.Y.Z` tag. Shared job commands are in
-`scripts/ci/check.sh`.
+gates, drift, schema, lint, tests in five shards, coverage, the libvips check and vulnerability scans; `ci-ok` is
+the one result. `authz-approval.yml` holds a change to the rule rows or the native extension for the maintainer.
+`build-push-deploy.yml` pushes the five service images to the project's registry on a push to `develop` and moves
+the development services to that commit; `build-release-docker-hub.yml` publishes them to Docker Hub for a
+published GitHub release. The PostgreSQL image has its own two workflows (`build-push-postgres.yml`,
+`build-release-postgres-docker-hub.yml`). Shared job commands are in `scripts/ci/check.sh`.
 
 ## Where to read more
 

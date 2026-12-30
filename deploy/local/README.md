@@ -81,12 +81,13 @@ Each run:
 2. Runs the migrator against the database.
 3. Rebuilds and starts the stack. In host mode it starts the services and leaves Core and the client to you.
 
-The schema is one generated migration that is regenerated in place when the schema changes. A database created
-from an older schema cannot be migrated forward. When a pull changes the schema, step 2 reports a fingerprint
-mismatch and the script stops without deleting anything. Replace the database with:
+Step 2 applies the numbered migrations the pull added, so the data is kept. It refuses a database whose schema
+fingerprint is not a version of this checkout's migration chain, for example one built from a branch whose
+migration was later renumbered or changed: the script then reports a fingerprint mismatch and stops without
+deleting anything. Replace such a database with:
 
 ```sh
-deploy/local/update.sh --reset   # fresh seeded database; deletes the local databases, files and search index
+deploy/local/update.sh --reset   # fresh seeded stack; deletes every volume: databases, files, NATS, search index
 ```
 
 `--reset` can be combined with `--host`. Without the script, `down --volumes` followed by a first start gives
@@ -114,7 +115,7 @@ docker compose -f deploy/local/compose.yml -f deploy/local/compose.host.yml up -
 ## Test data on a fresh database
 
 A fresh database has no space `admin@alkem.io` can manage and no other users. After a first start, or after
-`update.sh --reset` replaced the database, fill it with:
+`update.sh --reset` started the stack afresh, fill it with:
 
 ```sh
 deploy/local/seed-test-data.sh                          # a space, 2 members, 1 invitation left to accept by hand
@@ -140,9 +141,11 @@ deploy/local/restore-acc.sh --host    # host mode; stop run-core.sh first
 Each run:
 
 1. Pulls the newest snapshot. Set `ACC_PULL=0` to use the checked-out one.
-2. Verifies it against this checkout's migration and native PostgreSQL build.
-3. Replaces the Core and Kratos databases and the stored files with the snapshot, and moves PostgreSQL's transaction
-   counter past the snapshot's transaction IDs (`deploy/advance-xid.sh`).
+2. Verifies its files, checks that its native PostgreSQL sources match this checkout's and that its schema
+   fingerprint is a version of this checkout's migration chain.
+3. Replaces the Core and Kratos databases and the stored files with the snapshot, moves PostgreSQL's transaction
+   counter past the snapshot's transaction IDs (`deploy/advance-xid.sh`), then applies the migrations newer than
+   the snapshot.
 4. Sets the passwords of the snapshot's preset logins and of `admin@alkem.io`.
 5. Starts the stack.
 
@@ -182,7 +185,7 @@ every command.
 | Service | Role |
 |---|---|
 | `traefik` | gateway on :3400; routes from `deploy/dev/traefik.yml` |
-| `core` | the server: GraphQL, identity and OIDC, the Matrix client API, the seed, the outbox relay. The gateway admits each GraphQL, Matrix, file and collaboration request once through Core's private listener, and handlers use the forwarded identity |
+| `core` | the server: GraphQL, identity and OIDC, the Matrix client API, the seed, the outbox relay. Which routes the gateway admits through Core's internal listener is in the [gateway routing tables](../../docs/architecture.md#gateway-routing) |
 | `file` | file storage, previews and WOPI |
 | `client` | client-web, branch `develop` |
 | `kratos`, `hydra` | identities and passwords; OAuth/OIDC tokens |

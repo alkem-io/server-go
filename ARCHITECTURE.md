@@ -5,18 +5,19 @@ pages in [docs/](docs/README.md) cover each area in depth.
 
 ## Services
 
-The repository is one Go module that builds three long-running services and three tools.
+The repository is one Go module that builds three long-running services and two tools.
 
 - **Core** (`cmd/core`) owns domain intents, GraphQL, identity and session orchestration, the Matrix
   client-server routes, the MCP endpoint, notifications, and the outbox relay and its consumers.
 - **File** (`cmd/file`) owns blob upload and download, image normalization, previews, PDF rendering and WOPI. The
   WOPI service and the document-signing trust gateway run inside this binary as libraries.
 - **Collaboration** (`cmd/collaboration`) owns the Yjs document runtime for whiteboards and memos.
-- The **migrator** (`cmd/tools/migrate`) and **Kratos capture** (`cmd/kratos-capture`) are run-to-completion tools.
-  The one-off legacy importer was removed after the production migration (2026-12-14); see git history.
+- The **migrator** (`cmd/tools/migrate`) and **Kratos capture** (`cmd/kratos-capture`) are
+  run-to-completion tools. The one-off legacy importer was removed after the production migration
+  (2026-12-14); see git history.
 
 The project runs, but does not implement, Traefik, PostgreSQL, NATS JetStream, Redis, Ory Kratos, Ory Hydra,
-Collabora Online and, optionally, Elasticsearch and LiveKit. There is no separate Matrix homeserver: Core serves
+Collabora Online and, optionally, Elasticsearch, LiveKit and a geocoding service. There is no separate Matrix homeserver: Core serves
 the client-server subset itself, from the same message rows that the rest of the application uses.
 
 See [Processes and images](docs/architecture.md#processes-and-images) and
@@ -34,7 +35,8 @@ See [Data stores and brokers](docs/architecture.md#data-stores-and-brokers).
 
 ## Request flow
 
-1. **Admission.** The gateway calls a ForwardAuth endpoint on Core's internal listener once per request. Core
+1. **Admission.** On the routes that have one, the gateway's ForwardAuth middleware calls an endpoint on Core's
+   internal listener ([gateway routing](docs/architecture.md#gateway-routing)). Core
    resolves the caller and returns the identity as a header on the forwarded request. Downstream handlers use
    that identity and do not validate the session again.
 2. **Operation.** GraphQL resolvers delegate to application services in `internal/app/`, which call ports
@@ -66,7 +68,7 @@ See [docs/data-model.md](docs/data-model.md).
 ## Events
 
 An intent commits its outbox rows in the same transaction as its domain state. Core relays them to NATS
-JetStream, where consumers handle notifications, search indexing and contribution reporting.
+JetStream, where consumers handle activity, notifications, search indexing and contribution reporting.
 
 See [docs/events-notifications-search.md](docs/events-notifications-search.md).
 
