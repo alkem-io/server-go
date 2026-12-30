@@ -278,15 +278,14 @@ func (s notificationTransports) covered(targets []app.NotificationPushTarget, pu
 }
 
 // takes is whether a registration takes a push of the purpose and type, and its configured app. A Matrix pusher takes
-// the per-event Matrix push only, which nothing else takes (#375). A browser takes no activity push: the activity stream
-// is pushed to phones and tablets only (the user, 2026-12-30). iOS ends an app whose VoIP push reports no call, and
+// the per-event Matrix push only, which nothing else takes (#375). iOS ends an app whose VoIP push reports no call, and
 // only a configured app knows what a call push is. A phone app with declared push types takes only those, unless the
 // push is a message or activity that no live registration on its platform takes by its list (covered, nil for none):
 // then it falls back to the platform's other apps, so signing out of one app hands its pushes to the other
 // (messaging-app, 2026-12-29, #455). A call never falls back.
 func (s notificationTransports) takes(target app.NotificationPushTarget, purpose, pushType string, covered map[string]bool) (pushApp, bool) {
 	pusher := target.Class == "pusher"
-	if pusher != (purpose == kind.ChatMatrixEventPurpose) || target.Class == "browser" && pushType == app.PushTypeActivity {
+	if pusher != (purpose == kind.ChatMatrixEventPurpose) {
 		return pushApp{}, false
 	}
 	var configured pushApp
