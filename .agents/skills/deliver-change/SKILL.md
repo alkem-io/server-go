@@ -45,6 +45,7 @@ link to it from the others. Remove what the change makes untrue; do not leave an
 Run `pre-pr-check`. At minimum:
 
 ```sh
+git fetch origin develop --tags            # the migration gate reads the release tags
 make check-gates drift-checks lint
 make schema-check                          # schema, migrations or seed rows changed
 scripts/dev-test.sh <packages touched>

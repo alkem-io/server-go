@@ -56,7 +56,8 @@ they are not running, gives the run a database and a Redis of its own and passes
 ([Tests](docs/development.md#tests)). Code behind the `vips` build tag (`cmd/file`, `internal/adapter/imaging`)
 needs libvips, CGO and `make vips-check`; everything else builds without it.
 
-Before you push, run what CI runs: `make check-gates drift-checks lint`, `make schema-check` when the schema,
+Before you push, fetch `develop` with its tags (`git fetch origin develop --tags`; the migration gate reads the
+release tags) and run what CI runs: `make check-gates drift-checks lint`, `make schema-check` when the schema,
 the migrations or the seed rows changed, and the tests of the packages you touched.
 
 ## Where a change goes

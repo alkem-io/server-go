@@ -45,13 +45,14 @@ CI runs on every pull request, on pushes to `develop` and `main`, and nightly on
 | `gate-selftests` | `make check-gate-selftests`: the unit tests of the gate scripts |
 | `gates` | `make check-gates`: the source gates |
 | `drift` | `make drift-checks`: generated code is current |
-| `schema` | `scripts/schema-check.sh`: the migrations apply, match `db/schema.sql` and `db/seed/`, and the guard checks pass |
+| `schema` | The released-migrations gate, then `scripts/schema-check.sh`: the migrations apply, match `db/schema.sql` and `db/seed/`, and the guard checks pass |
 | `lint` | Full build, `go vet` and golangci-lint over the whole module |
 | `test` | The test suite with the race detector and live services, in five shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`) |
 | `coverage` | The coverage ratchet against `coverage.baseline`, over the shards' profiles |
 | `vips` | `make vips-check`: the libvips-tagged code |
 | `govulncheck` | Vulnerability scan of the builds |
 | `build-image` | Builds the images when `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum` changed |
+| `postgres-image` | On `develop` only: publishes the PostgreSQL image with the native extension that CI uses |
 | `ci-ok` | One result for the run: it fails when any job above failed or was cancelled |
 
 `lint`, `test` and `vips` start together with `gates`, `schema` and `drift`, not after them. Draft pull
@@ -60,9 +61,11 @@ job reads (documentation, the other workflows, the CodeRabbit configuration) sti
 heavy steps skipped (`tools/gates/docs_only.py`). The `sonarqube` and `trivy` jobs are advisory. A failed
 nightly run opens an issue, or comments on the open one.
 
-Run the same checks locally before you push:
+Run the same checks locally before you push. The released-migrations gate reads the release tags, so fetch
+them first:
 
 ```sh
+git fetch origin develop --tags
 make check-gates drift-checks lint
 make schema-check        # when the schema, the migrations or the seed rows changed
 scripts/dev-test.sh ./path/to/changed/package/...

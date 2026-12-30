@@ -7,6 +7,7 @@
 <!-- Tick what you ran. Leave a box empty and say why when a check does not apply. -->
 
 - [ ] `make check-gates drift-checks`
+- [ ] `make check-gate-selftests` (a file under `tools/gates/` changed)
 - [ ] `make lint`
 - [ ] `make schema-check` (the schema, the migrations or the rows under `db/seed/` changed)
 - [ ] Tests of the packages touched: <!-- the command, for example scripts/dev-test.sh ./internal/app/... -->
