@@ -19,6 +19,7 @@ const matrixForwardAuthPath = "/internal/forward-auth/matrix"
 type matrixRuntime struct {
 	search       *app.MessageSearch
 	gateway      *matrixclient.Gateway
+	slots        matrixclient.SyncSlots
 	routes, peek func(chi.Router)
 	public       func(chi.Router)
 }
@@ -54,7 +55,7 @@ func (m *matrixRuntime) mountPublic(r chi.Router) {
 
 func (m *matrixRuntime) mount(r chi.Router, logger *zap.Logger) {
 	r.Group(func(r chi.Router) {
-		r.Use(m.gateway.Boundary)
+		r.Use(m.slots.Middleware(matrixSlotPath), m.gateway.Boundary)
 		r.Method(http.MethodGet, matrixForwardAuthPath, m.forwardAuth(logger))
 		preflight := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 		r.Options("/_matrix/client/v1/media/*", preflight)
@@ -71,6 +72,17 @@ func (m *matrixRuntime) mount(r chi.Router, logger *zap.Logger) {
 			Routes: m.peek,
 		})
 	})
+}
+
+// matrixSlotPath is the Matrix path a request serves: for ForwardAuth's admission the forwarded one, so a sync holds its
+// slot from its admission on.
+func matrixSlotPath(r *http.Request) string {
+	if r.URL.Path == matrixForwardAuthPath {
+		if u, err := url.ParseRequestURI(r.Header.Get("X-Forwarded-Uri")); err == nil {
+			return u.Path
+		}
+	}
+	return r.URL.Path
 }
 
 func (m *matrixRuntime) forwardAuth(logger *zap.Logger) http.Handler {

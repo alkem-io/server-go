@@ -48,7 +48,7 @@ func TestNativeSlidingSnapshotUsesSelectedTimelineAndActualActivity(t *testing.T
 		require.NoError(t, err)
 	}
 	viewerCtx := conversationCreateActor(ctx, viewer)
-	before, err := store.ReadConversationSync(viewerCtx, app.ConversationSyncRead{})
+	before, err := store.ReadConversationSync(viewerCtx, app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}})
 	require.NoError(t, err)
 	live := write(one, author, 5, false)
 	write(three, author, 8, false)
@@ -63,7 +63,7 @@ func TestNativeSlidingSnapshotUsesSelectedTimelineAndActualActivity(t *testing.T
 	read := registeredStore(t, pgscope.New(traced)).WithNativeRoster(ReadNativeRosterHolders)
 	trace.names = nil
 	selected := []uuid.UUID{}
-	page, err := read.ReadConversationSync(viewerCtx, app.ConversationSyncRead{Since: &before.Next, Markers: true,
+	page, err := read.ReadConversationSync(viewerCtx, app.ConversationSyncRead{Since: &before.Next, Markers: true, ConversationRooms: []uuid.UUID{},
 		SelectRooms: func(rooms []app.ConversationSyncRoom) map[uuid.UUID]app.ConversationSyncWindow {
 			for _, room := range rooms {
 				if room.IsConversation {

@@ -42,12 +42,7 @@ WITH joined AS MATERIALIZED (
 )
 SELECT r.id, r.is_conversation::boolean AS is_conversation,
        COALESCE(viewer.display_name, '')::text AS viewer_name,
-       COALESCE(CASE WHEN r.is_conversation AND r.kind = 'direct' THEN CASE
-         WHEN split_part(r.pair_key, ':', 1)::uuid = bound_actor()
-           THEN split_part(r.pair_key, ':', 2)::uuid
-         WHEN split_part(r.pair_key, ':', 2)::uuid = bound_actor()
-           THEN split_part(r.pair_key, ':', 1)::uuid
-       END END, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS direct_peer,
+       COALESCE(CASE WHEN r.is_conversation AND r.kind = 'direct' THEN r.pair_key END, '')::text AS pair_key,
        COALESCE(h.actor_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS hero_actor,
        COALESCE(hero.display_name, '')::text AS hero_name,
        COALESCE(h.others, 0)::bigint AS others,
@@ -110,6 +105,31 @@ WHERE EXISTS (
     AND NOT pg_visible_in_snapshot(mark.tx, sqlc.arg(previous_snapshot)::text::pg_snapshot)
     AND (mark.kind = 'receipt' OR mark.reader_id = bound_actor())
 );
+
+-- name: NativeSyncConversationScope :many
+-- The reader's direct and group rooms, from the live credentials the projection's conversation scope starts from, each
+-- with a direct room's pair key and whether a change mark (MarkRoomChanges) is after the client's snapshot.
+SELECT DISTINCT r.id::uuid AS room_id, COALESCE(CASE WHEN r.kind = 'direct' THEN r.pair_key END, '')::text AS pair_key,
+       COALESCE(NOT pg_visible_in_snapshot(r.change_tx, sqlc.arg(previous_snapshot)::text::pg_snapshot), false)::boolean AS marked
+FROM credential c
+CROSS JOIN LATERAL (
+  SELECT r.id, r.kind, r.pair_key, r.change_tx FROM room r WHERE r.id = c.resource_id AND r.kind IN ('direct', 'group') OFFSET 0
+) r
+WHERE c.actor_id = bound_actor() AND c.resource_type = 'room' AND c.role::text IN ('member', 'admin')
+  AND (c.expires_at IS NULL OR c.expires_at > now());
+
+-- name: MarkRoomChanges :exec
+-- A write that changes what a sync shows of a direct or group room without a message row marks the room in its own
+-- transaction: each named entity that is such a room, and each such room where a named actor holds a role. A classic
+-- sync reads again only the rooms with a row or a mark its position does not show (#325). The mark wakes no sync.
+UPDATE room r SET change_tx = pg_current_xact_id()
+FROM (
+  SELECT unnest(sqlc.arg(entities)::uuid[]) AS id
+  UNION
+  SELECT c.resource_id FROM credential c
+  WHERE c.actor_id = ANY(sqlc.arg(entities)::uuid[]) AND c.resource_type = 'room' AND c.role::text IN ('member', 'admin')
+) marked
+WHERE r.id = marked.id AND r.kind IN ('direct', 'group');
 
 -- name: NativeSyncConversationTimeline :many
 -- The caller supplies only rooms authorized in this same read transaction. A write's transaction ID and retry key
@@ -286,22 +306,24 @@ ORDER BY CASE WHEN origin_server_ts < sqlc.arg(position)::bigint THEN origin_ser
 -- name: NativeSyncEventRelations :many
 -- An event's direct relations of the requested kinds, one page in either direction: each kind is one seek of its own
 -- index from the position (thread replies by root, annotations and edits by relation and kind), stopped at the page
--- size, and the kinds are merged by time. The room is a filter, never an index key (IS NOT DISTINCT FROM): the planner
--- would intersect the seek with the room's index and read the event's whole relation set, every row being in the room.
+-- size, and the kinds are merged by time. The seeks name no room: the event was read in the room, and its relations lie
+-- in its room (the relation's composite key; a thread reply's room is its root's, as every writer checks), while a room
+-- condition would make the planner take the event's relations for a few and read them all; the page's events are then
+-- read back from this room alone.
 SELECT child.id, child.origin_server_ts
 FROM unnest(sqlc.arg(kinds)::text[]) AS requested(kind)
 CROSS JOIN LATERAL (
   (SELECT m.id, m.origin_server_ts FROM message m
    WHERE requested.kind = 'thread' AND NOT sqlc.arg(forward)::boolean AND m.reply_root_id = sqlc.arg(event_id)::uuid
      AND m.origin_server_ts < COALESCE(sqlc.narg(from_ts)::bigint, 9007199254740992)
-     AND m.scope_id IS NOT DISTINCT FROM sqlc.arg(room_id)::uuid AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
      AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
    ORDER BY m.origin_server_ts DESC LIMIT sqlc.arg(page_size)::bigint)
   UNION ALL
   (SELECT m.id, m.origin_server_ts FROM message m
    WHERE requested.kind = 'thread' AND sqlc.arg(forward)::boolean AND m.reply_root_id = sqlc.arg(event_id)::uuid
      AND m.origin_server_ts > COALESCE(sqlc.narg(from_ts)::bigint, 0)
-     AND m.scope_id IS NOT DISTINCT FROM sqlc.arg(room_id)::uuid AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
      AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
    ORDER BY m.origin_server_ts LIMIT sqlc.arg(page_size)::bigint)
   UNION ALL
@@ -309,7 +331,7 @@ CROSS JOIN LATERAL (
    WHERE requested.kind <> 'thread' AND NOT sqlc.arg(forward)::boolean
      AND m.relation_id = sqlc.arg(event_id)::uuid AND m.relation_kind = requested.kind
      AND m.origin_server_ts < COALESCE(sqlc.narg(from_ts)::bigint, 9007199254740992)
-     AND m.scope_id IS NOT DISTINCT FROM sqlc.arg(room_id)::uuid AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
      AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
    ORDER BY m.origin_server_ts DESC LIMIT sqlc.arg(page_size)::bigint)
   UNION ALL
@@ -317,7 +339,7 @@ CROSS JOIN LATERAL (
    WHERE requested.kind <> 'thread' AND sqlc.arg(forward)::boolean
      AND m.relation_id = sqlc.arg(event_id)::uuid AND m.relation_kind = requested.kind
      AND m.origin_server_ts > COALESCE(sqlc.narg(from_ts)::bigint, 0)
-     AND m.scope_id IS NOT DISTINCT FROM sqlc.arg(room_id)::uuid AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
      AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
    ORDER BY m.origin_server_ts LIMIT sqlc.arg(page_size)::bigint)
 ) child

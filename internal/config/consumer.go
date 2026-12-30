@@ -24,12 +24,8 @@ func LoadCore() (*Config, error) {
 		return nil, err
 	}
 	if matrixConfigurationPresent(inputs) {
-		cfg.Matrix, err = loadMatrix(inputs)
-		if err != nil {
-			return nil, logging.Diagnostic("validate Matrix settings").Annotate(err)
-		}
-		if err := cfg.Matrix.Sync.Validate(devtoken.DecodeKey(cfg.Matrix.Sync.TokenKey)); err != nil {
-			return nil, logging.Diagnostic("validate Matrix sync settings").Annotate(err)
+		if cfg.Matrix, err = loadCoreMatrix(inputs, cfg.DB.PoolMax); err != nil {
+			return nil, err
 		}
 	}
 	cfg.Notifications, err = loadNotificationProviders(inputs)
@@ -56,6 +52,21 @@ func LoadCore() (*Config, error) {
 		return nil, err
 	}
 	return cfg, inputs.Err()
+}
+
+// loadCoreMatrix reads and validates the Matrix settings, the sync runtime and its database slots.
+func loadCoreMatrix(inputs *Inputs, poolMax int) (Matrix, error) {
+	m, err := loadMatrix(inputs)
+	if err != nil {
+		return Matrix{}, logging.Diagnostic("validate Matrix settings").Annotate(err)
+	}
+	if err := m.Sync.Validate(devtoken.DecodeKey(m.Sync.TokenKey)); err != nil {
+		return Matrix{}, logging.Diagnostic("validate Matrix sync settings").Annotate(err)
+	}
+	if m.Sync.DBSlots, err = syncDBSlots(inputs, poolMax); err != nil {
+		return Matrix{}, logging.Diagnostic("validate Matrix sync settings").Annotate(err)
+	}
+	return m, nil
 }
 
 func consumerBackoff(value string) ([]time.Duration, error) {

@@ -40,6 +40,9 @@ func (s *Store) UpdateConversation(ctx context.Context, in app.ConversationUpdat
 		if err != nil || in.Change == app.ConversationKick || in.Change == app.ConversationBan || in.Change == app.ConversationUnban {
 			return err
 		}
+		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{in.Room}); err != nil { // a name, avatar or role leaves no row
+			return err
+		}
 		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
 			RoomID: in.Room, WakeChannel: pgscope.NativeStreamChannel,
 		})

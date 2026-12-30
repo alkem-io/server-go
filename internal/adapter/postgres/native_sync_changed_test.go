@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -11,6 +12,7 @@ import (
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -142,4 +144,57 @@ func TestConversationSyncReportsLeavesOfServedRooms(t *testing.T) {
 	require.Len(t, page.Left, 1, "only the served room reports its leave")
 	require.Equal(t, served, page.Left[0].ScopeID)
 	require.Equal(t, viewer.String(), *page.Left[0].StateKey)
+}
+
+// A classic sync continuing from its delivery record (KeepDelivered) reads the state of only the rooms with a row after
+// its position, and keeps the others with the presence peers recorded for them (#325). A room recorded without its
+// peers, as before #325, is read again when the sync asks for presence.
+func TestConversationSyncKeepsDeliveredRooms(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	viewer, peer, _ := creationTestActors(t, pool)
+	formation := &app.ConversationService{Rooms: registeredStore(t, pgscope.New(pool))}
+	create := func() uuid.UUID {
+		t.Helper()
+		room, err := formation.CreateConversation(conversationCreateActor(ctx, peer),
+			app.CreateConversationInput{Invitees: []uuid.UUID{viewer}})
+		require.NoError(t, err)
+		return room
+	}
+	quiet, busy := create(), create()
+	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
+	bound := conversationCreateActor(ctx, viewer)
+	first, err := store.ReadConversationSync(bound, app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}, Roster: true})
+	require.NoError(t, err)
+	require.Len(t, first.Rooms, 2)
+	served := map[uuid.UUID][]uuid.UUID{quiet: nil, busy: nil}
+	peers := map[uuid.UUID][]uuid.UUID{quiet: {viewer, peer}, busy: {viewer, peer}}
+	read := func(peers map[uuid.UUID][]uuid.UUID) app.ConversationSyncPage {
+		t.Helper()
+		page, err := store.ReadConversationSync(bound, app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}, Roster: true,
+			Since: &first.Next, KeepDelivered: true, DeliveredMembers: served, DeliveredPeers: peers, PresenceWait: time.Second})
+		require.NoError(t, err)
+		return page
+	}
+
+	idle := read(peers)
+	require.Empty(t, idle.Reread, "nothing changed: no room is read")
+	require.Len(t, idle.Rooms, 2, "both rooms are kept")
+	require.ElementsMatch(t, []uuid.UUID{viewer, peer}, idle.RoomFacts.PresencePeers(viewer), "a kept room's peers are its recorded ones")
+
+	_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,kind_id,sender_id,origin_server_ts,payload)
+ SELECT $1,t.id,$2,1,'{"body":"Kept rooms","refs":{"actors":[],"subjects":[]}}' FROM attribute_type t
+ WHERE t.namespace='native' AND t.name='text' AND t.kind='message'`, busy, peer)
+	require.NoError(t, err)
+	changed := read(peers)
+	require.Equal(t, map[uuid.UUID]bool{busy: true}, changed.Reread, "the room with a new row is read")
+	require.Equal(t, busy, changed.Rooms[0].ID, "the rooms read come first")
+
+	unrecorded := read(map[uuid.UUID][]uuid.UUID{busy: {viewer, peer}})
+	require.Equal(t, map[uuid.UUID]bool{busy: true, quiet: true}, unrecorded.Reread, "a room recorded without its peers is read")
+
+	_, err = store.ReadConversationSync(bound, app.ConversationSyncRead{Roster: true,
+		Since: &first.Next, KeepDelivered: true, DeliveredMembers: served, DeliveredPeers: peers})
+	require.ErrorIs(t, err, domain.ErrInvalid, "a continuing read that names no conversations is refused, as a full one is (#330)")
 }

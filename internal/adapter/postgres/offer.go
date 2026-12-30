@@ -126,9 +126,10 @@ func (s *Store) UpgradeOfferGuest(ctx context.Context, guest, user uuid.UUID) (b
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: user, Effective: user})
 	return writeValue(ctx, s, func(ctx context.Context, bound *BoundStore) (bool, error) {
 		upgraded, err := bound.q.UpgradeOfferGuest(ctx, sqlc.UpgradeOfferGuestParams{Guest: guest, Member: user})
-		if upgraded {
-			bound.recordAccessChange(accessActor, guest)
+		if err != nil || !upgraded {
+			return upgraded, err
 		}
-		return upgraded, err
+		bound.recordAccessChange(accessActor, guest)
+		return true, bound.q.MarkRoomChanges(ctx, []uuid.UUID{user}) // the rooms where the user now holds the guest's roles
 	})
 }

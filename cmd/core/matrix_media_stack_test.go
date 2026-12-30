@@ -568,7 +568,7 @@ func newMatrixMediaStack(t *testing.T, pool *pgxpool.Pool, principals matrixMedi
 	cfg := &config.Config{
 		Identity: config.Identity{PublicBaseURL: "https://platform.test"},
 		Matrix: config.Matrix{ServerName: "platform.test", PublicHomeserverURL: "https://platform.test",
-			MaxRequestBytes: 1 << 20, Sync: config.MatrixSync{TokenKey: strings.Repeat("ab", 32), MaxWait: 30 * time.Second}},
+			MaxRequestBytes: 1 << 20, Sync: config.MatrixSync{TokenKey: strings.Repeat("ab", 32), MaxWait: 30 * time.Second, DBSlots: 8}},
 	}
 	authConfig := buildAuthConfig(ctx, cfg, store, auth)
 	logger := zap.NewNop()

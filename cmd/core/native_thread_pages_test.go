@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,34 +29,56 @@ type convPlanNode struct {
 	Plans    []convPlanNode `json:"Plans"`
 }
 
-// convExaminedRows replays the named statement a route executed, with its binds and actor, under EXPLAIN ANALYZE and
-// returns the message rows each scan examined, by index ("" for a bitmap heap scan).
+// convExaminedRows replays the named statement a route executed, with its binds and actor, under EXPLAIN ANALYZE in
+// both plans PostgreSQL may run it with: the generic plan, as the pool runs it (plan_cache_mode=force_generic_plan),
+// and the plan for these binds. It returns the message rows each scan examined in the worse of the two, by index ("" for
+// a bitmap heap scan).
 func convExaminedRows(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, sample convRequestSample, statement string) map[string]float64 {
 	t.Helper()
 	at := slices.IndexFunc(sample.queries, func(q pgx.TraceQueryStartData) bool {
 		return strings.HasPrefix(q.SQL, "-- name: "+statement+" ")
 	})
 	require.NotEqual(t, -1, at, "the route runs %s", statement)
-	var raw []byte
-	require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `SELECT set_config('app.actor',$1::text,true), set_config('app.requester',$1::text,true)`, actor); err != nil {
-			return err
-		}
-		return tx.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+sample.queries[at].SQL, sample.queries[at].Args...).Scan(&raw)
-	}))
-	var plans []struct{ Plan convPlanNode }
-	require.NoError(t, json.Unmarshal(raw, &plans))
+	query := sample.queries[at]
+	binds := make([]string, len(query.Args))
+	for i := range binds {
+		binds[i] = fmt.Sprintf("$%d", i+1)
+	}
 	examined := map[string]float64{}
-	var visit func(convPlanNode)
-	visit = func(n convPlanNode) {
+	var visit func(map[string]float64, convPlanNode)
+	visit = func(rows map[string]float64, n convPlanNode) {
 		if n.Relation == "message" {
-			examined[n.Index] += (n.Rows + n.Removed) * n.Loops
+			rows[n.Index] += (n.Rows + n.Removed) * n.Loops
 		}
 		for _, kid := range n.Plans {
-			visit(kid)
+			visit(rows, kid)
 		}
 	}
-	visit(plans[0].Plan)
+	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
+		var raw []byte
+		require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `SELECT set_config('app.actor',$1::text,true), set_config('app.requester',$1::text,true),
+				set_config('plan_cache_mode',$2,true)`, actor, mode); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), "PREPARE examined_statement AS "+query.SQL); err != nil {
+				return err
+			}
+			// EXECUTE takes no bind parameters: the simple protocol writes the route's binds into it as literals.
+			err := tx.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE examined_statement("+strings.Join(binds, ",")+")",
+				append([]any{pgx.QueryExecModeSimpleProtocol}, query.Args...)...).Scan(&raw)
+			_, deallocated := tx.Exec(t.Context(), "DEALLOCATE examined_statement")
+			return errors.Join(err, deallocated)
+		}))
+		var plans []struct{ Plan convPlanNode }
+		require.NoError(t, json.Unmarshal(raw, &plans))
+		rows := map[string]float64{}
+		visit(rows, plans[0].Plan)
+		t.Logf("%s, %s: message rows examined by scan %v", statement, mode, rows)
+		if convSum(rows) >= convSum(examined) {
+			examined = rows
+		}
+	}
 	return examined
 }
 

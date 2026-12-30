@@ -60,7 +60,7 @@ func (s *Store) ReadConversationRelations(ctx context.Context, req app.Conversat
 			return picks, err
 		}
 		rows, err := b.q.NativeSyncEventRelations(ctx, sqlc.NativeSyncEventRelationsParams{
-			RoomID: req.Room, EventID: req.Event, Forward: req.Forward, FromTs: req.From, Kinds: req.Kinds, PageSize: size,
+			EventID: req.Event, Forward: req.Forward, FromTs: req.From, Kinds: req.Kinds, PageSize: size,
 		})
 		for _, row := range rows {
 			picks = append(picks, conversationEventEdge{id: row.ID, position: row.OriginServerTs})
