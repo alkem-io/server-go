@@ -1,6 +1,8 @@
 {{if eq . "navigation"}}), root_status AS MATERIALIZED (
- -- Every walked card uses the visibility of its top-level space.
- SELECT f.entity_id AS root,(f.value).string_value::text AS status FROM entity_fact f
+ -- Every walked card uses the visibility of its top-level space: one row holding the sorted roots and their values as
+ -- two aligned arrays, so each face finds its root's by a binary search (width_bucket), never by joining the values
+ SELECT array_agg(f.entity_id ORDER BY f.entity_id) AS roots,array_agg((f.value).string_value::text ORDER BY f.entity_id) AS statuses
+ FROM entity_fact f
  WHERE f.fact_id='visibility' AND f.entity_id=ANY(ARRAY(SELECT n.root FROM node n WHERE n.entity_type='space'))
 {{else}}), root_status AS MATERIALIZED (
  -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.

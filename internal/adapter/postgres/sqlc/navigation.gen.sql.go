@@ -308,11 +308,15 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $17::text[] IS NOT NULL FROM input i)
 ), tag_label AS MATERIALIZED (
- -- each owner's labels are read once by its key, whichever of its faces allow them, and each face keeps its own fields
- SELECT f.entity_id,l.value_id,l.sort_order,l.actor_id,f.allowed_fields,f.profile
- FROM (SELECT DISTINCT f.entity_id FROM tag_face f) k
+ -- each owner's labels are read once by its key, whichever of its faces allow them, and each face keeps its own fields:
+ -- an owner's node and actor faces carry their fields on its one row, so no label is matched by joining the faces again
+ SELECT k.entity_id,l.value_id,l.sort_order,l.actor_id,
+  (CASE WHEN p.profile THEN k.actor_fields ELSE k.node_fields END)::text[] AS allowed_fields,p.profile
+ FROM (SELECT f.entity_id,min(f.allowed_fields) FILTER (WHERE NOT f.profile) AS node_fields,
+   min(f.allowed_fields) FILTER (WHERE f.profile) AS actor_fields FROM tag_face f GROUP BY f.entity_id) k
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=k.entity_id OFFSET 0) l
- JOIN (SELECT DISTINCT f.entity_id,f.allowed_fields,f.profile FROM tag_face f) f ON f.entity_id=k.entity_id
+ CROSS JOIN (SELECT false AS profile UNION ALL SELECT true) p
+ WHERE CASE WHEN p.profile THEN k.actor_fields ELSE k.node_fields END IS NOT NULL
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
@@ -333,8 +337,10 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)) l
  GROUP BY l.entity_id
 ), root_status AS MATERIALIZED (
- -- Every walked card uses the visibility of its top-level space.
- SELECT f.entity_id AS root,(f.value).string_value::text AS status FROM entity_fact f
+ -- Every walked card uses the visibility of its top-level space: one row holding the sorted roots and their values as
+ -- two aligned arrays, so each face finds its root's by a binary search (width_bucket), never by joining the values
+ SELECT array_agg(f.entity_id ORDER BY f.entity_id) AS roots,array_agg((f.value).string_value::text ORDER BY f.entity_id) AS statuses
+ FROM entity_fact f
  WHERE f.fact_id='visibility' AND f.entity_id=ANY(ARRAY(SELECT n.root FROM node n WHERE n.entity_type='space'))
 ), own_role AS MATERIALIZED (
  -- the viewer's own live roles on the page spaces, one read of the viewer's credentials
@@ -376,8 +382,9 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  SELECT s.id,s.pinned,s.sort_order FROM space s WHERE s.id=ANY(ARRAY(
   SELECT f.id FROM faces f WHERE f.entity_type='space'))
 ), privacy AS MATERIALIZED (
- -- Reuse the requested facts by owner in the face projection.
- SELECT v.entity_id,(v.value).string_value='inherit' AS inherit
+ -- Reuse the requested facts by owner in the face projection: one row holding the owners' sorted keys and their values
+ -- as two aligned arrays, so each face finds its own by a binary search (width_bucket), never by joining the facts
+ SELECT array_agg(v.entity_id ORDER BY v.entity_id) AS ids,array_agg((v.value).string_value='inherit' ORDER BY v.entity_id) AS inherit
  FROM entity_fact v WHERE v.fact_id='parent_rights_policy' AND v.entity_id=ANY(ARRAY(
   SELECT f.id FROM faces f CROSS JOIN input i WHERE f.entity_type='space'
   AND 'isContentPublic'=ANY(CASE WHEN f.ref='actor' THEN i.actor_fields ELSE i.fields END)))
@@ -387,9 +394,9 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   n.held,n.entity_type,f.ref,f.handle,f.created_at,f.privileges::text[] AS privileges,
   CASE WHEN f.ref IN ('page','actor') THEN a.allowed_fields
    ELSE array_remove(array_remove(array_remove(array_remove(a.allowed_fields,'host'),'memberCount'),'membership'),'leads') END AS allowed_fields,
-  f.can_known,f.can_true,CASE WHEN s.id IS NOT NULL THEN st.status END::text AS status,
+  f.can_known,f.can_true,CASE WHEN s.id IS NOT NULL AND st.roots[width_bucket(f.root,st.roots)]=f.root THEN st.statuses[width_bucket(f.root,st.roots)] END::text AS status,
   CASE WHEN s.id IS NOT NULL THEN f.depth END::integer AS depth,
-  pv.inherit AS is_content_public,
+  CASE WHEN pv.ids[width_bucket(s.id,pv.ids)]=s.id THEN pv.inherit[width_bucket(s.id,pv.ids)] END::boolean AS is_content_public,
   s.pinned,s.sort_order,CASE WHEN f.ref='page' THEN COALESCE(f.own_roles,'{}') END::text[] AS own_roles,
   CASE WHEN f.ref='page' THEN COALESCE(f.lead_ids,'{}') END::uuid[] AS lead_ids,
   CASE WHEN COALESCE(rr.fixed_handle,f.handle) IS NOT NULL THEN rr.prefix||ARRAY[COALESCE(rr.fixed_handle,f.handle)] END::text[] AS url_parts,
@@ -398,8 +405,8 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  FROM node n LEFT JOIN faces f ON f.id=n.id CROSS JOIN input i
  LEFT JOIN tier a ON a.lead=(f.ref='actor') AND a.entity_type=f.entity_type AND a.privileges=f.privileges
  LEFT JOIN space_faces s ON s.id=f.id
- LEFT JOIN (SELECT DISTINCT v.entity_id,v.inherit FROM privacy v) pv ON pv.entity_id=s.id
- LEFT JOIN root_status st ON st.root=f.root
+ CROSS JOIN privacy pv
+ CROSS JOIN root_status st
  LEFT JOIN parent_type p ON p.id=f.parent
  LEFT JOIN route_rule rr ON rr.parent_type=p.entity_type AND rr.child_type=f.entity_type AND rr.depth=COALESCE(f.depth,0)
   AND entity_route_kind_matches(rr.child_kind,CASE WHEN rr.child_kind IS NOT NULL THEN public.authz_kind(f.id)::text END)

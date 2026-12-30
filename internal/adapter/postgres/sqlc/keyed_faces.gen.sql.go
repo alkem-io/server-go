@@ -1541,11 +1541,15 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $53::text[] IS NOT NULL FROM input i)
 ), tag_label AS MATERIALIZED (
- -- each owner's labels are read once by its key, whichever of its faces allow them, and each face keeps its own fields
- SELECT f.entity_id,l.value_id,l.sort_order,l.actor_id,f.allowed_fields,f.profile
- FROM (SELECT DISTINCT f.entity_id FROM tag_face f) k
+ -- each owner's labels are read once by its key, whichever of its faces allow them, and each face keeps its own fields:
+ -- an owner's node and actor faces carry their fields on its one row, so no label is matched by joining the faces again
+ SELECT k.entity_id,l.value_id,l.sort_order,l.actor_id,
+  (CASE WHEN p.profile THEN k.actor_fields ELSE k.node_fields END)::text[] AS allowed_fields,p.profile
+ FROM (SELECT f.entity_id,min(f.allowed_fields) FILTER (WHERE NOT f.profile) AS node_fields,
+   min(f.allowed_fields) FILTER (WHERE f.profile) AS actor_fields FROM tag_face f GROUP BY f.entity_id) k
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=k.entity_id OFFSET 0) l
- JOIN (SELECT DISTINCT f.entity_id,f.allowed_fields,f.profile FROM tag_face f) f ON f.entity_id=k.entity_id
+ CROSS JOIN (SELECT false AS profile UNION ALL SELECT true) p
+ WHERE CASE WHEN p.profile THEN k.actor_fields ELSE k.node_fields END IS NOT NULL
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
