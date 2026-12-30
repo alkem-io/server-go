@@ -85,7 +85,7 @@ func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
 	require.Equal(t, &topic, read.Tagline)
 
 	for viewer, peer := range map[uuid.UUID]uuid.UUID{creator: recipient, recipient: creator} {
-		page, err := store.ReadConversationSync(conversationCreateActor(t.Context(), viewer), app.ConversationSyncRead{})
+		page, err := store.ReadConversationSync(conversationCreateActor(t.Context(), viewer), app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}})
 		require.NoError(t, err)
 		require.True(t, slices.ContainsFunc(page.Rooms, func(room app.ConversationSyncRoom) bool {
 			return room.ID == direct && room.DirectPeer == peer && room.State.Name == ""

@@ -75,9 +75,6 @@ WITH RECURSIVE root AS MATERIALIZED (
  WHERE $4::uuid[] IS NULL OR d.id=ANY($4::uuid[])
  UNION ALL SELECT e.id,e.entity_type FROM entity e WHERE $1::uuid IS NULL
  AND $3::uuid[] IS NULL AND e.id=ANY($4::uuid[])
- UNION ALL SELECT e.id,e.entity_type FROM entity e WHERE $1::uuid IS NULL
- AND $3::uuid[] IS NULL AND $4::uuid[] IS NULL
- AND (e.entity_type='room' OR e.entity_type=ANY($2::public.authz_entity_type[]))
  UNION ALL SELECT e.id,e.entity_type FROM conversation_scope s
  CROSS JOIN LATERAL (SELECT e.id,e.entity_type FROM entity e WHERE e.id=s.id OFFSET 0) e
 ), targets AS MATERIALIZED (

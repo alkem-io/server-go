@@ -36,9 +36,6 @@ WITH RECURSIVE root AS MATERIALIZED (
  WHERE sqlc.narg(node_ids)::uuid[] IS NULL OR d.id=ANY(sqlc.narg(node_ids)::uuid[])
  UNION ALL SELECT e.id,e.entity_type FROM entity e WHERE sqlc.narg(root_id)::uuid IS NULL
  AND sqlc.narg(conversation_rooms)::uuid[] IS NULL AND e.id=ANY(sqlc.narg(node_ids)::uuid[])
- UNION ALL SELECT e.id,e.entity_type FROM entity e WHERE sqlc.narg(root_id)::uuid IS NULL
- AND sqlc.narg(conversation_rooms)::uuid[] IS NULL AND sqlc.narg(node_ids)::uuid[] IS NULL
- AND (e.entity_type='room' OR e.entity_type=ANY(sqlc.arg(space_types)::public.authz_entity_type[]))
  UNION ALL SELECT e.id,e.entity_type FROM conversation_scope s
  CROSS JOIN LATERAL (SELECT e.id,e.entity_type FROM entity e WHERE e.id=s.id OFFSET 0) e
 ), targets AS MATERIALIZED (
