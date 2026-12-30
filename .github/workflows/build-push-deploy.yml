@@ -4,7 +4,7 @@
 # branch the run is started on: a feature branch can be tried on an environment before it merges, and the next merge to
 # develop moves dev back to develop. The environment is set up from alkem-io/dev-orchestration, phoenix/.
 # It builds and rolls out every image scripts/ci/deploy.sh names: PostgreSQL through build-push-postgres.yml, restarted
-# only when its image changed, and the capture through the environment's Kratos release.
+# only when its image changed, and the capture in the init containers of Kratos.
 #
 # One run at a time holds an environment. On dev a newer run can cancel the older one once its images are built.
 name: Build, Push & Deploy

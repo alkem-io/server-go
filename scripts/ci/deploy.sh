@@ -89,7 +89,7 @@ tag() {
 }
 
 start() {
-  local name version
+  local name
   local -A ref
   # Every tag first, so a missing one moves nothing.
   for name in "${images[@]}"; do
@@ -104,11 +104,9 @@ start() {
         ;;
       kratos-capture)
         # Kratos's init containers install and verify Core's capture in its database, and Core accepts only its own
-        # commit's capture. The release keeps its chart version and values, so Helm's state stays true
-        # (dev-orchestration phoenix/base/kratos/kratos-upgrade.sh).
-        version=$(helm get metadata kratos --output json | jq -r .version)
-        helm upgrade kratos kratos --repo https://k8s.ory.sh/helm/charts --version "$version" --reuse-values \
-          --set-string capture.image="${ref[kratos-capture]}"
+        # commit's capture.
+        kubectl set image deployment/kratos "capture-install=${ref[kratos-capture]}" \
+          "capture-verify=${ref[kratos-capture]}"
         ;;
       migration) ;; # Core's migrate init container, moved with Core in one rollout.
       core) kubectl set image deployment/core "core=${ref[core]}" "migrate=${ref[migration]}" ;;
