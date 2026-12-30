@@ -18,10 +18,12 @@ One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/fi
 | `psql` (PostgreSQL 18 client) | — | `make migrate-version`, schema checks against an external database |
 | sqlc | pinned in `scripts/ci/check.sh` (`sqlc` case) | `make sqlc` |
 | gqlgen | pinned in `go.mod`, run through `tools/gqlgen` | `make gqlgen` |
+| go-apispec | the `tool` directive in `go.mod` | `make openapi` |
 | golangci-lint v2 | pinned in `scripts/ci/check.sh` and `.github/workflows/ci.yml` | `make lint`, `make vips-check` |
 | libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file` and `internal/adapter/imaging` with the `vips` build tag |
 
-gqlgen needs no separate installation: `make gqlgen` runs it with `go run`. sqlc and golangci-lint must be on
+gqlgen and go-apispec need no separate installation: `make gqlgen` runs gqlgen with `go run`, and `make openapi`
+runs go-apispec with `go tool`, built against the module's own `golang.org/x/tools`. sqlc and golangci-lint must be on
 `PATH`.
 
 Core, Collaboration and the migrator build with `CGO_ENABLED=0`. Code that needs libvips is behind the `vips`
@@ -145,6 +147,7 @@ Run `make <target>` from the repository root.
 | `test-collaboration-e2e` | Installs the JavaScript client's packages and runs the `e2e`-tagged Collaboration tests; fails when one is skipped. Needs Node. |
 | `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
 | `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-privileges`, `gen-connections`, `sqlc`, `gqlgen`. |
+| `openapi` | Regenerates the root `openapi.yaml`, Core's REST surface, with go-apispec. Not part of `generate` or `drift-checks`. |
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |
 | `check-gates` | All source gates that need no database. |
 | `check-gate-selftests` | Unit tests of the gate scripts in `tools/gates`. |
@@ -169,6 +172,7 @@ Generated files are never edited by hand. Change the source, run the generator, 
 | `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
 | `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
 | `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |
+| `make openapi` (go-apispec; the packages are the Makefile's `OPENAPI_PACKAGES`, the title and licence `apispec.yaml`) | Core's route registrations and handlers in `cmd/core`, `internal/adapter/http` and `internal/adapter/matrixclient` | `openapi.yaml`, not yet complete: go-apispec misses routes and paths (its open issues are listed in #434). The File and Collaboration specs have their own targets |
 
 Add the migration SQL before running `make generate`. sqlc reads the migration files and gqlgen reads the
 generated connection types.
