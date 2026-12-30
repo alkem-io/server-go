@@ -105,18 +105,24 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	elementX := strings.Replace(elementWeb, `"dont_notify"`, "", 1)
 	request(outsider, http.MethodPut, rulePath, elementWeb, http.StatusForbidden)
 	request(writer, http.MethodPut, rulePath, strings.Replace(elementWeb, "dont_notify", "notify", 1), http.StatusMethodNotAllowed)
-	request(writer, http.MethodPut, "/v3/pushrules/global/room/"+url.PathEscape(roomID), `{"actions":["notify",{"set_tweak":"highlight"}]}`, http.StatusMethodNotAllowed)
-	request(writer, http.MethodDelete, "/v3/pushrules/global/sender/"+url.PathEscape(roomID), "", http.StatusMethodNotAllowed)
+	roomRule := "/v3/pushrules/global/room/" + url.PathEscape(roomID) // mentions only, beside the mute (#375)
+	request(writer, http.MethodPut, roomRule, `{"actions":["coalesce"]}`, http.StatusBadRequest)
+	request(writer, http.MethodGet, roomRule, "", http.StatusNotFound) // an unknown action stores nothing
+	request(writer, http.MethodPut, roomRule, `{"actions":[]}`, http.StatusOK)
+	require.JSONEq(t, `{"rule_id":"`+roomID+`","default":false,"enabled":true,"actions":[]}`, string(request(writer, http.MethodGet, roomRule, "", http.StatusOK)))
+	request(writer, http.MethodDelete, roomRule, "", http.StatusOK)
+	request(writer, http.MethodDelete, roomRule, "", http.StatusNotFound)
 	request(writer, http.MethodDelete, "/v3/pushrules/global/override/.m.rule.master", "", http.StatusMethodNotAllowed)
 	request(writer, http.MethodPut, rulePath+"/enabled", `{"enabled":false}`, http.StatusMethodNotAllowed)
 	request(writer, http.MethodPut, rulePath+"/actions", `{"actions":["notify"]}`, http.StatusMethodNotAllowed)
-	request(writer, http.MethodGet, rulePath, "", http.StatusNotFound) // no such rule until the room is muted
+	request(writer, http.MethodGet, rulePath, "", http.StatusNotFound)
 	request(writer, http.MethodPut, rulePath, elementWeb, http.StatusOK)
 	rule := fmt.Sprintf(`{"rule_id":%q,"default":false,"enabled":true,"actions":[],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID, roomID)
 	require.JSONEq(t, rule, readRule())
 	require.Contains(t, string(request(writer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), `".m.rule.room_one_to_one"`)
 	require.NotContains(t, string(request(peer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), roomID)
-	require.NotContains(t, string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)), app.MatrixMutedTag, "the mute reaches the wire as its rule only (#453)")
+	require.NotContains(t, string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)), app.InternalRoomTagPrefix,
+		"Core's own tags never reach the wire (#453)")
 	var classicPos struct {
 		NextBatch string `json:"next_batch"`
 	}
@@ -138,12 +144,8 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	request(writer, http.MethodPut, rulePath, elementX, http.StatusOK)
 	require.JSONEq(t, rule, readRule())
 	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
-	// A notification level is set only as its push rule: the tag route takes none of its tags (#453).
-	for _, tag := range app.MatrixNotificationTags {
-		request(writer, http.MethodPut, authorTags+"/"+tag, "{}", http.StatusBadRequest)
-		request(writer, http.MethodDelete, authorTags+"/"+tag, "", http.StatusBadRequest)
-	}
-	require.Empty(t, readRule(), "a refused tag mutes nothing")
+	request(writer, http.MethodPut, authorTags+"/"+app.MatrixMutedTag, "{}", http.StatusBadRequest) // a push rule, not a client tag (#453)
+	require.Empty(t, readRule())
 	request(writer, http.MethodDelete, authorTags+"/m.favourite", "", http.StatusOK)
 	request(writer, http.MethodDelete, authorTags+"/u.project", "", http.StatusOK)
 	var next slidingTagsReply

@@ -46,10 +46,12 @@ const NativeMatrixPreferences = `-- name: NativeMatrixPreferences :many
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
   AND (($1::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','chat_folders','device_notifications'))
-    OR (($2::boolean OR cardinality($3::uuid[])>0) AND t.name IN ('room_tags','marked_unread','push_rules')))
+    OR (($2::boolean OR cardinality($3::uuid[])>0) AND t.name IN ('room_tags','marked_unread'))
+    -- the account push rules, rendered with the room levels of a read of every tagged room (#375)
+    OR ($2::boolean AND t.name='push_rules'))
 ), keys AS (
   SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN $4::text ELSE '' END AS state_key
-  FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread','push_rules')
+  FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread')
 )
 SELECT k.name,NULL::uuid AS room,a.value FROM keys k
 CROSS JOIN LATERAL (
@@ -60,7 +62,7 @@ UNION ALL
 SELECT k.name,a.state_key::uuid AS room,a.value
 FROM kinds k
 JOIN entity_actor_attribute a ON a.entity_id=bound_actor() AND a.actor_id=bound_actor() AND a.attribute_type_id=k.id
-WHERE k.name IN ('room_tags','marked_unread','push_rules') AND $2::boolean
+WHERE k.name IN ('room_tags','marked_unread') AND $2::boolean
 UNION ALL
 SELECT k.name,a.state_key::uuid AS room,a.value
 FROM kinds k
@@ -87,8 +89,7 @@ type NativeMatrixPreferencesRow struct {
 	Value []byte
 }
 
-// Room account data (tags, marked unread) and the push settings keyed by the reader itself: every room's for a read
-// of all tagged rooms,
+// Room account data (tags, marked unread): every room's for a read of all tagged rooms,
 // else the named rooms', matched in the index condition, so each kind is read once however many rooms are named.
 func (q *Queries) NativeMatrixPreferences(ctx context.Context, arg NativeMatrixPreferencesParams) ([]NativeMatrixPreferencesRow, error) {
 	rows, err := q.db.Query(ctx, NativeMatrixPreferences,
@@ -840,7 +841,7 @@ const NativeSyncUnread = `-- name: NativeSyncUnread :many
 WITH whole AS MATERIALIZED (
   -- Each requested room once, with the reader's room-wide receipt.
   SELECT requested.id,COALESCE(receipt.ts,0) AS ts
-  FROM (SELECT DISTINCT unnest($5::uuid[]) AS id) requested
+  FROM (SELECT DISTINCT unnest($4::uuid[]) AS id) requested
   CROSS JOIN LATERAL (
     SELECT max(mark.target_ts) AS ts FROM read_marker mark
     WHERE mark.room_id=requested.id AND mark.reader_id=$2::uuid
@@ -860,8 +861,8 @@ WITH whole AS MATERIALIZED (
   ) kind
   WHERE m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM $2::uuid
     AND NOT message_redacted(m.id)
-    AND (kind.name='call_notify' AND m.payload->>'type'=ANY($6::text[])
-      OR kind.name IN ('text','media','sticker','replace') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
+    AND (kind.name='call_notify' AND m.payload->>'type'=ANY($5::text[])
+      OR kind.name IN ('text','media','replace') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
       OR kind.name IN ('member','reaction'))
 ), lane_receipts AS MATERIALIZED (
   -- The reader's receipt of each main or thread lane that has a row after the room-wide receipt.
@@ -883,9 +884,9 @@ WITH whole AS MATERIALIZED (
 ), mentioned AS (
   SELECT o.payload->>'message_id' AS event_key
   FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
-  WHERE $7::text IS NOT NULL
+  WHERE $6::text IS NOT NULL
     AND d.recipient_id=$2::uuid AND d.purpose='mention'
-    AND d.channel=$7::text AND d.state IN ('sending','sent','sent_unknown')
+    AND d.channel=$6::text AND d.state IN ('sending','sent','sent_unknown')
 )
 SELECT scope_id AS room_id,
   COALESCE(CASE WHEN $1::boolean AND name<>'call_notify' THEN reply_root_id END,
@@ -896,24 +897,22 @@ SELECT scope_id AS room_id,
   (payload ? 'mentions')::boolean AS has_mentions,
   COALESCE(payload#>'{mentions,actors}' ? $2::uuid::text,false)::boolean AS mentions_me,
   COALESCE(payload#>'{mentions,room}'='true'::jsonb,false)::boolean AS room_mention,
-  COALESCE(CASE WHEN payload->>'body' ~* ANY($3::text[]) THEN payload->>'body' END,'')::text AS body,
-  COALESCE(CASE WHEN name='call_notify' OR payload#>'{mentions,room}'='true'::jsonb OR payload->>'body' ~* $4::text
+  COALESCE(CASE WHEN $3::boolean OR NOT payload ? 'mentions' THEN payload->>'body' END,'')::text AS body,
+  COALESCE(CASE WHEN payload#>'{mentions,room}'='true'::jsonb OR NOT payload ? 'mentions' AND payload->>'body' ILIKE '%@room%'
     THEN sender_id END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS notifier,
-  (CASE WHEN name='call_notify' THEN payload#>'{content,m.mentions}' END)::jsonb AS call_mentions,
   (CASE WHEN name='call_notify' THEN payload->>'type' ELSE '' END)::text AS call_type,
   COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notification_type}' END,'')::text AS notification_type,
   COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notify_type}' END,'')::text AS notify_type
 FROM unread
 WHERE NOT EXISTS (SELECT FROM mentioned WHERE mentioned.event_key IN (unread.id::text,
   CASE WHEN unread.name='replace' THEN unread.relation_id::text END))
-GROUP BY 1,2,3,5,6,7,8,9,10,11,12,13,14
+GROUP BY 1,2,3,5,6,7,8,9,10,11,12,13
 `
 
 type NativeSyncUnreadParams struct {
 	ByThread       bool
 	Recipient      uuid.UUID
-	Cores          []string
-	AtRoom         string
+	Bodies         bool
 	Rooms          []uuid.UUID
 	CallTypes      []string
 	MentionChannel *string
@@ -930,7 +929,6 @@ type NativeSyncUnreadRow struct {
 	RoomMention      bool
 	Body             string
 	Notifier         uuid.UUID
-	CallMentions     []byte
 	CallType         string
 	NotificationType string
 	NotifyType       string
@@ -943,17 +941,16 @@ type NativeSyncUnreadRow struct {
 // A receipt is read by its key, the reader's own public or private receipt for a category, never by walking the room's
 // receipts: the room-wide keys for every room, a lane's keys only for a lane with rows after the room-wide receipt.
 // Each key holds its target's time.
-// The unread events grouped by every fact a default push rule's condition tests, each group evaluated by Core under the
-// reader's rules (#375): the message's intentional mentions, a ring's m.mentions as sent, the sender of an event that
-// may ask to notify the whole room (whose power level Core reads), and the body of a message that Core's body rules may
-// match (narrowed by their text, case-insensitively; Core decides on it, as it does for a single event).
+// The unread events grouped by what the push rules test, each group decided by Core under the reader's rules (#375):
+// the event's kind, notice and intentional mentions; its body for a body rule (the reader's keywords, or the legacy
+// mention rules of an event without m.mentions); and the sender of an event that may ask to notify the whole room,
+// whose power level Core reads.
 // A message whose mention reached the reader on the channel, and its edits, are covered by that mention.
 func (q *Queries) NativeSyncUnread(ctx context.Context, arg NativeSyncUnreadParams) ([]NativeSyncUnreadRow, error) {
 	rows, err := q.db.Query(ctx, NativeSyncUnread,
 		arg.ByThread,
 		arg.Recipient,
-		arg.Cores,
-		arg.AtRoom,
+		arg.Bodies,
 		arg.Rooms,
 		arg.CallTypes,
 		arg.MentionChannel,
@@ -976,10 +973,84 @@ func (q *Queries) NativeSyncUnread(ctx context.Context, arg NativeSyncUnreadPara
 			&i.RoomMention,
 			&i.Body,
 			&i.Notifier,
-			&i.CallMentions,
 			&i.CallType,
 			&i.NotificationType,
 			&i.NotifyType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const PushRuleReaders = `-- name: PushRuleReaders :many
+WITH conversations AS MATERIALIZED (
+  SELECT r.id,r.kind FROM room r WHERE r.id=ANY($2::uuid[])
+), members AS MATERIALIZED (
+  SELECT c.resource_id,count(DISTINCT c.actor_id) AS joined FROM credential c
+  WHERE c.resource_id=ANY(ARRAY(SELECT id FROM conversations WHERE kind IN ('direct','group')))
+    AND c.role::public.authz_relation=ANY(ARRAY['member','admin']::public.authz_relation[])
+    AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()) AND public.actor_active(c.actor_id)
+  GROUP BY c.resource_id
+), faces AS MATERIALIZED (
+  SELECT p.entity_id,p.display_name FROM profile p WHERE p.entity_id=ANY($1::uuid[])
+)
+SELECT pair.actor_id::uuid AS actor_id, pair.room_id::uuid AS room_id, r.kind::text AS room_kind,
+  tags.value AS tags, rules.value AS rules, COALESCE(face.display_name,'')::text AS display_name,
+  COALESCE(m.joined=2,false)::boolean AS one_to_one
+FROM ROWS FROM (unnest($1::uuid[]), unnest($2::uuid[])) pair(actor_id, room_id)
+JOIN conversations r ON r.id=pair.room_id
+CROSS JOIN LATERAL (
+  SELECT (SELECT id FROM attribute_type WHERE namespace='native' AND kind='actor_state' AND name='room_tags') AS tags_kind,
+         (SELECT id FROM attribute_type WHERE namespace='native' AND kind='actor_state' AND name='push_rules') AS rules_kind
+) k
+LEFT JOIN entity_actor_attribute tags ON tags.entity_id=pair.actor_id AND tags.actor_id=pair.actor_id
+  AND tags.attribute_type_id=k.tags_kind AND tags.state_key=pair.room_id::text
+LEFT JOIN entity_actor_attribute rules ON rules.entity_id=pair.actor_id AND rules.actor_id=pair.actor_id
+  AND rules.attribute_type_id=k.rules_kind AND rules.state_key=''
+LEFT JOIN faces face ON face.entity_id=pair.actor_id
+LEFT JOIN members m ON m.resource_id=pair.room_id
+`
+
+type PushRuleReadersParams struct {
+	Actors []uuid.UUID
+	Rooms  []uuid.UUID
+}
+
+type PushRuleReadersRow struct {
+	ActorID     uuid.UUID
+	RoomID      uuid.UUID
+	RoomKind    string
+	Tags        []byte
+	Rules       []byte
+	DisplayName string
+	OneToOne    bool
+}
+
+// Each requested (reader, room) pair's push rule state, read by key: the reader's tags of the room (its mute and room
+// rule), their account push rules and display name, the room's kind and, for a direct or group room, whether it has
+// two joined members (room_member_count == 2). Any other room's members are its space's, which are not counted.
+func (q *Queries) PushRuleReaders(ctx context.Context, arg PushRuleReadersParams) ([]PushRuleReadersRow, error) {
+	rows, err := q.db.Query(ctx, PushRuleReaders, arg.Actors, arg.Rooms)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PushRuleReadersRow
+	for rows.Next() {
+		var i PushRuleReadersRow
+		if err := rows.Scan(
+			&i.ActorID,
+			&i.RoomID,
+			&i.RoomKind,
+			&i.Tags,
+			&i.Rules,
+			&i.DisplayName,
+			&i.OneToOne,
 		); err != nil {
 			return nil, err
 		}

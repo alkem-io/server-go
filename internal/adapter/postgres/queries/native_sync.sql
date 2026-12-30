@@ -195,10 +195,12 @@ ORDER BY room.id, event.origin_server_ts DESC;
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
   AND ((sqlc.arg(preferences)::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','chat_folders','device_notifications'))
-    OR ((sqlc.arg(global_tags)::boolean OR cardinality(sqlc.narg(tag_rooms)::uuid[])>0) AND t.name IN ('room_tags','marked_unread','push_rules')))
+    OR ((sqlc.arg(global_tags)::boolean OR cardinality(sqlc.narg(tag_rooms)::uuid[])>0) AND t.name IN ('room_tags','marked_unread'))
+    -- the account push rules, rendered with the room levels of a read of every tagged room (#375)
+    OR (sqlc.arg(global_tags)::boolean AND t.name='push_rules'))
 ), keys AS (
   SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN sqlc.arg(device)::text ELSE '' END AS state_key
-  FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread','push_rules')
+  FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread')
 )
 SELECT k.name,NULL::uuid AS room,a.value FROM keys k
 CROSS JOIN LATERAL (
@@ -206,12 +208,11 @@ CROSS JOIN LATERAL (
     AND a.attribute_type_id=k.id AND a.state_key=k.state_key OFFSET 0
 ) a
 UNION ALL
--- Room account data (tags, marked unread) and the push settings keyed by the reader itself: every room's for a read
--- of all tagged rooms,
+-- Room account data (tags, marked unread): every room's for a read of all tagged rooms,
 SELECT k.name,a.state_key::uuid AS room,a.value
 FROM kinds k
 JOIN entity_actor_attribute a ON a.entity_id=bound_actor() AND a.actor_id=bound_actor() AND a.attribute_type_id=k.id
-WHERE k.name IN ('room_tags','marked_unread','push_rules') AND sqlc.arg(global_tags)::boolean
+WHERE k.name IN ('room_tags','marked_unread') AND sqlc.arg(global_tags)::boolean
 UNION ALL
 -- else the named rooms', matched in the index condition, so each kind is read once however many rooms are named.
 SELECT k.name,a.state_key::uuid AS room,a.value
@@ -381,7 +382,7 @@ WITH whole AS MATERIALIZED (
   WHERE m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM sqlc.arg(recipient)::uuid
     AND NOT message_redacted(m.id)
     AND (kind.name='call_notify' AND m.payload->>'type'=ANY(sqlc.arg(call_types)::text[])
-      OR kind.name IN ('text','media','sticker','replace') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
+      OR kind.name IN ('text','media','replace') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
       OR kind.name IN ('member','reaction'))
 ), lane_receipts AS MATERIALIZED (
   -- The reader's receipt of each main or thread lane that has a row after the room-wide receipt.
@@ -407,10 +408,10 @@ WITH whole AS MATERIALIZED (
     AND d.recipient_id=sqlc.arg(recipient)::uuid AND d.purpose='mention'
     AND d.channel=sqlc.narg(mention_channel)::text AND d.state IN ('sending','sent','sent_unknown')
 )
--- The unread events grouped by every fact a default push rule's condition tests, each group evaluated by Core under the
--- reader's rules (#375): the message's intentional mentions, a ring's m.mentions as sent, the sender of an event that
--- may ask to notify the whole room (whose power level Core reads), and the body of a message that Core's body rules may
--- match (narrowed by their text, case-insensitively; Core decides on it, as it does for a single event).
+-- The unread events grouped by what the push rules test, each group decided by Core under the reader's rules (#375):
+-- the event's kind, notice and intentional mentions; its body for a body rule (the reader's keywords, or the legacy
+-- mention rules of an event without m.mentions); and the sender of an event that may ask to notify the whole room,
+-- whose power level Core reads.
 SELECT scope_id AS room_id,
   COALESCE(CASE WHEN sqlc.arg(by_thread)::boolean AND name<>'call_notify' THEN reply_root_id END,
     '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS thread_root,
@@ -420,10 +421,9 @@ SELECT scope_id AS room_id,
   (payload ? 'mentions')::boolean AS has_mentions,
   COALESCE(payload#>'{mentions,actors}' ? sqlc.arg(recipient)::uuid::text,false)::boolean AS mentions_me,
   COALESCE(payload#>'{mentions,room}'='true'::jsonb,false)::boolean AS room_mention,
-  COALESCE(CASE WHEN payload->>'body' ~* ANY(sqlc.arg(cores)::text[]) THEN payload->>'body' END,'')::text AS body,
-  COALESCE(CASE WHEN name='call_notify' OR payload#>'{mentions,room}'='true'::jsonb OR payload->>'body' ~* sqlc.arg(at_room)::text
+  COALESCE(CASE WHEN sqlc.arg(bodies)::boolean OR NOT payload ? 'mentions' THEN payload->>'body' END,'')::text AS body,
+  COALESCE(CASE WHEN payload#>'{mentions,room}'='true'::jsonb OR NOT payload ? 'mentions' AND payload->>'body' ILIKE '%@room%'
     THEN sender_id END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS notifier,
-  (CASE WHEN name='call_notify' THEN payload#>'{content,m.mentions}' END)::jsonb AS call_mentions,
   (CASE WHEN name='call_notify' THEN payload->>'type' ELSE '' END)::text AS call_type,
   COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notification_type}' END,'')::text AS notification_type,
   COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notify_type}' END,'')::text AS notify_type
@@ -431,4 +431,35 @@ FROM unread
 -- A message whose mention reached the reader on the channel, and its edits, are covered by that mention.
 WHERE NOT EXISTS (SELECT FROM mentioned WHERE mentioned.event_key IN (unread.id::text,
   CASE WHEN unread.name='replace' THEN unread.relation_id::text END))
-GROUP BY 1,2,3,5,6,7,8,9,10,11,12,13,14;
+GROUP BY 1,2,3,5,6,7,8,9,10,11,12,13;
+
+-- name: PushRuleReaders :many
+-- Each requested (reader, room) pair's push rule state, read by key: the reader's tags of the room (its mute and room
+-- rule), their account push rules and display name, the room's kind and, for a direct or group room, whether it has
+-- two joined members (room_member_count == 2). Any other room's members are its space's, which are not counted.
+WITH conversations AS MATERIALIZED (
+  SELECT r.id,r.kind FROM room r WHERE r.id=ANY(sqlc.arg(rooms)::uuid[])
+), members AS MATERIALIZED (
+  SELECT c.resource_id,count(DISTINCT c.actor_id) AS joined FROM credential c
+  WHERE c.resource_id=ANY(ARRAY(SELECT id FROM conversations WHERE kind IN ('direct','group')))
+    AND c.role::public.authz_relation=ANY(ARRAY['member','admin']::public.authz_relation[])
+    AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()) AND public.actor_active(c.actor_id)
+  GROUP BY c.resource_id
+), faces AS MATERIALIZED (
+  SELECT p.entity_id,p.display_name FROM profile p WHERE p.entity_id=ANY(sqlc.arg(actors)::uuid[])
+)
+SELECT pair.actor_id::uuid AS actor_id, pair.room_id::uuid AS room_id, r.kind::text AS room_kind,
+  tags.value AS tags, rules.value AS rules, COALESCE(face.display_name,'')::text AS display_name,
+  COALESCE(m.joined=2,false)::boolean AS one_to_one
+FROM ROWS FROM (unnest(sqlc.arg(actors)::uuid[]), unnest(sqlc.arg(rooms)::uuid[])) pair(actor_id, room_id)
+JOIN conversations r ON r.id=pair.room_id
+CROSS JOIN LATERAL (
+  SELECT (SELECT id FROM attribute_type WHERE namespace='native' AND kind='actor_state' AND name='room_tags') AS tags_kind,
+         (SELECT id FROM attribute_type WHERE namespace='native' AND kind='actor_state' AND name='push_rules') AS rules_kind
+) k
+LEFT JOIN entity_actor_attribute tags ON tags.entity_id=pair.actor_id AND tags.actor_id=pair.actor_id
+  AND tags.attribute_type_id=k.tags_kind AND tags.state_key=pair.room_id::text
+LEFT JOIN entity_actor_attribute rules ON rules.entity_id=pair.actor_id AND rules.actor_id=pair.actor_id
+  AND rules.attribute_type_id=k.rules_kind AND rules.state_key=''
+LEFT JOIN faces face ON face.entity_id=pair.actor_id
+LEFT JOIN members m ON m.resource_id=pair.room_id;

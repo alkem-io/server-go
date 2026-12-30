@@ -26,27 +26,27 @@ JOIN entity_actor_attribute tags ON tags.entity_id=bound_actor() AND tags.actor_
 UPDATE entity_actor_attribute
 SET value=sqlc.arg(value)::jsonb,updated_at=now()
 WHERE entity_id=bound_actor() AND actor_id=bound_actor() AND attribute_type_id=sqlc.arg(kind)::uuid
-  AND state_key=sqlc.arg(key)::uuid::text AND value=sqlc.arg(previous)::jsonb;
+  AND state_key=sqlc.arg(key)::text AND value=sqlc.arg(previous)::jsonb;
 
--- name: MatrixActorStateForPairs :many
--- Each actor's native state of that name under the paired key: a room's tags, or the actor's own push settings. Each
--- distinct pair is read once by its key.
+-- name: ReadActorState :many
+SELECT value FROM entity_actor_attribute
+WHERE entity_id=bound_actor() AND actor_id=bound_actor() AND attribute_type_id=sqlc.arg(kind)::uuid
+  AND state_key=sqlc.arg(key)::text;
+
+-- name: MatrixRoomTagsForPairs :many
 SELECT pair.actor_id::uuid AS actor_id, pair.room_id::uuid AS room_id, tags.value
 FROM attribute_type kind
-CROSS JOIN (
-  SELECT DISTINCT p.actor_id, p.room_id FROM ROWS FROM (unnest(sqlc.arg(actors)::uuid[]), unnest(sqlc.arg(rooms)::uuid[])) p(actor_id, room_id)
-) pair
-CROSS JOIN LATERAL (
-  SELECT a.value FROM entity_actor_attribute a WHERE a.entity_id=pair.actor_id AND a.actor_id=pair.actor_id
-    AND a.attribute_type_id=kind.id AND a.state_key=pair.room_id::text OFFSET 0
-) tags
-WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name=sqlc.arg(name)::text;
+CROSS JOIN ROWS FROM (unnest(sqlc.arg(actors)::uuid[]), unnest(sqlc.arg(rooms)::uuid[])) pair(actor_id, room_id)
+JOIN entity_actor_attribute tags ON tags.entity_id=pair.actor_id AND tags.actor_id=pair.actor_id
+  AND tags.attribute_type_id=kind.id AND tags.state_key=pair.room_id::text
+WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags';
 
--- name: RemoveMatrixMemberRoomTag :exec
+-- name: RemoveMatrixMemberRoomTags :exec
+-- A departing member's tags of the room lose the named ones, edited in place.
 UPDATE entity_actor_attribute tags
-SET value=tags.value #- ARRAY['tags',sqlc.arg(tag)::text],updated_at=now()
+SET value=jsonb_set(tags.value,'{tags}',(tags.value->'tags') - sqlc.arg(tags)::text[]),updated_at=now()
 FROM attribute_type kind
 WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
   AND tags.attribute_type_id=kind.id AND tags.entity_id=sqlc.arg(member)::uuid
   AND tags.actor_id=sqlc.arg(member)::uuid AND tags.state_key=sqlc.arg(room)::uuid::text
-  AND tags.value->'tags' ? sqlc.arg(tag)::text;
+  AND tags.value->'tags' ?| sqlc.arg(tags)::text[];

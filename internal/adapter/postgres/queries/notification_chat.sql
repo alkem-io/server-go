@@ -1,26 +1,19 @@
 -- name: NotificationChatSource :one
 SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::text AS parent_type,
        author.id AS author_id, author.entity_type::text AS author_type,
-       -- A pushed edit's own text; a message's latest.
-       COALESCE(CASE WHEN sqlc.narg(edit_id)::uuid IS NOT NULL THEN pushed_edit.payload->>'body' END,edit.body,m.payload->>'body','')::text AS body,
-       -- The pushed event's own text, which a Matrix pusher's rules read: an edit's, else the message as sent.
-       COALESCE(CASE WHEN sqlc.narg(edit_id)::uuid IS NOT NULL THEN pushed_edit.payload->>'body' ELSE m.payload->>'body' END,'')::text AS event_body,
-       reply.sender_id AS reply_author,
+       COALESCE(edit.body,m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
        COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice,
        COALESCE(room_profile.display_name,'')::text AS room_name,
-       -- The pushed event's intentional mentions as stored: an edit's own, a message's, a call signal's m.mentions.
-       (CASE WHEN sqlc.narg(edit_id)::uuid IS NOT NULL THEN pushed_edit.payload->'mentions'
-             ELSE COALESCE(m.payload->'mentions',m.payload#>'{content,m.mentions}') END)::jsonb AS mentions,
-       -- The room's joined members, which room_member_count matches (Synapse's count, the sync summary's).
-       (SELECT count(DISTINCT c.actor_id) FROM credential c
-        WHERE c.resource_id=r.id AND c.role::public.authz_relation=ANY(ARRAY['member','admin']::public.authz_relation[])
-          AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()) AND public.actor_active(c.actor_id))::bigint AS joined
+       -- The pushed event as sent, which the push rules judge (#375): an edit's own, else the message's, never a later edit.
+       COALESCE(COALESCE(pushed.payload,m.payload)->>'body','')::text AS event_body,
+       (COALESCE(pushed.payload,m.payload) ? 'mentions')::boolean AS has_mentions,
+       COALESCE(COALESCE(pushed.payload,m.payload)#>'{mentions,room}'='true'::jsonb,false)::boolean AS room_mention
 FROM message m JOIN room r ON r.id=m.scope_id
+LEFT JOIN message pushed ON pushed.id=sqlc.narg(edit_id)::uuid AND pushed.relation_id=m.id
 LEFT JOIN profile room_profile ON room_profile.entity_id=r.id
 JOIN entity room_entity ON room_entity.id=r.id
 JOIN entity parent ON parent.id=room_entity.parent_id
 JOIN entity author ON author.id=m.sender_id
-LEFT JOIN message pushed_edit ON pushed_edit.id=sqlc.narg(edit_id)::uuid AND pushed_edit.relation_id=m.id
 LEFT JOIN message reply ON reply.id=sqlc.narg(reply_to)::uuid AND reply.scope_id=r.id
                          AND NOT message_redacted(reply.id)
 LEFT JOIN LATERAL (
@@ -31,8 +24,8 @@ LEFT JOIN LATERAL (
 ) edit ON true
 WHERE m.id=sqlc.arg(message_id)::uuid AND r.id=sqlc.arg(room_id)::uuid
   AND NOT message_redacted(m.id) AND public.actor_active(author.id)
-  -- A pushed edit that is gone or redacted is no source: its push is dropped as a removed message's is.
-  AND (sqlc.narg(edit_id)::uuid IS NULL OR (pushed_edit.id IS NOT NULL AND NOT message_redacted(pushed_edit.id)));
+  -- a pushed edit that is gone or redacted is no source
+  AND (sqlc.narg(edit_id)::uuid IS NULL OR pushed.id IS NOT NULL AND NOT message_redacted(pushed.id));
 
 -- name: RemoveChatNotificationRows :many
 WITH target AS MATERIALIZED (
@@ -56,10 +49,9 @@ SELECT DISTINCT recipient_id FROM removed;
 -- name: NotificationDigestRooms :many
 -- Resolve the recipient's room keys before asking for READ verdicts.
 WITH settings AS MATERIALIZED (
-    SELECT viewer.first_name, viewer_profile.display_name AS viewer_name, purpose.options, preference.email, preference.push
+    SELECT viewer.first_name, purpose.options, preference.email, preference.push
     FROM "user" viewer
     CROSS JOIN attribute_type purpose
-    LEFT JOIN profile viewer_profile ON viewer_profile.entity_id=viewer.id
     LEFT JOIN notification_preference preference ON preference.user_id=viewer.id AND preference.purpose_id=purpose.id
     WHERE viewer.id=sqlc.arg(recipient)::uuid AND purpose.kind='notification' AND purpose.name=sqlc.arg(purpose)::text
 ), rooms AS MATERIALIZED (
@@ -87,19 +79,10 @@ WITH settings AS MATERIALIZED (
 ), faces AS MATERIALIZED (
     SELECT p.entity_id,p.display_name FROM profile p
     WHERE p.entity_id=ANY(ARRAY(SELECT id FROM readable UNION SELECT peer_id FROM readable WHERE peer_id IS NOT NULL))
-), members AS MATERIALIZED (
-    -- Each room's joined members, which room_member_count matches (Synapse's count, the sync summary's).
-    SELECT c.resource_id,count(DISTINCT c.actor_id) AS joined FROM credential c
-    WHERE c.resource_id=ANY(ARRAY(SELECT id FROM readable))
-      AND c.role::public.authz_relation=ANY(ARRAY['member','admin']::public.authz_relation[])
-      AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()) AND public.actor_active(c.actor_id)
-    GROUP BY c.resource_id
 )
-SELECT r.id,COALESCE(members.joined,0)::bigint AS joined,COALESCE(peer.display_name,profile.display_name,'')::text AS name,settings.options,
-       settings.email,settings.push,COALESCE(settings.first_name,'')::text AS first_name,
-       COALESCE(settings.viewer_name,'')::text AS viewer_name
+SELECT r.id,COALESCE(peer.display_name,profile.display_name,'')::text AS name,settings.options,
+       settings.email,settings.push,COALESCE(settings.first_name,'')::text AS first_name
 FROM readable r CROSS JOIN settings
 LEFT JOIN faces profile ON profile.entity_id=r.id
 LEFT JOIN faces peer ON peer.entity_id=r.peer_id
-LEFT JOIN members ON members.resource_id=r.id
 ORDER BY r.id;

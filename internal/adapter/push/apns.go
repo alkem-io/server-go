@@ -18,7 +18,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
-	"github.com/alkem-io/server-go/internal/adapter/publicnet"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
@@ -34,18 +33,16 @@ type APNs struct {
 	Matrix matrixclient.MatrixIDs
 }
 
-func NewAPNs(client *http.Client, endpoint, topic, team, keyName string, keyPEM []byte) (*APNs, error) {
+// APNsTokens is the signing token source of one Apple key, which every app signed with that key shares.
+func APNsTokens(team, keyName string, keyPEM []byte) (oauth2.TokenSource, error) {
 	key, err := jwt.ParseECPrivateKeyFromPEM(keyPEM)
 	if err != nil || key.Curve.Params().BitSize != 256 {
 		return nil, fmt.Errorf("APNS_KEY_BASE64 must encode a P-256 private key")
 	}
-	tokens := oauth2.ReuseTokenSource(nil, apnsTokenSource{team: team, keyName: keyName, key: key})
-	return &APNs{Client: client, Endpoint: endpoint, Topic: topic, Tokens: tokens}, nil
+	return oauth2.ReuseTokenSource(nil, apnsTokenSource{team: team, keyName: keyName, key: key}), nil
 }
 
-func (s APNs) Send(ctx context.Context, device, deliveryKey string, _, content json.RawMessage) error {
-	var message app.PushMessage
-	_ = json.Unmarshal(content, &message)
+func (s APNs) Send(ctx context.Context, device, deliveryKey string, _ json.RawMessage, message app.PushMessage) error {
 	token, err := ringToken(s.Tokens, message)
 	if err != nil {
 		return err
@@ -88,7 +85,7 @@ func (s APNs) Send(ctx context.Context, device, deliveryKey string, _, content j
 		}
 		payload["aps"], payload["url"] = aps, message.URL
 	}
-	client := nativePushClient{s.Client, "bearer", 5 * time.Second}
+	client := nativePushClient{s.Client, "bearer"}
 	return client.send(ctx, token, endpoint, payload, headers, apnsEndpointGone)
 }
 
@@ -118,14 +115,11 @@ func ringToken(tokens oauth2.TokenSource, message app.PushMessage) (*oauth2.Toke
 }
 
 type nativePushClient struct {
-	client  *http.Client
-	scheme  string
-	timeout time.Duration
+	client *http.Client
+	scheme string
 }
 
 func (s nativePushClient) send(ctx context.Context, token *oauth2.Token, endpoint string, payload map[string]any, headers map[string]string, gone func(int, io.Reader) bool) error {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
 	body, _ := json.Marshal(payload)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -142,15 +136,6 @@ func (s nativePushClient) send(ctx context.Context, token *oauth2.Token, endpoin
 	}
 	defer func() { _ = response.Body.Close() }()
 	return pushResponse("native push", response.StatusCode, gone != nil && gone(response.StatusCode, response.Body))
-}
-
-// noRedirects is the client calling an address a person chose (a Web Push endpoint, a Matrix push gateway): it follows no
-// redirect, which would carry the call past the address's checks (the user's consent under S15, 2026-12-29, #450). A
-// redirect is a failed send.
-func noRedirects(client *http.Client) *http.Client {
-	refusing := *client
-	refusing.CheckRedirect = publicnet.RefuseRedirect
-	return &refusing
 }
 
 func pushResponse(provider string, status int, endpointGone bool) error {

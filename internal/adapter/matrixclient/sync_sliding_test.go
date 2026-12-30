@@ -53,7 +53,7 @@ type slidingReaderFixture struct {
 	viewer      uuid.UUID
 	profiles    map[uuid.UUID]app.SyncProfile
 	preferences map[string]json.RawMessage
-	mutedRooms  []uuid.UUID
+	pushRules   *app.MatrixPushRules
 	left        []app.MessageRecord
 	afterRead   func()
 	last        app.ConversationSyncRead
@@ -68,7 +68,7 @@ func (f *slidingReaderFixture) ReadConversationSync(_ context.Context, req app.C
 	if req.SelectRooms != nil { // a classic sync selects no rooms
 		f.windows = req.SelectRooms(f.rooms)
 	}
-	page := app.ConversationSyncPage{Next: f.page, Preferences: f.preferences, MutedRooms: f.mutedRooms, Left: f.left,
+	page := app.ConversationSyncPage{Next: f.page, Preferences: f.preferences, PushRules: f.pushRules, Left: f.left,
 		RoomFacts: &app.SyncRoomFacts{Members: make(map[uuid.UUID]app.RoomMembership), Profiles: f.profiles, Joined: maps.Clone(f.joined)}}
 	for _, r := range f.rooms {
 		cfg, selected := f.windows[r.ID]
@@ -123,7 +123,7 @@ func TestSlidingSyncDeliversPushRulesOnceToAnExistingCursor(t *testing.T) {
 	require.Contains(t, string(before.Extensions["account_data"]), `"type":"io.alkemio.chat_folders"`)
 	require.NotContains(t, string(before.Extensions["account_data"]), pushRulesType)
 
-	reader.mutedRooms = []uuid.UUID{} // Push rules are available after the server upgrades.
+	reader.pushRules = &app.MatrixPushRules{} // Push rules are available after the server upgrades.
 	first := post(before.Pos, request, http.StatusOK)
 	require.Equal(t, 1, strings.Count(string(first.Extensions["account_data"]), `"type":"m.push_rules"`))
 	unchanged := post(first.Pos, request, http.StatusOK)

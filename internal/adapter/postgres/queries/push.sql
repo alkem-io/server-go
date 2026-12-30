@@ -63,14 +63,22 @@ DELETE FROM push_subscription WHERE id = sqlc.arg('id')::uuid AND user_id = sqlc
 DELETE FROM push_subscription WHERE user_id = sqlc.arg('actor')::uuid AND device_id = sqlc.arg('device')::text;
 
 -- name: TrimPushSubscriptions :exec
+-- The person keeps their newest eligible devices of the class up to the cap, the incoming one first. A registration bound
+-- to a device that logged out is no eligible device, so it holds no slot (#270). The caller's live devices are read once.
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id = sqlc.arg('actor')::uuid AND a.actor_id = sqlc.arg('actor')::uuid AND a.value->>'state' = 'live'
+      AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+)
 DELETE FROM push_subscription p WHERE p.id IN (
     SELECT device.id FROM push_subscription device JOIN attribute_type t ON t.id = device.transport_id
-    WHERE device.user_id = sqlc.arg('actor')::uuid AND device.id <> sqlc.arg('keep')::uuid
-      AND t.options->>'class' = sqlc.arg('class')::text
+    WHERE device.user_id = sqlc.arg('actor')::uuid AND t.options->>'class' = sqlc.arg('class')::text
       AND (sqlc.arg('class')::text <> 'browser' OR device.status = 'active')
-    ORDER BY CASE WHEN sqlc.arg('class')::text = 'native' THEN device.last_active_at END DESC NULLS LAST,
+    ORDER BY (device.device_id IS NULL OR device.device_id IN (SELECT state_key FROM live_devices)) DESC,
+             device.id = sqlc.arg('keep')::uuid DESC,
+             CASE WHEN sqlc.arg('class')::text = 'native' THEN device.last_active_at END DESC NULLS LAST,
              device.created_at DESC, device.id DESC
-    OFFSET sqlc.arg('other_devices')::int
+    OFFSET sqlc.arg('cap')::int
 );
 
 -- name: NotificationPushTargets :many

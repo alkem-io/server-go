@@ -187,6 +187,12 @@ type ConversationSyncRoom struct {
 	Limited        bool
 }
 
+// MatrixPushRules is a reader's push rules as stored: their account rules and the level of each room that has one (#375).
+type MatrixPushRules struct {
+	Settings kind.PushSettings
+	Rooms    map[uuid.UUID]kind.PushRoom
+}
+
 type ConversationUnread struct {
 	Notifications int64 `json:"notification_count"`
 	Highlights    int64 `json:"highlight_count"`
@@ -205,17 +211,14 @@ type MatrixPresence struct {
 }
 
 type ConversationSyncPage struct {
-	Next              ConversationSnapshot
-	Preferences       map[string]json.RawMessage
-	MutedRooms        []uuid.UUID
-	MentionsOnlyRooms []uuid.UUID
-	AllMessagesRooms  []uuid.UUID
-	QuietRooms        []uuid.UUID       // the all-messages rooms whose rule plays no sound
-	PushSettings      kind.PushSettings // the reader's account-level push rules, read with the room tags
-	Rooms             []ConversationSyncRoom
-	RoomFacts         *SyncRoomFacts
-	Left              []MessageRecord
-	Typing            map[uuid.UUID]json.RawMessage
+	Next        ConversationSnapshot
+	Preferences map[string]json.RawMessage
+	// PushRules is the reader's push rules as stored, for a read of every tagged room; nil otherwise.
+	PushRules *MatrixPushRules
+	Rooms     []ConversationSyncRoom
+	RoomFacts *SyncRoomFacts
+	Left      []MessageRecord
+	Typing    map[uuid.UUID]json.RawMessage
 	// Reread lists the rooms a KeepDelivered read read again; nil after a full read. Rooms holds those first, with
 	// their room data, then the kept ones, with only their identity, direct peer and room account data.
 	Reread map[uuid.UUID]bool

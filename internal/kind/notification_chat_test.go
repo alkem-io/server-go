@@ -27,28 +27,13 @@ func TestChatMentionRecipients(t *testing.T) {
 			}
 			require.Equal(t, []uuid.UUID{mentioned}, audience.Recipients)
 			require.Equal(t, &author, audience.Exclude, "the sender never hears about their own mention")
-			require.Equal(t, test.muteRoom, audience.MuteRoom, "only a muted group chat silences its mentions")
+			var rulesRoom uuid.UUID
+			if audience.Push != nil {
+				rulesRoom = audience.Push.Room
+			}
+			require.Equal(t, test.muteRoom, rulesRoom, "only a group chat's push rules decide its mentions")
 			require.Equal(t, test.roomKind == "group", audience.NoEmail, "only a group chat mention sends no e-mail")
 		})
-	}
-}
-
-// A ring rings the other members of a direct or group room, silenced by the room's mute and never by mentions-only
-// (#265); a ring signal in any other room rings no one.
-func TestCallRecipients(t *testing.T) {
-	author := uuid.New()
-	fact := ChatNotificationFact{Room: uuid.New()}
-	for _, roomKind := range []string{"direct", "group", "comments", "updates"} {
-		audience := callRecipients(fact, ChatNotificationSource{Kind: roomKind, Author: author, AuthorType: "user"}, ContentNotificationSource{})
-		if roomKind != "direct" && roomKind != "group" {
-			require.False(t, audience.hasRecipients(), roomKind)
-			continue
-		}
-		require.Equal(t, &fact.Room, audience.ResourceID, roomKind)
-		require.Equal(t, "user", audience.ActorType, roomKind)
-		require.Equal(t, &author, audience.Exclude, "the caller is not rung")
-		require.Equal(t, fact.Room, audience.MuteRoom, "a muted room does not ring")
-		require.Nil(t, audience.Mentioned, "a ring passes mentions-only")
 	}
 }
 
@@ -137,6 +122,8 @@ func TestChatDigestNamesTheRoom(t *testing.T) {
 	}
 }
 
+// A notice raises no notification outside the push rules; in a group chat its mention goes to the reader's rules, whose
+// suppress_notices stops it unless turned off (#375).
 func TestNoticeRaisesNoChatNotification(t *testing.T) {
 	author, mentioned := uuid.New(), uuid.New()
 	payload, err := json.Marshal(ChatNotificationFact{Room: uuid.New(), Message: uuid.New(), Mentioned: []uuid.UUID{mentioned}})
@@ -148,7 +135,15 @@ func TestNoticeRaisesNoChatNotification(t *testing.T) {
 			}}
 			audience, _, err := chatNoticeFor(mentionedUsers, false, nil)(t.Context(), OutboxEvent{Payload: payload}, "", reads)
 			require.NoError(t, err)
-			require.Equal(t, !notice, audience.hasRecipients(), "a mention raises a notification unless the message is a notice")
+			if roomKind == "comments" {
+				require.Equal(t, !notice, audience.hasRecipients(), "a mention raises a notification unless the message is a notice")
+				continue
+			}
+			event := audience.Push.Event
+			event.MentionsMe = true
+			require.Equal(t, !notice, NewPushRules(PushSettings{}, mentioned, "").Outcome(event, PushRoom{}).Notify, "suppress_notices stops a notice")
+			off := PushSettings{Enabled: map[string]bool{"override/.m.rule.suppress_notices": false}}
+			require.True(t, NewPushRules(off, mentioned, "").Outcome(event, PushRoom{}).Notify, "without it the mention notifies")
 		}
 	}
 }

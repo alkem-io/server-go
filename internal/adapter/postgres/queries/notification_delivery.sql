@@ -48,7 +48,9 @@ WHERE (d.outbox_id,d.purpose,d.destination_key,d.channel)=(c.outbox_id,c.purpose
 RETURNING d.outbox_id,d.purpose,d.destination_key,d.recipient_id,d.channel,d.attempts,d.state,d.destination,d.payload;
 
 -- name: FinishNotificationDelivery :exec
+-- A push given up on its first claim has no attempt left: exhausted reads all 5 (the table's check).
 UPDATE notification_delivery SET state=sqlc.arg(new_state)::text, outcome=sqlc.narg(outcome)::text,
+    attempts=CASE WHEN sqlc.narg(outcome)::text='exhausted' THEN 5 ELSE attempts END,
     destination=CASE WHEN sqlc.arg(new_state)::text IN ('sent','suppressed','dead_letter') THEN NULL ELSE destination END,
     payload=CASE WHEN sqlc.arg(new_state)::text IN ('sent','suppressed','dead_letter') THEN NULL ELSE payload END,
     updated_at=now()

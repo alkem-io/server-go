@@ -613,8 +613,10 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 	transports, err := loadNotificationTransports(ctx, store, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	transports.origin = origin
-	transports.senders["webpush"] = (push.WebPush{Client: pushServer.Client(), Subscriber: cfg.Notifications.WebPush.Subject,
-		PublicKey: *cfg.Public.Boot.VAPIDPublicKey, PrivateKey: cfg.Notifications.WebPush.PrivateKey}).Send
+	web := push.WebPush{Subscriber: cfg.Notifications.WebPush.Subject, PublicKey: *cfg.Public.Boot.VAPIDPublicKey,
+		PrivateKey: cfg.Notifications.WebPush.PrivateKey}
+	web.Client = pushServer.Client()
+	transports.senders["webpush"] = fixedSender(web.Send)
 	worker.Send = transports.send
 	pushKey, err := ecdh.P256().GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -676,7 +678,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
  WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`, outboxID, recipient).Scan(&push))
 		require.Equal(t, map[string]string{"title": "User profile removed", "body": "A user profile has been removed from the platform", "url": "/",
-			"notification": item.ID.String()}, push, "an activity push names the inbox row the same notice created")
+			"notification_id": item.ID.String()}, push, "an activity push names the inbox row the same notice created")
 		// A messenger app fetches that notice by node(id): its recipient reads it as their inbox shows it, nobody else
 		// reads anything (messaging-app, 2026-12-30).
 		var node struct {

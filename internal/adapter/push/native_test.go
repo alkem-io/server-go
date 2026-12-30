@@ -81,9 +81,9 @@ func TestAPNsSendsAlertAndPreservesProviderIdentity(t *testing.T) {
 			server.EnableHTTP2 = true
 			server.StartTLS()
 			defer server.Close()
-			sender, err := push.NewAPNs(server.Client(), server.URL, "net.alkemio.app", "team", "key", keyPEM)
+			sender, err := newAPNs(server.Client(), server.URL, "net.alkemio.app", keyPEM)
 			require.NoError(t, err)
-			err = sender.Send(t.Context(), "device-token", deliveryKey, nil, nativeMessage)
+			err = sender.Send(t.Context(), "device-token", deliveryKey, nil, decoded(nativeMessage))
 			switch {
 			case tc.status == 0:
 				require.ErrorIs(t, err, app.ErrNotificationSendUnknown)
@@ -119,7 +119,7 @@ func TestFCMSendsHTTPV1AlertAndKeepsBindingOnNotFound(t *testing.T) {
 			}))
 			defer server.Close()
 			sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"})}
-			err := sender.Send(t.Context(), "device-token", "", nil, nativeMessage)
+			err := sender.Send(t.Context(), "device-token", "", nil, decoded(nativeMessage))
 			switch test.status {
 			case 0:
 				require.ErrorIs(t, err, app.ErrNotificationSendUnknown)
@@ -143,7 +143,7 @@ func TestFCMCarriesReplaceTagToAndroid(t *testing.T) {
 	defer server.Close()
 	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"})}
 	digest := json.RawMessage(`{"title":"Team chat","body":"2 new messages","url":"https://example.test/?chat=room","tag":"messaging-digest-group"}`)
-	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, digest))
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(digest)))
 }
 
 func TestFCMRefusedTokenExchangeBeforeProviderDispatch(t *testing.T) {
@@ -163,7 +163,7 @@ func TestFCMRefusedTokenExchangeBeforeProviderDispatch(t *testing.T) {
 	tokens, err := push.FCMServiceAccount(t.Context(), account)
 	require.NoError(t, err)
 	sender := push.FCM{Client: tokenServer.Client(), Endpoint: tokenServer.URL, Project: "fixture", Tokens: tokens}
-	err = sender.Send(t.Context(), "device-token", "", nil, nativeMessage)
+	err = sender.Send(t.Context(), "device-token", "", nil, decoded(nativeMessage))
 	require.ErrorContains(t, err, "401 Unauthorized")
 	require.NotErrorIs(t, err, app.ErrNotificationSendUnknown)
 }
@@ -195,13 +195,13 @@ func TestAPNsConfiguredAppCarriesRoomAndEvent(t *testing.T) {
 	server.EnableHTTP2 = true
 	server.StartTLS()
 	defer server.Close()
-	sender, err := push.NewAPNs(server.Client(), server.URL, "io.alkem.messenger", "team", "key", keyPEM)
+	sender, err := newAPNs(server.Client(), server.URL, "io.alkem.messenger", keyPEM)
 	require.NoError(t, err)
 	sender.App, sender.Matrix = true, matrixclient.MatrixIDs{Server: "alkemio.test"}
 	badge := int64(2)
 	message, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=" + room.String(),
 		Badge: &badge, Room: &room, Event: &event, Purpose: "mention"})
-	require.NoError(t, sender.Send(t.Context(), "device-token", "1:key", nil, message))
+	require.NoError(t, sender.Send(t.Context(), "device-token", "1:key", nil, decoded(message)))
 }
 
 // A PushKit topic carries the call alone, as an immediate VoIP push that expires with the ring (#265).
@@ -223,12 +223,12 @@ func TestAPNsVoIPAppSendsTheCall(t *testing.T) {
 	server.EnableHTTP2 = true
 	server.StartTLS()
 	defer server.Close()
-	sender, err := push.NewAPNs(server.Client(), server.URL, "io.alkem.messenger.voip", "team", "key", keyPEM)
+	sender, err := newAPNs(server.Client(), server.URL, "io.alkem.messenger.voip", keyPEM)
 	require.NoError(t, err)
 	sender.App, sender.VoIP, sender.Matrix = true, true, matrixclient.MatrixIDs{Server: "alkemio.test"}
 	message, _ := json.Marshal(app.PushMessage{URL: "/?chat=" + room.String(), Room: &room, Event: &event, Caller: &caller,
-		CallerName: "Ann", Purpose: "user_conversation_call", Video: true, Expires: &expires})
-	require.NoError(t, sender.Send(t.Context(), "pushkit-token", "1:key", nil, message))
+		Purpose: "user_conversation_call", Video: true, Expires: &expires})
+	require.NoError(t, sender.Send(t.Context(), "pushkit-token", "1:key", nil, decoded(message)))
 }
 
 // A configured FCM app gets data-only messages of the structured keys (messaging-app contract): a message and a call at
@@ -247,19 +247,19 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 	chat, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=x", Tag: "messaging-digest-direct",
 		Room: &room, Purpose: "user_conversation_message_direct"})
 	expired := time.Now().Add(-time.Minute).UnixMilli()
-	ring, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller, CallerName: "Ann",
+	ring, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller,
 		Purpose: "user_conversation_call", Expires: &expired})
 	badge := int64(4)
 	notice := uuid.New() // the inbox row the activity's notice created, which the app fetches by node(id)
 	activity, _ := json.Marshal(app.PushMessage{Title: "Update in Space", Body: "Ann shared an update", URL: "/space/updates",
 		Purpose: "space_communication_updates", Badge: &badge, Notification: &notice})
 	live := time.Now().Add(time.Hour).UnixMilli()
-	ringing, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller, CallerName: "Ann",
+	ringing, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller,
 		Purpose: "user_conversation_call", Expires: &live})
-	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, chat))
-	require.ErrorIs(t, sender.Send(t.Context(), "device-token", "", nil, ring), app.ErrNotificationRingEnded, "an ended ring is not sent")
-	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, ringing))
-	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, activity))
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(chat)))
+	require.ErrorIs(t, sender.Send(t.Context(), "device-token", "", nil, decoded(ring)), app.ErrNotificationRingEnded, "an ended ring is not sent")
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(ringing)))
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(activity)))
 	require.Len(t, bodies, 3)
 	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high"},
 		"data":{"type":"message","purpose":"user_conversation_message_direct","room_id":"!`+room.String()+`:alkemio.test",
@@ -293,21 +293,38 @@ func TestNativeRingEndedDuringTheTokenFetchIsNotSent(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent++ }))
 	defer server.Close()
 	room, caller := uuid.New(), uuid.New()
-	ring := func(left time.Duration) json.RawMessage {
+	ring := func(left time.Duration) app.PushMessage {
 		expires := time.Now().Add(left).UnixMilli()
-		raw, _ := json.Marshal(app.PushMessage{Room: &room, Caller: &caller, Purpose: "user_conversation_call", Expires: &expires})
-		return raw
+		return app.PushMessage{Room: &room, Caller: &caller, Purpose: "user_conversation_call", Expires: &expires}
 	}
 	ids := matrixclient.MatrixIDs{Server: "alkemio.test"}
 	fcm := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", App: true, Matrix: ids, Tokens: slowTokens(200 * time.Millisecond)}
 	apns := push.APNs{Client: server.Client(), Endpoint: server.URL, Topic: "app.voip", App: true, VoIP: true, Matrix: ids,
 		Tokens: slowTokens(200 * time.Millisecond)}
 	for name, sender := range map[string]interface {
-		Send(context.Context, string, string, json.RawMessage, json.RawMessage) error
+		Send(context.Context, string, string, json.RawMessage, app.PushMessage) error
 	}{"fcm": fcm, "apns": apns} {
 		require.ErrorIs(t, sender.Send(t.Context(), "device-token", "ring", nil, ring(50*time.Millisecond)), app.ErrNotificationRingEnded,
 			"%s: the ring stopped while the token was fetched", name)
 		require.NoError(t, sender.Send(t.Context(), "device-token", "ring", nil, ring(time.Minute)), "%s: a ring still ringing goes", name)
 	}
 	require.Equal(t, 2, sent, "only the rings still ringing reached the providers")
+}
+
+// newAPNs is an APNs sender on its own host and topic, signed with the key's token source.
+func newAPNs(client *http.Client, endpoint, topic string, keyPEM []byte) (*push.APNs, error) {
+	tokens, err := push.APNsTokens("team", "key", keyPEM)
+	return &push.APNs{Client: client, Endpoint: endpoint, Topic: topic, Tokens: tokens}, err
+}
+
+// decoded is a stored push payload as the transports hand it to a native sender, its purpose set as at the send.
+func decoded(raw json.RawMessage) app.PushMessage {
+	var message app.PushMessage
+	_ = json.Unmarshal(raw, &message)
+	var purpose struct {
+		Purpose string `json:"purpose"`
+	}
+	_ = json.Unmarshal(raw, &purpose)
+	message.Purpose = purpose.Purpose
+	return message
 }

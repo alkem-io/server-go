@@ -2,6 +2,7 @@ package graphql_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -248,6 +249,33 @@ func TestNotificationPushDevicesOverHTTP(t *testing.T) {
 		registered := f.subscribe(t, owner, "fcm", "native-token-20", nil)
 		require.NotEqual(t, newest.ID, registered.ID)
 		require.Equal(t, "active", registered.Status)
+	})
+
+	// A registration whose device logged out before it committed holds no slot: it evicts none of the 20 live ones (#270).
+	t.Run("Dead", func(t *testing.T) {
+		f := newNotificationHTTPFixture(t)
+		owner := f.user(t)
+		for i := range 20 {
+			f.subscribe(t, owner, "fcm", fmt.Sprintf("live-token-%d", i), nil)
+		}
+		var dead uuid.UUID
+		require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO push_subscription(user_id,transport_id,endpoint,status,last_active_at,device_id)
+SELECT $1,id,'dead-token','active',now(),'LOGGED-OUT' FROM attribute_type WHERE namespace='push' AND kind='setting' AND name='transport.fcm'
+RETURNING id`, owner).Scan(&dead))
+		ctx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
+		require.NoError(t, f.store.Notifications().WithNotificationWrite(ctx, func(ctx context.Context, tx app.NotificationWriteTx) error {
+			transport, err := tx.FindPushTransport(ctx, "fcm")
+			if err != nil {
+				return err
+			}
+			return tx.TrimPush(ctx, owner, dead, transport)
+		}))
+		var live int
+		var kept bool
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FILTER (WHERE endpoint LIKE 'live-token-%'), bool_or(id=$2)
+FROM push_subscription WHERE user_id=$1`, owner, dead).Scan(&live, &kept))
+		require.Equal(t, 20, live, "no live registration is evicted")
+		require.False(t, kept, "the dead one goes over the cap")
 	})
 }
 

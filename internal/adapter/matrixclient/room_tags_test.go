@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,19 +22,27 @@ import (
 )
 
 type tagStoreFixture struct {
-	room   uuid.UUID
-	tag    string
-	edit   *app.MatrixRoomTag
-	puts   int
-	marked json.RawMessage
+	room     uuid.UUID
+	tag      string
+	edit     *app.MatrixRoomTag
+	puts     int
+	marked   json.RawMessage
+	settings kind.PushSettings
 }
 
-func (*tagStoreFixture) ReadMatrixPushState(context.Context) (app.ConversationSyncPage, error) {
-	return app.ConversationSyncPage{}, nil
+func (f *tagStoreFixture) ReadMatrixPushRules(context.Context) (app.MatrixPushRules, error) {
+	return app.MatrixPushRules{Settings: f.settings}, nil
 }
 
-func (*tagStoreFixture) ChangeMatrixPushSettings(context.Context, func(*kind.PushSettings) error) error {
-	return domain.ErrForbidden
+func (f *tagStoreFixture) UpdateMatrixPushSettings(_ context.Context, change func(*kind.PushSettings) error) error {
+	settings := f.settings
+	settings.Content = slices.Clone(settings.Content)
+	if err := change(&settings); err != nil {
+		return err
+	}
+	f.settings = settings
+	f.puts++
+	return nil
 }
 
 func (*tagStoreFixture) ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error) {
@@ -112,6 +121,9 @@ func TestMatrixRoomTagsRejectMalformedPrematureWrites(t *testing.T) {
 	request(http.MethodPut, ids.Room(room), "/custom", strings.Repeat(" ", 65), http.StatusRequestEntityTooLarge, "M_TOO_LARGE")
 	request(http.MethodPut, ids.Room(room), "/custom", `{"ranking":0.25}`, http.StatusBadRequest, "M_BAD_JSON")
 	request(http.MethodPut, ids.Room(room), "/custom", `{"order":null}`, http.StatusBadRequest, "M_INVALID_PARAM")
+	// Core's own tags are push rules, written only through the push rule routes (#453).
+	request(http.MethodPut, ids.Room(room), "/"+app.MatrixMutedTag, `{}`, http.StatusBadRequest, "M_INVALID_PARAM")
+	request(http.MethodDelete, ids.Room(room), "/"+app.MatrixRoomRuleTag, "", http.StatusBadRequest, "M_INVALID_PARAM")
 	require.Zero(t, store.puts)
 
 	request(http.MethodPut, ids.Room(room), "/u.custom", `{"order":0}`, http.StatusOK, "")

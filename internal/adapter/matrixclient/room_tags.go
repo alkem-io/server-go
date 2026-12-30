@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -23,11 +24,8 @@ const (
 )
 
 type MatrixRoomTags interface {
-	// ReadMatrixPushState is what the reader's push rules are made of: its muted, mentions-only and all-messages rooms
-	// and its account-level settings (#375), on a page's MutedRooms, MentionsOnlyRooms, AllMessagesRooms and PushSettings.
-	ReadMatrixPushState(context.Context) (app.ConversationSyncPage, error)
-	// ChangeMatrixPushSettings applies change to the reader's account-level push settings and wakes its syncs.
-	ChangeMatrixPushSettings(ctx context.Context, change func(*kind.PushSettings) error) error
+	ReadMatrixPushRules(context.Context) (app.MatrixPushRules, error)
+	UpdateMatrixPushSettings(context.Context, func(*kind.PushSettings) error) error
 	ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error)
 	SetMatrixRoomTag(context.Context, uuid.UUID, string, *app.MatrixRoomTag) error
 	ReadMatrixMarkedUnread(context.Context, uuid.UUID) (json.RawMessage, error)
@@ -99,8 +97,8 @@ func (s *SyncRoutes) roomTag(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, InvalidParam("tag name must contain between 1 and 255 bytes"))
 		return
 	}
-	if slices.Contains(app.MatrixNotificationTags, tag) { // a room's notification level is set as its push rule (#453)
-		WriteError(w, InvalidParam("tag "+tag+" is set through the room's push rule"))
+	if strings.HasPrefix(tag, app.InternalRoomTagPrefix) { // Core's own: a mute or room rule is a push rule (#453)
+		WriteError(w, InvalidParam("tag names starting with "+app.InternalRoomTagPrefix+" are reserved"))
 		return
 	}
 	value, err := parseRoomTag(w, r, s.MaxRequestBytes)

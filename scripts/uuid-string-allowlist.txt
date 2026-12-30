@@ -128,6 +128,7 @@ internal/app/actor.go:MatrixDevice.ID
 internal/app/notification_delivery.go:NotificationPushFeedback.Device
 # Reason: Matrix C-S push rule_id, a server rule's dotted name or a client-chosen keyword rule id (#375); not an entity UUID.
 internal/kind/push_rules.go:PushRule.ID
+internal/kind/push_rules.go:IsDefaultPushRule.id
 # Reason: Matrix C-S pusher app_id, the client's reverse-DNS app name its push gateway knows (#375); not an entity UUID.
 internal/app/notification_pusher.go:MatrixPusher.AppID
 # Reason: OAuth client_id is an opaque provider protocol identifier.

@@ -414,7 +414,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(app.WithActor(t.Context(), app.ActorContext{Requester: workerActor, Effective: workerActor}), 30*time.Second)
 	defer cancel()
 	worker := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: workerActor, Logger: zap.NewNop(), Origin: origin}
-	consumer, err := broker.Consumer(ctx, "chat-mute-"+uuid.NewString(), []kind.Binding{{Kind: source}, {Kind: kind.ChatCallRingingKind},
+	consumer, err := broker.Consumer(ctx, "chat-mute-"+uuid.NewString(), []kind.Binding{{Kind: source}, {Kind: "chat.call.ringing.v1"},
 		{Kind: app.NativeMessageTextChangedKind}}, worker, store,
 		[]time.Duration{time.Second})
 	require.NoError(t, err)
@@ -431,7 +431,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		require.Eventually(t, func() bool {
 			var pending int
 			err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind IN ($1,$3,$4) AND aggregate_id=$2
-				AND NOT notification_intake_complete`, source, room, kind.ChatCallRingingKind, app.NativeMessageTextChangedKind).Scan(&pending)
+				AND NOT notification_intake_complete`, source, room, "chat.call.ringing.v1", app.NativeMessageTextChangedKind).Scan(&pending)
 			return err == nil && pending == 0
 		}, 5*time.Second, 20*time.Millisecond)
 	}
@@ -592,7 +592,8 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		ring := func(txn string) {
 			t.Helper()
 			_, err := store.WriteCallEvent(caller, app.CallEvent{Room: quiet, Type: "org.matrix.msc4075.rtc.notification",
-				Content: json.RawMessage(`{"notification_type":"ring","m.call.intent":"video","m.mentions":{"room":true},"sender_ts":1767000000000,"lifetime":30000}`), Txn: txn})
+				Content: json.RawMessage(`{"notification_type":"ring","m.call.intent":"video","m.mentions":{"room":true},"sender_ts":1767000000000,"lifetime":30000}`), Txn: txn,
+				Mentions: &app.MessageMentions{Room: new(true)}}) // as the Matrix route decodes its m.mentions
 			require.NoError(t, err)
 			intake(quiet)
 		}
@@ -773,19 +774,19 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 
 		latest := func(room, actor uuid.UUID) (app.NotificationDelivery, int) {
 			t.Helper()
-			row := app.NotificationDelivery{Recipient: &actor, Purpose: kind.ChatMatrixEventPurpose, Channel: "push"}
+			row := app.NotificationDelivery{Recipient: &actor, Purpose: kind.ChatPusherPurpose, Channel: "push"}
 			var n int
 			err := pool.QueryRow(ctx, `SELECT count(*) OVER (),d.outbox_id,d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
 				WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 ORDER BY d.outbox_id DESC LIMIT 1`,
-				room, kind.ChatMatrixEventPurpose, actor).Scan(&n, &row.OutboxID, &row.Payload)
+				room, kind.ChatPusherPurpose, actor).Scan(&n, &row.OutboxID, &row.Payload)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return row, 0
 			}
 			require.NoError(t, err)
 			return row, n
 		}
-		transports := notificationTransports{store: store, blocksEmail: emptyTestEmailBlacklist, senders: map[string]app.NotificationSender{
-			"matrix": push.MatrixGateway{Client: gateway.Client(), Matrix: stack.ids}.Send}}
+		transports := notificationTransports{store: store, blocksEmail: emptyTestEmailBlacklist, senders: testSenders(map[string]any{
+			"matrix": push.MatrixGateway{Client: gateway.Client(), Matrix: stack.ids}.Send})}
 		// unreadRooms is how many of the recipient's direct and group rooms their Matrix sync shows with notifications.
 		unreadRooms := func() float64 {
 			t.Helper()
@@ -812,7 +813,8 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		caller := app.WithMessageIdentity(app.WithActor(ctx, app.ActorContext{Requester: sender, Effective: sender}),
 			app.MessageIdentity{DeviceID: "PUSHER-RING", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
 		_, err = store.WriteCallEvent(caller, app.CallEvent{Room: direct, Type: "org.matrix.msc4075.rtc.notification", Txn: "pusher-ring",
-			Content: json.RawMessage(fmt.Sprintf(`{"notification_type":"ring","m.mentions":{"user_ids":[%q]}}`, stack.ids.User(recipient)))})
+			Content:  json.RawMessage(fmt.Sprintf(`{"notification_type":"ring","m.mentions":{"user_ids":[%q]}}`, stack.ids.User(recipient))),
+			Mentions: &app.MessageMentions{ActorIDs: []uuid.UUID{recipient}}})
 		require.NoError(t, err)
 		directEvent := stack.send(t, direct, "pusher-direct", plain, http.StatusOK)
 		intake(direct)
@@ -830,6 +832,15 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		require.ErrorIs(t, transports.send(ctx, app.NotificationDelivery{OutboxID: row.OutboxID, Recipient: &recipient, Channel: "push",
 			Purpose: "user_conversation_message_direct", Payload: json.RawMessage(`{"title":"t","body":"b","url":"/"}`)}), app.ErrNotificationEndpointGone)
 		require.Empty(t, received, "a pusher takes the per-event push only")
+		// A ring that has ended reaches no gateway: its pusher push carries the ring's end, and no call sends it after.
+		_, err = store.WriteCallEvent(caller, app.CallEvent{Room: direct, Type: "org.matrix.msc4075.rtc.notification", Txn: "pusher-ended-ring",
+			Content: json.RawMessage(fmt.Sprintf(`{"notification_type":"ring","sender_ts":1767000000000,"lifetime":30000,"m.mentions":{"user_ids":[%q]}}`,
+				stack.ids.User(recipient))), Mentions: &app.MessageMentions{ActorIDs: []uuid.UUID{recipient}}})
+		require.NoError(t, err)
+		intake(direct)
+		ended, _ := latest(direct, recipient)
+		require.ErrorIs(t, transports.send(ctx, ended), app.ErrNotificationRingEnded)
+		require.Empty(t, received, "an ended ring is not sent to the pusher's gateway")
 		stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/rooms/"+url.PathEscape(stack.ids.Room(direct))+"/send/m.room.message/pusher-reply",
 			"recipient", "application/json", plain, http.StatusOK)
 		intake(direct)
@@ -915,10 +926,10 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		keyworded := replace("pusher-edit-foo", "a foo")
 		replace("pusher-edit-plain", "nothing here")
 		intake(otherGroup)
-		row = app.NotificationDelivery{Recipient: &recipient, Purpose: kind.ChatMatrixEventPurpose, Channel: "push"}
+		row = app.NotificationDelivery{Recipient: &recipient, Purpose: kind.ChatPusherPurpose, Channel: "push"}
 		require.NoError(t, pool.QueryRow(ctx, `SELECT d.outbox_id,d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
 			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND '$'||(d.payload->>'event')=$4`,
-			otherGroup, kind.ChatMatrixEventPurpose, recipient, keyworded).Scan(&row.OutboxID, &row.Payload))
+			otherGroup, kind.ChatPusherPurpose, recipient, keyworded).Scan(&row.OutboxID, &row.Payload))
 		require.NoError(t, transports.send(ctx, row))
 		got = <-received
 		require.Equal(t, keyworded, got.EventID)
@@ -930,7 +941,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		intake(otherGroup)
 		require.NoError(t, pool.QueryRow(ctx, `SELECT d.outbox_id,d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
 			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND '$'||(d.payload->>'event')=$4`,
-			otherGroup, kind.ChatMatrixEventPurpose, recipient, original).Scan(&row.OutboxID, &row.Payload))
+			otherGroup, kind.ChatPusherPurpose, recipient, original).Scan(&row.OutboxID, &row.Payload))
 		require.NoError(t, transports.send(ctx, row))
 		got = <-received
 		require.Equal(t, original, got.EventID)
@@ -942,7 +953,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		var redactedPushes int
 		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
 			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND '$'||(d.payload->>'event')=$4`,
-			otherGroup, kind.ChatMatrixEventPurpose, recipient, redacted).Scan(&redactedPushes))
+			otherGroup, kind.ChatPusherPurpose, recipient, redacted).Scan(&redactedPushes))
 		require.Zero(t, redactedPushes, "a redacted edit pushes nothing")
 		put("override/.m.rule.suppress_edits/enabled", `{"enabled":true}`)
 		stack.call(t, stack.core, http.MethodDelete, rules+"content/foo", "recipient", "", nil, http.StatusOK)

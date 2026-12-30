@@ -17,6 +17,7 @@ type CallEvent struct {
 	StateKey *string
 	Content  json.RawMessage
 	Txn      string
+	Mentions *MessageMentions // its m.mentions, which name whom a ring rings
 }
 
 func IsMatrixCallSignal(eventType string) bool {
@@ -29,13 +30,6 @@ func IsMatrixCallSignal(eventType string) bool {
 	default:
 		return false
 	}
-}
-
-// RTCRings reports whether a MatrixRTC call signal rings the room: an MSC4075 call notify or RTC notification whose
-// type is ring (the MSC4075 ring push rules). Sync counts it as Synapse does, and it is what rings a native device (#265).
-func RTCRings(eventType, notifyType, notificationType string) bool {
-	return eventType == "org.matrix.msc4075.call.notify" && notifyType == "ring" ||
-		eventType == "org.matrix.msc4075.rtc.notification" && notificationType == "ring"
 }
 
 type CallSignal struct {

@@ -255,9 +255,7 @@ func assertSecondFactorNoticeSent(t *testing.T, pool *pgxpool.Pool, store *postg
 			assert.NoError(c, err)
 			assert.True(c, complete)
 		}, 8*time.Second, 25*time.Millisecond)
-		sent, err := worker.DeliverNext(ctx)
-		require.NoError(t, err)
-		require.True(t, sent)
+		require.NoError(t, worker.Drain(ctx))
 		require.NoError(t, consumer.Handle(ctx, fact))
 		var channels []string
 		require.NoError(t, pool.QueryRow(ctx, `SELECT ARRAY(SELECT channel||':'||state FROM notification_delivery WHERE outbox_id=$1)`, fact.ID).Scan(&channels))
@@ -461,19 +459,22 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	transports, err := loadNotificationTransports(ctx, store, providers, &public, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	require.NoError(t, transports.validate(ctx, map[string]bool{"push": true}))
-	transports.senders["webpush"] = (push.WebPush{Client: server.Client(), Subscriber: providers.WebPush.Subject,
-		PublicKey: public, PrivateKey: providers.WebPush.PrivateKey}).Send
-	apns, err := push.NewAPNs(server.Client(), server.URL, providers.APNs.Topic, providers.APNs.Team, providers.APNs.KeyID, providers.APNs.Key)
+	transports.senders["webpush"] = fixedSender((push.WebPush{Client: server.Client(), Subscriber: providers.WebPush.Subject,
+		PublicKey: public, PrivateKey: providers.WebPush.PrivateKey}).Send)
+	signing, err := push.APNsTokens(providers.APNs.Team, providers.APNs.KeyID, providers.APNs.Key)
 	require.NoError(t, err)
-	transports.senders["apns"] = apns.Send
-	transports.senders["fcm"] = (push.FCM{Client: server.Client(), Endpoint: server.URL, Project: providers.FCM.Project,
-		Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})}).Send
+	apns := push.APNs{Client: server.Client(), Endpoint: server.URL, Topic: providers.APNs.Topic, Tokens: signing}
+	transports.senders["apns"] = fixedSender(apns.Send)
+	transports.senders["fcm"] = fixedSender((push.FCM{Client: server.Client(), Endpoint: server.URL, Project: providers.FCM.Project,
+		Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})}).Send)
 	worker := app.NotificationDeliveryWorker{Store: store, Send: transports.send, Policy: fixtureDeliveryPolicy}
-	stats := &app.SQLStats{}
-	claimed, err := worker.DeliverNext(app.WithSQLStats(ctx, stats))
-	require.NoError(t, err)
-	require.True(t, claimed)
-	require.Equal(t, 8, stats.Controls()) // claim, targets, badge, grouped feedback, finish
+	stats, idle := &app.SQLStats{}, &app.SQLStats{}
+	require.NoError(t, worker.Drain(app.WithSQLStats(ctx, stats)))
+	require.NoError(t, worker.Drain(app.WithSQLStats(ctx, idle)))
+	require.Equal(t, 6, idle.Controls()) // a drain's recovery, due read and empty claim
+	// The push adds its claim, targets, grouped feedback and finish (the badge reads outside a transaction), and the due
+	// read and claim that follow as it settles.
+	require.Equal(t, idle.Controls()+8+4, stats.Controls())
 	close(requests)
 	var paths []string
 	for path := range requests {
@@ -494,19 +495,24 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 
 	// A deployment can turn on native delivery later. Its pending row remains retryable
 	// while the device is bound and that transport has no credentials.
-	transports.senders["fcm"] = nil
+	transports.senders["fcm"] = fixedSender(nil)
 	_, err = pool.Exec(ctx, "DELETE FROM push_subscription WHERE user_id=$1 AND endpoint<>'current-fcm'", recipient)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
  VALUES($1,'pending_fcm',$2,'actor','push',$3)`, outboxID, recipient, content)
 	require.NoError(t, err)
-	more, err := worker.DeliverNext(ctx)
-	require.NoError(t, err)
-	require.True(t, more)
-	var retryable bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT state='sending' AND outcome='provider_failed' AND attempts=1 AND payload IS NOT NULL
- FROM notification_delivery WHERE purpose='pending_fcm'`).Scan(&retryable))
-	require.True(t, retryable)
+	// Each attempt is a provider failure, retried to the attempt limit, and the device stays bound.
+	var failures []error
+	worker.Send = func(ctx context.Context, row app.NotificationDelivery) error {
+		err := transports.send(ctx, row)
+		failures = append(failures, err)
+		return err
+	}
+	require.NoError(t, worker.Drain(ctx))
+	require.Len(t, failures, int(fixtureDeliveryPolicy.Attempts))
+	require.ErrorIs(t, failures[0], domain.ErrUnavailable)
+	assertNotificationDeliveryState(t, ctx, pool, "pending_fcm", "dead_letter", "exhausted", fixtureDeliveryPolicy.Attempts)
+	worker.Send = transports.send
 
 	targets, err := store.NotificationPushTargets(ctx, recipient)
 	require.NoError(t, err)
@@ -536,12 +542,16 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
  VALUES($1,'device_lookup_failed',$2,'actor','push',$3)`, outboxID, recipient, content)
 	require.NoError(t, err)
-	more, err = worker.DeliverNext(ctx)
-	require.NoError(t, err)
-	require.True(t, more)
-	require.NoError(t, pool.QueryRow(ctx, `SELECT state='sending' AND outcome='provider_failed' AND attempts=1
- FROM notification_delivery WHERE purpose='device_lookup_failed'`).Scan(&retryable))
-	require.True(t, retryable)
+	failures = nil
+	worker.Send = func(ctx context.Context, row app.NotificationDelivery) error {
+		err := transports.send(ctx, row)
+		failures = append(failures, err)
+		return err
+	}
+	require.NoError(t, worker.Drain(ctx))
+	require.NotEmpty(t, failures)
+	require.NotErrorIs(t, failures[0], app.ErrNotificationEndpointGone, "a failed device read is no gone device")
+	assertNotificationDeliveryState(t, ctx, pool, "device_lookup_failed", "dead_letter", "exhausted", fixtureDeliveryPolicy.Attempts)
 }
 
 func TestNotificationProviderStartupRequiresDeclaredAdapters(t *testing.T) {
@@ -625,8 +635,8 @@ func TestIssuedInvitationStartupRequiresSMTP(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('membership.requested.v1',$1,$2) RETURNING id`, space, fact).Scan(&id))
 	row := app.NotificationDelivery{OutboxID: id, Channel: "email", Purpose: "space_community_invitation_user_platform", DestinationKey: "invitation"}
 	sent := 0
-	transport := notificationTransports{store: store, origin: origin, blocksEmail: emptyTestEmailBlacklist, senders: map[string]app.NotificationSender{
-		"smtp": func(_ context.Context, endpoint, key string, _ json.RawMessage, payload json.RawMessage) error {
+	transport := notificationTransports{store: store, origin: origin, blocksEmail: emptyTestEmailBlacklist,
+		mail: func(_ context.Context, endpoint, key string, _ json.RawMessage, payload json.RawMessage) error {
 			sent++
 			require.Equal(t, address, endpoint)
 			require.Equal(t, row.ProviderKey(), key)
@@ -634,8 +644,7 @@ func TestIssuedInvitationStartupRequiresSMTP(t *testing.T) {
 			require.NoError(t, json.Unmarshal(payload, &message))
 			require.Contains(t, string(message), "Subject: Invitation to join Delivery space")
 			return nil
-		},
-	}}
+		}}
 	require.NoError(t, transport.send(ctx, row))
 	_, err = pool.Exec(ctx, `DELETE FROM profile WHERE entity_id=$1`, inviter)
 	require.NoError(t, err)
@@ -648,7 +657,7 @@ func TestIssuedInvitationStartupRequiresSMTP(t *testing.T) {
 	require.ErrorIs(t, transport.send(broken, row), context.Canceled)
 	require.Equal(t, 1, sent)
 	transport.supportEmail = providers.SupportEmail
-	transport.senders["smtp"] = func(_ context.Context, endpoint, key string, _ json.RawMessage, payload json.RawMessage) error {
+	transport.mail = func(_ context.Context, endpoint, key string, _ json.RawMessage, payload json.RawMessage) error {
 		require.Equal(t, providers.SupportEmail, endpoint)
 		require.Contains(t, key, kind.PlatformSupportDestination)
 		require.JSONEq(t, `"Organization application"`, string(payload))
@@ -713,9 +722,6 @@ WHERE entity_type='platform'`)
 		},
 	}
 	require.NoError(t, worker.Drain(ctx))
-	more, err := worker.DeliverNext(ctx)
-	require.NoError(t, err)
-	require.False(t, more)
 	require.Len(t, keys, 2)
 	require.Equal(t, keys[0], keys[1])
 	assertNotificationDeliveryState(t, ctx, pool, "recover", "sent", "", 3)
@@ -735,9 +741,6 @@ func TestNotificationWorkerRequiresDurableAttemptBeforeSending(t *testing.T) {
 		return nil
 	}}
 	require.Error(t, worker.Drain(ctx))
-	worked, err := worker.DeliverNext(ctx)
-	require.Error(t, err)
-	require.False(t, worked)
 }
 
 func TestNotificationDrainContinuesThroughBacklog(t *testing.T) {
@@ -939,4 +942,40 @@ func TestViewerPageStatusMatchesStandaloneOverHTTP(t *testing.T) {
 	require.JSONEq(t, string(call(ctx, "{viewer{"+fields+"}}")), string(got.PageStatus))
 	anonymous := app.WithActor(t.Context(), app.ActorContext{Anonymous: true})
 	require.JSONEq(t, `{"pageStatus":null}`, string(call(anonymous, "{viewer{pageStatus{"+fields+"}}}")))
+}
+
+// testSenders are fixed send functions as the transports' senders.
+func testSenders(sends map[string]any) map[string]pushSender {
+	senders := make(map[string]pushSender, len(sends))
+	for adapter, send := range sends {
+		senders[adapter] = fixedSender(send)
+	}
+	return senders
+}
+
+// fixedSender is a send function as a transport's sender, over no client of its own; nil is no sender. A sender of
+// Web Push's form gets the stored payload, a native or gateway sender the decoded message.
+func fixedSender(send any) pushSender {
+	switch send := send.(type) {
+	case app.NotificationSender:
+		return rawSender(send)
+	case func(context.Context, string, string, json.RawMessage, json.RawMessage) error:
+		return rawSender(send)
+	case func(context.Context, string, string, json.RawMessage, app.PushMessage) error:
+		if send != nil {
+			return pushSender{http.DefaultClient, func(*http.Client) pushSend { return native(send) }}
+		}
+	}
+	return pushSender{}
+}
+
+func rawSender(send app.NotificationSender) pushSender {
+	if send == nil {
+		return pushSender{}
+	}
+	return pushSender{http.DefaultClient, func(*http.Client) pushSend {
+		return func(ctx context.Context, endpoint, key string, keys json.RawMessage, _ app.PushMessage, stored json.RawMessage) error {
+			return send(ctx, endpoint, key, keys, stored)
+		}
+	}}
 }

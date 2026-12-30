@@ -39,9 +39,7 @@ func FCMServiceAccount(ctx context.Context, credentials []byte) (oauth2.TokenSou
 	return account.TokenSource, nil
 }
 
-func (s FCM) Send(ctx context.Context, device, _ string, _, content json.RawMessage) error {
-	var message app.PushMessage
-	_ = json.Unmarshal(content, &message)
+func (s FCM) Send(ctx context.Context, device, _ string, _ json.RawMessage, message app.PushMessage) error {
 	token, err := ringToken(s.Tokens, message)
 	if err != nil {
 		return err
@@ -72,6 +70,6 @@ func (s FCM) Send(ctx context.Context, device, _ string, _, content json.RawMess
 	}
 	payload := map[string]any{"message": fcmMessage}
 	endpoint := s.Endpoint + "/v1/projects/" + url.PathEscape(s.Project) + "/messages:send"
-	client := nativePushClient{s.Client, "Bearer", fcmRequestTimeout}
+	client := nativePushClient{s.Client, "Bearer"}
 	return client.send(ctx, token, endpoint, payload, nil, nil)
 }

@@ -58,12 +58,15 @@ func renderLiveNotice(origin string, notice liveNotice, content liveNoticeMail, 
 			if content.PushTag != "" {
 				push["tag"] = content.PushTag
 			}
-			// The one room and message a notice concerns, for a configured push app's payload (#264).
+			// The one room and message a notice concerns, and the inbox row it stands for, for a configured app (#264).
 			if rooms, messages := refs["rooms"], refs["messages"]; len(rooms) == 1 {
 				push["room"] = rooms[0]
 				if len(messages) == 1 {
 					push["event"] = messages[0]
 				}
+			}
+			if input.InboxID != nil {
+				push["notification_id"] = *input.InboxID
 			}
 			return json.Marshal(push)
 		case "email":

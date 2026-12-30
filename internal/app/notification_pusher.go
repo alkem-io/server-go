@@ -121,10 +121,3 @@ func validMatrixPusherData(data map[string]any) error {
 	}
 	return nil
 }
-
-// MatrixPushCounts are a push gateway notification's counts (Matrix push gateway API): the owner's rooms with unread
-// notifications and their unread rings and call invites.
-type MatrixPushCounts struct {
-	Unread      int64 `json:"unread"`
-	MissedCalls int64 `json:"missed_calls"`
-}

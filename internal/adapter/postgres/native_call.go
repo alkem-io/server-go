@@ -68,7 +68,7 @@ func (s *BoundStore) writeCallEvent(ctx context.Context, event app.CallEvent) (u
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if result.Outcome == app.MessageInserted {
+	if result.Outcome == app.MessageInserted { // a retried signal inserts nothing, so it rings no one twice
 		if err := s.recordCallRing(ctx, event, *result.RecordID); err != nil {
 			return uuid.Nil, err
 		}
@@ -79,7 +79,8 @@ func (s *BoundStore) writeCallEvent(ctx context.Context, event app.CallEvent) (u
 	return *result.RecordID, err
 }
 
-// recordCallRing commits the ringing fact in the signal's transaction; the call purpose decides who rings (#265).
+// recordCallRing commits a ringing signal's fact in its transaction, naming whom its m.mentions name; the ring purpose's
+// ring rules decide who rings (#265).
 func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, message uuid.UUID) error {
 	var ring struct {
 		NotifyType       string `json:"notify_type"`
@@ -88,25 +89,31 @@ func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, me
 		SentAt           int64  `json:"sender_ts"`
 		Lifetime         int64  `json:"lifetime"`
 	}
-	if event.StateKey != nil || json.Unmarshal(event.Content, &ring) != nil || !app.RTCRings(event.Type, ring.NotifyType, ring.NotificationType) {
+	if event.StateKey != nil || json.Unmarshal(event.Content, &ring) != nil || !app.MatrixRings(event.Type, ring.NotifyType, ring.NotificationType) {
 		return nil
 	}
-	_, refs := chatFactActors(ctx, event.Room, nil)
-	// A ring that states when it was sent and how long it rings expires then (MSC4075 sender_ts and lifetime): its push
-	// is not delivered after (messaging-app contract, seed 2026-12-29).
+	var mentions app.MessageMentions
+	if event.Mentions != nil {
+		mentions = *event.Mentions
+	}
+	_, refs := chatFactActors(ctx, event.Room, mentions.ActorIDs)
+	// A ring that states when it was sent and how long it rings ends then (MSC4075 sender_ts and lifetime).
 	var expires *int64
 	if ring.SentAt > 0 && ring.Lifetime > 0 {
 		expires = new(ring.SentAt + ring.Lifetime)
 	}
 	payload, _ := json.Marshal(struct {
-		RoomID    uuid.UUID    `json:"room_id"`
-		MessageID uuid.UUID    `json:"message_id"`
-		Refs      chatFactRefs `json:"refs"`
-		Video     bool         `json:"video"` // a native app rings a video call as one (CallKit, TelecomManager)
-		Expires   *int64       `json:"expires_ms,omitempty"`
-	}{event.Room, message, refs, ring.Intent == "video", expires})
+		RoomID      uuid.UUID    `json:"room_id"`
+		MessageID   uuid.UUID    `json:"message_id"`
+		Operation   string       `json:"operation"`
+		Mentioned   []uuid.UUID  `json:"mentioned_actor_ids,omitempty"`
+		RoomMention bool         `json:"room_mention"`
+		Refs        chatFactRefs `json:"refs"`
+		Video       bool         `json:"video"` // a native app rings a video call as one (CallKit, TelecomManager)
+		Expires     *int64       `json:"expires_ms,omitempty"`
+	}{event.Room, message, "ring", mentions.ActorIDs, mentions.Room != nil && *mentions.Room, refs, ring.Intent == "video", expires})
 	tx := transaction{BoundStore: s}
-	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: kind.ChatCallRingingKind, AggregateID: event.Room, Payload: payload}}, nil, nil)
+	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: chatCallRinging, AggregateID: event.Room, Payload: payload}}, nil, nil)
 }
 
 // callSignalRetryKey is the retry key of a call signal sent through PUT /send: one device's request, named by its
@@ -130,7 +137,7 @@ func (s *Store) QueueCallLeave(ctx context.Context, leave app.DelayedCallLeave) 
 		if err != nil {
 			return err
 		}
-		_, err = bound.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{Kind: purpose, Key: key, Value: value})
+		_, err = bound.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{Kind: purpose, Key: key.String(), Value: value})
 		return err
 	})
 	return key, mapErr(err)
@@ -160,7 +167,7 @@ func (s *Store) UpdateCallLeave(ctx context.Context, key uuid.UUID, device, acti
 			leave.Restart()
 			value, _ := json.Marshal(leave) // fixed scalar fields
 			changed, err := bound.q.UpdateMatrixActorState(ctx, sqlc.UpdateMatrixActorStateParams{
-				Kind: purpose, Key: key, Value: value, Previous: raw,
+				Kind: purpose, Key: key.String(), Value: value, Previous: raw,
 			})
 			if err == nil && changed == 0 {
 				return domain.ErrNotFound

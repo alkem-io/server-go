@@ -195,8 +195,8 @@ func TestConversationSyncKeepsDeliveredRooms(t *testing.T) {
 	unrecorded := read(map[uuid.UUID][]uuid.UUID{busy: {viewer, peer}})
 	require.Equal(t, map[uuid.UUID]bool{busy: true, quiet: true}, unrecorded.Reread, "a room recorded without its peers is read")
 
-	require.NoError(t, store.ChangeMatrixPushSettings(bound, func(settings *kind.PushSettings) error {
-		settings.Content = append(settings.Content, kind.PushRule{ID: "kept", Enabled: true, Actions: []any{}, Pattern: "kept"})
+	require.NoError(t, store.UpdateMatrixPushSettings(bound, func(settings *kind.PushSettings) error {
+		settings.Content = append(settings.Content, kind.PushRule{ID: "kept", Enabled: true, Actions: json.RawMessage(`[]`), Pattern: "kept"})
 		return nil
 	}))
 	require.Equal(t, map[uuid.UUID]bool{busy: true, quiet: true}, read(peers).Reread,

@@ -15,7 +15,6 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
-	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -133,7 +132,6 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 		t.Helper()
 		rows, err := sqlc.New(probe).NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
 			Rooms: []uuid.UUID{room, quiet}, ByThread: byThread, Recipient: viewer, CallTypes: []string{"m.call.invite"},
-			AtRoom: kind.AtRoomCore,
 		})
 		require.NoError(t, err)
 		t.Logf("unread plan (by thread %v):%s", byThread, tree(probe.plan))

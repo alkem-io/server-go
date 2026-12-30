@@ -68,7 +68,7 @@ func (h CallRoutes) writeEvent(w http.ResponseWriter, r *http.Request, eventType
 		WriteError(w, BadJSON("call event content must be an object"))
 		return
 	}
-	if _, err := decodeMentions(h.IDs, fields["m.mentions"]); err != nil { // a ring's mentions name whom it rings
+	if event.Mentions, err = decodeMentions(h.IDs, fields["m.mentions"]); err != nil { // a ring's mentions name whom it rings
 		WriteError(w, err)
 		return
 	}

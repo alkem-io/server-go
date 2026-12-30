@@ -45,8 +45,7 @@ func TestPublicClientDialsOnlyPublicAddresses(t *testing.T) {
 	public := push.PublicClient()
 	require.Nil(t, public.Transport.(*http.Transport).Proxy, "a proxy would be the address dialled, so the client takes none")
 	room, event := uuid.New(), uuid.New()
-	message, err := json.Marshal(app.PushMessage{Room: &room, Event: &event, Counts: &app.MatrixPushCounts{Unread: 1}})
-	require.NoError(t, err)
+	message := app.PushMessage{Room: &room, Event: &event, Counts: &app.MatrixPushCounts{Unread: 1}}
 	gateway := push.MatrixGateway{Client: public, Matrix: matrixclient.MatrixIDs{Server: "alkemio.test"}}
 	privateKey, publicKey, err := webpush.GenerateVAPIDKeys()
 	require.NoError(t, err)

@@ -373,30 +373,38 @@ func (q *Queries) SetPushSubscriptionStatus(ctx context.Context, arg SetPushSubs
 }
 
 const TrimPushSubscriptions = `-- name: TrimPushSubscriptions :exec
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id = $1::uuid AND a.actor_id = $1::uuid AND a.value->>'state' = 'live'
+      AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+)
 DELETE FROM push_subscription p WHERE p.id IN (
     SELECT device.id FROM push_subscription device JOIN attribute_type t ON t.id = device.transport_id
-    WHERE device.user_id = $1::uuid AND device.id <> $2::uuid
-      AND t.options->>'class' = $3::text
-      AND ($3::text <> 'browser' OR device.status = 'active')
-    ORDER BY CASE WHEN $3::text = 'native' THEN device.last_active_at END DESC NULLS LAST,
+    WHERE device.user_id = $1::uuid AND t.options->>'class' = $2::text
+      AND ($2::text <> 'browser' OR device.status = 'active')
+    ORDER BY (device.device_id IS NULL OR device.device_id IN (SELECT state_key FROM live_devices)) DESC,
+             device.id = $3::uuid DESC,
+             CASE WHEN $2::text = 'native' THEN device.last_active_at END DESC NULLS LAST,
              device.created_at DESC, device.id DESC
     OFFSET $4::int
 )
 `
 
 type TrimPushSubscriptionsParams struct {
-	Actor        uuid.UUID
-	Keep         uuid.UUID
-	Class        string
-	OtherDevices int32
+	Actor uuid.UUID
+	Class string
+	Keep  uuid.UUID
+	Cap   int32
 }
 
+// The person keeps their newest eligible devices of the class up to the cap, the incoming one first. A registration bound
+// to a device that logged out is no eligible device, so it holds no slot (#270). The caller's live devices are read once.
 func (q *Queries) TrimPushSubscriptions(ctx context.Context, arg TrimPushSubscriptionsParams) error {
 	_, err := q.db.Exec(ctx, TrimPushSubscriptions,
 		arg.Actor,
-		arg.Keep,
 		arg.Class,
-		arg.OtherDevices,
+		arg.Keep,
+		arg.Cap,
 	)
 	return err
 }

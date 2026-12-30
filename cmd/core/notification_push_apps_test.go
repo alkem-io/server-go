@@ -51,11 +51,13 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	var mu sync.Mutex
 	var sent []recordedPush
 	var stall atomic.Int64 // how long the next request takes, in ms
-	var abort atomic.Bool  // the next request ends without a response, its outcome unknown
+	var abort atomic.Bool  // the stalled request then ends without a response, its outcome unknown
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
-		time.Sleep(time.Duration(stall.Swap(0)) * time.Millisecond)
-		if abort.Swap(false) {
-			panic(http.ErrAbortHandler)
+		if delay := stall.Swap(0); delay > 0 {
+			time.Sleep(time.Duration(delay) * time.Millisecond)
+			if abort.Swap(false) {
+				panic(http.ErrAbortHandler)
+			}
 		}
 		raw, _ := io.ReadAll(request.Body)
 		var body map[string]any
@@ -103,10 +105,12 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	register("fcm", "fcm-token", &fcmApp, nil)
 	register("apns", "removed-app-token", &removedApp, nil)
 	register("apns", "phone-token", &alertApp, &phone)
+	pusherApp := "io.element.fixture"
+	register("matrix", "phone-pusher", &pusherApp, &phone)
 	require.NoError(t, devices.MarkDeviceGrantRevoked(recipientCtx, grant)) // Matrix logout of PHONE
 	var phoneRows int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE endpoint='phone-token'`).Scan(&phoneRows))
-	require.Zero(t, phoneRows, "the logout transaction deletes the device's registration")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE endpoint IN ('phone-token','phone-pusher')`).Scan(&phoneRows))
+	require.Zero(t, phoneRows, "the logout transaction deletes the device's registration and its pusher")
 	register("apns", "late-token", &alertApp, &phone) // a subscribePush that committed after the logout
 	register("apns", "late-voip-token", &voipApp, &phone)
 
@@ -118,19 +122,18 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	transports, err := loadNotificationTransports(ctx, store, config.NotificationProviders{}, nil, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	ids := matrixclient.MatrixIDs{Server: "alkemio.test"}
+	signing, err := push.APNsTokens("team", "key", keyPEM)
+	require.NoError(t, err)
 	apnsSender := func(topic string, configured, voip bool) push.APNs {
-		sender, err := push.NewAPNs(server.Client(), server.URL, topic, "team", "key", keyPEM)
-		require.NoError(t, err)
-		sender.App, sender.VoIP, sender.Matrix = configured, voip, ids
-		return *sender
+		return push.APNs{Client: server.Client(), Endpoint: server.URL, Topic: topic, Tokens: signing, App: configured, VoIP: voip, Matrix: ids}
 	}
 	tokens := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})
-	transports.senders["apns"] = apnsSender("net.alkemio.app", false, false).Send
+	transports.senders["apns"] = fixedSender(apnsSender("net.alkemio.app", false, false).Send)
 	transports.apps = map[string]pushApp{
-		alertApp: {send: apnsSender("io.alkem.messenger", true, false).Send},
-		voipApp:  {send: apnsSender("io.alkem.messenger.voip", true, true).Send, voip: true},
-		fcmApp: {send: (push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "fixture", Tokens: tokens, App: true,
-			Matrix: ids}).Send, fcm: true},
+		alertApp: {send: fixedSender(apnsSender("io.alkem.messenger", true, false).Send)},
+		voipApp:  {send: fixedSender(apnsSender("io.alkem.messenger.voip", true, true).Send), voip: true},
+		fcmApp: {send: fixedSender((push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "fixture", Tokens: tokens, App: true,
+			Matrix: ids}).Send), fcm: true},
 	}
 	worker := app.NotificationDeliveryWorker{Store: store, Send: transports.send, Policy: fixtureDeliveryPolicy}
 	room, event, caller := uuid.New(), uuid.New(), uuid.New()
@@ -142,9 +145,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 		_, err := pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
 		 VALUES($1,$2,$3,'actor','push',$4)`, outboxID, purpose, recipient, raw)
 		require.NoError(t, err)
-		claimed, err := worker.DeliverNext(ctx)
-		require.NoError(t, err)
-		require.True(t, claimed)
+		require.NoError(t, worker.Drain(ctx))
 	}
 
 	deliver("user_conversation_message_direct", map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(),
@@ -188,7 +189,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 
 	expires := time.Now().Add(30 * time.Second).UnixMilli()
 	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
-		"caller": caller, "caller_name": "Ann", "expires": expires})
+		"caller": caller, "expires": expires})
 	ring := take()
 	require.ElementsMatch(t, []string{"voip-token", "fcm-token"}, keys(ring), "a ring reaches only call-capable registrations")
 	assert.Equal(t, "voip", ring["voip-token"].pushType)
@@ -208,34 +209,32 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	// A ring that has stopped ringing is not sent at all: a zero FCM ttl or a past APNs expiration still reaches a device
 	// online now.
 	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
-		"caller": caller, "caller_name": "Ann", "expires": time.Now().Add(-time.Second).UnixMilli()})
+		"caller": caller, "expires": time.Now().Add(-time.Second).UnixMilli()})
 	require.Empty(t, take(), "an ended ring reaches no registration")
 	var state, outcome string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT state,outcome FROM notification_delivery WHERE recipient_id=$1 AND purpose=$2
 		ORDER BY outbox_id DESC LIMIT 1`, recipient, kind.ChatCallPurpose).Scan(&state, &outcome))
 	assert.Equal(t, []string{"suppressed", "ring_ended"}, []string{state, outcome})
-	// Each provider call checks the ring again: one that outlasts the ring leaves the next registration without it.
+	// Each registration is sent on its own: a provider call that stalls holds back no other registration.
 	stall.Store(3000)
 	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
-		"caller": caller, "caller_name": "Ann", "expires": time.Now().Add(2 * time.Second).UnixMilli()})
-	assert.Len(t, take(), 1, "the registration after a provider call that outlasts the ring gets no ring")
-	// When that first call's outcome is unknown, the ring may have arrived: the delivery stays sent_unknown, not ended.
+		"caller": caller, "expires": time.Now().Add(2 * time.Second).UnixMilli()})
+	assert.Len(t, take(), 2, "a stalled call holds back no other registration")
+	// A call whose outcome is unknown is sent again, after checking the ring: one that ended meanwhile is not resent,
+	// and the other registration's accepted push makes the delivery sent.
 	stall.Store(3000)
 	abort.Store(true)
 	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
-		"caller": caller, "caller_name": "Ann", "expires": time.Now().Add(2 * time.Second).UnixMilli()})
-	require.Empty(t, take())
-	require.NoError(t, pool.QueryRow(ctx, `SELECT state,outcome FROM notification_delivery WHERE recipient_id=$1 AND purpose=$2
+		"caller": caller, "expires": time.Now().Add(2 * time.Second).UnixMilli()})
+	assert.Len(t, take(), 1, "the ended ring is not resent")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT state,COALESCE(outcome,'') FROM notification_delivery WHERE recipient_id=$1 AND purpose=$2
 		ORDER BY outbox_id DESC LIMIT 1`, recipient, kind.ChatCallPurpose).Scan(&state, &outcome))
-	assert.Equal(t, []string{"sent_unknown", "outcome_unknown"}, []string{state, outcome})
+	assert.Equal(t, []string{"sent", ""}, []string{state, outcome})
 
 	// Each phone app takes the push types it declares (push_types, #455), messaging-app's values: with both apps on one
 	// phone, the messenger on [message] and the Alkemio app on [activity], each push shows once; an app without a list
 	// (here FCM) takes what it took before.
-	for claimed := true; claimed; { // the unknown ring above is due again: it has ended, so it goes nowhere
-		claimed, err = worker.DeliverNext(ctx)
-		require.NoError(t, err)
-	}
+	require.NoError(t, worker.Drain(ctx))
 	require.Empty(t, take())
 	transports.alkemio.types, err = pushTypes("the Alkemio app", []string{app.PushTypeActivity}, false, false)
 	require.NoError(t, err)
@@ -265,7 +264,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	// An Alkemio app registration on a platform with no Alkemio sender (an app-only APNs setup) covers nothing, so the
 	// messenger takes the notice it could not send (CodeRabbit on bfce257).
 	register("apns", "alert-token", &alertApp, nil)
-	transports.senders["apns"] = nil
+	transports.senders["apns"] = fixedSender(nil)
 	deliver("space_communication_updates", notice)
 	require.ElementsMatch(t, []string{"alert-token", "fcm-token"}, keys(take()), "with no Alkemio APNs sender the messenger takes the notice")
 	// A call never falls back: an FCM app whose list leaves calls out gets no ring, though no other Android app takes one.
@@ -274,7 +273,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	require.NoError(t, err)
 	transports.apps[fcmApp] = fcm
 	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
-		"caller": caller, "caller_name": "Ann", "expires": time.Now().Add(30 * time.Second).UnixMilli()})
+		"caller": caller, "expires": time.Now().Add(30 * time.Second).UnixMilli()})
 	require.ElementsMatch(t, []string{"voip-token"}, keys(take()), "a ring reaches only the apps that list calls")
 }
 
@@ -304,4 +303,104 @@ func keys(pushes map[string]recordedPush) []string {
 		out = append(out, token)
 	}
 	return out
+}
+
+// One Apple key signs every app it serves (#264): each app sends on its own host and topic, all with the key's one token.
+func TestPushAppsShareOneAppleKeyEachOnItsOwnHostAndTopic(t *testing.T) {
+	t.Parallel()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	type call struct{ host, path, topic string }
+	calls, tokens := make(chan call, 4), make(chan string, 4)
+	host := func() *httptest.Server {
+		var server *httptest.Server
+		server = httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			calls <- call{server.URL, r.URL.Path, r.Header.Get("apns-topic")}
+			tokens <- r.Header.Get("Authorization")
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	providers := config.NotificationProviders{Apps: map[string]config.PushApp{}}
+	alkemio := host()
+	providers.APNs.Endpoint, providers.APNs.Topic, providers.APNs.Team, providers.APNs.KeyID, providers.APNs.Key = alkemio.URL, "net.alkemio.app", "team", "key", keyPEM
+	want := append(make([]call, 0, 4), call{alkemio.URL, "/3/device/alkemio-token", "net.alkemio.app"})
+	for _, id := range []string{"messenger.ios", "messenger.ios.beta", "messenger.ios.dev"} {
+		endpoint := host().URL
+		providers.Apps[id] = config.PushApp{Transport: "apns", Topic: "io.alkem." + id, TeamID: "team", KeyID: "key", Key: keyPEM, Endpoint: endpoint}
+		want = append(want, call{endpoint, "/3/device/" + id + "-token", "io.alkem." + id})
+	}
+	transports, err := loadNotificationTransports(t.Context(), nil, providers, nil, matrixclient.MatrixIDs{Server: "alkemio.test"}, emptyTestEmailBlacklist)
+	require.NoError(t, err)
+	room, event := uuid.New(), uuid.New()
+	message := app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/", Room: &room, Event: &event, Purpose: "user_conversation_message_direct"}
+	client := alkemio.Client() // every test host serves the same certificate
+	require.NoError(t, transports.senders["apns"].over(client)(t.Context(), "alkemio-token", "delivery", nil, message, nil))
+	for id := range providers.Apps {
+		require.NoError(t, transports.apps[id].send.over(client)(t.Context(), id+"-token", "delivery", nil, message, nil))
+	}
+	got, signed := make([]call, 0, 4), map[string]bool{}
+	for range 4 {
+		got, signed[<-tokens] = append(got, <-calls), true
+	}
+	require.ElementsMatch(t, want, got, "each app on its own host and topic")
+	require.Len(t, signed, 1, "every app of the key sends the key's one token")
+}
+
+// A call whose outcome is unknown is sent again over a fresh connection, 4 calls in all, after which the push is given up
+// for good (dead_letter, exhausted); a registration that took it is not sent it again (the user's limit of 2026-12-30).
+func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
+	t.Parallel()
+	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
+	var mu sync.Mutex
+	calls, connections := map[string]int{}, map[string]map[string]bool{}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		token, _ := strings.CutPrefix(r.URL.Path, "/3/device/")
+		mu.Lock()
+		calls[token]++
+		if connections[token] == nil {
+			connections[token] = map[string]bool{}
+		}
+		connections[token][r.RemoteAddr] = true
+		mu.Unlock()
+		if token == "stuck-token" {
+			panic(http.ErrAbortHandler) // the stream ends without a reply: the outcome is unknown
+		}
+	}))
+	server.EnableHTTP2 = true // one connection carries every call unless each resend opens its own
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	sender := push.APNs{Endpoint: server.URL, Topic: "net.alkemio.app", Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})}
+	transports := notificationTransports{store: store, blocksEmail: emptyTestEmailBlacklist, senders: map[string]pushSender{
+		"apns": {server.Client(), func(client *http.Client) pushSend { a := sender; a.Client = client; return native(a.Send) }}}}
+	worker := app.NotificationDeliveryWorker{Store: store, Send: transports.send, Policy: fixtureDeliveryPolicy}
+	register := func(token string) {
+		_, err := pool.Exec(ctx, `INSERT INTO push_subscription(user_id,transport_id,endpoint,status,last_active_at)
+		 SELECT $1,id,$2,'active',now() FROM attribute_type WHERE namespace='push' AND name='transport.apns'`, recipient, token)
+		require.NoError(t, err)
+	}
+	deliver := func(purpose string) {
+		var outboxID int64
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`,
+			recipient).Scan(&outboxID))
+		_, err := pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
+		 VALUES($1,$2,$3,'actor','push','{"title":"Update","body":"One push","url":"/"}')`, outboxID, purpose, recipient)
+		require.NoError(t, err)
+		require.NoError(t, worker.Drain(ctx))
+	}
+	register("stuck-token")
+	deliver("given_up_alone")
+	require.Equal(t, 4, calls["stuck-token"], "a call of unknown outcome and its 3 resends")
+	require.Len(t, connections["stuck-token"], 4, "each resend on a connection of its own")
+	assertNotificationDeliveryState(t, ctx, pool, "given_up_alone", "dead_letter", "exhausted", 5)
+	register("accepting-token")
+	deliver("taken_beside")
+	require.Equal(t, 8, calls["stuck-token"])
+	require.Equal(t, 1, calls["accepting-token"], "the registration that took it is not sent it again")
+	assertNotificationDeliveryState(t, ctx, pool, "taken_beside", "sent", "", 1)
+	require.NoError(t, worker.Drain(ctx))
+	require.Equal(t, map[string]int{"stuck-token": 8, "accepting-token": 1}, calls, "a push given up or taken is not sent again")
 }

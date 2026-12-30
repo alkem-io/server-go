@@ -17,6 +17,7 @@ const (
 	chatMessageChanged = "chat.message.changed.v1"
 	chatMessageSent    = "sent"
 	chatMessageRemoved = "removed"
+	chatCallRinging    = "chat.call.ringing.v1"
 )
 
 type chatMessageFact struct {

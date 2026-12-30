@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,79 +48,106 @@ type NotificationDeliveryWorker struct {
 	Send   func(context.Context, NotificationDelivery) error
 	Policy NotificationDeliveryPolicy
 	Origin string
-	// Poll is how often a drain whose sends still run reads the queue again; zero reads it as each send settles only.
+	// Poll is how often a drain whose pushes still run reads the queue again; zero reads it as a push settles.
 	Poll time.Duration
 }
 
-// Drain delivers every due notification. Each claimed push is sent and finished on its own, so a slow provider or a
-// person's push gateway delays no other delivery (seed 2026-12-29, #450): while pushes run, the queue is read again as
-// each settles and every Poll. E-mail and in-app go one at a time, as our own relay is no stalling third party and a
-// burst must not open a connection per message (seed 2026-12-29). It returns once nothing is due and no send runs, with
-// every failure.
-func (w NotificationDeliveryWorker) Drain(ctx context.Context) error {
-	flight := inFlight{settled: make(chan struct{}, 1)}
-	err := w.drain(ctx, &flight)
-	flight.sends.Wait()
-	return errors.Join(append(flight.failures, err)...)
+type settledPush struct {
+	delivery NotificationDelivery
+	err      error
 }
 
-func (w NotificationDeliveryWorker) drain(ctx context.Context, flight *inFlight) error {
+// drain is one Drain's running pushes and failures, which only its loop touches.
+type drain struct {
+	settled  chan settledPush
+	running  int
+	failures []error
+}
+
+// Drain delivers every due notification and returns once nothing is due and no push runs, with every failure. It is the
+// one owner of its deliveries: e-mail goes in turn, and each push delivery is started on its own and finished here as it
+// settles, so a hung endpoint holds only its own push (the user, 2026-12-30: "(B) Send each push independently.").
+func (w NotificationDeliveryWorker) Drain(ctx context.Context) error {
+	d := &drain{settled: make(chan settledPush)}
 	var due, more bool
 	for i := 0; ctx.Err() == nil; i++ {
 		if i%100 == 0 {
 			if err := w.Store.RecoverNotificationDeliveries(ctx, w.Policy.MaxAgeSeconds); err != nil {
-				return err
+				d.failures = append(d.failures, err)
+				break
 			}
 			due, more = true, true
 		}
-		var dueErr, claimErr error
-		if due {
-			due, dueErr = w.Store.MaterializeDueNotification(ctx, w.Origin)
-		}
-		if more {
-			more, claimErr = w.sendNext(ctx, flight)
-		}
-		if err := errors.Join(dueErr, claimErr); err != nil {
-			return err
+		var err error
+		if due, more, err = w.step(ctx, d, due, more); err != nil {
+			d.failures = append(d.failures, err)
+			break
 		}
 		if !due && !more {
-			if !flight.wait(ctx, w.Poll) {
-				return nil
+			if d.running == 0 {
+				break
 			}
+			w.await(ctx, d)
 			due, more = true, true
 		}
 	}
-	return ctx.Err()
+	for d.running > 0 {
+		w.settle(ctx, d, <-d.settled)
+	}
+	return errors.Join(append(d.failures, ctx.Err())...)
 }
 
-// DeliverNext claims the next due delivery, sends it and records its result; false when none is due.
-func (w NotificationDeliveryWorker) DeliverNext(ctx context.Context) (bool, error) {
-	delivery, claimed, err := w.claim(ctx)
-	if !claimed || delivery.State == "suppressed" {
-		return claimed, err
+// step renders the next due digest and claims the next delivery: a push is started on its own, anything else sent in
+// turn. A push that settled meanwhile is finished, so a long queue never leaves it to be reclaimed.
+func (w NotificationDeliveryWorker) step(ctx context.Context, d *drain, due, more bool) (bool, bool, error) {
+	var dueErr, claimErr error
+	if due {
+		due, dueErr = w.Store.MaterializeDueNotification(ctx, w.Origin)
 	}
-	return true, w.deliver(ctx, delivery)
+	if more {
+		var delivery NotificationDelivery
+		delivery, more, claimErr = w.claim(ctx)
+		switch {
+		case !more || delivery.State == "suppressed":
+		case delivery.Channel == "push":
+			d.running++
+			go w.sendPush(ctx, delivery, d.settled)
+		default:
+			claimErr = w.finish(ctx, delivery, w.send(ctx, delivery))
+		}
+	}
+	select {
+	case done := <-d.settled:
+		w.settle(ctx, d, done)
+		more = true // its row may be due again
+	default:
+	}
+	return due, more, errors.Join(dueErr, claimErr)
 }
 
-// sendNext claims the next due delivery and sends it, a push on its own; false when none is due.
-func (w NotificationDeliveryWorker) sendNext(ctx context.Context, flight *inFlight) (bool, error) {
-	delivery, claimed, err := w.claim(ctx)
-	if !claimed || delivery.State == "suppressed" {
-		return claimed, err
-	}
-	flight.start()
-	if delivery.Channel != "push" {
-		w.sendAlone(ctx, flight, delivery)
-		return true, nil
-	}
-	go w.sendAlone(ctx, flight, delivery)
-	return true, nil
+func (w NotificationDeliveryWorker) sendPush(ctx context.Context, delivery NotificationDelivery, settled chan<- settledPush) {
+	settled <- settledPush{delivery, w.send(ctx, delivery)}
 }
 
-// sendAlone delivers a claimed delivery and settles it in the drain's in-flight set.
-func (w NotificationDeliveryWorker) sendAlone(ctx context.Context, flight *inFlight, delivery NotificationDelivery) {
-	defer flight.sends.Done()
-	flight.done(w.deliver(ctx, delivery))
+// await waits for a push to settle, for the poll interval when it is set, or for ctx to end.
+func (w NotificationDeliveryWorker) await(ctx context.Context, d *drain) {
+	var poll <-chan time.Time
+	if w.Poll > 0 {
+		poll = time.After(w.Poll)
+	}
+	select {
+	case done := <-d.settled:
+		w.settle(ctx, d, done)
+	case <-poll:
+	case <-ctx.Done():
+	}
+}
+
+func (w NotificationDeliveryWorker) settle(ctx context.Context, d *drain, done settledPush) {
+	d.running--
+	if err := w.finish(ctx, done.delivery, done.err); err != nil {
+		d.failures = append(d.failures, err)
+	}
 }
 
 func (w NotificationDeliveryWorker) claim(ctx context.Context) (NotificationDelivery, bool, error) {
@@ -132,63 +158,15 @@ func (w NotificationDeliveryWorker) claim(ctx context.Context) (NotificationDeli
 	return delivery, err == nil, err
 }
 
-func (w NotificationDeliveryWorker) deliver(ctx context.Context, delivery NotificationDelivery) error {
+func (w NotificationDeliveryWorker) send(ctx context.Context, delivery NotificationDelivery) error {
 	sendCtx, cancel := context.WithTimeout(ctx, NotificationReclaimAge)
-	sendErr := w.Send(sendCtx, delivery)
-	cancel()
+	defer cancel()
+	return w.Send(sendCtx, delivery)
+}
+
+func (w NotificationDeliveryWorker) finish(ctx context.Context, delivery NotificationDelivery, sendErr error) error {
 	state, outcome := deliveryResult(delivery.Attempts, w.Policy.Attempts, sendErr)
 	return w.Store.FinishNotificationDelivery(ctx, delivery, state, outcome)
-}
-
-// inFlight is a drain's running sends and their failures.
-type inFlight struct {
-	sync.Mutex
-	sends    sync.WaitGroup
-	running  int
-	failures []error
-	settled  chan struct{}
-}
-
-func (f *inFlight) start() {
-	f.sends.Add(1)
-	f.Lock()
-	f.running++
-	f.Unlock()
-}
-
-func (f *inFlight) done(err error) {
-	f.Lock()
-	f.running--
-	if err != nil {
-		f.failures = append(f.failures, err)
-	}
-	f.Unlock()
-	select {
-	case f.settled <- struct{}{}:
-	default:
-	}
-}
-
-// wait is false when no send runs; otherwise it returns once a send settles, poll passes (when set) or ctx ends.
-func (f *inFlight) wait(ctx context.Context, poll time.Duration) bool {
-	f.Lock()
-	running := f.running
-	f.Unlock()
-	if running == 0 {
-		return false
-	}
-	var tick <-chan time.Time
-	if poll > 0 {
-		timer := time.NewTimer(poll)
-		defer timer.Stop()
-		tick = timer.C
-	}
-	select {
-	case <-f.settled:
-	case <-tick:
-	case <-ctx.Done():
-	}
-	return true
 }
 
 func deliveryResult(attempts, limit int16, err error) (string, *string) {
@@ -201,10 +179,12 @@ func deliveryResult(attempts, limit int16, err error) (string, *string) {
 		return "suppressed", new("endpoint_gone")
 	case errors.Is(err, ErrNotificationEmailBlocked):
 		return "suppressed", new("email_blacklisted")
-	case errors.Is(err, ErrNotificationSendUnknown): // before ring_ended: another registration may have got the ring
-		return "sent_unknown", new("outcome_unknown")
 	case errors.Is(err, ErrNotificationRingEnded):
 		return "suppressed", new("ring_ended")
+	case errors.Is(err, ErrNotificationGivenUp): // final: a sent_unknown push would be claimed and sent again
+		return "dead_letter", new("exhausted")
+	case errors.Is(err, ErrNotificationSendUnknown):
+		return "sent_unknown", new("outcome_unknown")
 	case attempts >= limit:
 		return "dead_letter", new("exhausted")
 	default:
@@ -216,11 +196,14 @@ type NotificationSender func(ctx context.Context, endpoint, deliveryKey string, 
 
 var ErrNotificationSendUnknown = errors.New("notification provider outcome unknown")
 
-var ErrNotificationEndpointGone = errors.New("notification endpoint gone")
-var ErrNotificationEmailBlocked = errors.New("notification email blacklisted")
+// ErrNotificationGivenUp is a push whose endpoint used up its calls without an answer, and no endpoint took it.
+var ErrNotificationGivenUp = errors.New("notification push given up")
 
 // ErrNotificationRingEnded is a ring's push left unsent because the ring has stopped ringing.
 var ErrNotificationRingEnded = errors.New("notification ring ended")
+
+var ErrNotificationEndpointGone = errors.New("notification endpoint gone")
+var ErrNotificationEmailBlocked = errors.New("notification email blacklisted")
 
 const IOSPushBadgeWindowDays int32 = 30
 
@@ -230,25 +213,22 @@ type PushMessage struct {
 	URL   string `json:"url"`
 	Tag   string `json:"tag,omitempty"`
 	Badge *int64 `json:"badge,omitempty"`
-	// What a configured push app's payload names (#264, #265): the room and message the push concerns, its purpose, and
-	// a ringing call's caller. Registrations without an app receive none of it.
-	Room       *uuid.UUID `json:"room,omitempty"`
-	Event      *uuid.UUID `json:"event,omitempty"`
-	Purpose    string     `json:"purpose,omitempty"`
-	Caller     *uuid.UUID `json:"caller,omitempty"`
-	CallerName string     `json:"caller_name,omitempty"`
-	Video      bool       `json:"video,omitempty"`
-	Expires    *int64     `json:"expires,omitempty"` // when a ring stops ringing (unix ms): its push is not delivered after
-	// Notification is the inbox row an activity push's notice created, which a messenger app fetches by node(id)
-	// (messaging-app, 2026-12-30); none for a digest of several notices.
-	Notification *uuid.UUID `json:"notification,omitempty"`
-	// Priority is a Matrix pusher's push priority: high for an event its rules sound or highlight, else low; Counts are
-	// its owner's counts at the send (#375).
-	Priority string            `json:"prio,omitempty"`
-	Counts   *MatrixPushCounts `json:"counts,omitempty"`
+	// What a configured app's payload and a pusher's gateway name (#264, #265, #375): the one room and event the push
+	// concerns, a ring's caller, video intent and end (unix ms), the inbox row it stands for, and whether the recipient's
+	// rules sound or highlight it.
+	Room         *uuid.UUID `json:"room,omitempty"`
+	Event        *uuid.UUID `json:"event,omitempty"`
+	Caller       *uuid.UUID `json:"caller,omitempty"`
+	Video        bool       `json:"video,omitempty"`
+	Expires      *int64     `json:"expires,omitempty"`
+	Notification *uuid.UUID `json:"notification_id,omitempty"`
+	High         bool       `json:"high,omitempty"`
+	// Set at the send, for the sender: the delivery's purpose and, for a pusher, its owner's counts.
+	Purpose string            `json:"purpose,omitempty"`
+	Counts  *MatrixPushCounts `json:"counts,omitempty"`
 }
 
-// The push types a push app declares it takes (push_types, #455), as a messenger app's payload names them.
+// The push types an app declares it takes (push_types, #455), as a messenger app's payload names them.
 const (
 	PushTypeMessage  = "message"
 	PushTypeActivity = "activity"
@@ -279,7 +259,7 @@ type NotificationPushTarget struct {
 	Keys        json.RawMessage
 	App         *string
 	Device      *string // the Matrix device it is bound to
-	Live        bool    // false when bound to a device that logged out: never sent to, retired as gone
+	Live        bool    // false when bound to a device that logged out after it registered: retired unsent
 }
 
 type NotificationPushFeedback struct {
@@ -287,5 +267,5 @@ type NotificationPushFeedback struct {
 	TransportID uuid.UUID `json:"transport_id"`
 	Browser     bool      `json:"browser"`
 	Gone        bool      `json:"gone"`
-	Device      *string   `json:"device_id"` // the device binding the send read; a retirement keeps a row re-bound since
+	Device      *string   `json:"device_id"` // the binding the send read; a row bound again since is kept
 }

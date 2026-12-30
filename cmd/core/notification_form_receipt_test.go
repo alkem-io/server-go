@@ -104,9 +104,7 @@ func TestCommittedFormResponseReceiptThroughSMTP(t *testing.T) {
 					fmt.Sprintf("Documents - Your response to %q was received", name),
 					audience.copy, submitted.UTC().Format("2 January 2006, 15:04 UTC"))
 			}()
-			sent, err := worker.DeliverNext(ctx)
-			require.NoError(t, err)
-			require.True(t, sent)
+			require.NoError(t, worker.Drain(ctx))
 			require.NoError(t, <-mail)
 			require.NoError(t, consumer.Handle(ctx, fact))
 			var deliveries []string

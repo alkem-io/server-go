@@ -75,6 +75,7 @@ func (q *Queries) ClaimNotificationDelivery(ctx context.Context, arg ClaimNotifi
 
 const FinishNotificationDelivery = `-- name: FinishNotificationDelivery :exec
 UPDATE notification_delivery SET state=$1::text, outcome=$2::text,
+    attempts=CASE WHEN $2::text='exhausted' THEN 5 ELSE attempts END,
     destination=CASE WHEN $1::text IN ('sent','suppressed','dead_letter') THEN NULL ELSE destination END,
     payload=CASE WHEN $1::text IN ('sent','suppressed','dead_letter') THEN NULL ELSE payload END,
     updated_at=now()
@@ -93,6 +94,7 @@ type FinishNotificationDeliveryParams struct {
 	Attempts       int16
 }
 
+// A push given up on its first claim has no attempt left: exhausted reads all 5 (the table's check).
 func (q *Queries) FinishNotificationDelivery(ctx context.Context, arg FinishNotificationDeliveryParams) error {
 	_, err := q.db.Exec(ctx, FinishNotificationDelivery,
 		arg.NewState,

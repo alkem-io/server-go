@@ -14,14 +14,14 @@ import (
 
 const CreateMatrixActorState = `-- name: CreateMatrixActorState :execrows
 INSERT INTO entity_actor_attribute (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
-VALUES (bound_actor(), bound_actor(), $1::uuid, $2::uuid::text,
+VALUES (bound_actor(), bound_actor(), $1::uuid, $2::text,
         $3::jsonb, now())
 ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO NOTHING
 `
 
 type CreateMatrixActorStateParams struct {
 	Kind  uuid.UUID
-	Key   uuid.UUID
+	Key   string
 	Value []byte
 }
 

@@ -1,34 +1,89 @@
 package kind
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
-// A keyword of wildcards alone matches an empty body too, as a Matrix glob does: the empty substring starts and ends at
-// a word boundary (CodeRabbit on #450).
-func TestWildcardKeywordMatchesAnEmptyBody(t *testing.T) {
-	wildcard := PushRule{ID: "everything", Enabled: true, Pattern: "*", Actions: []any{"notify", map[string]any{"set_tweak": "highlight"}}}
-	rules := NewPushRules(PushSettings{Content: []PushRule{wildcard}}, uuid.New(), "")
-	require.Equal(t, PushOutcome{Notify: true, Highlight: true}, rules.Evaluate(PushEvent{MentionsOnly: true}),
-		"an empty text body in a mentions-only room matches the keyword")
-	require.Equal(t, PushOutcome{}, NewPushRules(PushSettings{}, uuid.New(), "").Evaluate(PushEvent{MentionsOnly: true}),
-		"without the keyword nothing matches it")
+var notifyHighlight = json.RawMessage(`["notify",{"set_tweak":"highlight"}]`)
+
+// A ring rings only whom it names, or everyone on a room mention from a sender allowed to make one (contract §3.3): a
+// loud room rule or a master rule that notifies rings no one else.
+func TestRingsRingOnlyTheirTargets(t *testing.T) {
+	ring := PushEvent{Type: RingEventType, HasMentions: true}
+	loud := PushRoom{Rule: json.RawMessage(`["notify",{"set_tweak":"sound","value":"default"}]`)}
+	master := PushSettings{Enabled: map[string]bool{"override/.m.rule.master": true},
+		Actions: map[string]json.RawMessage{"override/.m.rule.master": json.RawMessage(`["notify"]`)}}
+	for name, rules := range map[string]PushRules{"defaults": NewPushRules(PushSettings{}, uuid.New(), ""), "master": NewPushRules(master, uuid.New(), "")} {
+		require.False(t, rules.Outcome(ring, loud).Notify, "%s: a ring without targets rings no one", name)
+		named := ring
+		named.MentionsMe = true
+		require.True(t, rules.Outcome(named, PushRoom{}).Notify, "%s: a ring rings whom it names", name)
+		require.False(t, rules.Outcome(named, PushRoom{Muted: true}).Notify, "%s: unless the room is muted", name)
+		room := ring
+		room.RoomMention = true
+		require.False(t, rules.Outcome(room, PushRoom{}).Notify, "%s: a room mention from a member rings no one", name)
+		room.SenderNotifies = true
+		require.True(t, rules.Outcome(room, PushRoom{}).Notify, "%s: from an admin it rings the room", name)
+	}
 }
 
-// The master rule silences an incoming ring's count only while its actions notify nothing, as the push follows the same
-// actions (CodeRabbit on #450).
-func TestMasterRuleCountsARingWhenItsActionsNotify(t *testing.T) {
-	ring := PushEvent{Ring: true}
-	count := func(settings PushSettings) [2]int64 {
-		n, h := NewPushRules(settings, uuid.New(), "").Count(ring, 1)
-		return [2]int64{n, h}
+// An incoming ring counts once, whatever its m.mentions and the ring rules: only a mute or a silencing master rule stops
+// it (S29-PUSH-RINGS-COUNT-AS-USER-RULED).
+func TestRingsCountUnderMuteAndMasterOnly(t *testing.T) {
+	silentInvite := PushSettings{Actions: map[string]json.RawMessage{"override/.org.matrix.msc4075.rule.rtc.invite_for_me": json.RawMessage(`[]`)}}
+	require.True(t, NewPushRules(silentInvite, uuid.New(), "").CountsRing(PushRoom{}), "a silenced ring rule keeps the missed call")
+	require.False(t, NewPushRules(PushSettings{}, uuid.New(), "").CountsRing(PushRoom{Muted: true}))
+	master := PushSettings{Enabled: map[string]bool{"override/.m.rule.master": true}}
+	require.False(t, NewPushRules(master, uuid.New(), "").CountsRing(PushRoom{}), "an enabled silent master rule stops it")
+	master.Actions = map[string]json.RawMessage{"override/.m.rule.master": json.RawMessage(`["notify"]`)}
+	require.True(t, NewPushRules(master, uuid.New(), "").CountsRing(PushRoom{}), "a master rule that notifies counts it")
+}
+
+// Overlapping keywords are decided by their order: the first matching keyword rule wins, silent or loud.
+func TestOverlappingKeywordsFollowTheirOrder(t *testing.T) {
+	message := PushEvent{Type: "m.room.message", Body: "the launch is today", HasMentions: true}
+	silent := PushRule{ID: "silent", Enabled: true, Pattern: "launch*", Actions: json.RawMessage(`[]`)}
+	loud := PushRule{ID: "loud", Enabled: true, Pattern: "launch", Actions: notifyHighlight}
+	require.False(t, NewPushRules(PushSettings{Content: []PushRule{silent, loud}}, uuid.New(), "").Outcome(message, PushRoom{}).Notify)
+	require.Equal(t, PushActions{Notify: true, Highlight: true},
+		NewPushRules(PushSettings{Content: []PushRule{loud, silent}}, uuid.New(), "").Outcome(message, PushRoom{}))
+}
+
+// A keyword is a whole word of the body, its boundaries Unicode (seed 2026-12-29): "foo" is no word of "éfoo".
+func TestKeywordsMatchWholeWords(t *testing.T) {
+	rules := NewPushRules(PushSettings{Content: []PushRule{{ID: "foo", Enabled: true, Pattern: "foo", Actions: notifyHighlight}}}, uuid.New(), "")
+	for body, word := range map[string]bool{"a foo": true, "Foo!": true, "foo": true, "(foo)": true, "éfoo": false, "fooé": false, "xfoo": false, "foobar": false} {
+		require.Equal(t, word, rules.Outcome(PushEvent{Type: "m.room.message", Body: body, HasMentions: true}, PushRoom{}).Highlight, body)
 	}
-	master := "override/.m.rule.master"
-	require.Equal(t, [2]int64{1, 0}, count(PushSettings{}), "the default master rule is off")
-	require.Equal(t, [2]int64{0, 0}, count(PushSettings{Enabled: map[string]bool{master: true}}), "the enabled master rule silences")
-	require.Equal(t, [2]int64{1, 0}, count(PushSettings{Enabled: map[string]bool{master: true}, Actions: map[string][]any{master: {"notify"}}}),
-		"an enabled master rule that notifies counts the ring, without a highlight")
+}
+
+// Only the actions the decision reads are stored: anything else is refused.
+func TestUnknownPushActionsAreRefused(t *testing.T) {
+	for _, refused := range []string{`["coalesce"]`, `[{"set_tweak":"volume","value":3}]`, `[{"set_tweak":"sound","value":1}]`, `{}`, `null`} {
+		_, err := ParsePushActions(json.RawMessage(refused))
+		require.ErrorIs(t, err, ErrPushActions, refused)
+	}
+	actions, err := ParsePushActions(json.RawMessage(`["dont_notify",{"set_tweak":"highlight","value":false}]`))
+	require.NoError(t, err)
+	require.Equal(t, PushActions{}, actions)
+}
+
+// The reader's user name stands in for __localpart__ in the server's own rule only: a keyword whose pattern is that
+// text renders and matches as the person wrote it.
+func TestLocalpartPlaceholderIsTheServersOnly(t *testing.T) {
+	reader := uuid.New()
+	keyword := PushRule{ID: "placeholder", Enabled: true, Pattern: "__localpart__", Actions: notifyHighlight}
+	settings := PushSettings{Content: []PushRule{keyword}}
+	content := settings.Ruleset("@"+reader.String()+":alkemio.test", reader.String(), nil, nil)["content"]
+	require.Equal(t, "__localpart__", content[0].Pattern, "the keyword renders as saved")
+	require.Equal(t, reader.String(), content[1].Pattern, "the server's user name rule names the reader")
+	rules := NewPushRules(settings, reader, "")
+	literal := PushEvent{Type: "m.room.message", Body: "say __localpart__ here", HasMentions: true}
+	require.Equal(t, PushActions{Notify: true, Highlight: true}, rules.Outcome(literal, PushRoom{}), "the literal text matches the keyword")
+	named := PushEvent{Type: "m.room.message", Body: "hello " + reader.String(), HasMentions: true}
+	require.False(t, rules.Outcome(named, PushRoom{}).Highlight, "the reader's id does not match the keyword")
 }

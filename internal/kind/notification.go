@@ -21,8 +21,8 @@ type NotificationRenderInput struct {
 	FirstName   string
 	ProfilePath *string
 	Channel     string
-	// Push is the recipient's push-rule outcome for a chat event, for a purpose that resolved one (#375).
-	Push PushOutcome
+	Push        PushActions // the recipient's push rules' decision, for a purpose about a chat event (#375)
+	InboxID     *uuid.UUID  // the recipient's in-app row of the same notice, which a push names (#264)
 }
 
 type NotificationRenderer func(context.Context, NotificationRenderInput) (json.RawMessage, error)
@@ -42,13 +42,10 @@ type NotificationDue func(context.Context, NotificationRenderInput, string, Noti
 type NotificationReads struct {
 	OccurredAt time.Time
 
-	Faces NotificationFaces
-	Chat  func(context.Context, ChatNotificationFact) (ChatNotificationSource, error)
-	// NotifiesRoom is whether the actor may notify the whole room: its power level reaches the room's notifications.room
-	// level (a direct or group room reads GRANT as such).
-	NotifiesRoom func(ctx context.Context, room, actor uuid.UUID, conversation bool) (bool, error)
-	Unread       func(context.Context, uuid.UUID, string, string, string) ([]NotificationUnreadRoom, string, error)
-	Contact      func(context.Context, ContactNotificationFact) (ContactNotificationSource, error)
+	Faces   NotificationFaces
+	Chat    func(context.Context, ChatNotificationFact) (ChatNotificationSource, error)
+	Unread  func(context.Context, uuid.UUID, string, string, string) ([]NotificationUnreadRoom, string, error)
+	Contact func(context.Context, ContactNotificationFact) (ContactNotificationSource, error)
 
 	Membership  func(context.Context, uuid.UUID, *uuid.UUID, uuid.UUID) (MembershipNotificationSource, error)
 	Content     func(context.Context, uuid.UUID) (ContentNotificationSource, error)
@@ -56,14 +53,7 @@ type NotificationReads struct {
 }
 
 type NotificationAudience struct {
-	MuteRoom uuid.UUID `json:"-"`
-	// Push, when set, is the chat event in MuteRoom the purpose alerts for: each recipient's push rules (the room's mute
-	// and mentions-only rule, keywords, account toggles) decide whether it notifies them; Mentioned are who it mentions
-	// (#375). Without it only the room's mute applies.
-	Push      *PushEvent  `json:"-"`
-	Mentioned []uuid.UUID `json:"-"`
-	// PushersOnly keeps the recipients with a Matrix pusher: the per-event Matrix push reaches no one else.
-	PushersOnly bool              `json:"-"`
+	Push        *ChatPush         `json:"-"`
 	Recipients  []uuid.UUID       `json:"recipients,omitempty"`
 	ResourceID  *uuid.UUID        `json:"resource_id,omitempty"`
 	Roles       []credential.Role `json:"roles,omitempty"`

@@ -9,7 +9,7 @@ WHERE entity_id = bound_actor() AND actor_id = bound_actor()
 
 -- name: CreateMatrixActorState :execrows
 INSERT INTO entity_actor_attribute (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
-VALUES (bound_actor(), bound_actor(), sqlc.arg(kind)::uuid, sqlc.arg(key)::uuid::text,
+VALUES (bound_actor(), bound_actor(), sqlc.arg(kind)::uuid, sqlc.arg(key)::text,
         sqlc.arg(value)::jsonb, now())
 ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO NOTHING;
 
