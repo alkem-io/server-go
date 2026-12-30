@@ -108,11 +108,6 @@ func (i *Inputs) notificationPolicy() (notificationPolicy, error) {
 	return settings, nil
 }
 
-func (i *Inputs) Inbox() (Inbox, error) {
-	policy, err := i.notificationPolicy()
-	return policy.Inbox, err
-}
-
 func defaultPublicPolicy() PublicPolicy {
 	return PublicPolicy{
 		Languages: []string{"en", "nl", "es", "bg", "de", "fr"}, DefaultLanguage: "en",

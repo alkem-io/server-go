@@ -935,7 +935,7 @@ func runtimeStartupFileAccess(t *testing.T, owner *pgxpool.Pool, runtimeURL, add
 	var attached, unattached uuid.UUID
 	imported := func(statement string, arguments ...any) {
 		t.Helper()
-		// Cut 1 serves imported files, written as cmd/importer/files writes them: one bulk transaction, triggers off.
+		// Cut 1 serves imported files, written as the legacy import wrote them: one bulk transaction, triggers off.
 		require.NoError(t, pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role=replica`); err != nil {
 				return err

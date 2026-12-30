@@ -2,9 +2,12 @@
 -- One round of Query.actors' ordinary directory: the asked kinds' actors in creation order (legacy rowId order) after
 -- the cursor, at most span of them, each kind read from its creation-order index and stopped at span; the span lists those
 -- not excluded by the declared directory listing exclusions (the kind's listing_exclusions, and a service profile's
--- service_profile_listing_exclusions) whose display name holds terms when terms is given. Each asked kind's gate is its
--- declared `actors` field privilege at the platform (users READ_USERS, legacy usersPaginated,
--- user.resolver.queries.ts:45-63); a kind declaring none has no gate.
+-- service_profile_listing_exclusions), and when terms is given those it meets as a substring, ignoring capitals: an
+-- actor's display name, an organization's URL name, contact email, domain or website (rule PAG-09). A match on one of the
+-- last three alone discloses it, so it stands only under the matched field's declared read privilege on that organization
+-- (read_field_privileges; READ_ORGANIZATION_DETAILS for all three), asked once for the span's set (none when the set is
+-- empty). Each asked kind's gate is its declared `actors` field privilege at the platform (users READ_USERS, legacy
+-- usersPaginated, user.resolver.queries.ts:45-63); a kind declaring none has no gate.
 -- Each candidate's own READ_META decides whether it is readable, so a face the viewer may not read never takes a slot;
 -- actor_directory.go reads rounds of first+1, then twice the last, until the page is full or a round returns fewer
 -- candidates than its span (#237). An agent's discovery scope filters the listing, never its READ: an own_organization
@@ -31,7 +34,7 @@ WITH asked AS MATERIALIZED (
  SELECT COALESCE(sqlc.narg(after_at)::timestamptz,'-infinity') AS at,
   COALESCE(sqlc.narg(after_id)::uuid,'00000000-0000-0000-0000-000000000000') AS id
 ), keyed AS NOT MATERIALIZED (
- SELECT e.id,e.created_at,e.parent_id,e.entity_type FROM entity e
+ SELECT e.id,e.created_at,e.parent_id,e.entity_type,e.handle FROM entity e
 ), span AS MATERIALIZED (
  -- each asked kind is read from its creation-order index (idx_entity_actor_created) from the cursor and stopped at span:
  -- a walk compares the cursor behind its kind, so only an index led by the kind can start there (the creation-order
@@ -61,15 +64,36 @@ WITH asked AS MATERIALIZED (
  ) e
  WHERE (SELECT allowed FROM gate) AND e.entity_type<>ALL((SELECT kinds FROM hidden)::public.authz_entity_type[])
  ORDER BY e.created_at,e.id LIMIT sqlc.arg(span)::integer
-), listed AS MATERIALIZED (
- -- the span's rows the directory lists: no excluded service profile, the terms in the display name
+), shown AS MATERIALIZED (
+ -- the span's rows the directory lists: no excluded service profile
  SELECT s.* FROM span s
  LEFT JOIN LATERAL (SELECT true AS service FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
    AND t.namespace='core' AND t.name='service_profile'
   WHERE a.entity_id=s.id AND a.value='true'::jsonb AND s.entity_type=ANY((SELECT service_kinds FROM hidden)::public.authz_entity_type[])
   LIMIT 1) x ON true
- LEFT JOIN LATERAL (SELECT display_name FROM profile WHERE entity_id=s.id AND sqlc.narg(terms)::text IS NOT NULL OFFSET 0) p ON true
- WHERE x.service IS NULL AND (sqlc.narg(terms)::text IS NULL OR p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%')
+ WHERE x.service IS NULL
+), met AS MATERIALIZED (
+ -- the shown actors terms meets by display name, or by an organization's URL name; the profiles read once by the shown ids
+ SELECT p.entity_id AS id FROM profile p
+ WHERE sqlc.narg(terms)::text IS NOT NULL AND p.entity_id=ANY(ARRAY(SELECT l.id FROM shown l)) AND p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%'
+ UNION SELECT l.id FROM shown l WHERE sqlc.narg(terms)::text IS NOT NULL AND l.entity_type='organization' AND l.handle ILIKE '%'||sqlc.narg(terms)::text||'%'
+), hits AS MATERIALIZED (
+ -- the shown organizations it meets only in their contact email, domain or website, read once by their ids, each with the
+ -- matched field's declared read privilege: a field without a declared privilege never matches
+ SELECT DISTINCT o.id,p.privilege FROM organization o
+ CROSS JOIN LATERAL (VALUES ('contactEmail',o.contact_email),('domain',o.domain),('website',o.website)) d(field,value)
+ JOIN (SELECT f.field::text AS field,f.privilege FROM entity_type_config c CROSS JOIN LATERAL unnest(c.read_field_privileges) f(field,privilege)
+  WHERE c.entity_type='organization') p ON p.field=d.field
+ WHERE sqlc.narg(terms)::text IS NOT NULL
+  AND o.id=ANY(ARRAY(SELECT l.id FROM shown l WHERE l.entity_type='organization' AND l.id NOT IN (SELECT m.id FROM met m)))
+  AND d.value ILIKE '%'||sqlc.narg(terms)::text||'%'
+), detailed AS MATERIALIZED (
+ SELECT DISTINCT v.target FROM authz_evaluate(ARRAY(SELECT ROW(h.id,h.privilege)::public.authz_demand FROM hits h),false)
+  v(target,privilege,allowed,proofs)
+ WHERE EXISTS(SELECT FROM hits) AND v.allowed
+), listed AS MATERIALIZED (
+ SELECT s.* FROM shown s
+ WHERE sqlc.narg(terms)::text IS NULL OR s.id IN (SELECT m.id FROM met m) OR s.id IN (SELECT d.target FROM detailed d)
 ), agents AS MATERIALIZED (
  -- the listed agents are read once as a set, and only when the span holds an agent-backed kind: users and organizations
  -- have no agent

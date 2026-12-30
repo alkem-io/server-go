@@ -9181,7 +9181,7 @@ input ActorFilter {
   nameOrEmail:       String # names, or an address readable under READ_USER_PII
   ids:               [UUID!]
   types:             [String!]
-  terms:             String # display name, and a user's first and last name in the admin listing
+  terms:             String # display name; an organization's URL name, and its contact email, domain and website under READ_ORGANIZATION_DETAILS; a user's first and last name in the admin listing
   email:             String
   verification:      VerificationState
   hasAccount:        Boolean

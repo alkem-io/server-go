@@ -46,12 +46,6 @@ func NewS3(ctx context.Context, endpoint, bucket string, credential config.FileS
 	return sink, nil
 }
 
-// NewS3Source opens a legacy bucket for reading and listing only, with that source's own credentials: the write setting
-// does not apply to it (the importer's storage migration).
-func NewS3Source(ctx context.Context, endpoint, bucket string, credential config.FileStorageCredential) (*S3, error) {
-	return openS3(ctx, endpoint, bucket, credential)
-}
-
 func openS3(ctx context.Context, endpoint, bucket string, credential config.FileStorageCredential) (*S3, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -102,22 +96,14 @@ func (t replicaS3Transport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 func (s *S3) Stage(ctx context.Context) (app.StagedBlob, error) {
-	if s.stage == nil {
-		return nil, errReadOnlySource
-	}
 	return s.stage.Stage(ctx)
 }
-
-var errReadOnlySource = errors.New("S3 storage source is read-only")
 
 // Put is put-if-absent: an object already at the blob's path is read back and verified against the content hash and is
 // never overwritten; a different object fails the put.
 func (s *S3) Put(ctx context.Context, name string, stage app.StagedBlob) error {
 	if err := ValidateBlobName(name); err != nil {
 		return err
-	}
-	if s.stage == nil {
-		return errReadOnlySource
 	}
 	key := BlobPath(name)
 	present, err := s.verifyExisting(ctx, key, stage.Hash(), stage.Size())

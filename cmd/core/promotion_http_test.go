@@ -90,7 +90,7 @@ func TestPlatformPromotionOverHTTP(t *testing.T) {
  VALUES($1,'space','promote',ROW('boolean',false,NULL,NULL)::authz_scalar),($2,'space','promote',ROW('boolean',true,NULL,NULL)::authz_scalar)
  ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, stored, subspace)
 	require.NoError(t, err)
-	// a synthetic missing-fact fixture: creation and the importer both store the declared default
+	// a synthetic missing-fact fixture: creation and the legacy import both store the declared default
 	_, err = f.pool.Exec(ctx, `DELETE FROM entity_fact WHERE entity_id=$1 AND fact_id='promote'`, unset)
 	require.NoError(t, err)
 	list := func(actor uuid.UUID) map[uuid.UUID]*bool {

@@ -1105,12 +1105,12 @@ query NativeSubspaces($root: UUID!, $first: Int!, $after: String) {
 `
 
 // The space About page answers through the subtree statement (cut 1; the old reader faulted on both shapes) for the
-// bootstrap's eco1, made by core's own bootstrap, and for a synthetic target-shape space written with the statements of
-// cmd/importer/spaces/graph_write.sql:1-19 (the real import is cmd/core/imported_query_matrix_test.go, group D), as visitor
+// bootstrap's eco1, made by core's own bootstrap, and for a synthetic target-shape space written as the legacy import
+// wrote spaces, as visitor
 // and member: data, never an error, in one ReadSubtreePage, with the About values the client renders
 // (CrdSpaceAboutPage.tsx:35-44) at their READ_META tier.
-// spaceDialogFixture is core's own bootstrap (eco1) plus a synthetic target-shape parent written with the statements of
-// cmd/importer/spaces/graph_write.sql:1-19 (the real import is cmd/core/imported_query_matrix_test.go, group D), its child
+// spaceDialogFixture is core's own bootstrap (eco1) plus a synthetic target-shape parent written as the legacy import
+// wrote spaces, its child
 // spaces, a post and a lead, and a public space under a private top that none of the dialog's actors can see.
 type spaceDialogFixture struct {
 	pool                                                       *pgxpool.Pool
@@ -1145,7 +1145,7 @@ func newSpaceDialogFixture(t *testing.T) *spaceDialogFixture {
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
 	require.NoError(t, tx.QueryRow(ctx, `SELECT (g->>'user_id')::uuid,(g->>'account_id')::uuid FROM
  (SELECT create_user_graph(NULL,$1,'About','Member','About member') g) x`, uuid.NewString()+"@example.test").Scan(&member, &account))
-	// the importer's own creator marker exists only in an import run; the member stands in as the recorded creator
+	// the legacy import's own creator marker existed only in its run; the member stands in as the recorded creator
 	_, err = tx.Exec(ctx, `INSERT INTO entity(id,entity_type,parent_id,handle,created_by) VALUES($1::uuid,'space',platform_id(),'imported-'||$1::uuid::text,$2)`, imported, member)
 	require.NoError(t, err)
 	for _, statement := range []string{
