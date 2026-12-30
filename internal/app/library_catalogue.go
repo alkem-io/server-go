@@ -49,11 +49,10 @@ type LibraryItemPage struct {
 // or a platform admin list of them (legacy platform.admin.resolver.fields.ts:105-150); an admin list row is served at its
 // own tiers, as the list privilege does not READ it.
 func (s *BootService) LibraryCatalogue(ctx context.Context, query LibraryCatalogueQuery, first int, after *string, selection SpaceSelection) (*LibraryItemPage, error) {
-	page, err := clampPage(&first, libraryPageLimit)
-	if err != nil {
+	if _, err := clampPage(&first, libraryPageLimit); err != nil {
 		return nil, err
 	}
-	query.Page = page
+	query.Page = int32(first) // #nosec G115 -- first is at most libraryPageLimit after clampPage.
 	if after != nil {
 		cursor, err := decodeKeysetCursor(*after)
 		if err != nil {
@@ -62,11 +61,8 @@ func (s *BootService) LibraryCatalogue(ctx context.Context, query LibraryCatalog
 		query.AfterUnpromoted, query.AfterAt, query.AfterID = &cursor.Unpromoted, &cursor.At, &cursor.ID
 	}
 	return readDocument(ctx, s.Repository, func(ctx context.Context) (*LibraryItemPage, error) {
-		total, items, err := s.Repository.ReadLibraryCatalogue(ctx, query)
-		result := &LibraryItemPage{Total: total, Items: items, HasNext: len(items) > first, HasPrevious: after != nil}
-		if result.HasNext {
-			result.Items = items[:first]
-		}
+		total, items, hasNext, err := s.Repository.ReadLibraryCatalogue(ctx, query)
+		result := &LibraryItemPage{Total: total, Items: items, HasNext: hasNext, HasPrevious: after != nil}
 		ids := make([]uuid.UUID, len(result.Items))
 		for i, item := range result.Items {
 			ids[i] = item.ID

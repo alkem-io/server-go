@@ -24,7 +24,7 @@ import (
 // of it and a cursor.
 const communityActivityLimit = 500
 
-func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
+func callCommunityActivity(w http.ResponseWriter, ctx context.Context, _ app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
 	input := struct {
 		AnalysisType    string
 		Limit, DaysBack int64
@@ -53,7 +53,7 @@ func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.
 	err := svc.Boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
 		var err error
 		// the day count held to an int32's range: a wider window already starts before year 1 (DaysBefore)
-		groups, next, err = svc.CommunityActivityPage(ctx, edit.Guard, query, int(min(max(input.DaysBack, 1), math.MaxInt32)), input.Cursor)
+		groups, next, err = svc.CommunityActivityPage(ctx, query, int(min(max(input.DaysBack, 1), math.MaxInt32)), input.Cursor)
 		if err != nil || len(groups) == 0 || !query.WithExcerpts {
 			return err
 		}

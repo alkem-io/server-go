@@ -237,8 +237,9 @@ WITH requested AS MATERIALIZED (
     ) AND ($2::text IS NULL OR EXISTS(SELECT FROM role_question q JOIN answers a
         ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed)) AS admitted
 ), matched AS MATERIALIZED (
-    SELECT h.id, h.sort_created, h.sort_handle, h.specialization_table, h.email, h.by_address FROM candidates h CROSS JOIN admission a
-    WHERE a.admitted AND (NOT h.by_address OR h.id IN (SELECT a.target FROM answers a WHERE a.privilege='READ_USER_PII' AND a.allowed))
+    SELECT h.id, h.sort_created, h.sort_handle, h.specialization_table, h.email, h.by_address FROM candidates h
+    WHERE (SELECT a.admitted FROM admission a) AND (NOT h.by_address OR h.id IN (SELECT a.target FROM answers a
+        WHERE a.privilege='READ_USER_PII' AND a.allowed))
 ), accepting AS MATERIALIZED (
     -- the transfer filter: whether one of a match's accounts accepts the transfer (no account accepts none), one call
     SELECT DISTINCT a.parent_id AS actor FROM entity a WHERE a.id=ANY(ARRAY(SELECT v.target FROM public.authz_evaluate(ARRAY(

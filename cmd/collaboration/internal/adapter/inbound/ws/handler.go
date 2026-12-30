@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
@@ -171,28 +172,43 @@ func (h *Handler) serve(ctx context.Context, conn *websocket.Conn, id model.Docu
 	}
 	defer session.Leave()
 
-	// Drive the handshake: the server sends SyncStep1 (+ awareness snapshot) so
-	// the client replies with SyncStep2 and its own SyncStep1.
-	//
-	// sendInitial, not Send: starting the writer above does not mean it has been
-	// SCHEDULED, so on a small SendBuffer the batch can still fill the queue and
-	// Send's slow-consumer shed would drop a client that has done nothing wrong.
-	// The batch waits for space instead, bounded by handshakeSendTimeout.
-	sendCtx, cancelSend := context.WithTimeout(connCtx, handshakeSendTimeout)
-	defer cancelSend()
-	for _, frame := range initial {
-		if err := wc.sendInitial(sendCtx, frame); err != nil {
-			return
-		}
-	}
-	if err := wc.waitForActivation(sendCtx); err != nil {
-		return
-	}
-	if err := session.Activate(sendCtx); err != nil {
+	if err := h.handshake(connCtx, wc, session, initial, id); err != nil {
 		return
 	}
 
 	h.readLoop(connCtx, conn, session)
+}
+
+// handshake drives the join: the server sends SyncStep1 (+ awareness snapshot) so
+// the client replies with SyncStep2 and its own SyncStep1, then the room
+// activates the member, all within handshakeSendTimeout. When that limit ends
+// it, the log names the step it stopped in, the limit's value and the elapsed time.
+//
+// sendInitial, not Send: starting the writer does not mean it has been
+// SCHEDULED, so on a small SendBuffer the batch can still fill the queue and
+// Send's slow-consumer shed would drop a client that has done nothing wrong.
+// The batch waits for space instead, bounded by handshakeSendTimeout.
+func (h *Handler) handshake(connCtx context.Context, wc *wsConn, session *service.Session, initial [][]byte, id model.DocumentID) error {
+	started := time.Now()
+	sendCtx, cancelSend := context.WithTimeout(connCtx, handshakeSendTimeout)
+	defer cancelSend()
+	step, err := "initial sync", error(nil)
+	for _, frame := range initial {
+		if err = wc.sendInitial(sendCtx, frame); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		step, err = "activation queue", wc.waitForActivation(sendCtx)
+	}
+	if err == nil {
+		step, err = "room activation", session.Activate(sendCtx)
+	}
+	if err != nil && connCtx.Err() == nil && errors.Is(sendCtx.Err(), context.DeadlineExceeded) {
+		h.Logger.Warn("join handshake stopped at the handshake limit", zap.String("doc", string(id)), zap.String("step", step),
+			zap.Duration("limit", handshakeSendTimeout), zap.Duration("elapsed", time.Since(started)))
+	}
+	return err
 }
 
 // readLoop reads framed binary messages off the socket and forwards each to the

@@ -124,11 +124,14 @@ func (d *ActorDirectory) actorFacesByID(ctx context.Context, ids []uuid.UUID, qu
 				return err
 			}
 		}
-		for hi, span := 0, int(query.Limit); hi < len(ids) && len(page.Rows) < int(query.Limit); hi, span = hi+span, span*2 {
+		hi := 0 // the scan position over the ids stays inside the round
+		page.Rows, page.HasNext, err = CollectPage(ctx, int(query.Limit)-1, func(ctx context.Context, span int) (RoundRead[DirectoryCursor], error) {
 			part := ids[hi:min(hi+span, len(ids))]
+			hi += len(part)
+			read := RoundRead[DirectoryCursor]{Read: len(part), Done: hi == len(ids)}
 			faces, err := faceBatch(ctx, d.Repo, d.Reader, nil, part, selection)
 			if err != nil {
-				return err
+				return read, err
 			}
 			maps.Copy(page.Headers, faces)
 			for _, id := range part {
@@ -137,15 +140,15 @@ func (d *ActorDirectory) actorFacesByID(ctx context.Context, ids []uuid.UUID, qu
 					continue
 				}
 				if row := (DirectoryCursor{At: h.CreatedAt, ID: id}); query.After == nil || compare(row, *query.After) > 0 {
-					page.Rows = append(page.Rows, row)
+					read.Rows = append(read.Rows, row)
 				}
 			}
-		}
+			return read, nil
+		})
+		// a batch below the page size is one round in the order given: the page is its sorted distinct rows
 		slices.SortFunc(page.Rows, compare)
 		page.Rows = slices.Compact(page.Rows)
-		page.HasNext = len(page.Rows) >= int(query.Limit)
-		page.Rows = page.Rows[:min(len(page.Rows), int(query.Limit)-1)]
-		return nil
+		return err
 	})
 	return page, err
 }

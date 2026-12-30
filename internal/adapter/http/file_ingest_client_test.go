@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/app"
@@ -215,4 +217,22 @@ func TestFileContainerClientsTakeLargeAndSlowAnswers(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A health probe that File does not answer within its limit reports the save service unavailable, and the log names
+// the limit, its value and the elapsed time.
+func TestWOPIHealthProbeLimitIsLoggedWithItsValueAndElapsedTime(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	t.Cleanup(server.Close)
+	core, logs := observer.New(zap.WarnLevel)
+	require.False(t, httpadapter.NewWOPIEditorClient(server.URL).Available(app.WithRequestLogger(t.Context(), zap.New(core))))
+	entries := logs.FilterMessage("WOPI health probe stopped at its limit; save service reported unavailable").All()
+	require.Len(t, entries, 1)
+	fields := entries[0].ContextMap()
+	require.Equal(t, 6*time.Second, fields["limit"])
+	require.GreaterOrEqual(t, fields["elapsed"], 6*time.Second)
 }

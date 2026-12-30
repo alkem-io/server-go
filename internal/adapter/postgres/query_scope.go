@@ -2,9 +2,9 @@ package postgres
 
 import (
 	"context"
-	"math"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
 )
 
 // unboundQueries exposes the opaque, explicitly non-verdict capability only.
@@ -24,17 +24,17 @@ func readValue[T any](ctx context.Context, s *Store, read func(context.Context, 
 	return value, err
 }
 
-// keysetRounds reads a list page in rounds: round reads at most span candidates from its cursor, the first span is the
-// page's first+1 and each next one twice the last, until round reports the page full or reads fewer candidates than its
-// span, so the database reads only the candidates the page needs (alkem-io/server-go#237). Each round runs on ctx, the
-// bound callback's context.
+// keysetRounds runs a store's list rounds under app.CollectPage, the one round rule (alkem-io/server-go#237): the first
+// span is first (the page and its next-page row), each next one twice the last, until round reports the page full or
+// reads fewer candidates than its span. round keeps the scan position and the passing rows inside the store's bound read;
+// only passing rows leave the store, and the caller's public cursor is the last row it serves.
 func keysetRounds(ctx context.Context, first int32, round func(ctx context.Context, span int32) (read int, full bool, err error)) error {
-	for span := first; ; span = min(span, math.MaxInt32/2) * 2 {
-		read, full, err := round(ctx, span)
-		if err != nil || full || read < int(span) {
-			return err
-		}
-	}
+	// a store's first counts the next-page row; a store asked for one row reads a span of two
+	_, _, err := app.CollectPage(ctx, max(int(first)-1, 1), func(ctx context.Context, span int) (app.RoundRead[struct{}], error) {
+		read, full, err := round(ctx, int32(span)) //nolint:gosec // spans start at a clamped page size
+		return app.RoundRead[struct{}]{Read: read, Done: full}, err
+	})
+	return err
 }
 
 func writeOnly(ctx context.Context, s *Store, write func(context.Context, *BoundStore) error) error {

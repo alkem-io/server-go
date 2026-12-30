@@ -141,7 +141,12 @@ func TestDirectCandidatesReadOnlyTheirPageOverHTTP(t *testing.T) {
 			t.Logf("candidates(DIRECT) first 50 (after the 500th: %t): 1 round of 51, %.0f source credential keys read", tc.after != nil, keys)
 		}
 	}
+	// the witnesses' lower-case names sort after the row candidates; capitalized, the row candidates end the list
+	_, err = f.pool.Exec(t.Context(), `UPDATE profile SET display_name=initcap(display_name),updated_at=now() WHERE entity_id=ANY($1)`,
+		[]uuid.UUID{f.admin, f.member, f.outsider})
+	require.NoError(t, err)
 	seen := map[uuid.UUID]bool{}
+	var all []uuid.UUID
 	var after *string
 	for pages := 0; ; pages++ {
 		require.Less(t, pages, 3, "paging by the page maximum ends")
@@ -150,6 +155,7 @@ func TestDirectCandidatesReadOnlyTheirPageOverHTTP(t *testing.T) {
 		for _, edge := range page.Data.Candidates.Edges {
 			require.False(t, seen[edge.Node.ID], "a candidate is served once")
 			seen[edge.Node.ID] = true
+			all = append(all, edge.Node.ID)
 		}
 		if !page.Data.Candidates.PageInfo.HasNextPage {
 			break
@@ -157,4 +163,26 @@ func TestDirectCandidatesReadOnlyTheirPageOverHTTP(t *testing.T) {
 		after = page.Data.Candidates.PageInfo.EndCursor
 	}
 	require.Len(t, seen, 603, "the 600 members, the admin, the member and the outsider")
+
+	// candidates that already hold the role on the subspace are refused inside the scan: every seventh row candidate and
+	// the last five, which end the list
+	var refused []uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `WITH r AS (INSERT INTO credential(actor_id,role,resource_id,issued_by)
+	 SELECT p.entity_id,'member',$1,$2 FROM profile p JOIN entity e ON e.id=p.entity_id AND e.entity_type='user'
+	 WHERE p.display_name ~ '^Rows candidate [0-9]{4}$'
+	  AND (substr(p.display_name,16)::int%7=0 OR substr(p.display_name,16)::int>595) RETURNING actor_id)
+	 SELECT array_agg(actor_id) FROM r`, f.subspace, f.admin).Scan(&refused))
+	require.Len(t, refused, 85+5)
+	require.Subset(t, refused, all[len(all)-5:], "the refused five end the list")
+	expected := slices.DeleteFunc(slices.Clone(all), func(id uuid.UUID) bool { return slices.Contains(refused, id) })
+	assertServedCursors(t, expected, []int{7, 50, 333}, func(first int, after *string) chunkPage {
+		page := f.candidates(t, f.admin, f.subspace, "member", first, after, nil)
+		require.Empty(t, page.Errors)
+		var served chunkPage
+		for _, edge := range page.Data.Candidates.Edges {
+			served.Edges = append(served.Edges, struct{ Node struct{ ID uuid.UUID } }{Node: struct{ ID uuid.UUID }{ID: edge.Node.ID}})
+		}
+		served.PageInfo.HasNextPage, served.PageInfo.EndCursor = page.Data.Candidates.PageInfo.HasNextPage, page.Data.Candidates.PageInfo.EndCursor
+		return served
+	})
 }

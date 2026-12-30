@@ -111,12 +111,14 @@ WITH gate AS MATERIALIZED (
    WHERE $3::uuid IS NULL AND (NOT $1::boolean OR (SELECT allowed FROM gate))
     -- the kinds' list lets a generic plan read idx_entity_catalogue_created, whose predicate it is
     AND e.entity_type=$2::public.authz_entity_type AND e.entity_type IN ('innovation_pack','innovation_hub')
+    AND e.id<>ALL(ARRAY(SELECT f.entity_id FROM promoted f)) -- a promoted one is listed once, in its own part
     AND (e.created_at,e.id)<(COALESCE(CASE WHEN $1::boolean OR $4::boolean THEN $5::timestamptz END,'infinity'),
      COALESCE(CASE WHEN $1::boolean OR $4::boolean THEN $6::uuid END,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
    ORDER BY e.created_at DESC,e.id DESC LIMIT $7::integer)
   UNION ALL
   (SELECT e.id,e.created_at,a.associated,NOT $1::boolean FROM host a JOIN entity e ON e.parent_id=a.id AND e.entity_type='innovation_pack'
-   WHERE (e.created_at,e.id)<(COALESCE(CASE WHEN $1::boolean OR $4::boolean THEN $5::timestamptz END,'infinity'),
+   WHERE e.id<>ALL(ARRAY(SELECT f.entity_id FROM promoted f))
+    AND (e.created_at,e.id)<(COALESCE(CASE WHEN $1::boolean OR $4::boolean THEN $5::timestamptz END,'infinity'),
      COALESCE(CASE WHEN $1::boolean OR $4::boolean THEN $6::uuid END,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
    ORDER BY e.created_at DESC,e.id DESC LIMIT $7::integer)
  ) u ORDER BY u.unpromoted,u.created_at DESC,u.id DESC LIMIT $7::integer
@@ -126,9 +128,7 @@ WITH gate AS MATERIALIZED (
  SELECT h.id,h.listed,h.discovery_scope FROM innovation_hub h WHERE h.id=ANY(ARRAY(SELECT s.id FROM source s))
 ), candidate AS (
  SELECT s.id FROM source s JOIN discovery d ON d.id=s.id JOIN profile pr ON pr.entity_id=s.id
- LEFT JOIN promoted p ON s.unpromoted AND p.entity_id=s.id -- the rest leaves out a promoted row: its part listed it
- WHERE p.entity_id IS NULL
-  AND (($3::uuid IS NULL AND ($1::boolean OR d.listed AND d.discovery_scope='public'))
+ WHERE (($3::uuid IS NULL AND ($1::boolean OR d.listed AND d.discovery_scope='public'))
    OR ($3::uuid IS NOT NULL AND (d.discovery_scope='public' OR d.discovery_scope='own_organization' AND s.associated)))
   AND NOT EXISTS(SELECT FROM unnest($8::text[]) term
    WHERE pr.display_name NOT ILIKE '%'||term||'%' AND COALESCE(pr.description,'') NOT ILIKE '%'||term||'%'
@@ -174,9 +174,9 @@ type ReadLibraryCatalogueRow struct {
 // admin list privilege on the platform (legacy platform.admin.resolver.fields.ts:105-150); with an account, its packs by
 // discovery under READ_META. Each term in the display name, the description or a tag. A round reads the first span rows
 // after the (unpromoted, created_at, id) cursor (#237): the promoted part from idx_entity_fact_promoted while the cursor
-// stands in it, and the rest (the admin list's one part) from idx_entity_catalogue_created or, for an account,
-// idx_entity_library_child_created, each stopped at the span; discovery, terms and verdicts decide those rows only. The
-// page's values come from the shared reader by id.
+// stands in it, and the rest (the admin list's one part, without the promoted ones) from idx_entity_catalogue_created or,
+// for an account, idx_entity_library_child_created, each stopped at the span; discovery, terms and verdicts decide those
+// rows only, and each source row is one item. The page's values come from the shared reader by id.
 func (q *Queries) ReadLibraryCatalogue(ctx context.Context, arg ReadLibraryCatalogueParams) (ReadLibraryCatalogueRow, error) {
 	row := q.db.QueryRow(ctx, ReadLibraryCatalogue,
 		arg.Admin,

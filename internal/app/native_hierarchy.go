@@ -77,7 +77,24 @@ type HierarchyRoomsQuery struct {
 type HierarchyTreeRepository interface {
 	HierarchyRoot(ctx context.Context, actor, root uuid.UUID, anchor *uuid.UUID) ([]HierarchyNode, error)
 	HierarchySpaces(ctx context.Context, actor uuid.UUID, parents []uuid.UUID) ([]HierarchyNode, error)
-	HierarchyRooms(ctx context.Context, query HierarchyRoomsQuery) ([]HierarchyNode, error)
+	HierarchyRooms(ctx context.Context, query HierarchyRoomsQuery) (HierarchyRoomSpan, error)
+}
+
+// HierarchyRoomSpan is one span of a room read: the rooms the reader sees, in order, how many rooms the span read, and
+// its last room, seen or not, after which the next span starts.
+type HierarchyRoomSpan struct {
+	Rooms []HierarchyNode
+	Read  int
+	Last  *HierarchyNode
+}
+
+// keys lists the span's rooms in order for the merge: the rooms seen, then the last one when it is not seen, which only
+// moves the merge past it.
+func (s HierarchyRoomSpan) keys() []HierarchyNode {
+	if s.Last != nil && !s.Last.Visible() {
+		return append(slices.Clone(s.Rooms), *s.Last)
+	}
+	return s.Rooms
 }
 
 // ErrHierarchyAnchorGone restarts pagination: the anchor is no longer in the caller's current hierarchy.
@@ -87,44 +104,64 @@ var ErrHierarchyAnchorGone = errors.New("hierarchy anchor is no longer visible")
 const hierarchyPageLimit = 500
 
 func (s *NativeHierarchyService) Hierarchy(ctx context.Context, q HierarchyQuery) (*HierarchyPage, error) {
-	frame, err := s.Tree.HierarchyRoot(ctx, q.ActorID, q.RootID, q.After)
+	at, first := q.After, true
+	rooms, more, err := CollectPage(ctx, hierarchyLimit(q.Limit), func(ctx context.Context, span int) (RoundRead[HierarchyRoom], error) {
+		read, last, err := s.round(ctx, q, at, first, span)
+		at, first = last, false
+		return read, err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("hierarchy %s: %w", q.RootID, err)
+		return nil, err
+	}
+	page := &HierarchyPage{Rooms: rooms}
+	if more {
+		next := rooms[len(rooms)-1].Node.ID
+		page.Next = &next
+	}
+	return page, nil
+}
+
+// round serves the next span nodes of the order after at that the fresh verdict and the projection still show, and
+// returns the last node it read, served or not, which only the next round continues from.
+func (s *NativeHierarchyService) round(ctx context.Context, q HierarchyQuery, at *uuid.UUID, first bool, span int) (RoundRead[HierarchyRoom], *uuid.UUID, error) {
+	frame, err := s.Tree.HierarchyRoot(ctx, q.ActorID, q.RootID, at)
+	if err != nil {
+		return RoundRead[HierarchyRoom]{}, nil, fmt.Errorf("hierarchy %s: %w", q.RootID, err)
 	}
 	t := newHierarchyTree(frame, q.RootID)
 	if !t.root.Readable {
-		return nil, fmt.Errorf("hierarchy %s: %w", q.RootID, domain.ErrNotFound)
+		return RoundRead[HierarchyRoom]{}, nil, fmt.Errorf("hierarchy %s: %w", q.RootID, domain.ErrNotFound)
 	}
-	page, more, err := s.order(ctx, t, q)
-	if err != nil {
-		return nil, err
+	page, more, err := s.order(ctx, t, q, at, span)
+	if err != nil || len(page) == 0 {
+		return RoundRead[HierarchyRoom]{Done: true}, nil, err
 	}
 	if err := s.children(ctx, t, q.ActorID, page); err != nil {
-		return nil, err
+		return RoundRead[HierarchyRoom]{}, nil, err
 	}
 	childIDs := t.full
 	fresh, err := s.freshVerdicts(ctx, q, page, childIDs)
 	if err != nil {
-		return nil, err
+		return RoundRead[HierarchyRoom]{}, nil, err
 	}
 	// The membership verdict is fresher than the projection read and only narrows it: a root no longer readable
 	// denies the whole page, a root left since is summarized alone, and rows and edges keep only rooms still
 	// readable and joined.
 	if m, ok := fresh[q.RootID]; !ok || !m.Readable {
-		return nil, fmt.Errorf("hierarchy %s: %w", q.RootID, domain.ErrNotFound)
+		return RoundRead[HierarchyRoom]{}, nil, fmt.Errorf("hierarchy %s: %w", q.RootID, domain.ErrNotFound)
 	} else if !m.Joined {
 		if q.After != nil {
-			return nil, ErrHierarchyAnchorGone
+			return RoundRead[HierarchyRoom]{}, nil, ErrHierarchyAnchorGone
 		}
-		return s.summarize(ctx, q, []HierarchyRoom{{JoinedCount: m.JoinedCount}}, []uuid.UUID{q.RootID})
+		var rooms []HierarchyRoom
+		if first {
+			rooms, err = s.summarize(ctx, q, []HierarchyRoom{{JoinedCount: m.JoinedCount}}, []uuid.UUID{q.RootID})
+		}
+		return RoundRead[HierarchyRoom]{Rows: rooms, Read: len(page), Done: true}, nil, err
 	}
 	rooms, ids := servedHierarchyRows(page, childIDs, fresh)
-	out, err := s.summarize(ctx, q, rooms, ids)
-	if err == nil && more {
-		next := page[len(page)-1]
-		out.Next = &next
-	}
-	return out, err
+	served, err := s.summarize(ctx, q, rooms, ids)
+	return RoundRead[HierarchyRoom]{Rows: served, Read: len(page), Done: !more}, &page[len(page)-1], err
 }
 
 // servedHierarchyRows keeps the page's rooms and edges the fresh verdict still shows readable and joined.
@@ -144,10 +181,10 @@ func servedHierarchyRows(page []uuid.UUID, childIDs map[uuid.UUID][]uuid.UUID, f
 
 // summarize completes the served rows from the canonical projection (name, topic, avatar, creation) and the public
 // verdict; a row the projection no longer returns is dropped.
-func (s *NativeHierarchyService) summarize(ctx context.Context, q HierarchyQuery, rooms []HierarchyRoom, ids []uuid.UUID) (*HierarchyPage, error) {
+func (s *NativeHierarchyService) summarize(ctx context.Context, q HierarchyQuery, rooms []HierarchyRoom, ids []uuid.UUID) ([]HierarchyRoom, error) {
 	page := &HierarchyPage{Rooms: make([]HierarchyRoom, 0, len(rooms))}
 	if len(ids) == 0 {
-		return page, nil
+		return page.Rooms, nil
 	}
 	nodes, err := s.Projection.ProjectedNodes(ctx, ProjectionQuery{ActorID: q.ActorID, IDs: ids})
 	if err != nil {
@@ -163,7 +200,7 @@ func (s *NativeHierarchyService) summarize(ctx context.Context, q HierarchyQuery
 			page.Rooms = append(page.Rooms, rooms[i])
 		}
 	}
-	return page, s.annotateWorldReadable(ctx, page)
+	return page.Rooms, s.annotateWorldReadable(ctx, page)
 }
 
 func (s *NativeHierarchyService) annotateWorldReadable(ctx context.Context, page *HierarchyPage) error {
@@ -181,17 +218,16 @@ func (s *NativeHierarchyService) annotateWorldReadable(ctx context.Context, page
 	return nil
 }
 
-// hierarchyPage cuts the keyset page after the anchor; more reports rooms beyond it.
-func hierarchyPage(order []uuid.UUID, q HierarchyQuery) ([]uuid.UUID, bool, error) {
+// hierarchyPage cuts the next limit nodes after the anchor; more reports nodes beyond them.
+func hierarchyPage(order []uuid.UUID, after *uuid.UUID, limit int) ([]uuid.UUID, bool, error) {
 	start := 0
-	if q.After != nil {
-		i := slices.Index(order, *q.After)
+	if after != nil {
+		i := slices.Index(order, *after)
 		if i < 0 {
 			return nil, false, ErrHierarchyAnchorGone
 		}
 		start = i + 1
 	}
-	limit := hierarchyLimit(q.Limit)
 	end := min(start+limit, len(order))
 	return order[start:end], end < len(order), nil
 }
@@ -226,21 +262,20 @@ func (s *NativeHierarchyService) freshVerdicts(ctx context.Context, q HierarchyQ
 	return fresh, nil
 }
 
-// order is the page of the breadth-first room order below the root after the anchor, read level by level: a level's
-// parents are the visible spaces of the level above, its rooms are read from the anchor on, a page's worth at a time.
-// A READ-but-left root is summarized alone, and suggested_only yields the root alone because no child is declared
+// order is the next limit nodes of the breadth-first order below the root after the anchor, read level by level: a
+// level's parents are the visible spaces of the level above, its rooms are read from the anchor on, a round's worth at a
+// time. A READ-but-left root is summarized alone, and suggested_only yields the root alone because no child is declared
 // suggested.
-func (s *NativeHierarchyService) order(ctx context.Context, t *hierarchyTree, q HierarchyQuery) ([]uuid.UUID, bool, error) {
+func (s *NativeHierarchyService) order(ctx context.Context, t *hierarchyTree, q HierarchyQuery, at *uuid.UUID, limit int) ([]uuid.UUID, bool, error) {
 	if q.SuggestedOnly || t.levels == nil {
-		return hierarchyPage([]uuid.UUID{q.RootID}, q)
+		return hierarchyPage([]uuid.UUID{q.RootID}, at, limit)
 	}
-	level, from, after, err := s.resume(ctx, t, q)
+	level, from, after, err := s.resume(ctx, t, q, at)
 	if err != nil {
 		return nil, false, err
 	}
-	limit := hierarchyLimit(q.Limit)
 	var page []uuid.UUID
-	if q.After == nil {
+	if at == nil {
 		page = append(page, q.RootID)
 	}
 	for ; len(page) <= limit && (q.MaxDepth < 0 || level <= q.MaxDepth); level++ {
@@ -303,12 +338,12 @@ func (s *NativeHierarchyService) levelPage(ctx context.Context, t *hierarchyTree
 			if err != nil {
 				return nil, fmt.Errorf("hierarchy rooms: %w", err)
 			}
-			for _, room := range rooms {
+			for _, room := range rooms.keys() {
 				if m.room(room) {
 					return m.out, nil
 				}
 			}
-			if len(rooms) < span {
+			if rooms.Read < span {
 				break
 			}
 		}
@@ -340,7 +375,7 @@ func (s *NativeHierarchyService) readChildren(ctx context.Context, t *hierarchyT
 		return fmt.Errorf("hierarchy children: %w", err)
 	}
 	m := newChildMerge(t, spaces, 0, nil, math.MaxInt)
-	for _, room := range rooms {
+	for _, room := range rooms.keys() {
 		m.room(room)
 	}
 	m.finish(len(spaces))
@@ -415,8 +450,8 @@ func (s *NativeHierarchyService) levelAt(ctx context.Context, t *hierarchyTree, 
 // resume locates the anchor in the current order: the level it is on, its parent's position there and the keyset
 // within that parent, reading the levels down to the anchor's parent. An anchor that is not a visible node of this
 // hierarchy, or lies below max_depth, restarts pagination.
-func (s *NativeHierarchyService) resume(ctx context.Context, t *hierarchyTree, q HierarchyQuery) (int, int, *HierarchyNode, error) {
-	if q.After == nil || *q.After == t.root.ID {
+func (s *NativeHierarchyService) resume(ctx context.Context, t *hierarchyTree, q HierarchyQuery, at *uuid.UUID) (int, int, *HierarchyNode, error) {
+	if at == nil || *at == t.root.ID {
 		return 1, 0, nil, nil
 	}
 	a := t.anchor // the root read returns the requested anchor alone

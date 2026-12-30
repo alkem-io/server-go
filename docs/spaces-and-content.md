@@ -412,11 +412,13 @@ List fields use Relay-style connections: `edges { node, cursor }`, `pageInfo { h
 
   | List | Default | At most (named parameter) |
   |---|---|---|
-  | `subtree`, `walk`, `spaces`, `spaceEvents`, `recentSpaces`, `subspaces` | 500 | 500 (`SubtreeListLimit`, `WalkListLimit`, `SpacesListLimit`, `SpaceEventsLimit`, `RecentSpacesLimit`, `SubspacesLimit`) |
+  | `subtree`, `walk`, `spaces`, `spaceEvents` | 500 | 500 (`SubtreeListLimit`, `WalkListLimit`, `SpacesListLimit`, `SpaceEventsLimit`) |
+  | `Viewer.recentSpaces` | 5 | 500 (`RecentSpacesLimit`) |
+  | `Space.subspaces` | 60 | 500 (`SubspacesLimit`) |
   | `library` of packs or hubs, `library` of templates | 20 | 500 (`libraryPageLimit`, `templatesPageLimit`) |
   | `spacePosts`, `myTasks` | 20 | 500 (`SpacePostsLimit`, `myTasksPageLimit`) |
   | `Post.responses` | 3 | 500 (`PostResponsesLimit`) |
-- A cursor is opaque and bound to the whole request and the acting identity; a cursor reused with different arguments or by another actor is invalid.
+- A cursor is opaque. A `subtree`, `walk` or `spaces` cursor is bound to the whole request and to the requesting and effective actors; a post-list cursor to its filter, and a `spaceEvents` cursor to its time window. A `library` cursor carries only its place in the sort order (promotion, creation time, id). A cursor reused with different arguments it is bound to, or for `subtree`, `walk` and `spaces` by another actor, is invalid.
 - Pages are never short for authorization reasons: rows the caller may not see are skipped before the page is cut. A read keeps going after the cursor in growing spans until the page is full and a readable row follows it, or the candidates end; it has no visit budget and never refuses. A next page and its cursor are given only when a readable row follows the page, so a tail the caller cannot see ends the list.
 - `files`, `library` (packs, hubs and templates) read the page in rounds. A round reads the next span of rows after the
   cursor from an index in the list's order and stops there, so a late page costs what the first one does: `files` reads

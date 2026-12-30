@@ -19,9 +19,9 @@ type previewRepo struct {
 	event kind.OutboxEvent
 }
 
-func (p *previewRepo) NotificationPreview(_ context.Context, event kind.OutboxEvent, _, _ string, _ uuid.UUID, _ int) ([]NotificationPreviewRecipient, error) {
+func (p *previewRepo) NotificationPreview(_ context.Context, event kind.OutboxEvent, _, _ string, _ uuid.UUID, _ int) ([]NotificationPreviewRecipient, bool, error) {
 	p.event = event
-	return nil, nil
+	return nil, false, nil
 }
 
 // A preview names as many affected and mentioned actors as its event carries: the old 100 refused more (#237).

@@ -80,10 +80,10 @@ func (s *Store) HierarchySpaces(ctx context.Context, actor uuid.UUID, parents []
 	})
 }
 
-// HierarchyRooms reads one span of the groups' rooms with their visibility.
-func (s *Store) HierarchyRooms(ctx context.Context, query app.HierarchyRoomsQuery) ([]app.HierarchyNode, error) {
+// HierarchyRooms reads one span of the groups' rooms: the rooms the reader sees and how many the span read.
+func (s *Store) HierarchyRooms(ctx context.Context, query app.HierarchyRoomsQuery) (app.HierarchyRoomSpan, error) {
 	if bound := app.VerdictActor(ctx); bound == uuid.Nil || bound != query.ActorID || len(query.Groups) != len(query.Owners) {
-		return nil, domain.ErrForbidden
+		return app.HierarchyRoomSpan{}, domain.ErrForbidden
 	}
 	params := sqlc.NativeHierarchyRoomsParams{Groups: query.Groups, Owners: make([]int64, len(query.Owners))}
 	for i, owner := range query.Owners {
@@ -97,17 +97,20 @@ func (s *Store) HierarchyRooms(ctx context.Context, query app.HierarchyRoomsQuer
 		span := int64(query.Limit)
 		params.Span = &span
 	}
-	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.HierarchyNode, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.HierarchyRoomSpan, error) {
 		params.Through = bound.registry.matrixRoomPath
 		rows, err := bound.q.NativeHierarchyRooms(ctx, params)
 		if err != nil {
-			return nil, fmt.Errorf("read hierarchy rooms: %w", mapErr(err))
+			return app.HierarchyRoomSpan{}, fmt.Errorf("read hierarchy rooms: %w", mapErr(err))
 		}
-		nodes := make([]app.HierarchyNode, len(rows))
-		for i, row := range rows {
-			nodes[i] = app.HierarchyNode{ID: row.ID, CreatedAt: row.CreatedAt, Owner: int(row.Owner), Projected: true,
-				Readable: row.Visible, Joined: row.Visible}
+		var span app.HierarchyRoomSpan
+		for _, row := range rows {
+			node := app.HierarchyNode{ID: row.ID, CreatedAt: row.CreatedAt, Owner: int(row.Owner), Projected: true, Readable: row.Visible, Joined: row.Visible}
+			if row.Visible {
+				span.Rooms = append(span.Rooms, node)
+			}
+			span.Last, span.Read = &node, int(row.Scanned)
 		}
-		return nodes, nil
+		return span, nil
 	})
 }

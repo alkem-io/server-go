@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -131,10 +132,10 @@ func (p chunkPlan) uses(index string) bool {
 	return false
 }
 
-// generic is the statement's generic plan, the kind the server's pools run (plan_cache_mode=force_generic_plan), made with
-// sequential scans disabled as the plan guard makes it: on a fixture's small tables a whole read can cost less, so the
-// check is that the statement can walk its index; the EXPLAIN ANALYZE replays bound the rows it reads.
-func (c *chunkTrace) generic(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, statement string) chunkPlan {
+// generic is the statement's generic plan, the kind the server's pools run (plan_cache_mode=force_generic_plan); without
+// seqscan it is made with sequential scans disabled as the plan guard makes it: on a fixture's small tables a whole read
+// can cost less, so that check is that the statement can walk its index; the EXPLAIN ANALYZE replays bound the rows it reads.
+func (c *chunkTrace) generic(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, statement string, seqscan bool) chunkPlan {
 	t.Helper()
 	c.mu.Lock()
 	runs := c.runs[statement]
@@ -144,7 +145,7 @@ func (c *chunkTrace) generic(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, 
 	require.NoError(t, err)
 	defer conn.Release()
 	results, err := conn.Conn().PgConn().Exec(t.Context(), "BEGIN; SELECT set_config('app.actor','"+actor.String()+"',true),set_config('app.requester','"+
-		actor.String()+"',true); SET LOCAL plan_cache_mode=force_generic_plan; SET LOCAL enable_seqscan=off; EXPLAIN (GENERIC_PLAN, FORMAT JSON) "+
+		actor.String()+"',true); SET LOCAL plan_cache_mode=force_generic_plan; SET LOCAL enable_seqscan="+strconv.FormatBool(seqscan)+"; EXPLAIN (GENERIC_PLAN, FORMAT JSON) "+
 		runs[0].SQL+"; ROLLBACK").ReadAll()
 	require.NoError(t, err)
 	require.Len(t, results, 6)
@@ -293,6 +294,12 @@ func TestSpaceEventsDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Logf("spaceEvents 50 after the 500th: %d READ demands; keyed set %d entity rows", lateDemands, lateKeyed)
 	require.LessOrEqual(t, lateDemands, chunkBound+1)
 	require.Equal(t, keyed, lateKeyed, "the keyed set costs a late page what it costs the first")
+	// a tail of events in the closed child only, after every readable one: paging serves every readable event once
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO post(id,content_kind,starts_at,timezone,roll_up,published_by)
+	 SELECT create_entity_with_profile('post',$1,NULL,'Tail event '||n,NULL,NULL,$2),'event',
+	  timestamptz '2032-01-01 00:00Z'+n*interval '1 minute','UTC',true,$2 FROM generate_series(1,5) n`, f.second, f.admin)
+	require.NoError(t, err)
+	assertServedCursors(t, orderedIDs(t, f.pool, events, []uuid.UUID{f.space}), []int{7, 50, 333}, ask)
 
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.member, f.second)
 	require.NoError(t, err)
@@ -364,6 +371,12 @@ func TestMyTasksDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Logf("myTasks 50 after the 500th: %d READ demands; own labels %d rows", lateDemands, lateKeyed)
 	require.LessOrEqual(t, lateDemands, chunkBound)
 	require.Equal(t, keyed, lateKeyed, "the keyed set costs a late page what it costs the first")
+	// a tail of tasks on the closed child's board only, due after every readable one: paging serves every readable task once
+	_, err = f.pool.Exec(t.Context(), `WITH t AS (INSERT INTO post(id,content_kind,due_at,published_by)
+	 SELECT create_entity_with_profile('post',$1,NULL,'Tail task '||n,NULL,NULL,$2),'task',timestamptz '2032-01-01 00:00Z'+n*interval '1 minute',$2
+	 FROM generate_series(1,5) n RETURNING id) INSERT INTO label(entity_id,value_id,actor_id) SELECT id,$3,$4 FROM t`, closed, f.admin, closedAssignee, f.member)
+	require.NoError(t, err)
+	assertServedCursors(t, orderedIDs(t, f.pool, tasks, []uuid.UUID{open}), []int{7, 50, 333}, ask)
 
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.member, f.second)
 	require.NoError(t, err)
@@ -427,7 +440,8 @@ func TestStorageFilesDecideOnlyTheirPageOverHTTP(t *testing.T) {
 		page = read(actor, false, 50, after)
 		require.Zero(t, trace.decided(t, f.pool, actor, "StorageScope", "file_access_set"), "no total, no scope-wide verdict")
 		plans := trace.plans(t, f.pool, actor, "StorageFilesRound")
-		require.True(t, trace.generic(t, f.pool, actor, "StorageFilesRound").uses("idx_file_bucket"), "the generic plan walks idx_file_bucket")
+		require.True(t, trace.generic(t, f.pool, actor, "StorageFilesRound", true).uses("idx_file_bucket"), "the generic plan walks idx_file_bucket")
+		require.True(t, trace.generic(t, f.pool, actor, "StorageFilesRound", false).uses("idx_file_bucket"), "the generic plan can walk only idx_file_bucket")
 		for _, plan := range plans {
 			verdicts += plan.rows("file_access_set")
 		}
@@ -464,6 +478,14 @@ func TestStorageFilesDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	next := read(f.admin, true, 50, read(f.admin, false, 50, nil).PageInfo.EndCursor)
 	require.Equal(t, all[50:100], next.ids())
 	require.Equal(t, 900, *next.TotalCount, "the total counts the files before the cursor too")
+
+	// a tail of the admin's uploads only, after every file of the member: paging serves every file the member lists once
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO file(bucket_id,content_hash,mime,size,name,created_by,created_at,content_metadata)
+	 SELECT entity_bucket($1),f.content_hash,f.mime,f.size,'tail-'||n||'.png',$2,timestamptz '2032-01-01 00:00Z'+n*interval '1 minute',f.content_metadata
+	 FROM (SELECT * FROM file WHERE bucket_id=entity_bucket($1) LIMIT 1) f,generate_series(1,5) n`, f.space, f.admin)
+	require.NoError(t, err)
+	assertServedCursors(t, own, []int{7, 50, 333}, func(first int, after *string) chunkPage { return read(f.member, false, first, after) })
+	require.Equal(t, len(own), *read(f.member, true, 7, nil).TotalCount, "the total is the walk's length")
 }
 
 // library(INNOVATION_PACK, first: 50) over 900 packs and library(TEMPLATE, kinds: [POST], first: 50) over 900 templates read
@@ -529,7 +551,7 @@ func TestLibraryDecidesOnlyItsPageOverHTTP(t *testing.T) {
 				page = read(false, 50, after)
 				require.Zero(t, trace.count("ReadLibraryCatalogueTotal"), "no total, no count")
 				plans := trace.plans(t, f.pool, f.stranger.Requester, list.statement)
-				require.True(t, trace.generic(t, f.pool, f.stranger.Requester, list.statement).uses(list.index), "the generic plan walks %s", list.index)
+				require.True(t, trace.generic(t, f.pool, f.stranger.Requester, list.statement, false).uses(list.index), "the generic plan walks %s", list.index)
 				for _, plan := range plans {
 					demands += plan.rows("authz_evaluate")
 					promoted, loops := plan.scanned("idx_entity_fact_promoted") // the promoted part and the rest's promote probe
@@ -560,6 +582,40 @@ func TestLibraryDecidesOnlyItsPageOverHTTP(t *testing.T) {
 			total := map[string]string{"INNOVATION_PACK": "ReadLibraryCatalogueTotal", "TEMPLATE": "ReadTemplates"}[list.itemType]
 			plans := trace.plans(t, f.pool, f.stranger.Requester, total)
 			require.Equal(t, len(expected), plans[len(plans)-1].rows("authz_evaluate"), "a selected total decides every candidate once, in its own statement")
+
+			// a tail of hidden rows only, older than every candidate, besides the hidden ones between them; for packs, promoted
+			// ones too, one of them unlisted: paging serves every candidate once, from the last row served
+			if list.kinds == nil {
+				exec(`INSERT INTO innovation_pack(id,listed,discovery_scope) SELECT create_entity_with_profile('innovation_pack',$1,
+				 'tail-pack-'||n||'-'||left(gen_random_uuid()::text,8),'Tail pack '||n,NULL,NULL,$2),false,'public' FROM generate_series(1,5) n`,
+					f.account, f.owner.Requester)
+				exec(`INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+				 SELECT e.id,'innovation_pack','promote',ROW('boolean',true,NULL,NULL)::authz_scalar FROM entity e JOIN profile p ON p.entity_id=e.id
+				 WHERE p.display_name IN ('Chunk pack 3','Chunk pack 100','Chunk pack 451','Chunk pack 899')
+				 ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`)
+				list.expected = `SELECT e.id FROM entity e JOIN innovation_pack p ON p.id=e.id
+				 LEFT JOIN entity_fact f ON f.entity_id=e.id AND f.fact_id='promote' AND (f.value).boolean_value
+				 WHERE p.listed AND p.discovery_scope='public' ORDER BY f.entity_id IS NULL,e.created_at DESC,e.id DESC`
+			} else {
+				exec(`INSERT INTO template(id,kind) SELECT create_entity_with_profile('template',$1,
+				 'tail-tpl-'||n||'-'||left(gen_random_uuid()::text,8),'Tail template '||n,NULL,NULL,$2),'document' FROM generate_series(1,5) n`,
+					f.listed, f.owner.Requester)
+			}
+			exec(`UPDATE entity e SET created_at=timestamptz '2000-01-01 00:00Z'+substring(p.display_name FROM '[0-9]+$')::int*interval '1 minute'
+			 FROM profile p WHERE p.entity_id=e.id AND p.display_name ~ '^Tail (pack|template) [0-9]+$'`)
+			expected = orderedIDs(t, f.pool, list.expected)
+			require.Len(t, expected, list.candidates)
+			assertServedCursors(t, expected, []int{7, 50, 333}, func(first int, after *string) chunkPage { return read(false, first, after) })
+			require.Equal(t, len(expected), *read(true, 7, nil).TotalCount, "the total is the walk's length")
 		})
 	}
+
+	// a scope the caller may not READ lists nothing: none of its templates is read or decided, so none leaves the statement
+	exec(`INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES($1,'subspace_default',$2)`, f.privateRoot, f.spaceTemplate)
+	trace.reset()
+	refused := f.request(t, f.owner, pickerDefaults, map[string]any{"root": f.privateRoot})
+	require.Equal(t, "FORBIDDEN", refused.Errors[0].Extensions.Code)
+	plans := trace.plans(t, f.pool, f.owner.Requester, "ReadTemplates")
+	require.Len(t, plans, 1)
+	require.Equal(t, 2, plans[0].rows("authz_evaluate"), "the scope's own READ and READ_META, no template's READ")
 }

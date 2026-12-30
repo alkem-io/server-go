@@ -762,70 +762,85 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 	return err
 }
 
-// notificationInbox reads a page in spans of the kept rows after the cursor, the first as long as the page and each next
-// twice the last, after the last row read, until the page holds its rows or the kept rows end: only the rows a page
-// needs are source-checked, and a row the reader may not read never takes a slot. An unpaged read is one span of all.
-func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]sqlc.NotificationInboxRow, error) {
-	params := sqlc.NotificationInboxParams{
+// notificationInbox reads one span of the kept rows after query's cursor, each with whether the reader may read its
+// sources; need is how many listed rows the page still takes, whose message fields are read. A nil span is every kept
+// row in every state (the unpaged reads).
+func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery, span, need *int32) ([]sqlc.NotificationInboxRow, error) {
+	rows, err := s.q.NotificationInbox(ctx, sqlc.NotificationInboxParams{
 		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()), ContactSource: kind.ContactNotificationSourceKind,
-		PageLimit: query.Limit, Span: query.Limit, Categories: query.Categories, States: query.States, Space: query.Space, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
+		PageLimit: need, Span: span, Categories: query.Categories, States: query.States, Space: query.Space, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
 		WithMessageMediaKind: query.MessageMediaKind, WithPayload: query.Payload,
-	}
-	var page []sqlc.NotificationInboxRow
-	for {
-		rows, err := s.q.NotificationInbox(ctx, params)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		for _, row := range rows {
-			if row.Listed && (query.Limit == nil || len(page) < int(*query.Limit)) {
-				page = append(page, row)
+	})
+	return rows, mapErr(err)
+}
+
+// NotificationPage is one inbox page (app.CollectPage): each round reads a span of the kept rows after the last row the
+// round before read, so only the rows the page needs are source-checked and a row the reader may not read takes no slot.
+func (r *notificationRepo) NotificationPage(ctx context.Context, recipient uuid.UUID, first int, query app.NotificationInboxQuery) ([]app.NotificationRow, bool, error) {
+	var hasNext bool
+	page, err := readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]app.NotificationRow, error) {
+		listed := 0
+		page, next, err := app.CollectPage(ctx, first, func(ctx context.Context, span int) (app.RoundRead[app.NotificationRow], error) {
+			size, need := int32(span), int32(first+1-listed) // #nosec G115 -- a span is at most twice the kept rows.
+			rows, err := bound.notificationInbox(ctx, recipient, query, &size, &need)
+			if err != nil || len(rows) == 0 {
+				return app.RoundRead[app.NotificationRow]{}, err
 			}
-		}
-		if params.Span == nil || len(rows) < int(*params.Span) || len(page) == int(*query.Limit) {
-			return page, nil
-		}
-		last := rows[len(rows)-1]
-		need := *query.Limit - int32(len(page)) // #nosec G115 -- the page holds fewer rows than its int32 size here.
-		params.AfterCreated, params.AfterID, params.PageLimit, params.Span = &last.CreatedAt, &last.ID, &need, new(*params.Span*2)
-	}
+			last := rows[len(rows)-1]
+			query.AfterCreated, query.AfterID = &last.CreatedAt, &last.ID // the scan position stays in the round
+			read, err := inboxRows(rows)
+			listed += len(read)
+			return app.RoundRead[app.NotificationRow]{Rows: read, Read: len(rows)}, err
+		})
+		hasNext = next
+		return page, err
+	})
+	return page, hasNext, err
 }
 
 func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]app.NotificationRow, error) {
 	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]app.NotificationRow, error) {
-		rows, err := bound.notificationInbox(ctx, recipient, query)
+		rows, err := bound.notificationInbox(ctx, recipient, query, nil, nil)
 		if err != nil {
 			return nil, err
 		}
-		result := make([]app.NotificationRow, len(rows))
-		for i, row := range rows {
-			if row.HasContact {
-				var payload map[string]json.RawMessage
-				if err := json.Unmarshal(row.Payload, &payload); err != nil {
-					return nil, err
-				}
-				payload["message"], _ = json.Marshal(row.ContactBody)
-				row.Payload, _ = json.Marshal(payload)
-			}
-			messageText := cardText(row.HasMessageText, row.MessageText, row.MessageMediaType, row.MessageFilename)
-			result[i] = app.NotificationRow{ID: row.ID, Type: row.Type, Category: row.Category,
-				Payload: row.Payload, MessageText: messageText, MessageMediaType: row.MessageMediaType,
-				State: row.State, CreatedAt: row.CreatedAt, ReadAt: row.ReadAt}
-		}
-		return result, nil
+		return inboxRows(rows)
 	})
+}
+
+// inboxRows are the listed rows of a read, a contact notice's payload carrying its message.
+func inboxRows(rows []sqlc.NotificationInboxRow) ([]app.NotificationRow, error) {
+	result := make([]app.NotificationRow, 0, len(rows))
+	for _, row := range rows {
+		if !row.Listed {
+			continue
+		}
+		if row.HasContact {
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(row.Payload, &payload); err != nil {
+				return nil, err
+			}
+			payload["message"], _ = json.Marshal(row.ContactBody)
+			row.Payload, _ = json.Marshal(payload)
+		}
+		messageText := cardText(row.HasMessageText, row.MessageText, row.MessageMediaType, row.MessageFilename)
+		result = append(result, app.NotificationRow{ID: row.ID, Type: row.Type, Category: row.Category,
+			Payload: row.Payload, MessageText: messageText, MessageMediaType: row.MessageMediaType,
+			State: row.State, CreatedAt: row.CreatedAt, ReadAt: row.ReadAt})
+	}
+	return result, nil
 }
 
 func (r *notificationRepo) MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error {
 	return writeOnly(ctx, r.s, func(ctx context.Context, bound *BoundStore) error {
-		rows, err := bound.notificationInbox(ctx, recipient, app.NotificationInboxQuery{})
+		rows, err := bound.notificationInbox(ctx, recipient, app.NotificationInboxQuery{}, nil, nil)
 		if err != nil {
 			return err
 		}
 		var selected []uuid.UUID
 		for _, row := range rows {
-			if slices.Contains(ids, row.ID) || len(ids) == 0 && row.State == "unread" &&
-				(len(categories) == 0 || slices.Contains(categories, row.Category)) {
+			if row.Listed && (slices.Contains(ids, row.ID) || len(ids) == 0 && row.State == "unread" &&
+				(len(categories) == 0 || slices.Contains(categories, row.Category))) {
 				selected = append(selected, row.ID)
 			}
 		}

@@ -3,6 +3,7 @@ package graphql_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -247,6 +248,28 @@ func pageWalk(t *testing.T, f *inviteFixture, viewer uuid.UUID, document, root s
 	}
 }
 
+// servedPages asks pages of a list document for assertServedCursors: variables are the list's own, first and after are
+// the page's (a variable after is where the walk starts).
+func servedPages(t *testing.T, f *inviteFixture, viewer uuid.UUID, document, root string, variables map[string]any) func(int, *string) chunkPage {
+	return func(first int, after *string) chunkPage {
+		t.Helper()
+		page := maps.Clone(variables)
+		page["first"] = first
+		if after != nil {
+			page["after"] = *after
+		}
+		answer := f.do(t, viewer, document, page)
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var data map[string]chunkPage
+		require.NoError(t, json.Unmarshal(answer.Data, &data))
+		return data[root]
+	}
+}
+
+// servedSizes are the page sizes the paging rule is checked at: one smaller than a round, one at the usual page, one at
+// a large page.
+var servedSizes = []int{7, 50, 333}
+
 // members(first: N) reads rounds of N+1 holders and decides only those: agents the viewer may not face, interleaved by
 // name, never take a slot and cost a second round; a late page costs what the first does; totalCount is counted only when
 // selected, in its own statement; a request above the page maximum is served 500 and a cursor, and paging by 500 reaches
@@ -263,7 +286,7 @@ func TestMembersReadOnlyTheirPageOverHTTP(t *testing.T) {
 	owner, account := inviteUser(t, f.pool, "Hidden agents' owner")
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) SELECT u,$1::uuid,'member'::public.authz_credential_role FROM unnest($2::uuid[]) u
 	 UNION ALL SELECT (create_agent_graph($3,NULL,$4||' '||lpad(n::text,4,'0')||' agent','generic','{}','none',p_created_by=>$5)->>'agent_id')::uuid,
-	  $1::uuid,'member' FROM generate_series(1,600,3) n`, f.space, users, account, tag, owner)
+	  $1::uuid,'member' FROM (SELECT generate_series(1,600,3) UNION ALL SELECT 9999) g(n)`, f.space, users, account, tag, owner)
 	require.NoError(t, err)
 	// isolated: this database withholds the agents' public READ_META, so the viewer may face none of them
 	_, err = f.pool.Exec(ctx, `DELETE FROM grant_rule WHERE target_type='virtual_contributor' AND privilege='READ_META'`)
@@ -319,6 +342,10 @@ func TestMembersReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.Len(t, ids, 500)
 	require.True(t, page.PageInfo.HasNextPage)
 	require.Equal(t, users, pageWalk(t, f, f.admin, document, "members", 500, vars(500, nil, nil)))
+	// hidden agents between the users and after the last one ('9999 agent'): every user once, no phantom next page
+	assertServedCursors(t, users, servedSizes, servedPages(t, f, f.admin, `query($resource:UUID!,$first:Int,$after:String,$terms:String){
+ members(resource:$resource,first:$first,after:$after,terms:$terms){edges{node{id}} pageInfo{hasNextPage endCursor}}}`, "members",
+		map[string]any{"resource": f.space, "terms": tag}))
 }
 
 // requests(first: N) reads a resource's requests in rounds of N+1 from its newest-first index and decides only those; a
@@ -333,7 +360,8 @@ func TestRequestsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT array_agg((create_user_graph(NULL,'req-'||n||'-'||gen_random_uuid()||'@example.test',
 	 'Rows','Invitee','Rows invitee '||n)->>'user_id')::uuid ORDER BY n) FROM generate_series(1,600) n`).Scan(&invitees))
 	f.invite(t, f.admin, map[string]any{"actors": invitees})
-	// one invitee on six spaces, newest last; the viewer administers the first, third and fifth only
+	// one invitee on six spaces, newest last; the viewer administers the second, fourth and sixth only, so the oldest
+	// request is a hidden tail
 	invitee, _ := inviteUser(t, f.pool, "Six-space invitee")
 	viewer, _ := inviteUser(t, f.pool, "Users admin of three")
 	f.grant(t, viewer, entity.PlatformID, "users-admin")
@@ -348,7 +376,7 @@ func TestRequestsReadOnlyTheirPageOverHTTP(t *testing.T) {
 		require.Empty(t, answer.Errors, "%+v", answer.Errors)
 		var data struct{ Invite []inviteOutcome }
 		require.NoError(t, json.Unmarshal(answer.Data, &data))
-		if i%2 == 0 {
+		if i%2 == 1 {
 			f.grant(t, viewer, space, "admin")
 			readable = append(readable, data.Invite[0].Request.ID)
 		}
@@ -411,6 +439,7 @@ func TestRequestsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	page, ids, _ = pageRead(t, f, viewer, counted, "requests", map[string]any{"actor": invitee, "first": 2})
 	require.Equal(t, readable[:2], ids)
 	require.Equal(t, 3, *page.TotalCount, "the readable three")
+	assertServedCursors(t, readable, servedSizes, servedPages(t, f, viewer, document, "requests", map[string]any{"actor": invitee}))
 }
 
 // actors(admin, canAcceptTransfer) reads rounds of N+1 users from the handle index and decides TRANSFER_RESOURCE_ACCEPT on
@@ -499,6 +528,8 @@ func TestAdminTransferActorsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.Len(t, ids, 500)
 	require.True(t, page.PageInfo.HasNextPage)
 	require.Equal(t, accepting, pageWalk(t, f, operator, document, "actors", 500, map[string]any{"terms": tag, "accept": true}))
+	// refusing accounts between the accepting ones and after the last (the 800th)
+	assertServedCursors(t, accepting, servedSizes, servedPages(t, f, operator, document, "actors", map[string]any{"terms": tag, "accept": true}))
 
 	// an e-mail term adds no admission of its own: a row kept only through its address stays where READ_USER_PII is allowed,
 	// decided in the listing's one evaluator call for the rows the address matched, so one match or 800 never decides
@@ -559,6 +590,8 @@ func TestActorFacesByIDReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.Len(t, ids, 500)
 	require.True(t, page.PageInfo.HasNextPage)
 	require.Equal(t, visible, pageWalk(t, f, f.admin, document, "actors", 500, map[string]any{"ids": batch}))
+	// hidden guests between the users and as the last id (the 800th)
+	assertServedCursors(t, visible, servedSizes, servedPages(t, f, f.admin, document, "actors", map[string]any{"ids": batch}))
 }
 
 // keysetActors creates n actors in one statement, of the kind build makes for each ordinal n, members of the
@@ -661,6 +694,8 @@ func TestActorDirectoryReadsOnlyItsPageOverHTTP(t *testing.T) {
 	require.Len(t, ids, 500)
 	require.True(t, page.PageInfo.HasNextPage)
 	require.Equal(t, visible, pageWalk(t, f, f.admin, document, "actors", 500, vars(500, before)))
+	// hidden agents between the users and as the last actor (the 400th of the mixed block); the walk starts at the fixture
+	assertServedCursors(t, visible, servedSizes, servedPages(t, f, f.admin, document, "actors", map[string]any{"types": kinds, "after": before}))
 }
 
 // mentionCandidates(first: N) reads rounds of N+1 actors of each mentionable kind from the creation-order index and
@@ -719,4 +754,7 @@ func TestMentionCandidatesReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.True(t, connection.PageInfo.HasNextPage)
 	walked := pageWalk(t, f, f.admin, document, "mentionCandidates", 500, vars("", 500, before))
 	require.Equal(t, visible, walked)
+	// room outsiders between the members and as the last user (the 400th of the second block); the walk starts at the fixture
+	assertServedCursors(t, visible, servedSizes, servedPages(t, f, f.admin, document, "mentionCandidates",
+		map[string]any{"room": f.room, "prefix": "", "after": before}))
 }

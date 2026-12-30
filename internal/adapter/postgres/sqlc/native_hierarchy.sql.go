@@ -37,16 +37,20 @@ WITH RECURSIVE down(owner,id,entity_type,created_at) AS (
  SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT ROW(c.id,'READ')::public.authz_demand FROM candidates c
   WHERE c.kind IS NOT NULL),false) v(target,privilege,allowed,proofs)
  WHERE v.allowed
+), seen AS (
+ SELECT c.owner,c.id,c.created_at,
+  (c.kind IS NOT NULL AND c.id IN (SELECT r.target FROM readable r) AND (c.kind NOT IN ('direct','group') OR held.id IS NOT NULL)) AS visible,
+  row_number() OVER (ORDER BY c.owner DESC,c.created_at DESC,c.id DESC)=1 AS last,count(*) OVER () AS scanned
+ FROM candidates c
+ LEFT JOIN LATERAL (
+  SELECT cr.id FROM credential cr WHERE cr.resource_id=c.id AND cr.actor_id=bound_actor() AND cr.role::text IN ('member','admin')
+  AND (cr.expires_at IS NULL OR cr.expires_at>now()) LIMIT 1
+ ) held ON c.kind IN ('direct','group')
 )
-SELECT c.owner::bigint AS owner,c.id::uuid AS id,c.created_at::timestamptz AS created_at,
- (c.kind IS NOT NULL AND c.id IN (SELECT r.target FROM readable r)
-  AND (c.kind NOT IN ('direct','group') OR held.id IS NOT NULL))::boolean AS visible
-FROM candidates c
-LEFT JOIN LATERAL (
- SELECT cr.id FROM credential cr WHERE cr.resource_id=c.id AND cr.actor_id=bound_actor() AND cr.role::text IN ('member','admin')
- AND (cr.expires_at IS NULL OR cr.expires_at>now()) LIMIT 1
-) held ON c.kind IN ('direct','group')
-ORDER BY c.owner,c.created_at,c.id
+SELECT s.owner::bigint AS owner,s.id::uuid AS id,s.created_at::timestamptz AS created_at,s.visible::boolean AS visible,
+ s.scanned::bigint AS scanned
+FROM seen s WHERE s.visible OR s.last
+ORDER BY s.owner,s.created_at,s.id
 `
 
 type NativeHierarchyRoomsParams struct {
@@ -64,14 +68,16 @@ type NativeHierarchyRoomsRow struct {
 	ID        uuid.UUID
 	CreatedAt time.Time
 	Visible   bool
+	Scanned   int64
 }
 
 // The rooms whose nearest Matrix space above is one of the groups (a visible space and the hidden spaces that collapse
 // into it), each tagged with its group's owner position, in hierarchy order (owner, created_at, id) after the keyset
 // and cut to the span before any verdict: READ is asked for the span's rooms only. A NULL span reads them all. The walk
 // enters only the entity types below which a room is declared without a Matrix space between (through), so it never
-// reads below a space or into content that holds no room. A room entity without its room row is no projected room: it
-// is returned, never visible.
+// reads below a space or into content that holds no room. Only the rooms the reader sees leave the statement, with
+// how many the span read and its last key, which carries the scan position when that room is not seen (a room entity
+// without its room row is never seen).
 func (q *Queries) NativeHierarchyRooms(ctx context.Context, arg NativeHierarchyRoomsParams) ([]NativeHierarchyRoomsRow, error) {
 	rows, err := q.db.Query(ctx, NativeHierarchyRooms,
 		arg.Groups,
@@ -94,6 +100,7 @@ func (q *Queries) NativeHierarchyRooms(ctx context.Context, arg NativeHierarchyR
 			&i.ID,
 			&i.CreatedAt,
 			&i.Visible,
+			&i.Scanned,
 		); err != nil {
 			return nil, err
 		}

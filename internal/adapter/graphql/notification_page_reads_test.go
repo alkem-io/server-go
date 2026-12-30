@@ -66,15 +66,16 @@ func TestNotificationsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	}
 	_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, owner, readable)
 	require.NoError(t, err)
-	// n=1 is the newest; rows 601-800 name the readable and the hidden space in turn
-	var ids []uuid.UUID
+	// n=1 is the newest; rows 601-800 name the readable and the hidden space in turn, the oldest 100 only the hidden one
+	var ids, served []uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `WITH rows AS (
 	 INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,created_at)
 	 SELECT gen_random_uuid(),$1,n,t.id,jsonb_build_object('refs',jsonb_build_object('spaces',
-	   ARRAY[CASE WHEN n>600 AND n%2=0 THEN $3 ELSE $2 END])),now()-n*interval '1 second'
-	 FROM generate_series(1,800) n JOIN attribute_type t ON t.namespace='core' AND t.kind='notification' AND t.name='mention'
+	   ARRAY[CASE WHEN n>800 OR n>600 AND n%2=0 THEN $3 ELSE $2 END])),now()-n*interval '1 second'
+	 FROM generate_series(1,900) n JOIN attribute_type t ON t.namespace='core' AND t.kind='notification' AND t.name='mention'
 	 RETURNING id,outbox_id)
-	 SELECT array_agg(id ORDER BY outbox_id) FROM rows`, owner, readable, hidden).Scan(&ids))
+	 SELECT array_agg(id ORDER BY outbox_id),array_agg(id ORDER BY outbox_id) FILTER (WHERE outbox_id<=600 OR outbox_id<=800 AND outbox_id%2=1)
+	 FROM rows`, owner, readable, hidden).Scan(&ids, &served))
 
 	store, _, trace := notificationPageStore(t, pool, 1000, "NotificationInbox")
 	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
@@ -101,7 +102,7 @@ func TestNotificationsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	listed, p := list(50, nil)
 	require.Equal(t, ids[:50], listed)
 	require.True(t, p.PageInfo.HasNextPage)
-	require.Equal(t, []int64{51}, trace.take(), "the first 50 source-check one span of 51 rows, not the 800")
+	require.Equal(t, []int64{51}, trace.take(), "the first 50 source-check one span of 51 rows, not the 900")
 	listed, p = list(1000, nil)
 	require.Equal(t, ids[:500], listed)
 	require.True(t, p.PageInfo.HasNextPage)
@@ -140,6 +141,12 @@ func TestNotificationsReadOnlyTheirPageOverHTTP(t *testing.T) {
 		after = p.PageInfo.EndCursor
 	}
 	require.Len(t, seen, 700, "the 600 rows and the 100 readable of the next 200")
+	// hidden rows between the readable ones and a hidden-only tail: every page anchors at a served row
+	assertServedCursors(t, served, []int{7, 50, 333}, func(first int, after *string) chunkPage {
+		var p chunkPage
+		f.request(t, owner, query, map[string]any{"first": first, "after": after}).read(t, "notifications", &p)
+		return p
+	})
 
 	// the default cap keeps the newest 100: no page reaches past them
 	capped, _, _ := notificationPageStore(t, pool, deploymentconfig.DefaultInbox().Cap)
@@ -152,7 +159,8 @@ func TestNotificationsReadOnlyTheirPageOverHTTP(t *testing.T) {
 
 // notificationRecipients(first: N) decides the recipients its page needs, not the event's whole audience: of 600 members
 // the first 50 decide about a page's worth, recipients who cannot read the source never take a slot and leave the page
-// as it was, a request above the page maximum gets 500 and a next page, and paging by 500 lists every member once (#237).
+// as it was, a request above the page maximum gets 500 and a next page, and paging lists every recipient once, past gaps
+// and tails that cannot read the room or turned the updates off (#237).
 func TestNotificationRecipientsDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -177,6 +185,17 @@ func TestNotificationRecipientsDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	 FROM generate_series(1,900) n RETURNING actor_id,resource_id)
 	 SELECT array_agg(actor_id ORDER BY actor_id) FILTER (WHERE resource_id=$1) FROM m`, space, organization).Scan(&members))
 	require.Len(t, members, 600)
+	// 50 more admins come last, a tail that cannot read the room; members 100-109 and the last 40 turned the updates off,
+	// a gap and a tail that the channel choice leaves out
+	_, err = pool.Exec(ctx, `INSERT INTO credential(actor_id,role,resource_id)
+	 SELECT (create_user_graph(NULL,'preview-tail-'||n||'-'||gen_random_uuid()||'@example.test','Preview','Tail '||n,'Preview tail '||n)->>'user_id')::uuid,
+	  'admin',$1 FROM generate_series(1,50) n`, organization)
+	require.NoError(t, err)
+	silent := slices.Concat(members[100:110], members[560:])
+	_, err = pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+	 SELECT u,t.id,false,false,false FROM unnest($1::uuid[]) u JOIN attribute_type t ON t.kind='notification' AND t.name='space_communication_updates'`, silent)
+	require.NoError(t, err)
+	expected := slices.Concat(members[:100], members[110:560])
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,kind_id,sender_id,origin_server_ts,payload)
 	 SELECT $1,id,$2,1,'{"body":"Update","refs":{}}' FROM attribute_type WHERE namespace='native' AND kind='message' AND name='text'
 	 RETURNING id`, room, admin).Scan(&message))
@@ -247,21 +266,25 @@ func TestNotificationRecipientsDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	require.LessOrEqual(t, calls, int64(4*51))
 
 	listed, next, _ = preview(1000, nil)
-	require.Equal(t, members[:500], listed)
+	require.Equal(t, expected[:500], listed)
 	require.NotNil(t, next, "a request above the page maximum gets 500 and a next page")
-	seen := map[uuid.UUID]bool{}
-	var after *string
-	for pages := 0; ; pages++ {
-		require.Less(t, pages, 3, "paging by the page maximum ends")
-		listed, next, _ := preview(500, after)
-		for _, id := range listed {
-			require.False(t, seen[id], "a recipient is listed once")
-			seen[id] = true
+	// assertServedCursors' rule, mirrored because a preview's last page carries no end cursor (endCursor comes only with
+	// a next page): every recipient once and in order, and no next page after the last one served
+	for _, size := range []int{7, 50, 333, 500} {
+		var walked []uuid.UUID
+		var after *string
+		for pages := 0; ; pages++ {
+			require.LessOrEqual(t, pages, len(expected)+1, "paging by %d ends", size)
+			listed, next, _ := preview(size, after)
+			require.LessOrEqual(t, len(listed), size)
+			walked = append(walked, listed...)
+			if next == nil {
+				break
+			}
+			require.NotEmpty(t, listed, "a next page follows a served recipient (size %d)", size)
+			require.Less(t, len(walked), len(expected), "a next page after the last recipient is a phantom (size %d)", size)
+			after = next
 		}
-		if next == nil {
-			break
-		}
-		after = next
+		require.Equal(t, expected, walked, "paging by %d lists every recipient once, in order", size)
 	}
-	require.Len(t, seen, 600)
 }

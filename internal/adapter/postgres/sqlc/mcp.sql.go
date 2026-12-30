@@ -48,37 +48,46 @@ func (q *Queries) ListMCPCommunities(ctx context.Context, spaceType AuthzEntityT
 
 const ListMCPCommunityActivity = `-- name: ListMCPCommunityActivity :many
 WITH roots AS (
- SELECT id,($5::timestamptz[])[ord] AS after_at,($6::bigint[])[ord] AS after_row
- FROM unnest($7::uuid[]) WITH ORDINALITY r(id,ord)
+ SELECT id,($2::timestamptz[])[ord] AS after_at,($3::bigint[])[ord] AS after_row
+ FROM unnest($4::uuid[]) WITH ORDINALITY r(id,ord)
 ), scopes AS (
- SELECT s.root_id,($8::uuid[])[s.ord] AS id
- FROM unnest($9::uuid[]) WITH ORDINALITY s(root_id,ord)
+ SELECT s.root_id,($5::uuid[])[s.ord] AS id
+ FROM unnest($6::uuid[]) WITH ORDINALITY s(root_id,ord)
+), picked AS MATERIALIZED (
+ SELECT r.id AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload,
+  row_number() OVER (PARTITION BY r.id ORDER BY a.created_at DESC,a.row_id DESC) AS pos
+ FROM roots r
+ CROSS JOIN LATERAL (
+  SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
+  FROM scopes s JOIN activity a ON a.scope_id=s.id
+  WHERE s.root_id=r.id AND a.visibility AND a.created_at>=$7::timestamptz
+   AND ($8::text[] IS NULL OR a.type=ANY($8::text[]))
+   AND (r.after_at IS NULL OR (a.created_at,a.row_id)<(r.after_at,r.after_row))
+  ORDER BY a.created_at DESC,a.row_id DESC LIMIT $9::integer
+ ) a
+), readable AS MATERIALIZED (
+ SELECT v.target FROM public.authz_evaluate(ARRAY(
+  SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM picked p WHERE p.pos<$9::integer
+ ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 )
-SELECT r.id::uuid AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,
-       m.scope_id AS message_room_id,m.id AS message_id
-FROM roots r
-CROSS JOIN LATERAL (
- SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
- FROM scopes s JOIN activity a ON a.scope_id=s.id
- WHERE s.root_id=r.id AND a.visibility AND a.created_at>=$1::timestamptz
-  AND ($2::text[] IS NULL OR a.type=ANY($2::text[]))
-  AND (r.after_at IS NULL OR (a.created_at,a.row_id)<(r.after_at,r.after_row))
- ORDER BY a.created_at DESC,a.row_id DESC LIMIT $3::integer
-) a
-LEFT JOIN message m ON $4::bool AND m.id=(a.payload->>'message_id')::uuid
-ORDER BY r.id,a.created_at DESC,a.row_id DESC
+SELECT p.root_id::uuid AS root_id,p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.created_at,
+       m.scope_id AS message_room_id,m.id AS message_id,(v.target IS NOT NULL)::boolean AS readable
+FROM picked p
+LEFT JOIN readable v ON v.target=p.subject_id
+LEFT JOIN message m ON $1::bool AND m.id=(p.payload->>'message_id')::uuid
+ORDER BY p.root_id,p.created_at DESC,p.row_id DESC
 `
 
 type ListMCPCommunityActivityParams struct {
-	Since        time.Time
-	Types        []string
-	PerRoot      int32
 	WithExcerpts bool
 	AfterAt      []time.Time
 	AfterRow     []int64
 	Roots        []uuid.UUID
 	ScopeIds     []uuid.UUID
 	ScopeRoots   []uuid.UUID
+	Since        time.Time
+	Types        []string
+	PerRoot      int32
 }
 
 type ListMCPCommunityActivityRow struct {
@@ -91,20 +100,22 @@ type ListMCPCommunityActivityRow struct {
 	CreatedAt     time.Time
 	MessageRoomID *uuid.UUID
 	MessageID     *uuid.UUID
+	Readable      bool
 }
 
-// The admitted scope pairs apply to both equally sized windows.
+// The admitted scope pairs apply to every community's equally sized window. READ is decided on the subjects of each
+// window's rows but the last, which only says the community's events go on.
 func (q *Queries) ListMCPCommunityActivity(ctx context.Context, arg ListMCPCommunityActivityParams) ([]ListMCPCommunityActivityRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPCommunityActivity,
-		arg.Since,
-		arg.Types,
-		arg.PerRoot,
 		arg.WithExcerpts,
 		arg.AfterAt,
 		arg.AfterRow,
 		arg.Roots,
 		arg.ScopeIds,
 		arg.ScopeRoots,
+		arg.Since,
+		arg.Types,
+		arg.PerRoot,
 	)
 	if err != nil {
 		return nil, err
@@ -123,6 +134,7 @@ func (q *Queries) ListMCPCommunityActivity(ctx context.Context, arg ListMCPCommu
 			&i.CreatedAt,
 			&i.MessageRoomID,
 			&i.MessageID,
+			&i.Readable,
 		); err != nil {
 			return nil, err
 		}
@@ -139,42 +151,58 @@ WITH scoped AS (
  SELECT e.id,e.parent_id,e.created_by,e.created_at,e.updated_at,p.content_kind
  FROM entity e JOIN post p ON p.id=e.id
  JOIN entity parent ON parent.id=e.parent_id AND parent.entity_type='post'
- WHERE e.entity_type='post' AND e.parent_id=$6::uuid
+ WHERE e.entity_type='post' AND e.parent_id=$1::uuid
  UNION ALL
  SELECT e.id,e.parent_id,e.created_by,e.created_at,e.updated_at,p.content_kind
  FROM entity parent CROSS JOIN LATERAL (
   SELECT child.id,child.parent_id,child.created_by,child.created_at,child.updated_at
   FROM entity child WHERE child.parent_id=parent.id AND child.entity_type='post' OFFSET 0
  ) e JOIN post p ON p.id=e.id
- WHERE $6::uuid IS NULL AND parent.entity_type='post' AND parent.parent_id=$7::uuid
+ WHERE $1::uuid IS NULL AND parent.entity_type='post' AND parent.parent_id=$2::uuid
  UNION ALL
  SELECT e.id,e.parent_id,e.created_by,e.created_at,e.updated_at,p.content_kind
  FROM entity e CROSS JOIN LATERAL (SELECT p.content_kind FROM post p WHERE p.id=e.id OFFSET 0) p
  JOIN entity parent ON parent.id=e.parent_id AND parent.entity_type='post'
- WHERE $6::uuid IS NULL AND $7::uuid IS NULL
+ WHERE $1::uuid IS NULL AND $2::uuid IS NULL
   AND e.entity_type='post' AND e.created_by=bound_actor()
+), span AS MATERIALIZED (
+ SELECT e.id,e.parent_id,e.created_by,e.created_at,e.updated_at,k.kind
+ FROM scoped e CROSS JOIN LATERAL (
+  SELECT COALESCE(CASE WHEN e.content_kind=$3::authz_entity_kind THEN
+   (SELECT d.doc_type FROM entity child JOIN document d ON d.id=child.id
+    WHERE child.parent_id=e.id AND child.entity_type='document' AND d.role='content') END,e.content_kind)::text AS kind
+ ) k
+ WHERE k.kind=ANY($4::text[])
+  AND ($5::timestamptz IS NULL OR (e.updated_at,e.id)<($5::timestamptz,$6::uuid))
+ ORDER BY e.updated_at DESC,e.id DESC
+ LIMIT $7::integer
+), demand AS MATERIALIZED (
+ -- READ on every row of the span but the last, which only says the scope goes on. Explicit IDs enter the shared page
+ -- through the declared face carrier, as the face read the page is hydrated with.
+ SELECT array_agg(ROW(d.id,'READ')::public.authz_demand) AS asks FROM (
+  SELECT s.id FROM span s ORDER BY s.updated_at DESC,s.id DESC LIMIT $7::integer-1
+ ) d
+ WHERE EXISTS(SELECT FROM entity_type_config WHERE entity_type='post' AND read_meta_fields IS NOT NULL)
+ HAVING count(*)>0
+), readable AS MATERIALIZED (
+ SELECT v.target FROM demand d CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) v(target,privilege,allowed,proofs)
+ WHERE v.allowed
 )
-SELECT e.id,e.parent_id AS callout_id,e.created_by,e.created_at,e.updated_at,k.kind,
- EXISTS(SELECT 1 FROM entity child JOIN room r ON r.id=child.id WHERE child.parent_id=e.id AND r.kind='comments') AS has_comments
-FROM scoped e CROSS JOIN LATERAL (
- SELECT COALESCE(CASE WHEN e.content_kind=$1::authz_entity_kind THEN
-  (SELECT d.doc_type FROM entity child JOIN document d ON d.id=child.id
-   WHERE child.parent_id=e.id AND child.entity_type='document' AND d.role='content') END,e.content_kind)::text AS kind
-) k
-WHERE k.kind=ANY($2::text[])
- AND ($3::timestamptz IS NULL OR (e.updated_at,e.id)<($3::timestamptz,$4::uuid))
-ORDER BY e.updated_at DESC,e.id DESC
-LIMIT $5::integer
+SELECT s.id,s.parent_id AS callout_id,s.created_by,s.created_at,s.updated_at,s.kind,
+ EXISTS(SELECT 1 FROM entity child JOIN room r ON r.id=child.id WHERE child.parent_id=s.id AND r.kind='comments') AS has_comments,
+ (r.target IS NOT NULL)::boolean AS readable
+FROM span s LEFT JOIN readable r ON r.target=s.id
+ORDER BY s.updated_at DESC,s.id DESC
 `
 
 type ListMCPContributionCandidatesParams struct {
+	CalloutID    *uuid.UUID
+	SpaceID      *uuid.UUID
 	DocumentKind AuthzEntityKind
 	Kinds        []string
 	AfterAt      *time.Time
 	AfterID      *uuid.UUID
 	Sample       int32
-	CalloutID    *uuid.UUID
-	SpaceID      *uuid.UUID
 }
 
 type ListMCPContributionCandidatesRow struct {
@@ -185,18 +213,19 @@ type ListMCPContributionCandidatesRow struct {
 	UpdatedAt   time.Time
 	Kind        string
 	HasComments bool
+	Readable    bool
 }
 
 // Select from one bounded scope before classifying and ordering responses.
 func (q *Queries) ListMCPContributionCandidates(ctx context.Context, arg ListMCPContributionCandidatesParams) ([]ListMCPContributionCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPContributionCandidates,
+		arg.CalloutID,
+		arg.SpaceID,
 		arg.DocumentKind,
 		arg.Kinds,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.Sample,
-		arg.CalloutID,
-		arg.SpaceID,
 	)
 	if err != nil {
 		return nil, err
@@ -213,6 +242,7 @@ func (q *Queries) ListMCPContributionCandidates(ctx context.Context, arg ListMCP
 			&i.UpdatedAt,
 			&i.Kind,
 			&i.HasComments,
+			&i.Readable,
 		); err != nil {
 			return nil, err
 		}

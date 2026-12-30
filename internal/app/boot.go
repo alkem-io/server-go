@@ -271,7 +271,7 @@ type BootRepository interface {
 	Credentials() credential.Repository
 	ReadAgentPersona(context.Context, uuid.UUID) (AgentPersona, error)
 	ReadTemplates(context.Context, TemplateQuery) (*TemplateSet, error)
-	ReadLibraryCatalogue(context.Context, LibraryCatalogueQuery) (int, []LibraryItem, error)
+	ReadLibraryCatalogue(context.Context, LibraryCatalogueQuery) (int, []LibraryItem, bool, error)
 	// BatchSpaceEntitlements loads space_entitlements for a set of space IDs in one query.
 	BatchSpaceEntitlements(context.Context, []uuid.UUID) (map[uuid.UUID][]SpaceEntitlement, error)
 	// BatchSpacePlanAssignments loads plan_assignment rows for a set of space IDs in one query.

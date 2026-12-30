@@ -64,8 +64,8 @@ func (s *IdentityReadService) Identities(ctx context.Context, verification strin
 	return s.scan(ctx, at, verification, first)
 }
 
-// scan reads provider pages from at, returning at the lookahead match; otherwise the page ends at its last edge when the
-// provider has no more (#237: no window of pages ends it short).
+// scan reads provider pages from at and stops at the lookahead match; the public cursor is always the last edge served, never the
+// lookahead. Otherwise the page ends at its last edge when the provider has no more (#237: no window of pages ends it short).
 func (s *IdentityReadService) scan(ctx context.Context, at identityPosition, verification string, first int) (*IdentityPage, error) {
 	page, next := &IdentityPage{Edges: []IdentityEdge{}}, &at
 	for read := 0; next != nil; read++ {
@@ -85,8 +85,8 @@ func (s *IdentityReadService) scan(ctx context.Context, at identityPosition, ver
 			if !identityMatches(rows[i], verification) {
 				continue
 			}
-			if len(page.Edges) == first { // the lookahead match: reading resumes at it
-				page.HasNext, page.EndCursor = true, new(encodeJSONCursor(identityPosition{Token: next.Token, Offset: i}))
+			if len(page.Edges) == first { // the lookahead match proves a next page; the cursor is the last edge served
+				page.HasNext, page.EndCursor = true, &page.Edges[first-1].Cursor
 				return page, nil
 			}
 			page.Edges = append(page.Edges, IdentityEdge{Identity: rows[i], Cursor: encodeJSONCursor(identityPosition{Token: next.Token, Offset: i + 1})})

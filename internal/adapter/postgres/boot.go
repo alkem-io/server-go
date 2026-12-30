@@ -5,7 +5,9 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -36,36 +38,60 @@ func (s *Store) ReadTemplates(ctx context.Context, query app.TemplateQuery) (*ap
 	})
 }
 
-// templateRounds reads a template page in rounds after the cursor, the first as long as the page and each next twice the
-// last, after the last template read, until the page holds its rows or the templates end (#237); a list without a page is
-// one round of every template. A scope the caller may not read refuses the list, so no later round is read.
+// templateRounds reads a template page in rounds after the cursor (app.CollectPage, #237): only the readable templates leave
+// a round, and the scan position stays in it; a list without a page is one round of every template. A scope the caller
+// may not read lists nothing, so its first round ends the list.
 func (s *BoundStore) templateRounds(ctx context.Context, query app.TemplateQuery) (*app.TemplateSet, error) {
 	params := sqlc.ReadTemplatesParams{Scope: query.Scope, Kinds: query.Kinds, Terms: query.Terms, Defaults: query.Defaults,
-		AfterAt: query.AfterAt, AfterID: query.AfterID, Span: query.Page}
+		AfterAt: query.AfterAt, AfterID: query.AfterID}
 	set := &app.TemplateSet{}
-	for {
+	type template struct {
+		id      uuid.UUID
+		created time.Time
+	}
+	round := func(ctx context.Context, span int) (app.RoundRead[template], error) {
+		if query.Page != nil {
+			params.Span = new(int32(min(span, math.MaxInt32))) // #nosec G115 -- clamped to int32 here.
+		}
 		rows, err := s.q.ReadTemplates(ctx, params)
 		if err != nil {
-			return nil, err
+			return app.RoundRead[template]{}, err
 		}
 		page := rows[0] // the page row, repeated once for each slot
-		set.ScopeRead, set.ScopeFace, set.Total = page.ScopeRead, page.ScopeFace, int(page.Readable)
+		set.ScopeRead, set.ScopeFace, set.Total, set.Slots = page.ScopeRead, page.ScopeFace, int(page.Readable), nil
 		for _, row := range rows {
 			if row.Slot != nil {
 				set.Slots = append(set.Slots, app.TemplateDefault{Slot: *row.Slot, StageID: row.StageID, StageName: row.StageName, TemplateID: row.TemplateID})
 			}
 		}
+		read := app.RoundRead[template]{Read: len(page.Ids), Done: query.Page == nil}
 		for i, id := range page.Ids {
-			if page.Listed[i] && (query.Page == nil || len(set.IDs) < int(*query.Page)) {
-				set.IDs, set.Created = append(set.IDs, id), append(set.Created, page.Created[i])
+			if page.Listed[i] {
+				read.Rows = append(read.Rows, template{id: id, created: page.Created[i]})
 			}
 		}
-		n := len(page.Ids)
-		if query.Page == nil || len(set.IDs) == int(*query.Page) || n < int(*params.Span) || query.Scope != nil && !page.ScopeRead {
-			return set, nil
+		if n := read.Read; n > 0 {
+			params.AfterAt, params.AfterID = &page.Created[n-1], &page.Ids[n-1]
 		}
-		params.AfterAt, params.AfterID, params.Span = &page.Created[n-1], &page.Ids[n-1], new(*params.Span*2)
+		return read, nil
 	}
+	var listed []template
+	if query.Page == nil {
+		read, err := round(ctx, 0)
+		if err != nil {
+			return nil, err
+		}
+		listed = read.Rows
+	} else {
+		var err error
+		if listed, set.HasNext, err = app.CollectPage(ctx, int(*query.Page), round); err != nil {
+			return nil, err
+		}
+	}
+	for _, row := range listed {
+		set.IDs, set.Created = append(set.IDs, row.id), append(set.Created, row.created)
+	}
+	return set, nil
 }
 
 // BatchSpaceEntitlements loads space_entitlements for all supplied space IDs in

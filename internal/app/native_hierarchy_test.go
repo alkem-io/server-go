@@ -65,7 +65,7 @@ func (s snapshotTree) HierarchySpaces(_ context.Context, _ uuid.UUID, parents []
 	return out, nil
 }
 
-func (s snapshotTree) HierarchyRooms(_ context.Context, q app.HierarchyRoomsQuery) ([]app.HierarchyNode, error) {
+func (s snapshotTree) HierarchyRooms(_ context.Context, q app.HierarchyRoomsQuery) (app.HierarchyRoomSpan, error) {
 	owners := make(map[uuid.UUID]int, len(q.Groups))
 	for i, group := range q.Groups {
 		owners[group] = q.Owners[i]
@@ -93,7 +93,16 @@ func (s snapshotTree) HierarchyRooms(_ context.Context, q app.HierarchyRoomsQuer
 	if s.read != nil {
 		*s.read += len(rooms)
 	}
-	return rooms, nil
+	return seenSpan(rooms), nil
+}
+
+// seenSpan is what the SQL returns of a span: the rooms the reader sees, the span's size and its last room.
+func seenSpan(rooms []app.HierarchyNode) app.HierarchyRoomSpan {
+	span := app.HierarchyRoomSpan{Rooms: slices.DeleteFunc(slices.Clone(rooms), func(n app.HierarchyNode) bool { return !n.Visible() }), Read: len(rooms)}
+	if len(rooms) > 0 {
+		span.Last = &rooms[len(rooms)-1]
+	}
+	return span
 }
 
 // freshMembership is the later verdict: every room readable and joined unless overridden.
@@ -152,6 +161,33 @@ func TestHierarchyFreshMembershipNarrowsRowsEdgesAndRoot(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[uuid.UUID][]uuid.UUID{r: {b}}, rows(page), "an edge to a room off this page still follows the fresh verdict")
 	require.Equal(t, r, *page.Next)
+
+	// A node left since the projection gives up its slot: the page refills from the order and its anchor is the last
+	// node served, never the one dropped.
+	leftB := freshMembership{b: {RoomID: b, Readable: true, Joined: false, ExplicitLeft: true}}
+	page, err = hierarchy(leftB, app.HierarchyQuery{Limit: 2})
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{r, d}, []uuid.UUID{page.Rooms[0].Node.ID, page.Rooms[1].Node.ID})
+	require.Equal(t, d, *page.Next, "the anchor is the last node served")
+	page, err = hierarchy(leftB, app.HierarchyQuery{Limit: 2, After: page.Next})
+	require.NoError(t, err)
+	require.Equal(t, map[uuid.UUID][]uuid.UUID{c: nil}, rows(page))
+	require.Nil(t, page.Next)
+	// A page whose every node is left reads on until a node is served, and without one it ends with no anchor.
+	leftBD := freshMembership{b: {RoomID: b, Readable: true}, d: {RoomID: d, Readable: true}}
+	page, err = hierarchy(leftBD, app.HierarchyQuery{Limit: 1, After: &r})
+	require.NoError(t, err)
+	require.Equal(t, map[uuid.UUID][]uuid.UUID{c: nil}, rows(page))
+	require.Nil(t, page.Next)
+	leftBD[c] = app.RoomMembership{RoomID: c, Readable: true}
+	page, err = hierarchy(leftBD, app.HierarchyQuery{Limit: 1, After: &r})
+	require.NoError(t, err)
+	require.Empty(t, page.Rooms)
+	require.Nil(t, page.Next, "a tail of nodes no longer shown ends the list")
+	page, err = hierarchy(leftBD, app.HierarchyQuery{Limit: 1})
+	require.NoError(t, err)
+	require.Equal(t, map[uuid.UUID][]uuid.UUID{r: {}}, rows(page), "the root alone; its children are all left")
+	require.Nil(t, page.Next, "no phantom anchor after the last node served")
 
 	denied := freshMembership{r: {RoomID: r}}
 	_, err = hierarchy(denied, app.HierarchyQuery{})
@@ -257,7 +293,7 @@ func (s structureTree) HierarchySpaces(_ context.Context, _ uuid.UUID, parents [
 	return out, nil
 }
 
-func (s structureTree) HierarchyRooms(_ context.Context, q app.HierarchyRoomsQuery) ([]app.HierarchyNode, error) {
+func (s structureTree) HierarchyRooms(_ context.Context, q app.HierarchyRoomsQuery) (app.HierarchyRoomSpan, error) {
 	owners := make(map[uuid.UUID]int, len(q.Groups))
 	for i, group := range q.Groups {
 		owners[group] = q.Owners[i]
@@ -280,7 +316,7 @@ func (s structureTree) HierarchyRooms(_ context.Context, q app.HierarchyRoomsQue
 	if q.Limit > 0 && len(rooms) > q.Limit {
 		rooms = rooms[:q.Limit]
 	}
-	return rooms, nil
+	return seenSpan(rooms), nil
 }
 
 // collapsed is the previous implementation's answer over the whole snapshot: each visible node hangs under the nearest
@@ -316,7 +352,9 @@ func (s structureTree) collapsed(maxDepth int) ([]uuid.UUID, map[uuid.UUID][]uui
 }
 
 // Paging through random hierarchies (hidden spaces whose rooms collapse upward, child spaces between rooms, equal
-// creation times) serves exactly the previous implementation's breadth-first order and children_state, page by page.
+// creation times, nodes left since the projection) serves exactly the previous implementation's breadth-first order and
+// children_state without the nodes left, page by page: every page but the last is full, its anchor is its last node, and
+// the last page has none.
 func TestHierarchyPagesMatchTheWholeTreeOrder(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
@@ -337,32 +375,43 @@ func TestHierarchyPagesMatchTheWholeTreeOrder(t *testing.T) {
 			s.parent[id], s.visible[id], s.created[id] = spaces[r.Intn(len(spaces))], r.Intn(4) != 0, at.Add(time.Duration(r.Intn(5))*time.Second)
 		}
 		nodes := make([]app.ProjectedNode, 0, len(s.created))
+		left := freshMembership{}
 		for id := range s.created {
 			nodes = append(nodes, app.ProjectedNode{ID: id, Readable: true, Joined: true})
+			if id != s.root && r.Intn(5) == 0 {
+				left[id] = app.RoomMembership{RoomID: id, Readable: true, ExplicitLeft: true}
+			}
 		}
-		maxDepth, limit := r.Intn(5)-1, 1+r.Intn(7)
-		want, children := s.collapsed(maxDepth)
-		service := &app.NativeHierarchyService{Tree: s, Projection: snapshotProjection{nodes}, Membership: freshMembership{}}
-		var got []uuid.UUID
-		var after *uuid.UUID
-		for pages := 0; ; pages++ {
-			require.Less(t, pages, 100, "seed %d: paging ends", seed)
-			page, err := service.Hierarchy(ctx, app.HierarchyQuery{ActorID: uuid.New(), RootID: s.root, MaxDepth: maxDepth, Limit: limit, After: after})
-			require.NoError(t, err, "seed %d", seed)
-			require.LessOrEqual(t, len(page.Rooms), limit)
-			for _, room := range page.Rooms {
-				got = append(got, room.Node.ID)
-				require.Equal(t, len(children[room.Node.ID]), len(room.Children), "seed %d: children_state of %s", seed, room.Node.ID)
-				for i, child := range room.Children {
-					require.Equal(t, children[room.Node.ID][i], child, "seed %d", seed)
+		maxDepth := r.Intn(5) - 1
+		order, children := s.collapsed(maxDepth)
+		served := func(id uuid.UUID) bool { _, gone := left[id]; return !gone }
+		want := slices.DeleteFunc(slices.Clone(order), func(id uuid.UUID) bool { return !served(id) })
+		service := &app.NativeHierarchyService{Tree: s, Projection: snapshotProjection{nodes}, Membership: left}
+		for _, limit := range []int{1, 2, 3, 1 + r.Intn(7)} {
+			var got []uuid.UUID
+			var after *uuid.UUID
+			for pages := 0; ; pages++ {
+				require.Less(t, pages, 100, "seed %d: paging ends", seed)
+				page, err := service.Hierarchy(ctx, app.HierarchyQuery{ActorID: uuid.New(), RootID: s.root, MaxDepth: maxDepth, Limit: limit, After: after})
+				require.NoError(t, err, "seed %d", seed)
+				require.NotEmpty(t, page.Rooms, "seed %d: an anchor is followed by a node served, never a phantom page", seed)
+				for _, room := range page.Rooms {
+					got = append(got, room.Node.ID)
+					kids := slices.DeleteFunc(slices.Clone(children[room.Node.ID]), func(id uuid.UUID) bool { return !served(id) })
+					require.Equal(t, len(kids), len(room.Children), "seed %d: children_state of %s", seed, room.Node.ID)
+					for i, child := range room.Children {
+						require.Equal(t, kids[i], child, "seed %d", seed)
+					}
 				}
+				if page.Next == nil {
+					break
+				}
+				require.Len(t, page.Rooms, limit, "seed %d: a page with a next page is full", seed)
+				require.Equal(t, page.Rooms[len(page.Rooms)-1].Node.ID, *page.Next, "seed %d: the anchor is the last node served", seed)
+				after = page.Next
 			}
-			if page.Next == nil {
-				break
-			}
-			after = page.Next
+			require.Equal(t, want, got, "seed %d (max_depth %d, limit %d): every node served once, in order", seed, maxDepth, limit)
 		}
-		require.Equal(t, want, got, "seed %d (max_depth %d, limit %d)", seed, maxDepth, limit)
 	}
 }
 
@@ -393,7 +442,7 @@ func TestHierarchyPageReadsNoSpaceBelowItsOwn(t *testing.T) {
 	}
 	served, expanded := page(nil)
 	require.Equal(t, []uuid.UUID{root, r1, r2}, served)
-	require.Equal(t, []uuid.UUID{root}, expanded, "the root's children; A is the lookahead, its own spaces are not read")
+	require.Equal(t, []uuid.UUID{root, a}, expanded, "the root's children and A's, the node after the page that must be served for a next page; never B's")
 	served, expanded = page(&r2)
 	require.Equal(t, []uuid.UUID{a, a1, b}, served)
 	require.ElementsMatch(t, []uuid.UUID{root, a, b}, expanded, "the spaces served and continued through; never C below B")

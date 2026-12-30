@@ -38,8 +38,9 @@ func renderSavedMemo(ctx context.Context, doc *ycrdt.Doc, collect ...func(string
 const memoBlankLine = "\u00a0"
 
 // memoNestingDepth is the deepest nesting the memo walks accept, saved memo to Markdown and initial Markdown to memo;
-// a deeper memo is refused with its depth. Kept by the maintainer's decision of 2026-12-30 (#237): unlimited nesting
-// can crash the renderer, which recurses once per level.
+// a deeper memo is refused, naming its depth and this limit. Basis: the maintainer's decision of 2026-12-30 (#237);
+// unlimited nesting can crash the renderer, which recurses once per level. 32 is not derived from a measured stack
+// frame yet.
 const memoNestingDepth = 32
 
 type memoMarkdown struct {

@@ -188,9 +188,11 @@ type TemplateQuery struct {
 }
 
 // TemplateSet is one statement's verdicts: the scope's own READ and face, the exact readable total when asked, the readable
-// page after the cursor, newest first, and, for defaults, each slot with its readable template.
+// page after the cursor, newest first, whether a readable template follows it and, for defaults, each slot with its readable
+// template.
 type TemplateSet struct {
 	ScopeRead, ScopeFace bool
+	HasNext              bool
 	Total                int
 	IDs                  []uuid.UUID
 	Created              []time.Time
@@ -232,7 +234,7 @@ func (s *BootService) Templates(ctx context.Context, query TemplateQuery, first 
 		}
 		size := min(*first, templatesPageLimit)
 		first = &size
-		n := int32(size + 1)
+		n := int32(size) // #nosec G115 -- size is at most templatesPageLimit.
 		query.Page = &n
 	}
 	return readDocument(ctx, s.Repository, func(ctx context.Context) (*TemplatePage, error) {
@@ -240,12 +242,9 @@ func (s *BootService) Templates(ctx context.Context, query TemplateQuery, first 
 		if err != nil {
 			return nil, err
 		}
-		page := &TemplatePage{IDs: set.IDs, Created: set.Created, HasPrevious: after != nil}
+		page := &TemplatePage{IDs: set.IDs, Created: set.Created, HasNext: set.HasNext, HasPrevious: after != nil}
 		if first != nil {
 			page.Total = &set.Total
-			if len(page.IDs) > *first {
-				page.HasNext, page.IDs, page.Created = true, page.IDs[:*first], page.Created[:*first]
-			}
 		}
 		page.Headers, err = s.listHeaders(ctx, page.IDs, selection, true)
 		return page, err

@@ -94,6 +94,24 @@ func TestLibraryPacksOverHTTP(t *testing.T) {
 	require.Equal(t, "Oldest pack", full.Library.Edges[0].Node.About.DisplayName)
 	t.Logf("library packs sql=%d", statements)
 
+	// the newest listed pack promoted too, a hidden promoted pack and a hidden oldest one: each visible pack is served once,
+	// promoted first, then newest, the total is the walk's length and no hidden pack anchors a page or makes a next page
+	hiddenPromoted := pack("Hidden promoted pack", "", "own_organization", day(2019))
+	pack("Hidden oldest pack", "", "own_organization", day(2010))
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+	 SELECT id,'innovation_pack','promote',ROW('boolean',true,NULL,NULL)::authz_scalar FROM unnest($1::uuid[]) id
+	 ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, []uuid.UUID{newer, hiddenPromoted})
+	require.NoError(t, err)
+	order := []uuid.UUID{newer, oldest, f.listed, middle}
+	assertServedCursors(t, order, []int{1, 2, 3, 4, 7}, func(first int, after *string) chunkPage {
+		answer := f.request(t, f.stranger, libraryPacks, map[string]any{"first": first, "after": after})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var page chunkPage
+		require.NoError(t, json.Unmarshal(answer.Data["library"], &page))
+		require.Equal(t, len(order), *page.TotalCount)
+		return page
+	})
+
 	for _, refused := range []map[string]any{{"after": "not-a-cursor"}, {"first": 0}} {
 		answer := f.request(t, f.stranger, libraryPacks, refused)
 		require.Len(t, answer.Errors, 1)

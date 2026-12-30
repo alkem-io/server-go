@@ -310,12 +310,14 @@ func (c *wsConn) finish() {
 	c.admit.Unlock()
 	if drain {
 		// Bound the wait for a peer that stops reading while a queued frame is being written.
-		timer := time.NewTimer(handshakeSendTimeout)
+		started, timer := time.Now(), time.NewTimer(handshakeSendTimeout)
 		defer timer.Stop()
 		select {
 		case <-c.closed:
 			return
 		case <-timer.C:
+			c.logger.Warn("session end did not reach the client within the handshake limit",
+				zap.Duration("limit", handshakeSendTimeout), zap.Duration("elapsed", time.Since(started)))
 		}
 	}
 	c.close()

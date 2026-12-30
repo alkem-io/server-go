@@ -23,14 +23,14 @@ import (
 type NotificationRepository interface {
 	ResetPushBadgeCount(context.Context) error
 	NotificationInbox(ctx context.Context, recipient uuid.UUID, query NotificationInboxQuery) ([]NotificationRow, error)
-	NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, limit int) ([]NotificationPreviewRecipient, error)
+	NotificationPage(ctx context.Context, recipient uuid.UUID, first int, query NotificationInboxQuery) ([]NotificationRow, bool, error)
+	NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, first int) ([]NotificationPreviewRecipient, bool, error)
 	MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error
 	ListPush(ctx context.Context, userID uuid.UUID) ([]PushSub, error)
 	WithNotificationWrite(ctx context.Context, write func(context.Context, NotificationWriteTx) error) error
 }
 
 type NotificationInboxQuery struct {
-	Limit            *int32
 	AfterCreated     *time.Time
 	AfterID          *uuid.UUID
 	Categories       []string
@@ -169,11 +169,10 @@ func (s *NotificationService) Notifications(ctx context.Context, first int, afte
 	if a.Anonymous {
 		return &NotificationPageResult{}, nil
 	}
-	limit, err := clampPage(&first, notificationsPageLimit)
+	_, err := clampPage(&first, notificationsPageLimit)
 	if err != nil {
 		return nil, err
 	}
-	query.Limit = &limit
 	if after != nil {
 		var cursor notifCursor
 		decoded, err := base64.RawURLEncoding.DecodeString(*after)
@@ -200,13 +199,13 @@ func (s *NotificationService) Notifications(ctx context.Context, first int, afte
 
 // readPage reads the inbox rows and, when the selection names a ref, faces the distinct refs of the page's rows in one batch.
 func (s *NotificationService) readPage(ctx context.Context, recipient uuid.UUID, first int, query NotificationInboxQuery, selection SpaceSelection, out *NotificationPageResult) error {
-	rows, err := s.Repo.NotificationInbox(ctx, recipient, query)
+	rows, hasNext, err := s.Repo.NotificationPage(ctx, recipient, first, query)
 	if err != nil {
 		return err
 	}
-	out.HasNext = len(rows) > first
+	out.HasNext = hasNext
 	ids := map[uuid.UUID]struct{}{}
-	for _, row := range rows[:min(first, len(rows))] {
+	for _, row := range rows {
 		item := NotificationItem{NotificationRow: row, Cursor: encodeJSONCursor(notifCursor{At: row.CreatedAt, ID: row.ID})}
 		if selection.Fields != nil {
 			if item.Refs, err = notificationRefs(row.Payload); err != nil {

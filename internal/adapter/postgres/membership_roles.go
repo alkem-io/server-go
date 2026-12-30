@@ -157,16 +157,26 @@ func (s *Store) DirectCandidates(ctx context.Context, input app.MembershipListIn
 				held = append(held, string(d.Privilege))
 			}
 		}
-		rows, err := bound.q.DirectCandidates(ctx, sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: input.ActorType,
-			Terms: input.Terms, Allowed: held, AfterID: input.AfterID, AfterUnpromoted: input.AfterUnpromoted, AfterName: input.AfterName, PageLimit: limit})
-		if err != nil {
-			return mapErr(err)
-		}
-		candidates = make([]app.DirectCandidate, len(rows))
-		for i, row := range rows {
-			candidates[i] = app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, Unpromoted: row.Unpromoted, Eligible: row.Eligible}
-		}
-		return nil
+		params := sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: input.ActorType, Terms: input.Terms,
+			Allowed: held, AfterID: input.AfterID, AfterUnpromoted: input.AfterUnpromoted, AfterName: input.AfterName}
+		// a rejected candidate stays inside the scan: only the ones setRoles would accept leave the store
+		return keysetRounds(ctx, limit, func(ctx context.Context, span int32) (int, bool, error) {
+			params.PageLimit = span
+			rows, err := bound.q.DirectCandidates(ctx, params)
+			if err != nil {
+				return 0, true, mapErr(err)
+			}
+			for _, row := range rows {
+				params.AfterID, params.AfterName, params.AfterUnpromoted = &row.ID, &row.DisplayName, &row.Unpromoted
+				if row.Eligible {
+					candidates = append(candidates, app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, Unpromoted: row.Unpromoted})
+				}
+				if len(candidates) == int(limit) {
+					return len(rows), true, nil
+				}
+			}
+			return len(rows), false, nil
+		})
 	})
 	return candidates, allowed, err
 }

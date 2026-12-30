@@ -19,7 +19,6 @@ type MCPChoiceReader interface {
 type MCPBoardCandidate struct {
 	ID, CreatedBy        uuid.UUID
 	CreatedAt, UpdatedAt time.Time
-	Readable             bool
 }
 
 type MCPContributionCandidate struct {
@@ -33,7 +32,6 @@ type MCPContributionQuery struct {
 	Callout, Space *uuid.UUID
 	Kinds          []string
 	After          *MCPContributionCandidate
-	Sample         int32
 }
 
 type MCPCommunity struct {
@@ -47,6 +45,12 @@ type MCPCommunityActivity struct {
 	Type                           string
 	CreatedAt                      time.Time
 	Message                        *NativeMessageRef
+}
+
+// MCPActivityWindow is one community's page of events and whether an event the caller may read follows it.
+type MCPActivityWindow struct {
+	Rows    []MCPCommunityActivity
+	HasNext bool
 }
 
 type MCPCommunityActivityQuery struct {
@@ -78,15 +82,15 @@ type MCPResourceService struct {
 	Comments     *NativeCommentsService
 	Boards       interface {
 		ReadMCPBoardMetadata(context.Context, uuid.UUID) (createdBy uuid.UUID, previewSettings json.RawMessage, err error)
-		ListMCPWhiteboardCandidates(context.Context, string, bool, *uuid.UUID, int32) ([]MCPBoardCandidate, error)
+		ListMCPWhiteboards(ctx context.Context, sortBy string, own bool, after *uuid.UUID, first int) (page []MCPBoardCandidate, hasNext bool, err error)
 	}
 	Contributions interface {
-		ListMCPContributionCandidates(context.Context, MCPContributionQuery) ([]MCPContributionCandidate, error)
+		ListMCPContributions(ctx context.Context, query MCPContributionQuery, first int) (page []MCPContributionCandidate, hasNext bool, err error)
 	}
 	Communities interface {
 		ListMCPCommunities(context.Context) ([]MCPCommunity, error)
 		ListMCPReadableActivityScopes(context.Context, []uuid.UUID) ([]MCPActivityScope, error)
-		ListMCPCommunityActivity(context.Context, MCPCommunityActivityQuery) ([]MCPCommunityActivity, error)
+		ListMCPCommunityActivity(context.Context, MCPCommunityActivityQuery) (map[uuid.UUID]MCPActivityWindow, error)
 	}
 	Templates interface {
 		ListMCPTemplateCandidates(ctx context.Context, pack *uuid.UUID, kinds []string, after *uuid.UUID, span int32) ([]MCPTemplateCandidate, error)

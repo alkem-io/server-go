@@ -152,8 +152,9 @@ WITH requested AS MATERIALIZED (
     ) AND (sqlc.narg('platform_role')::text IS NULL OR EXISTS(SELECT FROM role_question q JOIN answers a
         ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed)) AS admitted
 ), matched AS MATERIALIZED (
-    SELECT h.* FROM candidates h CROSS JOIN admission a
-    WHERE a.admitted AND (NOT h.by_address OR h.id IN (SELECT a.target FROM answers a WHERE a.privilege='READ_USER_PII' AND a.allowed))
+    SELECT h.* FROM candidates h
+    WHERE (SELECT a.admitted FROM admission a) AND (NOT h.by_address OR h.id IN (SELECT a.target FROM answers a
+        WHERE a.privilege='READ_USER_PII' AND a.allowed))
 ), accepting AS MATERIALIZED (
     -- the transfer filter: whether one of a match's accounts accepts the transfer (no account accepts none), one call
     SELECT DISTINCT a.parent_id AS actor FROM entity a WHERE a.id=ANY(ARRAY(SELECT v.target FROM public.authz_evaluate(ARRAY(

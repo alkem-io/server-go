@@ -318,21 +318,44 @@ func (r *Room) backendTimeout() time.Duration {
 	return defaultBackendTimeout
 }
 
-// opCtx returns a timeout-bounded context for a single backend call made on the
-// run loop (authZ eval, persist, teardown, publish), derived from the room-lifetime
-// context. The returned cancel MUST be called (defer) to release the timer. The
-// timeout bounds a slow/hung backend so it cannot stall the single-writer loop;
-// the parent ctx cancellation unblocks the call immediately on room release.
-func (r *Room) opCtx() (context.Context, context.CancelFunc) {
+// opCtx returns a timeout-bounded context for the backend call op makes for the
+// room (open, restore, save, file placement, contribution flush, peer publish),
+// derived from parent (the room-lifetime context, or the registry's open context
+// for a restore), so release still ends it at once. The returned cancel MUST be
+// called (defer) to release the timer. When the bound ends the call, the
+// context's cause records op, the limit and when the call started, and
+// backendLimited names them in the call's error.
+func (r *Room) opCtx(parent context.Context, op string) (context.Context, context.CancelFunc) {
 	timeout := r.backendTimeout()
-	return context.WithTimeout(r.ctx, timeout)
+	return context.WithTimeoutCause(parent, timeout, &backendLimit{op: op, limit: timeout, started: time.Now()})
+}
+
+type backendLimit struct {
+	op      string
+	limit   time.Duration
+	started time.Time
+}
+
+func (l *backendLimit) Error() string {
+	return "room " + l.op + " exceeded the backend call limit of " + l.limit.String()
+}
+
+// backendLimited returns err naming the operation, the backend call limit, its
+// value and the elapsed time when that limit, not the room's release, ended the call.
+func backendLimited(ctx context.Context, err error) error {
+	var limit *backendLimit
+	if err == nil || !errors.As(context.Cause(ctx), &limit) {
+		return err
+	}
+	return fmt.Errorf("room %s stopped at the backend call limit of %s after %s: %w",
+		limit.op, limit.limit, time.Since(limit.started).Round(time.Millisecond), err)
 }
 
 // persistNow persists a snapshot under a bounded, room-scoped context. The run
 // loop calls this (never persist directly) so a slow/hung blob/metadata backend
 // cannot wedge the single-writer loop.
 func (r *Room) persistNow() {
-	ctx, cancel := r.opCtx()
+	ctx, cancel := r.opCtx(r.ctx, "save")
 	defer cancel()
 	r.persist(ctx)
 }
@@ -340,7 +363,7 @@ func (r *Room) persistNow() {
 // flushContributionNow flushes the contribution window under a bounded,
 // room-scoped context (the bus Contributor call must not stall the loop).
 func (r *Room) flushContributionNow() {
-	ctx, cancel := r.opCtx()
+	ctx, cancel := r.opCtx(r.ctx, "contribution flush")
 	defer cancel()
 	r.flushContribution(ctx)
 }
@@ -573,7 +596,7 @@ func newRoom(ctx context.Context, id model.DocumentID, content model.ContentType
 	// Bound the materialization I/O (metadata load + state fetch) so a hung backend
 	// cannot park the first-connect cohort indefinitely — the run loop's per-call
 	// opCtx bound is otherwise applied only after the room starts.
-	loadCtx, loadCancel := r.opCtx()
+	loadCtx, loadCancel := r.opCtx(r.ctx, "open")
 	defer loadCancel()
 
 	// The metadata row is read OUTSIDE the open function, because it is per-ROOM
@@ -585,7 +608,7 @@ func newRoom(ctx context.Context, id model.DocumentID, content model.ContentType
 	_, found, err := r.loadMetadata(loadCtx)
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, backendLimited(loadCtx, err)
 	}
 
 	// The DOCUMENT's content is initialized inside the open function, which is what
@@ -677,7 +700,7 @@ func newRoom(ctx context.Context, id model.DocumentID, content model.ContentType
 			// later reported ErrShuttingDown, for the same event.
 			return nil, ErrShuttingDown
 		}
-		return nil, fmt.Errorf("acquiring document: %w", err)
+		return nil, fmt.Errorf("acquiring document: %w", backendLimited(loadCtx, err))
 	}
 	doc := handle.Doc()
 	r.doc = doc
@@ -839,9 +862,9 @@ func (r *Room) loadMetadata(ctx context.Context) (model.Metadata, bool, error) {
 // against a context that carries no deadline — which is precisely what the core
 // hands the open function once the last-waiter semantics apply.
 func (r *Room) restoreBounded(openCtx context.Context, doc *ycrdt.Doc) error {
-	restoreCtx, cancel := context.WithTimeout(openCtx, r.backendTimeout())
+	restoreCtx, cancel := r.opCtx(openCtx, "restore")
 	defer cancel()
-	return r.restoreInto(restoreCtx, doc)
+	return backendLimited(restoreCtx, r.restoreInto(restoreCtx, doc))
 }
 
 func (r *Room) restoreInto(ctx context.Context, doc *ycrdt.Doc) error {
@@ -2115,7 +2138,7 @@ func (r *Room) onDocUpdate(v ...interface{}) {
 // single-pod (the in-memory broadcaster's Publish returns immediately).
 func (r *Room) publishToPeers(frame []byte, ephemeral bool) {
 	start := time.Now()
-	ctx, cancel := r.opCtx()
+	ctx, cancel := r.opCtx(r.ctx, "peer publish")
 	defer cancel()
 	kind := hub.DocumentUpdate
 	if ephemeral {
@@ -2127,7 +2150,7 @@ func (r *Room) publishToPeers(frame []byte, ephemeral bool) {
 		Kind:       kind,
 		Payload:    frame,
 	}); err != nil {
-		r.logger.Warn("cluster fan-out publish failed", zap.Error(err))
+		r.logger.Warn("cluster fan-out publish failed", zap.Error(backendLimited(ctx, err)))
 		r.metrics.FanoutFailed()
 		return
 	}
@@ -2236,7 +2259,7 @@ func (r *Room) persist(ctx context.Context) {
 		Update:      snapshot,
 		StateVector: vector,
 	}); err != nil {
-		r.onFlushFailed(err)
+		r.onFlushFailed(backendLimited(ctx, err))
 		return
 	}
 

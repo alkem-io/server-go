@@ -49,11 +49,11 @@ func (r *Room) placeCandidateFiles(origin updateOrigin) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := r.opCtx()
+	ctx, cancel := r.opCtx(r.ctx, "file placement")
 	defer cancel()
 	copies, err := r.deps.PlaceFiles(ctx, document, actor, added)
 	if err != nil {
-		return nil, err
+		return nil, backendLimited(ctx, err)
 	}
 	var changed bool
 	for _, id := range added {

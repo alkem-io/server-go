@@ -12,7 +12,7 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-// StorageQuery is one Storage tab page: the resource's scope, the rows after the cursor, the page size plus one and
+// StorageQuery is one Storage tab page: the resource's scope, the rows after the cursor, the page size and
 // whether the listed total is selected.
 type StorageQuery struct {
 	Resource                uuid.UUID
@@ -42,10 +42,16 @@ type StorageRow struct {
 	OwnerManaged      bool
 }
 
+// StorageListing is one Storage tab page: not Readable when the resource is absent or the bound actor may not READ it; else
+// the page's listed files, whether a listed file follows them and, when asked, the listed total.
+type StorageListing struct {
+	Readable, HasNext bool
+	Rows              []StorageRow
+	Total             int
+}
+
 type StorageRepository interface {
-	// StorageFiles is false when the resource is absent or the bound actor may not READ it; else one page of listed files and,
-	// when asked, the listed total.
-	StorageFiles(ctx context.Context, query StorageQuery) (bool, []StorageRow, int, error)
+	StorageFiles(ctx context.Context, query StorageQuery) (StorageListing, error)
 }
 
 // StorageFile is one Storage tab file as the caller may see it: the name to the uploader or a FILE_DELETE holder on the bucket's
@@ -76,11 +82,10 @@ type FileStorageService struct {
 }
 
 func (s *FileStorageService) Files(ctx context.Context, resource uuid.UUID, includeSubspaces, counted bool, first int, after *string) (*StoragePage, error) {
-	limit, err := clampPage(&first, filesPageLimit)
-	if err != nil {
+	if _, err := clampPage(&first, filesPageLimit); err != nil {
 		return nil, err
 	}
-	query := StorageQuery{Resource: resource, IncludeSubspaces: includeSubspaces, Total: counted, Limit: limit}
+	query := StorageQuery{Resource: resource, IncludeSubspaces: includeSubspaces, Total: counted, Limit: int32(first)} // #nosec G115 -- first is at most filesPageLimit.
 	if after != nil {
 		var cursor StorageCursor
 		raw, err := base64.RawURLEncoding.DecodeString(*after)
@@ -89,15 +94,15 @@ func (s *FileStorageService) Files(ctx context.Context, resource uuid.UUID, incl
 		}
 		query.After = &cursor
 	}
-	readable, rows, total, err := s.Repository.StorageFiles(ctx, query)
+	listing, err := s.Repository.StorageFiles(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("storage files of %s: %w", resource, err)
 	}
-	if !readable {
+	if !listing.Readable {
 		return nil, domain.ErrNotFound
 	}
-	page := &StoragePage{Total: total, HasNext: len(rows) > first, HasPrevious: after != nil}
-	for _, row := range rows[:min(len(rows), first)] {
+	page := &StoragePage{Total: listing.Total, HasNext: listing.HasNext, HasPrevious: after != nil}
+	for _, row := range listing.Rows {
 		file := StorageFile{ID: row.ID, Mime: row.Mime, Size: row.Size, UploadedBy: row.CreatedBy, CreatedAt: row.CreatedAt,
 			CanDelete: deletable(DeletableFile{CanDelete: row.CanName, OwnerManaged: row.OwnerManaged}),
 			Cursor:    StorageCursor{At: row.CreatedAt, ID: row.ID}.String()}

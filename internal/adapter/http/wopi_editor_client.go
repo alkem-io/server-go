@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -87,10 +89,15 @@ func (c *WOPIEditorClient) IssueToken(ctx context.Context, request app.WOPIToken
 
 // Available is the side-effect-free health check of the WOPI save path: any failure is unavailable (legacy checkHealth).
 func (c *WOPIEditorClient) Available(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, wopiHealthTimeout)
+	started := time.Now()
+	probe, cancel := context.WithTimeout(ctx, wopiHealthTimeout)
 	defer cancel()
-	resp, err := c.do(ctx, http.MethodGet, "/internal/wopi/health", nil)
+	resp, err := c.do(probe, http.MethodGet, "/internal/wopi/health", nil)
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(probe.Err(), context.DeadlineExceeded) {
+			app.RequestLogger(ctx).Warn("WOPI health probe stopped at its limit; save service reported unavailable",
+				zap.Duration("limit", wopiHealthTimeout), zap.Duration("elapsed", time.Since(started)))
+		}
 		return false
 	}
 	_ = resp.Body.Close()

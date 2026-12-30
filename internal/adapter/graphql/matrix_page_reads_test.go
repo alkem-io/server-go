@@ -424,18 +424,20 @@ func TestHierarchyPageReadsOnlyItsRoomsOverMatrix(t *testing.T) {
 		require.Equal(t, wantChildren, children, "children_state of position %d", i)
 	}
 	require.Equal(t, 50, sizes[0])
-	// The first page holds the root, whose children_state names every child: all 691 rooms below it are read once and
-	// the page is served from them. Every later page is rooms alone and reads about its own 51 (one says more follow):
-	// a span of 51 holding unreadable rooms is followed by one of 102, never the 691.
-	require.Equal(t, []int64{691}, reads[0]["NativeHierarchyRooms"])
-	require.Equal(t, []int64{50}, reads[0]["NativeProjectedNodes"])
+	// The first page holds the root, whose children_state names every child: all 691 rooms below it are read once, the
+	// 622 the viewer sees leave the statement, and the page is served from them. Every later page is rooms alone and
+	// reads about its own 51 (one says more follow): a span of 51 holding unreadable rooms is followed by one of 102,
+	// never the 691. A page summarizes its rooms and, when one follows, that next one, which must be served for a next page.
+	require.Equal(t, []int64{622}, reads[0]["NativeHierarchyRooms"])
+	require.Equal(t, []int64{51}, reads[0]["NativeProjectedNodes"])
 	for i, read := range reads[1:] {
-		evaluated := int64(0)
+		seen := int64(0)
 		for _, rows := range read["NativeHierarchyRooms"] {
-			evaluated += rows
+			seen += rows
 		}
-		require.LessOrEqual(t, evaluated, int64(4*51), "page %d evaluates about its own rooms", i+2)
-		require.Equal(t, []int64{int64(sizes[i+1])}, read["NativeProjectedNodes"], "page %d summarizes its own rooms", i+2)
+		require.LessOrEqual(t, seen, int64(4*51), "page %d reads about its own rooms", i+2)
+		summarized := int64(sizes[i+1] + min(1, len(sizes)-i-2)) // and the next node, unless it is the last page
+		require.Equal(t, []int64{summarized}, read["NativeProjectedNodes"], "page %d summarizes its own rooms", i+2)
 	}
 
 	// A limit above the maximum serves 500 and a continuation; paging by 500 reaches every room once.
@@ -454,6 +456,105 @@ func TestHierarchyPageReadsOnlyItsRoomsOverMatrix(t *testing.T) {
 	router.ServeHTTP(w, httptest.NewRequestWithContext(hiddenCtx, http.MethodGet,
 		"/_matrix/client/v1/rooms/"+url.PathEscape(ids.Room(hidden))+"/hierarchy", nil))
 	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+}
+
+// leftSince is the fresh membership verdict after the viewer left some rooms since the projection read them: the
+// hierarchy's order and the projection see them, its later membership read no longer does. Real content rooms diverge
+// only by such a race, so the test moves the later read alone.
+type leftSince struct {
+	read app.NativeMembershipRepository
+	gone map[uuid.UUID]bool
+}
+
+func (l leftSince) Memberships(ctx context.Context, q app.RoomMembershipQuery) ([]app.RoomMembership, error) {
+	rows, err := l.read.Memberships(ctx, q)
+	for i := range rows {
+		rows[i].Joined = rows[i].Joined && !l.gone[rows[i].RoomID]
+	}
+	return rows, err
+}
+
+// A room left since the order read gives up its slot over Matrix (alkem-io/server-go#237): the page refills from the
+// order, next_batch is the last room served, a page of left rooms reads on to the next room served, and a tail of left
+// rooms ends the hierarchy with no next_batch. The root holds 30 rooms; the viewer left the 5th, the 11th to the 22nd
+// and the last three.
+func TestHierarchyPagesSkipRoomsLeftSinceOverMatrix(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	suffix := uuid.NewString()[:8]
+	var viewer, owner, root, system uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_user_graph(NULL,$1,'Left','Viewer','Left viewer')->>'user_id')::uuid,
+	 (create_user_graph(NULL,$2,'Left','Owner','Left owner')->>'user_id')::uuid,
+	 (SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1)`,
+		"left-viewer-"+suffix+"@example.test", "left-owner-"+suffix+"@example.test").Scan(&viewer, &owner, &system))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Left root',
+	 '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
+	 (SELECT e.id FROM entity e WHERE e.parent_id=$2 AND e.entity_type='account'),$2)`, "left-root-"+suffix, owner).Scan(&root))
+	var rooms []uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `WITH p AS (
+	  INSERT INTO post(id,content_kind) SELECT create_entity_with_profile('post',$1,NULL,'Left post '||n,p_created_by=>$2),'text'
+	  FROM generate_series(1,30) n RETURNING id),
+	 r AS (INSERT INTO room(id,kind) SELECT create_entity_with_profile('room',p.id,NULL,'Left room',p_created_by=>$2),'comments' FROM p RETURNING id)
+	 SELECT array_agg(r.id ORDER BY r.id) FROM r`, root, owner).Scan(&rooms)) // one transaction: one created_at, id order
+	require.Len(t, rooms, 30)
+	gone := map[uuid.UUID]bool{rooms[4]: true, rooms[27]: true, rooms[28]: true, rooms[29]: true}
+	for _, id := range rooms[10:22] {
+		gone[id] = true
+	}
+
+	store, _ := matrixTracedStore(t, pool)
+	ids := matrixclient.MatrixIDs{Server: "left.test", System: system}
+	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens, Logger: zap.NewNop()}
+	hierarchy := &app.NativeHierarchyService{Tree: store, Projection: &app.NativeProjectionService{Repository: store},
+		Membership: leftSince{read: &app.NativeMembershipService{Repository: store}, gone: gone}}
+	router := chi.NewRouter()
+	router.Route("/_matrix/client", func(r chi.Router) { routes.HierarchyRoutes(hierarchy)(r) })
+	want := []string{ids.Room(root)}
+	var children []string
+	for _, id := range rooms {
+		if !gone[id] {
+			want, children = append(want, ids.Room(id)), append(children, ids.Room(id))
+		}
+	}
+	for _, limit := range []int{1, 2, 3, 5, 50} {
+		var got []string
+		for from, pages := "", 0; ; pages++ {
+			require.Less(t, pages, 40, "limit %d: paging ends", limit)
+			path := fmt.Sprintf("/v1/rooms/%s/hierarchy?limit=%d", url.PathEscape(ids.Room(root)), limit)
+			if from != "" {
+				path += "&from=" + url.QueryEscape(from)
+			}
+			body := matrixActorRequest(t, router, viewer, http.MethodGet, path, "")
+			var page []struct {
+				ID       string `json:"room_id"`
+				Children []struct {
+					StateKey string `json:"state_key"`
+				} `json:"children_state"`
+			}
+			require.NoError(t, json.Unmarshal(body["rooms"], &page))
+			require.NotEmpty(t, page, "limit %d: a next_batch is followed by a room served, never a phantom page", limit)
+			for _, room := range page {
+				got = append(got, room.ID)
+				if room.ID == ids.Room(root) {
+					stateKeys := make([]string, len(room.Children))
+					for i, child := range room.Children {
+						stateKeys[i] = child.StateKey
+					}
+					require.Equal(t, children, stateKeys, "the root names the rooms the viewer still has")
+				}
+			}
+			raw, more := body["next_batch"]
+			if !more {
+				break
+			}
+			require.Len(t, page, limit, "limit %d: a page followed by another is full", limit)
+			require.NoError(t, json.Unmarshal(raw, &from))
+		}
+		require.Equal(t, want, got, "limit %d: every room the viewer still has, once, in order, and no page after the last", limit)
+	}
 }
 
 // A sliding list window reads names, heroes and the other room details for the rooms inside its ranges only; the list's
