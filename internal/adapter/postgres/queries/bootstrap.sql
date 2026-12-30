@@ -10,7 +10,7 @@ SELECT EXISTS(SELECT FROM agent WHERE kind::public.authz_entity_kind='assistant'
 SELECT create_entity_with_profile('service_actor',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
  sqlc.narg(display_name)::text,sqlc.narg(tagline)::text,sqlc.narg(description)::text,
  p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,
- p_detail=>jsonb_build_object('kind','assistant','listed',false,'discovery_scope','direct_link','status','ready'));
+ p_detail=>'{"kind":"assistant","listed":false,"discovery_scope":"direct_link","status":"ready"}'::jsonb);
 
 -- name: InsertSeedAssistantCapabilities :execrows
 INSERT INTO label(entity_id,value_id)
