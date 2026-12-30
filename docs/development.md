@@ -7,8 +7,6 @@ the checks enforce.
 
 One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
 (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`) and the Kratos capture installer (`cmd/kratos-capture`).
-The legacy importer (`cmd/importer`) is retired: its source stays in the tree for reference, and
-`scripts/go-packages.sh` leaves it out of every build, check, test run and image.
 
 ## Prerequisites and toolchain
 
@@ -87,8 +85,7 @@ containers. In host mode, add `-f deploy/local/compose.host.yml` and start Core 
 `deploy/local/update.sh` pulls, migrates and restarts the stack. Elasticsearch is opt-in through the Compose
 profile `search`.
 
-`deploy/import` holds the retired importer's source-preparation scripts, kept with it for reference, and
-`deploy/elasticsearch` the API key definition for the search alias and its indices.
+`deploy/elasticsearch` holds the API key definition for the search alias and its indices.
 
 ## Configuration
 
@@ -144,7 +141,7 @@ Run `make <target>` from the repository root.
 
 | Target | What it does |
 |---|---|
-| `build` | `go build` of the active packages (`scripts/go-packages.sh`: every package but the retired importer). |
+| `build` | `go build` of every package in the module (`scripts/go-packages.sh`). |
 | `run` | Runs Core from source with `ALKEMIO_CONFIG_PATH`. |
 | `test` | The suite of the active packages with the race detector, then the Python tests under `bench/etl`. Requires live services (see [Tests](#tests)). |
 | `test-coverage`, `check-coverage` | The suite with a coverage profile; `check-coverage` also applies the ratchet and runs the `bench/etl` tests. |
@@ -252,6 +249,33 @@ Run migrations before starting the new Core: Core requires the fingerprint in th
 its latest embedded version's, so it refuses to start on a database at an earlier version as well as on a
 mismatch (`migrations.Check`, `cmd/core/boot.go`).
 
+### Restoring a database
+
+Several tables store the ID of the transaction that wrote a row, as `xid8`: `message.tx`, `read_marker.tx`,
+`room.change_tx`, `audit_entry.recorded_tx` and the `admitted_tx` columns. Matrix sync tests them against the snapshot
+in a client's sync token ([messaging](messaging-and-matrix.md)), and the audit trail takes an actor's latest entry by
+`recorded_tx`. Both are right only while the cluster's transaction counter is past every stored value.
+
+Prefer a physical copy: a base backup (`pg_basebackup`), a volume snapshot or `pg_upgrade` keeps the counter. A logical
+copy (`pg_dump`, then `pg_restore`) restored into the cluster it was dumped from is safe too, as that counter is already
+past every value. Restored into any other cluster, the values are ahead of its counter (#464). Every idle sync then sends
+again each room that holds such a row, and a new audit entry sorts before the restored ones.
+
+After a logical restore into another cluster, and before Core serves, run `deploy/advance-xid.sh <postgres-container>`;
+`deploy/local/restore-acc.sh` and `make dev-qa-up` run it. It does nothing when the counter is already past every stored
+value. Otherwise it stops PostgreSQL, runs `pg_resetwal -e <epoch> -x <xid>` and starts it again:
+
+- `<epoch>` is the epoch of the largest stored value plus one, so the 64-bit counter passes every stored value.
+- `<xid>` is the start of the cluster's next `pg_xact` segment: its own next transaction ID from `pg_controldata`,
+  rounded up to a multiple of 1,048,576, the value the `pg_resetwal` manual gives as safe. The 32-bit counter moves less
+  than one segment, so no row needs freezing first.
+
+Setting the counter just past the largest value in its own epoch is not safe in general. When the source cluster's
+counter was far ahead, the 32-bit counter jumps by more than 2^31, and PostgreSQL then stops assigning transaction IDs to
+prevent wraparound. No row changes either way, so the restored rows keep their order, the audit order with them. A
+cluster outside Docker takes the same two arguments by hand; infrastructure-operations has the Kubernetes form
+(`phoenix/base/postgres-advance-xid.sh`).
+
 ### The Go seed in Core
 
 The migration holds the schema and the declaration rows. Initial data is created by Go code in
@@ -268,9 +292,7 @@ rejects that list in production mode.
 
 ## Legacy data importer
 
-`cmd/importer` loaded the legacy server's data once, for the production migration, and is retired. Its
-source, SQL and tests stay in the tree for reference, with `deploy/import`; `scripts/go-packages.sh` keeps it
-out of builds, lint, tests, coverage and images.
+The one-off legacy importer was removed after the production migration (2026-12-14); see git history.
 
 ## Quality gates
 
@@ -436,8 +458,8 @@ Every job has a time limit.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Pushes five images tagged with the commit SHA to the project's container registry (Scaleway) and rolls out Core, File and Collaboration. Manual runs select dev, test or sandbox. |
-| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the project's container registry. |
+| `build-push-deploy.yml` | push to `develop`, or manual | Pushes every image `scripts/ci/deploy.sh` names to the project's container registry (Scaleway), tagged with the commit SHA (PostgreSQL as below), and rolls each one out: PostgreSQL when its image changed, the capture through the Kratos release, then Core, File and Collaboration. Manual runs select dev, test or sandbox. |
+| `build-push-postgres.yml` | called by `build-push-deploy.yml` | Builds and pushes PostgreSQL with the native extension to the project's container registry, tagged with the last commit that changed `integration/authz/native/**` or this workflow; skipped when that tag is already pushed. |
 | `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs the workflow file as it is in the pull request and checks out no code. |
 | `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, kratos-capture). |
 | `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |

@@ -74,6 +74,11 @@ case $action in
       fi
       compose build core-upgrade kratos file collaboration dev-accounts
     fi
+    # The snapshot is restored first (core-migrate runs acc-db's qa-restore.sh, and does nothing once it has), so that
+    # the transaction counter passes the snapshot's IDs before anything writes (docs/development.md,
+    # "Restoring a database").
+    compose run -T --rm core-migrate
+    deploy/advance-xid.sh "$(compose ps -q postgres)"
     compose up --no-build --detach --wait
     compose run -T --rm --no-deps dev-accounts
     printf '%s\n' "Alkemio gateway $PUBLIC_BASE_URL" \

@@ -10,7 +10,7 @@ import (
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
-// An admin of a subspace holds inviter on its parent space, as the importer writes it for legacy admins. The inviter
+// An admin of a subspace holds inviter on its parent space, as the legacy import wrote it for legacy admins. The inviter
 // credential follows the admin credentials in the transaction that changes them: it is granted while the actor administers a
 // child of the parent and revoked when they administer none. Every admin grant and revoke passes through credentialRepo. Four
 // statements remove or write admin credentials without it and call the same step: the creator roles a SQL function writes for

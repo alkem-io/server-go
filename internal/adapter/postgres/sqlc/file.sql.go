@@ -1969,7 +1969,7 @@ type SetImageAspectRatioParams struct {
 	File        uuid.UUID
 }
 
-// A profile image's display aspect ratio is its file's imageAspectRatio, as the importer carries legacy visual.aspectRatio and
+// A profile image's display aspect ratio is its file's imageAspectRatio, as imported files carry legacy visual.aspectRatio, and
 // every reader of the slots reads it (file references contract (a)).
 func (q *Queries) SetImageAspectRatio(ctx context.Context, arg SetImageAspectRatioParams) error {
 	_, err := q.db.Exec(ctx, SetImageAspectRatio, arg.AspectRatio, arg.File)
