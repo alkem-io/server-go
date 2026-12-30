@@ -44,7 +44,10 @@ Reply with `PASS <commit>` or `FAIL <commit>` and numbered findings. Each findin
 wrong, and what would fix it, and says whether it blocks the merge. A finding that changes no answer on real
 data and breaks no test is not a blocker, except under checks 4 (authorization) and 7 (public material): every
 violation of those two blocks, an unapproved authorization change and any production data, personal data, secret
-or internal host name in the change alike.
+or internal host name in the change alike. A security weakness at a trust boundary also blocks: handling of
+external input, browser-carried tokens, or connections to services outside the cluster (disabled TLS certificate
+verification, for example). Plain, unauthenticated traffic between our own services, NATS and Redis inside the
+cluster is the design (`AGENTS.md`, no authentication between our own services) and never a finding.
 
 Do not fix the code yourself. Do not ask for a second round on a later `develop` merge, a renumbered
 migration, a test-only commit or a small fix; a new review is due only when the author changes the substance
