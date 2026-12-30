@@ -55,54 +55,48 @@ func (s snapshotTree) HierarchyRoot(_ context.Context, _, root uuid.UUID, anchor
 	return out, nil
 }
 
-func (s snapshotTree) HierarchySpaces(_ context.Context, _ uuid.UUID, parents []uuid.UUID) ([]app.HierarchyNode, error) {
+func (s snapshotTree) HierarchyBelow(uuid.UUID) app.HierarchyBelow { return s }
+
+func (s snapshotTree) Spaces(_ context.Context, parents []uuid.UUID) ([]app.HierarchyNode, error) {
 	var out []app.HierarchyNode
 	for _, n := range s.nodes {
-		if node := s.node(n); node.IsSpace && slices.Contains(parents, node.SpaceParent) {
+		if node := s.node(n); node.IsSpace && node.Visible() && slices.Contains(parents, node.SpaceParent) {
 			out = append(out, node)
 		}
 	}
 	return out, nil
 }
 
-func (s snapshotTree) HierarchyRooms(_ context.Context, q app.HierarchyRoomsQuery) (app.HierarchyRoomSpan, error) {
-	owners := make(map[uuid.UUID]int, len(q.Groups))
-	for i, group := range q.Groups {
-		owners[group] = q.Owners[i]
-	}
+func (s snapshotTree) Rooms(_ context.Context, q app.HierarchyRoomsQuery) ([]app.HierarchyNode, error) {
 	var rooms []app.HierarchyNode
 	for _, n := range s.nodes {
 		node := s.node(n)
-		if owner, ok := owners[node.SpaceParent]; ok && !node.IsSpace && node.SpaceParent != uuid.Nil {
-			node.Owner = owner
+		if i := slices.Index(q.Parents, node.SpaceParent); i >= 0 && !node.IsSpace && node.SpaceParent != uuid.Nil && node.Visible() {
+			node.Owner = q.First + i
 			rooms = append(rooms, node)
 		}
 	}
-	key := func(n app.HierarchyNode) int { return n.Owner }
-	slices.SortFunc(rooms, func(a, b app.HierarchyNode) int {
-		return cmp.Or(cmp.Compare(key(a), key(b)), a.CreatedAt.Compare(b.CreatedAt), bytes.Compare(a.ID[:], b.ID[:]))
-	})
+	rooms = roomsAfter(rooms, q)
+	if s.read != nil {
+		*s.read += len(rooms)
+	}
+	return rooms, nil
+}
+
+// roomsAfter is what the store hands over of a room read: the visible rooms in (owner, created_at, id) order after the
+// keyset, at most the limit.
+func roomsAfter(rooms []app.HierarchyNode, q app.HierarchyRoomsQuery) []app.HierarchyNode {
+	compare := func(a, b app.HierarchyNode) int {
+		return cmp.Or(cmp.Compare(a.Owner, b.Owner), a.CreatedAt.Compare(b.CreatedAt), bytes.Compare(a.ID[:], b.ID[:]))
+	}
+	slices.SortFunc(rooms, compare)
 	if q.After != nil {
-		rooms = slices.DeleteFunc(rooms, func(n app.HierarchyNode) bool {
-			return cmp.Or(cmp.Compare(n.Owner, q.After.Owner), n.CreatedAt.Compare(q.After.CreatedAt), bytes.Compare(n.ID[:], q.After.ID[:])) <= 0
-		})
+		rooms = slices.DeleteFunc(rooms, func(n app.HierarchyNode) bool { return compare(n, *q.After) <= 0 })
 	}
 	if q.Limit > 0 && len(rooms) > q.Limit {
 		rooms = rooms[:q.Limit]
 	}
-	if s.read != nil {
-		*s.read += len(rooms)
-	}
-	return seenSpan(rooms), nil
-}
-
-// seenSpan is what the SQL returns of a span: the rooms the reader sees, the span's size and its last room.
-func seenSpan(rooms []app.HierarchyNode) app.HierarchyRoomSpan {
-	span := app.HierarchyRoomSpan{Rooms: slices.DeleteFunc(slices.Clone(rooms), func(n app.HierarchyNode) bool { return !n.Visible() }), Read: len(rooms)}
-	if len(rooms) > 0 {
-		span.Last = &rooms[len(rooms)-1]
-	}
-	return span
+	return rooms
 }
 
 // freshMembership is the later verdict: every room readable and joined unless overridden.
@@ -265,8 +259,13 @@ type structureTree struct {
 	expanded *[]uuid.UUID // every space whose child spaces were read
 }
 
+// node is id as the store hands it over: under the nearest visible space above it, the root at the latest.
 func (s structureTree) node(id uuid.UUID) app.HierarchyNode {
-	return app.HierarchyNode{ID: id, SpaceParent: s.parent[id], CreatedAt: s.created[id], IsSpace: s.space[id], IsRoot: id == s.root,
+	parent := s.parent[id]
+	for id != s.root && parent != s.root && !s.visible[parent] {
+		parent = s.parent[parent]
+	}
+	return app.HierarchyNode{ID: id, SpaceParent: parent, CreatedAt: s.created[id], IsSpace: s.space[id], IsRoot: id == s.root,
 		Projected: true, Readable: s.visible[id], Joined: s.visible[id]}
 }
 
@@ -280,43 +279,30 @@ func (s structureTree) HierarchyRoot(_ context.Context, _, _ uuid.UUID, anchor *
 	return out, nil
 }
 
-func (s structureTree) HierarchySpaces(_ context.Context, _ uuid.UUID, parents []uuid.UUID) ([]app.HierarchyNode, error) {
+func (s structureTree) HierarchyBelow(uuid.UUID) app.HierarchyBelow { return s }
+
+func (s structureTree) Spaces(_ context.Context, parents []uuid.UUID) ([]app.HierarchyNode, error) {
 	if s.expanded != nil {
 		*s.expanded = append(*s.expanded, parents...)
 	}
 	var out []app.HierarchyNode
 	for id := range s.created {
-		if s.space[id] && id != s.root && slices.Contains(parents, s.parent[id]) {
-			out = append(out, s.node(id))
+		if node := s.node(id); node.IsSpace && !node.IsRoot && node.Visible() && slices.Contains(parents, node.SpaceParent) {
+			out = append(out, node)
 		}
 	}
 	return out, nil
 }
 
-func (s structureTree) HierarchyRooms(_ context.Context, q app.HierarchyRoomsQuery) (app.HierarchyRoomSpan, error) {
-	owners := make(map[uuid.UUID]int, len(q.Groups))
-	for i, group := range q.Groups {
-		owners[group] = q.Owners[i]
-	}
+func (s structureTree) Rooms(_ context.Context, q app.HierarchyRoomsQuery) ([]app.HierarchyNode, error) {
 	var rooms []app.HierarchyNode
 	for id := range s.created {
-		if owner, ok := owners[s.parent[id]]; ok && !s.space[id] {
-			room := s.node(id)
-			room.Owner = owner
+		if room := s.node(id); !room.IsSpace && room.Visible() && slices.Contains(q.Parents, room.SpaceParent) {
+			room.Owner = q.First + slices.Index(q.Parents, room.SpaceParent)
 			rooms = append(rooms, room)
 		}
 	}
-	compare := func(a, b app.HierarchyNode) int {
-		return cmp.Or(cmp.Compare(a.Owner, b.Owner), a.CreatedAt.Compare(b.CreatedAt), bytes.Compare(a.ID[:], b.ID[:]))
-	}
-	slices.SortFunc(rooms, compare)
-	if q.After != nil {
-		rooms = slices.DeleteFunc(rooms, func(n app.HierarchyNode) bool { return compare(n, *q.After) <= 0 })
-	}
-	if q.Limit > 0 && len(rooms) > q.Limit {
-		rooms = rooms[:q.Limit]
-	}
-	return seenSpan(rooms), nil
+	return roomsAfter(rooms, q), nil
 }
 
 // collapsed is the previous implementation's answer over the whole snapshot: each visible node hangs under the nearest
@@ -412,6 +398,74 @@ func TestHierarchyPagesMatchTheWholeTreeOrder(t *testing.T) {
 			}
 			require.Equal(t, want, got, "seed %d (max_depth %d, limit %d): every node served once, in order", seed, maxDepth, limit)
 		}
+	}
+}
+
+// changingTree is a structureTree that changes once, right after the first room read of a request, and records the
+// anchors the root read was asked for.
+type changingTree struct {
+	structureTree
+	change  func()
+	anchors *[]*uuid.UUID
+}
+
+func (c changingTree) HierarchyRoot(ctx context.Context, actor, root uuid.UUID, anchor *uuid.UUID) ([]app.HierarchyNode, error) {
+	*c.anchors = append(*c.anchors, anchor)
+	return c.structureTree.HierarchyRoot(ctx, actor, root, anchor)
+}
+
+func (c changingTree) HierarchyBelow(uuid.UUID) app.HierarchyBelow { return c }
+
+func (c changingTree) Rooms(ctx context.Context, q app.HierarchyRoomsQuery) ([]app.HierarchyNode, error) {
+	rooms, err := c.structureTree.Rooms(ctx, q)
+	c.change()
+	return rooms, err
+}
+
+// A room that loses READ, or is removed, between two reads of one request gives up its place and never fails that
+// request: only the anchor the client sent is checked, once, and next_batch is the last room served. Root → {x, y},
+// two rooms in creation order, limit 1; x changes after the first room read, and the fresh verdict no longer shows it.
+func TestHierarchyRoomChangedBetweenReadsGivesUpItsPlace(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	for name, change := range map[string]func(s structureTree, x uuid.UUID){
+		"READ revoked": func(s structureTree, x uuid.UUID) { s.visible[x] = false },
+		"removed":      func(s structureTree, x uuid.UUID) { delete(s.created, x) },
+	} {
+		root, x, y := uuid.New(), uuid.New(), uuid.New()
+		s := structureTree{root: root, parent: map[uuid.UUID]uuid.UUID{x: root, y: root}, space: map[uuid.UUID]bool{root: true},
+			visible: map[uuid.UUID]bool{root: true, x: true, y: true},
+			created: map[uuid.UUID]time.Time{root: at, x: at.Add(time.Second), y: at.Add(2 * time.Second)}}
+		changed := false
+		var anchors []*uuid.UUID
+		tree := changingTree{structureTree: s, anchors: &anchors, change: func() {
+			if !changed {
+				changed = true
+				change(s, x)
+			}
+		}}
+		nodes := []app.ProjectedNode{{ID: root, Readable: true, Joined: true}, {ID: x, Readable: true, Joined: true}, {ID: y, Readable: true, Joined: true}}
+		service := &app.NativeHierarchyService{Tree: tree, Projection: snapshotProjection{nodes}, Membership: freshMembership{x: {RoomID: x}}}
+		served := func(page *app.HierarchyPage) []uuid.UUID {
+			ids := make([]uuid.UUID, len(page.Rooms))
+			for i, room := range page.Rooms {
+				ids[i] = room.Node.ID
+			}
+			return ids
+		}
+
+		page, err := service.Hierarchy(ctx, app.HierarchyQuery{ActorID: uuid.New(), RootID: root, MaxDepth: -1, Limit: 1})
+		require.NoError(t, err, "%s: a request never refuses an anchor the client did not send", name)
+		require.True(t, changed, name)
+		require.Equal(t, []uuid.UUID{root}, served(page), name)
+		require.Equal(t, []uuid.UUID{y}, page.Rooms[0].Children, name)
+		require.Equal(t, root, *page.Next, "%s: next_batch is the last room served", name)
+		require.Equal(t, []*uuid.UUID{nil}, anchors, "%s: the root read is asked for the client's anchor alone", name)
+
+		page, err = service.Hierarchy(ctx, app.HierarchyQuery{ActorID: uuid.New(), RootID: root, MaxDepth: -1, Limit: 1, After: page.Next})
+		require.NoError(t, err, name)
+		require.Equal(t, []uuid.UUID{y}, served(page), name)
+		require.Nil(t, page.Next, "%s: no next_batch after the last room", name)
 	}
 }
 

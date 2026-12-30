@@ -314,16 +314,17 @@ func TestIdentitiesOverHTTP(t *testing.T) {
 					require.False(t, edge.Node.IsVerified)
 				}
 			}
-			if len(data.Identities.Edges) > 0 {
+			if n := len(data.Identities.Edges); n > 0 {
 				more = append(more, data.Identities.PageInfo.HasNextPage)
+				require.NotNil(t, data.Identities.PageInfo.EndCursor)
+				require.Equal(t, data.Identities.Edges[n-1].Cursor, *data.Identities.PageInfo.EndCursor, "the cursor is the last edge served")
+			} else {
+				require.Nil(t, data.Identities.PageInfo.EndCursor, "a page without edges has no end cursor")
 			}
 			if !data.Identities.PageInfo.HasNextPage {
-				if len(data.Identities.Edges) == 0 {
-					require.Nil(t, data.Identities.PageInfo.EndCursor, "an exhausted walk without edges has no end cursor")
-				}
 				return ids, operations, more
 			}
-			require.NotNil(t, data.Identities.PageInfo.EndCursor)
+			require.Len(t, data.Identities.Edges, first, "a page with a next page is full")
 			after = data.Identities.PageInfo.EndCursor
 		}
 	}
@@ -344,6 +345,22 @@ func TestIdentitiesOverHTTP(t *testing.T) {
 		require.EqualValues(t, pages, calls, "the request reads the listing to its end for the lookahead")
 		ids, _, _ := walk(t, "UNVERIFIED", 1)
 		require.Equal(t, targets, ids, "each unverified identity once, in the provider's order")
+	})
+
+	t.Run("served cursors with gaps and a rejected tail", func(t *testing.T) {
+		// Matches with misses between them, across provider pages, then 399 misses to the end.
+		targets := []uuid.UUID{order[3], order[5], order[providerPage+10], order[providerPage+11], order[2*providerPage+100]}
+		unverify(t, targets...)
+		assertServedCursors(t, targets, []int{1, 2, 3}, func(first int, after *string) chunkPage {
+			data, answer, _ := ask(t, live, f.operator, map[string]any{"v": "UNVERIFIED", "first": first, "after": after})
+			require.Empty(t, answer.Errors)
+			page := chunkPage{Edges: make([]chunkEdge, 0, len(data.Identities.Edges))}
+			for _, edge := range data.Identities.Edges {
+				page.Edges = append(page.Edges, chunkEdge{Cursor: edge.Cursor, Node: struct{ ID uuid.UUID }{edge.Node.ID}})
+			}
+			page.PageInfo.HasNextPage, page.PageInfo.EndCursor = data.Identities.PageInfo.HasNextPage, data.Identities.PageInfo.EndCursor
+			return page
+		})
 	})
 
 	t.Run("all-miss walk", func(t *testing.T) {

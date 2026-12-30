@@ -99,7 +99,7 @@ func TestCardMessageTextProbesFollowPageAndSelection(t *testing.T) {
 		if withText {
 			want = 10
 		}
-		rows, err := q.ReadActivityPage(ctx, sqlc.ReadActivityPageParams{Space: &space, PageLimit: 11, WithMessageText: withText})
+		rows, err := q.ReadActivityPage(ctx, sqlc.ReadActivityPageParams{Space: &space, PageLimit: 11, Need: 11, WithMessageText: withText})
 		require.NoError(t, err)
 		require.Len(t, rows, 11)
 		probe.assertMessageProbes(t, want, want)

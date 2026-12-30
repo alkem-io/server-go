@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -117,11 +116,24 @@ func (input templateNavigation) read(ctx context.Context, svc app.MCPResourceSer
 		return readMCPTemplateDetails(ctx, svc, *input.TemplateID)
 	}
 	limit := int(min(input.Limit, templatesLimit))
-	packs, err := readMCPTemplatePacks(ctx, svc, input.InnovationPackID, input.TemplateType, limit)
+	kinds, match := slices.Collect(maps.Keys(mcpTemplateKinds)), []string{}
+	for kind, wire := range mcpTemplateKinds {
+		if input.TemplateType == "" || input.TemplateType == wire {
+			match = append(match, kind)
+		}
+	}
+	rows, err := svc.Templates.ListMCPTemplates(ctx, input.InnovationPackID, kinds, match, limit)
 	if err != nil {
 		return nil, err
 	}
-	return listMCPTemplates(packs, input.TemplateType, input.OutputMode, limit), nil
+	if input.InnovationPackID != nil && len(rows) == 0 {
+		return nil, domain.ErrNotFound
+	}
+	faces, err := svc.Boot.MCPTemplateFaces(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	return listMCPTemplates(placeMCPTemplates(rows, faces), input.TemplateType, input.OutputMode, limit), nil
 }
 
 type mcpTemplatePackRef struct {
@@ -146,63 +158,21 @@ type mcpTemplatePack struct {
 	Items       []mcpTemplateItem
 }
 
-// readMCPTemplatePacks reads the listed packs in spans after the last pack read, one pack and then twice as many each
-// round, until their readable templates of the kind fill the page or the packs end: a page reads its packs, not the whole
-// catalogue (#237). Each pack is read whole, since the list shows every visited pack's template counts.
-func readMCPTemplatePacks(ctx context.Context, svc app.MCPResourceService, packID *uuid.UUID, kind string, limit int) ([]mcpTemplatePack, error) {
+// placeMCPTemplates dresses the store's rows, each readable pack followed by its readable templates, with their faces.
+func placeMCPTemplates(rows []app.MCPTemplateCandidate, faces app.BootDocument) []mcpTemplatePack {
 	var packs []mcpTemplatePack
-	var after *uuid.UUID
-	for span, listed := 1, 0; ; span = min(2*span, math.MaxInt32) {
-		candidates, err := svc.Templates.ListMCPTemplateCandidates(ctx, packID, slices.Collect(maps.Keys(mcpTemplateKinds)), after, int32(span)) // #nosec G115 -- span is at most math.MaxInt32.
-		if err != nil {
-			return nil, err
-		}
-		if len(candidates) == 0 {
-			break
-		}
-		faces, err := svc.Boot.MCPTemplateFaces(ctx, candidates)
-		if err != nil {
-			return nil, err
-		}
-		var read, found int
-		packs, read, found = placeMCPTemplates(packs, candidates, faces, kind)
-		if listed += found; packID != nil || listed >= limit || read < span {
-			break
-		}
-		after = &candidates[len(candidates)-1].PackID
-	}
-	if packID != nil && len(packs) == 0 {
-		return nil, domain.ErrNotFound
-	}
-	return packs, nil
-}
-
-// placeMCPTemplates appends a span's readable packs and templates in order, and counts the span's packs and its readable
-// templates of the kind.
-func placeMCPTemplates(packs []mcpTemplatePack, candidates []app.MCPTemplateCandidate, faces app.BootDocument, kind string) (placed []mcpTemplatePack, read, found int) {
-	for i, row := range candidates {
-		if i == 0 || candidates[i-1].PackID != row.PackID {
-			read++
-		}
-		header := faces[row.PackID]
-		if !header.Has("READ") {
+	for _, row := range rows {
+		if row.Kind == "" {
+			face := mcpTemplateMetadata(faces[row.PackID], "")
+			packs = append(packs, mcpTemplatePack{Ref: mcpTemplatePackRef{ID: face.ID, Name: face.Name}, Handle: face.Handle, Description: face.Description})
 			continue
 		}
-		if len(packs) == 0 || packs[len(packs)-1].Ref.ID != row.PackID {
-			face := mcpTemplateMetadata(header, "")
-			packs = append(packs, mcpTemplatePack{Ref: mcpTemplatePackRef{ID: header.ID, Name: face.Name}, Handle: face.Handle, Description: face.Description})
-		}
-		if template := faces[row.NodeID]; row.Kind != "" && template.Has("READ") {
-			pack := &packs[len(packs)-1]
-			item := mcpTemplateMetadata(template, mcpTemplateKinds[row.Kind])
-			item.Pack = &pack.Ref
-			pack.Items = append(pack.Items, item)
-			if kind == "" || item.Kind == kind {
-				found++
-			}
-		}
+		pack := &packs[len(packs)-1]
+		item := mcpTemplateMetadata(faces[row.NodeID], mcpTemplateKinds[row.Kind])
+		item.Pack = &pack.Ref
+		pack.Items = append(pack.Items, item)
 	}
-	return packs, read, found
+	return packs
 }
 
 func mcpTemplateMetadata(h *app.NodeHeader, kind string) mcpTemplateItem {

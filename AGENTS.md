@@ -141,9 +141,9 @@ first.
   before any `int32` conversion or `+1`. A request for 50 reads about 50 rows: put the keyset in the first read and
   decide access for a span of `first+1` candidates, then twice as many, until the page is full (`DirectoryActors` is
   the model); compute a total only when the request selects it. The public cursor is the last row actually served: scan
-  progress stays inside the round (`app.CollectPage` is the one rule), so a rejected, hidden or unserved row never
-  anchors a page and a tail of rejected rows ends the list. A list that reads all its candidates to return one
-  page puts the shared database on its knees.
+  progress stays inside the round (`app.CollectPage`, and `app.CollectPages` for lists read together, are the one
+  rule), so a rejected, hidden or unserved row never anchors a page and a tail of rejected rows ends the list. A list
+  that reads all its candidates to return one page puts the shared database on its knees.
 - **A limit needs a named harm and a measured number.** Do not add a limit, timeout, deadline, budget, cap or
   allowlist unless it names the concrete harm it prevents under real behaviour and its number comes from a
   measurement (the pod's memory limit, the caller's own timeout, a measured cost or a protocol maximum); prefer the

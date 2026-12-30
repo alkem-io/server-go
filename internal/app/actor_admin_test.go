@@ -35,15 +35,15 @@ func (r *directoryRepository) ReadSubtreePage(_ context.Context, query SubtreeQu
 func (r *directoryRepository) WithReadScope(ctx context.Context, read func(context.Context) error) error {
 	return read(context.WithValue(ctx, directoryScopeKey{}, struct{}{}))
 }
-func (r *directoryRepository) ListActorsAdmin(ctx context.Context, filter ActorAdminFilter, first int, after *ActorAdminCursor) ([]ActorAdminRow, int, error) {
+func (r *directoryRepository) ListActorsAdmin(ctx context.Context, filter ActorAdminFilter, first int, after *ActorAdminCursor) ([]ActorAdminRow, bool, int, error) {
 	if ctx.Value(directoryScopeKey{}) == nil {
-		return nil, 0, domain.ErrInvalid
+		return nil, false, 0, domain.ErrInvalid
 	}
 	r.listed++
 	r.filter = filter
 	r.first = first
 	r.after = after
-	return append([]ActorAdminRow(nil), r.rows...), r.total, r.err
+	return append([]ActorAdminRow(nil), r.rows[:min(first, len(r.rows))]...), len(r.rows) > first, r.total, r.err
 }
 
 func TestActorDirectoryUsesCheckedListingResultInReadScope(t *testing.T) {
@@ -55,7 +55,7 @@ func TestActorDirectoryUsesCheckedListingResultInReadScope(t *testing.T) {
 	page, err := service.ListActors(context.Background(), ActorAdminFilter{}, 1, &cursor, SpaceSelection{})
 	require.NoError(t, err)
 	require.Equal(t, []AuthorizationEntityType{"organization", "user"}, repo.filter.Types)
-	require.Equal(t, 2, repo.first)
+	require.Equal(t, 1, repo.first, "the store is asked for the page; it says itself whether a row follows")
 	require.Equal(t, "before", repo.after.Handle)
 	require.Equal(t, 1, repo.listed)
 	require.Len(t, page.Rows, 1)

@@ -107,14 +107,20 @@ func TestHierarchyReadsWalkTheDeclaredPathsAndStopAtThePlatform(t *testing.T) {
 	require.Equal(t, app.HierarchyNode{ID: deep, SpaceParent: sub, CreatedAt: anchor.CreatedAt, Projected: true, Readable: true, Joined: true}, anchor,
 		"the nearest Matrix space above the anchor, through its post")
 
-	spaces, err := store.HierarchySpaces(bound, actor, []uuid.UUID{root})
+	below := store.HierarchyBelow(actor)
+	spaces, err := below.Spaces(bound, []uuid.UUID{root})
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
 	require.Equal(t, sub, spaces[0].ID)
 	require.Equal(t, root, spaces[0].SpaceParent)
+	rooms, err := below.Rooms(bound, app.HierarchyRoomsQuery{Parents: []uuid.UUID{root, sub}, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, rooms, 1)
+	require.Equal(t, deep, rooms[0].ID, "the room below the sub's post, which is the sub's own")
+	require.Equal(t, 1, rooms[0].Owner)
 
-	below, err := sqlc.New(f.pool).NativeSyncRoomsBelow(ctx, sqlc.NativeSyncRoomsBelowParams{
+	roomsBelow, err := sqlc.New(f.pool).NativeSyncRoomsBelow(ctx, sqlc.NativeSyncRoomsBelowParams{
 		Rooms: []uuid.UUID{entity.PlatformID, deep, other}, Spaces: []uuid.UUID{root, sub}})
 	require.NoError(t, err)
-	require.Equal(t, []uuid.UUID{deep}, below, "the deep room stops at its nearest selected space; the others walk up to the platform")
+	require.Equal(t, []uuid.UUID{deep}, roomsBelow, "the deep room stops at its nearest selected space; the others walk up to the platform")
 }

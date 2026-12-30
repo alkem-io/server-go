@@ -106,7 +106,8 @@ type DirectCandidate struct {
 }
 
 type DirectCandidateRepository interface {
-	DirectCandidates(ctx context.Context, input MembershipListInput, limit int32) ([]DirectCandidate, map[AuthorizationPrivilege]bool, error)
+	// DirectCandidates is one CollectPage round: span candidates after input's scan position, which it moves past them
+	DirectCandidates(ctx context.Context, input *MembershipListInput, span int) (RoundRead[DirectCandidate], map[AuthorizationPrivilege]bool, error)
 }
 
 type MembershipRoleService struct {
@@ -694,8 +695,9 @@ func memberJoinedFact(ctx context.Context, repo MembershipRoleRepository, resour
 
 // DirectCandidates is candidates(entry: DIRECT): the actors setRoles would give the role to directly, as the
 // caller sees their faces, promoted first (legacy virtual.contributor.lookup.service.ts:205-208 at 77fb57b60), then in
-// (displayName, id) order, first per page. A caller holding none of the role's grant privileges is refused. The store
-// hands over only the candidates setRoles would accept; each round faces them and keeps the visible ones (CollectPage).
+// (displayName, id) order, first per page. A caller holding none of the role's grant privileges is refused. Each
+// CollectPage round has the store read a span after the scan position and hand over only the candidates setRoles would
+// accept, then faces them and keeps the visible ones.
 func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input MembershipListInput, first int, after *string, selection SpaceSelection) (*MembershipList, error) {
 	if ActorFrom(ctx).Anonymous {
 		return nil, domain.ErrForbidden
@@ -710,18 +712,18 @@ func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input Memb
 	page := &MembershipList{HasPrevious: after != nil, Headers: map[uuid.UUID]*NodeHeader{}}
 	page.Members, page.HasNext, err = CollectPage(ctx, first, func(ctx context.Context, span int) (RoundRead[MembershipMember], error) {
 		var read RoundRead[MembershipMember]
-		rows, allowed, err := s.Candidates.DirectCandidates(ctx, input, int32(span)) //nolint:gosec // spans start at the clamped page size
+		accepted, allowed, err := s.Candidates.DirectCandidates(ctx, &input, span)
 		if err != nil {
 			return read, err
 		}
 		if !slices.Contains(slices.Collect(maps.Values(allowed)), true) {
 			return read, domain.ErrForbidden
 		}
-		if read.Read = len(rows); len(rows) == 0 {
+		if read.Read = accepted.Read; len(accepted.Rows) == 0 {
 			return read, nil
 		}
-		ids := make([]uuid.UUID, len(rows))
-		for i, c := range rows {
+		ids := make([]uuid.UUID, len(accepted.Rows))
+		for i, c := range accepted.Rows {
 			ids[i] = c.ID
 		}
 		listing, err := s.Reader.ReadSubtreePage(ctx, SubtreeQuery{Actors: ids, Selection: selection}, nil, nil, len(ids))
@@ -729,13 +731,11 @@ func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input Memb
 			return read, err
 		}
 		maps.Copy(page.Headers, listing.Headers)
-		for _, c := range rows {
+		for _, c := range accepted.Rows {
 			if listing.Headers.Actor(c.ID).FaceVisible() {
 				read.Rows = append(read.Rows, MembershipMember{ActorID: c.ID, DisplayName: c.DisplayName, Unpromoted: c.Unpromoted})
 			}
 		}
-		last := rows[len(rows)-1]
-		input.AfterID, input.AfterName, input.AfterUnpromoted = &last.ID, &last.DisplayName, &last.Unpromoted
 		return read, nil
 	})
 	if err != nil {

@@ -57,7 +57,7 @@ type withTotals struct {
 	got []bool
 }
 
-func (r *withTotals) ActivityPage(ctx context.Context, q app.ActivityQuery) ([]app.ActivityRow, int, error) {
+func (r *withTotals) ActivityPage(ctx context.Context, q app.ActivityQuery) ([]app.ActivityRow, bool, int, error) {
 	r.got = append(r.got, q.Total)
 	return r.ActivityReadRepository.ActivityPage(ctx, q)
 }
@@ -215,6 +215,26 @@ func TestActivityTotalCountMatchesPageWalkOverHTTP(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, first-2, total(f.first))
 		require.Equal(t, second+2, total(f.second))
+	})
+
+	t.Run("a page serves and anchors on its visible rows only", func(t *testing.T) {
+		// 40 rows of f.third, newest first: every fifth one and the oldest four are about a subject the admin may not READ,
+		// so hidden rows sit inside the pages and a hidden tail ends the feed
+		_, err := f.pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+		 SELECT 'seen',$1,CASE WHEN n%5=2 OR n>=36 THEN $3::uuid ELSE $2::uuid END,$2,$4,now()-n*interval '1 second' FROM generate_series(0,39) n`,
+			f.admin, f.third, f.foreign, f.space)
+		require.NoError(t, err)
+		var visible []uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT array_agg(id ORDER BY created_at DESC,row_id DESC) FROM activity
+		 WHERE scope_id=$1 AND visibility AND subject_id<>$2`, f.third, f.foreign).Scan(&visible))
+		require.Len(t, visible, 29)
+		assertServedCursors(t, visible, servedSizes, func(first int, after *string) chunkPage {
+			var page chunkPage
+			require.NoError(t, json.Unmarshal(counted.call(f.admin, `query($space:UUID!,$first:Int,$after:String){spaceActivity(space:$space,
+			 first:$first,after:$after){edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`,
+				map[string]any{"space": f.third, "first": first, "after": after}).Data["spaceActivity"], &page))
+			return page
+		})
 	})
 }
 

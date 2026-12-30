@@ -7,30 +7,46 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-// ActivityPage returns the page rows and, when q.Total, the cursor-free count of the readable filtered rows.
-func (s *Store) ActivityPage(ctx context.Context, q app.ActivityQuery) ([]app.ActivityRow, int, error) {
-	total := 0
-	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.ActivityRow, error) {
-		rows, err := bound.q.ReadActivityPage(ctx, sqlc.ReadActivityPageParams{
+// ActivityPage reads the feed in app.CollectPage rounds: each round reads a span of candidates after the scan position it
+// keeps, which moves past every candidate read, and only the visible ones leave it. It returns the first rows, whether a
+// visible row follows them and, when q.Total, the cursor-free count of the readable filtered rows, read by the first round.
+func (s *Store) ActivityPage(ctx context.Context, q app.ActivityQuery) ([]app.ActivityRow, bool, int, error) {
+	total, hasNext := 0, false
+	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (page []app.ActivityRow, err error) {
+		params := sqlc.ReadActivityPageParams{
 			Space: q.Space, RequireSpaceRead: q.SpaceRead, Roles: q.Roles, Mine: q.Mine, Types: q.Types, ExcludeTypes: q.ExcludeTypes,
-			AfterCreated: q.AfterCreated, AfterRow: q.AfterRow, PageLimit: q.Limit, WithTotal: q.Total, WithMessageText: q.MessageText,
-		})
-		if err != nil {
-			return nil, mapErr(err)
+			AfterCreated: q.AfterCreated, AfterRow: q.AfterRow, WithTotal: q.Total, WithMessageText: q.MessageText,
 		}
-		result := make([]app.ActivityRow, 0, len(rows))
-		for _, row := range rows {
-			total = int(row.Total)
-			if row.RowID == nil { // the total row of an empty page
-				continue
+		kept := 0
+		page, hasNext, err = app.CollectPage(ctx, q.First, func(ctx context.Context, span int) (read app.RoundRead[app.ActivityRow], err error) {
+			// message texts are read for the visible rows the page still serves, not for its next-page row
+			params.PageLimit, params.Need = int32(span), int32(q.First+1-kept) //nolint:gosec // spans start at the clamped page size
+			rows, err := bound.q.ReadActivityPage(ctx, params)
+			if err != nil {
+				return read, mapErr(err)
 			}
-			messageText := cardText(row.HasMessageText, row.MessageText, row.MessageMediaType, row.MessageFilename)
-			result = append(result, app.ActivityRow{RowID: *row.RowID, ID: *row.ID, Type: *row.Type, ActorID: *row.ActorID,
-				SubjectID: *row.SubjectID, ScopeID: *row.ScopeID, Payload: row.Payload, MessageText: messageText, CreatedAt: *row.CreatedAt, Visible: row.Visible})
-		}
-		return result, nil
+			for _, row := range rows {
+				if params.WithTotal { // every row, and the one row of an empty page, carries the total
+					total = int(row.Total)
+				}
+				if row.RowID == nil { // the total row of an empty page
+					continue
+				}
+				read.Read++
+				params.AfterCreated, params.AfterRow = row.CreatedAt, row.RowID
+				if row.Visible {
+					read.Rows = append(read.Rows, app.ActivityRow{RowID: *row.RowID, ID: *row.ID, Type: *row.Type, ActorID: *row.ActorID,
+						SubjectID: *row.SubjectID, ScopeID: *row.ScopeID, Payload: row.Payload, CreatedAt: *row.CreatedAt,
+						MessageText: cardText(row.HasMessageText, row.MessageText, row.MessageMediaType, row.MessageFilename)})
+				}
+			}
+			kept += len(read.Rows)
+			params.WithTotal = false // the total is cursor-free: the first round reads it
+			return read, nil
+		})
+		return page, err
 	})
-	return rows, total, err
+	return rows, hasNext, total, err
 }
 
 // cardText is the text a card shows for its message. A Matrix attachment's body is its file name unless a separate

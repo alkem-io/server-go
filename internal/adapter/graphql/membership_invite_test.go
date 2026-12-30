@@ -1062,6 +1062,29 @@ func TestInviteCandidates(t *testing.T) {
 	require.LessOrEqual(t, answer.Extensions.SQLQueries, testkit.Budget(t, picker).MaxSQL)
 	t.Logf("candidates sql=%d", answer.Extensions.SQLQueries)
 	require.Equal(t, "NOT_FOUND", f.do(t, invited, picker, map[string]any{"resource": f.space}).code(t))
+
+	// the walk by name over 40 candidates: an open invitation refuses every fifth one and the last four, so refusals sit
+	// inside the pages and a refused tail ends the list
+	tag := uuid.NewString()[:8]
+	var visible, refused []uuid.UUID
+	for i := range 40 {
+		id, _ := inviteUser(t, f.pool, fmt.Sprintf("Walk %s %02d", tag, i))
+		if i%5 == 2 || i >= 36 {
+			refused = append(refused, id)
+		} else {
+			visible = append(visible, id)
+		}
+	}
+	f.invite(t, f.admin, map[string]any{"actors": refused})
+	assertServedCursors(t, visible, servedSizes, func(first int, after *string) chunkPage {
+		answer := f.do(t, f.admin, `query($resource:UUID!,$terms:String,$first:Int,$after:String){candidates(resource:$resource,role:"member",
+		 entry:INVITE,terms:$terms,first:$first,after:$after){edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`,
+			map[string]any{"resource": f.space, "terms": tag, "first": first, "after": after})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var page struct{ Candidates chunkPage }
+		require.NoError(t, json.Unmarshal(answer.Data, &page))
+		return page.Candidates
+	})
 }
 
 // Promoted virtual contributors are listed first, then every candidate by name as before (legacy

@@ -15,21 +15,21 @@ import (
 const NativeHierarchyRooms = `-- name: NativeHierarchyRooms :many
 WITH RECURSIVE down(owner,id,entity_type,created_at) AS (
  SELECT g.owner,e.id,e.entity_type,e.created_at
- FROM ROWS FROM(unnest($1::uuid[]),unnest($2::bigint[])) g(id,owner)
+ FROM ROWS FROM(unnest($2::uuid[]),unnest($3::bigint[])) g(id,owner)
  CROSS JOIN LATERAL (SELECT id,entity_type,created_at FROM entity WHERE parent_id=g.id AND id<>parent_id
-  AND entity_type=ANY($3::public.authz_entity_type[]) OFFSET 0) e
+  AND entity_type=ANY($4::public.authz_entity_type[]) OFFSET 0) e
  UNION ALL
  SELECT d.owner,e.id,e.entity_type,e.created_at
  FROM down d CROSS JOIN LATERAL (SELECT id,entity_type,created_at FROM entity WHERE parent_id=d.id AND id<>parent_id
-  AND entity_type=ANY($3::public.authz_entity_type[]) OFFSET 0) e
+  AND entity_type=ANY($4::public.authz_entity_type[]) OFFSET 0) e
 ), ordered AS (
  SELECT d.owner,d.id,d.created_at
  FROM down d
  WHERE d.entity_type='room'
- AND ($4::bigint IS NULL
-  OR (d.owner,d.created_at,d.id)>($4::bigint,$5::timestamptz,$6::uuid))
+ AND ($5::bigint IS NULL
+  OR (d.owner,d.created_at,d.id)>($5::bigint,$6::timestamptz,$7::uuid))
  ORDER BY d.owner,d.created_at,d.id
- LIMIT $7::bigint
+ LIMIT $1::bigint
 ), candidates AS MATERIALIZED (
  SELECT s.owner,s.id,s.created_at,r.kind
  FROM ordered s LEFT JOIN LATERAL (SELECT r.kind FROM room r WHERE r.id=s.id OFFSET 0) r ON true
@@ -39,28 +39,26 @@ WITH RECURSIVE down(owner,id,entity_type,created_at) AS (
  WHERE v.allowed
 ), seen AS (
  SELECT c.owner,c.id,c.created_at,
-  (c.kind IS NOT NULL AND c.id IN (SELECT r.target FROM readable r) AND (c.kind NOT IN ('direct','group') OR held.id IS NOT NULL)) AS visible,
-  row_number() OVER (ORDER BY c.owner DESC,c.created_at DESC,c.id DESC)=1 AS last,count(*) OVER () AS scanned
+  (c.kind IS NOT NULL AND c.id IN (SELECT r.target FROM readable r) AND (c.kind NOT IN ('direct','group') OR held.id IS NOT NULL)) AS visible
  FROM candidates c
  LEFT JOIN LATERAL (
   SELECT cr.id FROM credential cr WHERE cr.resource_id=c.id AND cr.actor_id=bound_actor() AND cr.role::text IN ('member','admin')
   AND (cr.expires_at IS NULL OR cr.expires_at>now()) LIMIT 1
  ) held ON c.kind IN ('direct','group')
 )
-SELECT s.owner::bigint AS owner,s.id::uuid AS id,s.created_at::timestamptz AS created_at,s.visible::boolean AS visible,
- s.scanned::bigint AS scanned
-FROM seen s WHERE s.visible OR s.last
+SELECT s.owner::bigint AS owner,s.id::uuid AS id,s.created_at::timestamptz AS created_at,s.visible::boolean AS visible
+FROM seen s WHERE s.visible OR $1::bigint IS NOT NULL
 ORDER BY s.owner,s.created_at,s.id
 `
 
 type NativeHierarchyRoomsParams struct {
+	Span         *int64
 	Groups       []uuid.UUID
 	Owners       []int64
 	Through      []AuthzEntityType
 	AfterOwner   *int64
 	AfterCreated *time.Time
 	AfterID      *uuid.UUID
-	Span         *int64
 }
 
 type NativeHierarchyRoomsRow struct {
@@ -68,25 +66,24 @@ type NativeHierarchyRoomsRow struct {
 	ID        uuid.UUID
 	CreatedAt time.Time
 	Visible   bool
-	Scanned   int64
 }
 
 // The rooms whose nearest Matrix space above is one of the groups (a visible space and the hidden spaces that collapse
 // into it), each tagged with its group's owner position, in hierarchy order (owner, created_at, id) after the keyset
 // and cut to the span before any verdict: READ is asked for the span's rooms only. A NULL span reads them all. The walk
 // enters only the entity types below which a room is declared without a Matrix space between (through), so it never
-// reads below a space or into content that holds no room. Only the rooms the reader sees leave the statement, with
-// how many the span read and its last key, which carries the scan position when that room is not seen (a room entity
-// without its room row is never seen).
+// reads below a space or into content that holds no room. A span returns every room it read, flagged visible or not
+// (a room entity without its room row is never visible), for the store's round to keep its scan position and hand on
+// the visible ones alone; a read of them all returns the visible rooms only.
 func (q *Queries) NativeHierarchyRooms(ctx context.Context, arg NativeHierarchyRoomsParams) ([]NativeHierarchyRoomsRow, error) {
 	rows, err := q.db.Query(ctx, NativeHierarchyRooms,
+		arg.Span,
 		arg.Groups,
 		arg.Owners,
 		arg.Through,
 		arg.AfterOwner,
 		arg.AfterCreated,
 		arg.AfterID,
-		arg.Span,
 	)
 	if err != nil {
 		return nil, err
@@ -100,7 +97,6 @@ func (q *Queries) NativeHierarchyRooms(ctx context.Context, arg NativeHierarchyR
 			&i.ID,
 			&i.CreatedAt,
 			&i.Visible,
-			&i.Scanned,
 		); err != nil {
 			return nil, err
 		}
@@ -129,10 +125,19 @@ WITH RECURSIVE root AS MATERIALIZED (
  SELECT e.id,e.entity_type,e.parent_id,u.depth+1
  FROM up u CROSS JOIN LATERAL (SELECT id,entity_type,parent_id FROM entity WHERE id=u.parent_id OFFSET 0) e
  WHERE u.parent_id<>u.id AND u.id<>$3::uuid
+), chain AS MATERIALIZED (
+ SELECT u.id,u.depth FROM up u
+ WHERE u.depth>0 AND u.id<>$3::uuid AND u.entity_type=ANY($2::public.authz_entity_type[])
+), shown AS MATERIALIZED (
+ SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT ROW(c.id,'READ')::public.authz_demand FROM chain c),false)
+  v(target,privilege,allowed,proofs)
+ WHERE v.allowed
 ), anchor AS (
+ -- The anchor hangs under the nearest space between it and the root that the reader sees, else under the root, as in
+ -- the collapsed projection: a space the reader cannot see never leaves the statement.
  SELECT (array_agg(u.id) FILTER (WHERE u.depth=0))[1] AS id,
-  (array_agg(u.id ORDER BY u.depth) FILTER (WHERE u.depth>0
-   AND u.entity_type=ANY($2::public.authz_entity_type[])))[1] AS space_parent
+  COALESCE((SELECT c.id FROM chain c WHERE c.id IN (SELECT s.target FROM shown s) ORDER BY c.depth LIMIT 1),
+   $3::uuid) AS space_parent
  FROM up u HAVING bool_or(u.id=$3::uuid)
 ), nodes AS MATERIALIZED (
  SELECT root.id,NULL::uuid AS space_parent,root.created_at,root.is_space,true AS is_root,r.kind
@@ -177,10 +182,10 @@ type NativeHierarchyRootRow struct {
 }
 
 // The hierarchy's root (a room or Matrix space) and the continuation anchor below it, with the nearest Matrix space
-// above the anchor. Only these rows get a READ verdict: the spaces below the root are read a level at a time
-// (NativeHierarchySpaces) and the rooms a page at a time (NativeHierarchyRooms). Visibility is the projection's: READ,
-// and for direct and group rooms the reader's live credential. An anonymous reader is never joined, so it gets the root
-// alone and no anchor is looked up.
+// above the anchor that the reader sees. Only these rows and the spaces between the anchor and the root get a READ
+// verdict: the spaces below the root are read a level at a time (NativeHierarchySpaces) and the rooms a page at a time
+// (NativeHierarchyRooms). Visibility is the projection's: READ, and for direct and group rooms the reader's live
+// credential. An anonymous reader is never joined, so it gets the root alone and no anchor is looked up.
 func (q *Queries) NativeHierarchyRoot(ctx context.Context, arg NativeHierarchyRootParams) ([]NativeHierarchyRootRow, error) {
 	rows, err := q.db.Query(ctx, NativeHierarchyRoot,
 		arg.Anonymous,

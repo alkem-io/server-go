@@ -304,56 +304,81 @@ func (q *Queries) ListMCPReadableActivityScopes(ctx context.Context, arg ListMCP
 }
 
 const ListMCPTemplateCandidates = `-- name: ListMCPTemplateCandidates :many
-WITH anchor AS MATERIALIZED (
- SELECT e.created_at FROM entity e WHERE e.id=$4::uuid
+WITH bounds AS MATERIALIZED (
+ SELECT (SELECT e.created_at FROM entity e WHERE e.id=$1::uuid) AS after_at,
+  (SELECT e.created_at FROM entity e WHERE e.id=$2::uuid) AS pack_at
 ), packs AS (
- SELECT pe.id,pe.created_at FROM entity pe JOIN innovation_pack p ON p.id=pe.id
- WHERE pe.id=$5::uuid AND pe.entity_type='innovation_pack' AND p.listed
- UNION ALL
- (SELECT pe.id,pe.created_at FROM entity pe JOIN innovation_pack p ON p.id=pe.id
-  WHERE $5::uuid IS NULL AND pe.entity_type='innovation_pack' AND p.listed
-   AND pe.created_at<=COALESCE((SELECT a.created_at FROM anchor a),'infinity')
-   AND ($4::uuid IS NULL OR pe.created_at<(SELECT a.created_at FROM anchor a) OR pe.id>$4::uuid)
-  ORDER BY pe.created_at DESC,pe.id LIMIT $6::integer)
-)
-SELECT p.id AS pack_id,COALESCE(candidate.id,p.id)::uuid AS node_id,COALESCE(candidate.kind::text,'')::text AS kind
-FROM packs p
-LEFT JOIN LATERAL (
- SELECT t.id,t.kind,e.created_at
+ -- a named pack is the range of its own creation time, so both reads walk the pack order index; a pack is checked as
+ -- listed as it is read, before its templates
+ SELECT pe.id,pe.created_at FROM entity pe
+ WHERE pe.entity_type='innovation_pack' AND (SELECT p.listed FROM innovation_pack p WHERE p.id=pe.id)
+  AND pe.created_at<=COALESCE((SELECT b.after_at FROM bounds b),(SELECT b.pack_at FROM bounds b),'infinity')
+  AND pe.created_at>=CASE WHEN $2::uuid IS NULL THEN '-infinity' ELSE (SELECT b.pack_at FROM bounds b) END
+  AND ($2::uuid IS NULL OR pe.id=$2::uuid)
+  AND ($1::uuid IS NULL OR pe.created_at<(SELECT b.after_at FROM bounds b) OR pe.id>$1::uuid)
+), templates AS NOT MATERIALIZED (
+ SELECT e.parent_id,t.id,t.kind,e.created_at
  FROM entity e JOIN template t ON t.id=e.id
- WHERE e.parent_id=p.id AND t.kind=ANY($1::text[]::authz_entity_kind[])
-  AND (t.kind<>$2::authz_entity_kind OR EXISTS(
+ WHERE e.entity_type='template' AND t.kind=ANY($3::text[]::authz_entity_kind[])
+  AND (t.kind<>$4::authz_entity_kind OR EXISTS(
    -- OFFSET 0 keeps the probe keyed by the template, never a hash of every board in the database
-   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=$3::authz_entity_kind OFFSET 0
+   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=$5::authz_entity_kind OFFSET 0
   ))
-) candidate ON true
-ORDER BY p.created_at DESC,p.id,candidate.created_at DESC,candidate.id
+), head AS MATERIALIZED (
+ SELECT p.id AS pack_id,p.created_at AS pack_at,c.id,c.kind,c.created_at
+ FROM packs p LEFT JOIN LATERAL (SELECT c.id,c.kind,c.created_at FROM templates c WHERE c.parent_id=p.id) c ON true
+ ORDER BY p.created_at DESC,p.id,c.created_at DESC,c.id LIMIT $6::integer
+), whole AS MATERIALIZED (
+ SELECT pack_id, pack_at, id, kind, created_at FROM head
+ UNION ALL
+ SELECT l.pack_id,l.pack_at,c.id,c.kind,c.created_at
+ FROM (SELECT pack_id, pack_at, id, kind, created_at FROM head ORDER BY pack_at,pack_id DESC,created_at,id DESC LIMIT 1) l
+ JOIN templates c ON c.parent_id=l.pack_id AND (c.created_at<l.created_at OR c.created_at=l.created_at AND c.id>l.id)
+), readable AS MATERIALIZED (
+ -- Explicit IDs enter the shared page through their declared face carriers.
+ SELECT v.target FROM public.authz_evaluate(ARRAY(
+  SELECT DISTINCT ROW(w.pack_id,'READ')::public.authz_demand FROM whole w
+  WHERE EXISTS(SELECT FROM entity_type_config WHERE entity_type='innovation_pack' AND read_meta_fields IS NOT NULL)
+ )||ARRAY(
+  SELECT ROW(w.id,'READ')::public.authz_demand FROM whole w
+  WHERE w.id IS NOT NULL AND EXISTS(SELECT FROM entity_type_config WHERE entity_type='template' AND read_meta_fields IS NOT NULL)
+ ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+)
+SELECT w.pack_id::uuid AS pack_id,COALESCE(w.id,w.pack_id)::uuid AS node_id,COALESCE(w.kind::text,'')::text AS kind,
+       (rp.target IS NOT NULL)::boolean AS pack_readable,(rt.target IS NOT NULL)::boolean AS readable
+FROM whole w
+LEFT JOIN readable rp ON rp.target=w.pack_id
+LEFT JOIN readable rt ON rt.target=w.id
+ORDER BY w.pack_at DESC,w.pack_id,w.created_at DESC,w.id
 `
 
 type ListMCPTemplateCandidatesParams struct {
+	AfterPack    *uuid.UUID
+	PackID       *uuid.UUID
 	Kinds        []string
 	DocumentKind AuthzEntityKind
 	BoardType    AuthzEntityKind
-	AfterPack    *uuid.UUID
-	PackID       *uuid.UUID
 	Span         int32
 }
 
 type ListMCPTemplateCandidatesRow struct {
-	PackID uuid.UUID
-	NodeID uuid.UUID
-	Kind   string
+	PackID       uuid.UUID
+	NodeID       uuid.UUID
+	Kind         string
+	PackReadable bool
+	Readable     bool
 }
 
-// One span of listed packs, newest first after the last pack read, each with its templates; listed packs are seen even
-// when outside public discovery. The shared page decides both pack and template READ.
+// The listed packs after the last pack read, newest first, each with its templates of the kinds (a pack without one is a
+// row of its own): the first span rows, then the rest of their last pack, since the list counts each shown pack's
+// templates. Listed packs are seen even when outside public discovery. READ is decided on the packs and their templates.
 func (q *Queries) ListMCPTemplateCandidates(ctx context.Context, arg ListMCPTemplateCandidatesParams) ([]ListMCPTemplateCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPTemplateCandidates,
+		arg.AfterPack,
+		arg.PackID,
 		arg.Kinds,
 		arg.DocumentKind,
 		arg.BoardType,
-		arg.AfterPack,
-		arg.PackID,
 		arg.Span,
 	)
 	if err != nil {
@@ -363,7 +388,13 @@ func (q *Queries) ListMCPTemplateCandidates(ctx context.Context, arg ListMCPTemp
 	var items []ListMCPTemplateCandidatesRow
 	for rows.Next() {
 		var i ListMCPTemplateCandidatesRow
-		if err := rows.Scan(&i.PackID, &i.NodeID, &i.Kind); err != nil {
+		if err := rows.Scan(
+			&i.PackID,
+			&i.NodeID,
+			&i.Kind,
+			&i.PackReadable,
+			&i.Readable,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

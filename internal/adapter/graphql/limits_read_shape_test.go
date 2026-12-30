@@ -180,7 +180,7 @@ func TestDirectCandidatesReadOnlyTheirPageOverHTTP(t *testing.T) {
 		require.Empty(t, page.Errors)
 		var served chunkPage
 		for _, edge := range page.Data.Candidates.Edges {
-			served.Edges = append(served.Edges, struct{ Node struct{ ID uuid.UUID } }{Node: struct{ ID uuid.UUID }{ID: edge.Node.ID}})
+			served.Edges = append(served.Edges, chunkEdge{Cursor: edge.Cursor, Node: struct{ ID uuid.UUID }{ID: edge.Node.ID}})
 		}
 		served.PageInfo.HasNextPage, served.PageInfo.EndCursor = page.Data.Candidates.PageInfo.HasNextPage, page.Data.Candidates.PageInfo.EndCursor
 		return served

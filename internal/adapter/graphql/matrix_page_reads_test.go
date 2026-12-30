@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -426,8 +427,9 @@ func TestHierarchyPageReadsOnlyItsRoomsOverMatrix(t *testing.T) {
 	require.Equal(t, 50, sizes[0])
 	// The first page holds the root, whose children_state names every child: all 691 rooms below it are read once, the
 	// 622 the viewer sees leave the statement, and the page is served from them. Every later page is rooms alone and
-	// reads about its own 51 (one says more follow): a span of 51 holding unreadable rooms is followed by one of 102,
-	// never the 691. A page summarizes its rooms and, when one follows, that next one, which must be served for a next page.
+	// reads about its own 51 (one says more follow) in the store's rounds, each returning the rooms it read for the round
+	// to keep its scan position: a span of 52 holding unreadable rooms is followed by one of 104, never the 691. A page
+	// summarizes its rooms and, when one follows, that next one, which must be served for a next page.
 	require.Equal(t, []int64{622}, reads[0]["NativeHierarchyRooms"])
 	require.Equal(t, []int64{51}, reads[0]["NativeProjectedNodes"])
 	for i, read := range reads[1:] {
@@ -554,6 +556,84 @@ func TestHierarchyPagesSkipRoomsLeftSinceOverMatrix(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &from))
 		}
 		require.Equal(t, want, got, "limit %d: every room the viewer still has, once, in order, and no page after the last", limit)
+	}
+
+	// next_batch is the last room served (review3 on #456, finding 4): the rooms left right after it come back between
+	// pages, and the next page starts with them.
+	order := append([]uuid.UUID{root}, rooms...)
+	for _, limit := range []int{1, 2, 3, 5} {
+		back := maps.Clone(gone)
+		hierarchy := &app.NativeHierarchyService{Tree: store, Projection: &app.NativeProjectionService{Repository: store},
+			Membership: leftSince{read: &app.NativeMembershipService{Repository: store}, gone: back}}
+		router := chi.NewRouter()
+		router.Route("/_matrix/client", func(r chi.Router) { routes.HierarchyRoutes(hierarchy)(r) })
+		walkHierarchyServedCursor(t, func(from string) ([]string, string) {
+			return matrixHierarchyPage(t, router, viewer, ids.Room(root), limit, from)
+		}, order, back, limit, ids.Room)
+	}
+}
+
+// matrixHierarchyPage reads one hierarchy page over Matrix: its room ids and next_batch ("" for none).
+func matrixHierarchyPage(t *testing.T, router http.Handler, viewer uuid.UUID, root string, limit int, from string) ([]string, string) {
+	t.Helper()
+	path := fmt.Sprintf("/v1/rooms/%s/hierarchy?limit=%d", url.PathEscape(root), limit)
+	if from != "" {
+		path += "&from=" + url.QueryEscape(from)
+	}
+	body := matrixActorRequest(t, router, viewer, http.MethodGet, path, "")
+	var rooms []struct {
+		ID string `json:"room_id"`
+	}
+	require.NoError(t, json.Unmarshal(body["rooms"], &rooms))
+	ids := make([]string, len(rooms))
+	for i, room := range rooms {
+		ids[i] = room.ID
+	}
+	var next string
+	if raw, ok := body["next_batch"]; ok {
+		require.NoError(t, json.Unmarshal(raw, &next))
+	}
+	return ids, next
+}
+
+// walkHierarchyServedCursor pages through order (the root, then its rooms; gone holds the rooms the viewer left) by
+// limit and checks each next_batch by what follows it, since the token is opaque: between pages, the left rooms right
+// after the last room served come back, so the next page starts with them only when next_batch is that room, not a
+// later room read and dropped. A page followed by another is full, and the tail of left rooms, which never comes back,
+// ends the walk with no next_batch.
+func walkHierarchyServedCursor(t *testing.T, page func(from string) ([]string, string), order []uuid.UUID, gone map[uuid.UUID]bool,
+	limit int, name func(uuid.UUID) string,
+) {
+	t.Helper()
+	last := -1 // the position in order of the last room served
+	for from, pages := "", 0; ; pages++ {
+		require.Less(t, pages, 40, "limit %d: paging ends", limit)
+		var want []string
+		next := last + 1
+		for ; next < len(order) && len(want) < limit; next++ {
+			if !gone[order[next]] {
+				want = append(want, name(order[next]))
+			}
+		}
+		more := slices.ContainsFunc(order[next:], func(id uuid.UUID) bool { return !gone[id] })
+		got, token := page(from)
+		require.Equal(t, want, got, "limit %d: the page after position %d starts right after the last room served", limit, last)
+		if token == "" {
+			require.False(t, more, "limit %d: a next_batch while a room follows", limit)
+			return
+		}
+		require.True(t, more, "limit %d: no next_batch after the last room served, never a phantom page", limit)
+		last = slices.IndexFunc(order, func(id uuid.UUID) bool { return name(id) == got[len(got)-1] })
+		gap := last + 1
+		for gap < len(order) && gone[order[gap]] {
+			gap++
+		}
+		if gap < len(order) { // a gap before the next room the viewer has, not the tail
+			for _, id := range order[last+1 : gap] {
+				delete(gone, id)
+			}
+		}
+		from = token
 	}
 }
 

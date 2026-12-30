@@ -19,7 +19,7 @@ type ActorAdminRepository interface {
 	SubtreeRepository
 	PlatformFieldReader
 	// ListActorsAdmin authorizes the requested kinds and redacts PII in the listing statement.
-	ListActorsAdmin(ctx context.Context, filter ActorAdminFilter, first int, after *ActorAdminCursor) (rows []ActorAdminRow, total int, err error)
+	ListActorsAdmin(ctx context.Context, filter ActorAdminFilter, first int, after *ActorAdminCursor) (rows []ActorAdminRow, hasNext bool, total int, err error)
 	// ListableActorKinds maps each kind the admin directory lists to the platform privilege listing it needs: a kind is
 	// listable exactly when the registry declares that privilege for it.
 	ListableActorKinds(ctx context.Context) (map[AuthorizationEntityType]AuthorizationPrivilege, error)
@@ -107,16 +107,11 @@ func (s *ActorAdminService) ListActors(ctx context.Context, filter ActorAdminFil
 			}
 			cur = &c
 		}
-		rows, total, err := s.Repo.ListActorsAdmin(ctx, filter, first+1, cur)
+		rows, hasNext, total, err := s.Repo.ListActorsAdmin(ctx, filter, first, cur)
 		if err != nil {
 			return nil, fmt.Errorf("listActorsAdmin: %w", err)
 		}
-		page := &ActorAdminPage{HasPrevious: after != nil, TotalCount: total}
-		page.HasNext = len(rows) > first
-		if page.HasNext {
-			rows = rows[:first]
-		}
-		page.Rows = rows
+		page := &ActorAdminPage{HasPrevious: after != nil, HasNext: hasNext, TotalCount: total, Rows: rows}
 		ids := make([]uuid.UUID, len(rows))
 		for i, row := range rows {
 			ids[i] = row.ID

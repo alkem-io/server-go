@@ -200,9 +200,14 @@ func sourceRead(t *testing.T, plans []chunkPlan, index string, first, loops int)
 	return read
 }
 
+type chunkEdge struct {
+	Cursor string
+	Node   struct{ ID uuid.UUID }
+}
+
 type chunkPage struct {
 	TotalCount *int
-	Edges      []struct{ Node struct{ ID uuid.UUID } }
+	Edges      []chunkEdge
 	PageInfo   struct {
 		HasNextPage bool
 		EndCursor   *string
@@ -270,7 +275,7 @@ func TestSpaceEventsDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	const events = `SELECT p.id FROM post p JOIN entity e ON e.id=p.id WHERE e.parent_id=ANY($1) AND p.content_kind='event' ORDER BY p.starts_at,p.id`
 	ask := func(first int, after *string) chunkPage {
 		r := f.do(t, f.member, `query($space:UUID!,$first:Int,$after:String){spaceEvents(space:$space,first:$first,after:$after){
-		 edges{node{id}} pageInfo{hasNextPage endCursor}}}`, map[string]any{"space": f.space, "first": first, "after": after})
+		 edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`, map[string]any{"space": f.space, "first": first, "after": after})
 		require.Empty(t, r.Errors)
 		var page chunkPage
 		require.NoError(t, json.Unmarshal(r.Data["spaceEvents"], &page))
@@ -345,7 +350,7 @@ func TestMyTasksDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	const tasks = `SELECT p.id FROM post p JOIN entity e ON e.id=p.id WHERE e.parent_id=ANY($1) AND p.content_kind='task' ORDER BY p.due_at,p.id`
 	ask := func(first int, after *string) chunkPage {
-		r := f.do(t, f.member, `query($first:Int,$after:String){myTasks(first:$first,after:$after){edges{node{id}} pageInfo{hasNextPage endCursor}}}`,
+		r := f.do(t, f.member, `query($first:Int,$after:String){myTasks(first:$first,after:$after){edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`,
 			map[string]any{"first": first, "after": after})
 		require.Empty(t, r.Errors)
 		var page chunkPage
@@ -423,10 +428,10 @@ func TestStorageFilesDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	const files = `SELECT id FROM file WHERE bucket_id=entity_bucket($1) AND created_by=ANY($2) ORDER BY created_at,id`
 	read := func(actor uuid.UUID, total bool, first int, after *string) chunkPage {
 		document := `query($resource:UUID!,$first:Int,$after:String){files(resource:$resource,first:$first,after:$after){
-		 edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+		 edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 		if total {
 			document = `query($resource:UUID!,$first:Int,$after:String){files(resource:$resource,first:$first,after:$after){totalCount
-			 edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+			 edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 		}
 		r := f.do(t, actor, document, map[string]any{"resource": f.space, "first": first, "after": after})
 		require.Empty(t, r.Errors)
@@ -538,7 +543,7 @@ func TestLibraryDecidesOnlyItsPageOverHTTP(t *testing.T) {
 					counted = "totalCount"
 				}
 				document := `query($type:LibraryItemType!,$first:Int,$after:String){library(filter:{` + filter + `},first:$first,after:$after){
-				 ` + counted + ` edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+				 ` + counted + ` edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 				r := f.request(t, f.stranger, document, map[string]any{"type": list.itemType, "first": first, "after": after})
 				require.Empty(t, r.Errors, "%+v", r.Errors)
 				var page chunkPage

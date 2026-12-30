@@ -10,10 +10,10 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-// DirectoryActors reads one directory page's actors (Query.actors' ordinary path) in rounds of the page's span, its
-// readable candidates up to query.Limit; allowed is its gate's verdict.
-func (s *Store) DirectoryActors(ctx context.Context, query app.DirectoryQuery) (bool, []app.DirectoryCursor, error) {
-	allowed := false
+// DirectoryActors reads one directory page's actors (Query.actors' ordinary path) in app.CollectPage rounds, its first
+// query.First readable candidates and whether one follows them; allowed is its gate's verdict.
+func (s *Store) DirectoryActors(ctx context.Context, query app.DirectoryQuery) (bool, []app.DirectoryCursor, bool, error) {
+	allowed, hasNext := false, false
 	page, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (page []app.DirectoryCursor, err error) {
 		params := sqlc.DirectoryActorsParams{Terms: query.Terms}
 		for _, kind := range query.Types {
@@ -24,28 +24,27 @@ func (s *Store) DirectoryActors(ctx context.Context, query app.DirectoryQuery) (
 		if query.After != nil {
 			params.AfterAt, params.AfterID = &query.After.At, &query.After.ID
 		}
-		err = keysetRounds(ctx, query.Limit, func(ctx context.Context, span int32) (int, bool, error) {
-			params.Span = span
+		page, hasNext, err = app.CollectPage(ctx, query.First, func(ctx context.Context, span int) (read app.RoundRead[app.DirectoryCursor], err error) {
+			params.Span = int32(span) //nolint:gosec // spans start at the clamped page size
 			rows, err := bound.q.DirectoryActors(ctx, params)
 			if allowed = err == nil && len(rows) != 0 && rows[0].Allowed; !allowed {
-				return 0, true, err
+				return read, err
 			}
-			read := 0
 			for _, row := range rows {
 				if row.ID == nil {
 					continue
 				}
-				read++
+				read.Read++
 				params.AfterAt, params.AfterID = row.CreatedAt, row.ID
-				if row.Readable && len(page) < int(query.Limit) {
-					page = append(page, app.DirectoryCursor{At: *row.CreatedAt, ID: *row.ID})
+				if row.Readable {
+					read.Rows = append(read.Rows, app.DirectoryCursor{At: *row.CreatedAt, ID: *row.ID})
 				}
 			}
-			return read, len(page) == int(query.Limit), nil
+			return read, nil
 		})
 		return page, err
 	})
-	return allowed, page, mapErr(err)
+	return allowed, page, hasNext, mapErr(err)
 }
 
 // DirectoryActorKeys orders an ID batch above its page by creation key after the cursor (actors(filter.ids)).
@@ -60,10 +59,10 @@ func (s *Store) DirectoryActorKeys(ctx context.Context, ids []uuid.UUID, query a
 	return keys, mapErr(err)
 }
 
-// RoomMentionCandidates reads a room's mention candidates in rounds of the page's span, its readable candidates up to limit;
-// allowed is the room's READ.
-func (s *Store) RoomMentionCandidates(ctx context.Context, room uuid.UUID, prefix string, after *app.DirectoryCursor, limit int32) (bool, []app.RoomMentionCandidate, error) {
-	allowed := false
+// RoomMentionCandidates reads a room's mention candidates in app.CollectPage rounds, its first readable candidates and
+// whether one follows them; allowed is the room's READ.
+func (s *Store) RoomMentionCandidates(ctx context.Context, room uuid.UUID, prefix string, after *app.DirectoryCursor, first int) (bool, []app.RoomMentionCandidate, bool, error) {
+	allowed, hasNext := false, false
 	page, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (page []app.RoomMentionCandidate, err error) {
 		params := sqlc.RoomMentionCandidatesParams{Room: room, Prefix: prefix}
 		for _, kind := range s.deployment.Matrix.MentionableActorKinds {
@@ -74,28 +73,27 @@ func (s *Store) RoomMentionCandidates(ctx context.Context, room uuid.UUID, prefi
 		if after != nil {
 			params.AfterAt, params.AfterID = &after.At, &after.ID
 		}
-		err = keysetRounds(ctx, limit, func(ctx context.Context, span int32) (int, bool, error) {
-			params.Span = span
+		page, hasNext, err = app.CollectPage(ctx, first, func(ctx context.Context, span int) (read app.RoundRead[app.RoomMentionCandidate], err error) {
+			params.Span = int32(span) //nolint:gosec // spans start at the clamped page size
 			rows, err := bound.q.RoomMentionCandidates(ctx, params)
 			if allowed = err == nil && len(rows) != 0 && rows[0].Allowed; !allowed {
-				return 0, true, err
+				return read, err
 			}
-			read := 0
 			for _, row := range rows {
 				if row.ID == nil {
 					continue
 				}
-				read++
+				read.Read++
 				params.AfterAt, params.AfterID = row.CreatedAt, row.ID
-				if row.Readable && len(page) < int(limit) {
-					page = append(page, app.RoomMentionCandidate{
+				if row.Readable {
+					read.Rows = append(read.Rows, app.RoomMentionCandidate{
 						DirectoryCursor: app.DirectoryCursor{At: *row.CreatedAt, ID: *row.ID}, GuestName: row.GuestName,
 					})
 				}
 			}
-			return read, len(page) == int(limit), nil
+			return read, nil
 		})
 		return page, err
 	})
-	return allowed, page, mapErr(err)
+	return allowed, page, hasNext, mapErr(err)
 }

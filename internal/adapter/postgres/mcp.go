@@ -113,52 +113,54 @@ func (s *Store) ListMCPReadableActivityScopes(ctx context.Context, roots []uuid.
 }
 
 // ListMCPCommunityActivity returns each community's page of events with a readable subject after its anchor, newest
-// first, and whether such an event follows it; query.PerRoot is the page size. The first round of every community is one
-// statement; a community still short reads on alone. The rounds follow app.CollectPage and the scan position stays in
-// them, so an event the caller cannot read never leaves the store (#237).
+// first, and whether such an event follows it; query.PerRoot is the page size. The rounds follow app.CollectPages: each
+// reads the communities still reading in one statement, their scopes once each, so communities that each need another
+// span cost one statement per round together (#237). Each community's scan position stays in the round, and an event
+// the caller cannot read never leaves the store.
 func (s *Store) ListMCPCommunityActivity(ctx context.Context, query app.MCPCommunityActivityQuery) (map[uuid.UUID]app.MCPActivityWindow, error) {
-	first := int(query.PerRoot)
-	query.PerRoot = int32(first + 2) // #nosec G115 -- the page size is at most communityActivityLimit; CollectPage's first span is first+1.
-	batch, err := s.mcpActivityRound(ctx, query)
-	if err != nil {
-		return nil, err
+	scopes := make(map[uuid.UUID][]app.MCPActivityScope, len(query.Roots))
+	for _, scope := range query.Scopes {
+		scopes[scope.RootID] = append(scopes[scope.RootID], scope)
 	}
-	byRoot := make(map[uuid.UUID][]sqlc.ListMCPCommunityActivityRow, len(query.Roots))
-	for _, row := range batch {
-		byRoot[row.RootID] = append(byRoot[row.RootID], row)
+	after := make(map[uuid.UUID]app.MCPCommunityActivity, len(query.After))
+	for i, anchor := range query.After {
+		after[query.Roots[i]] = anchor
 	}
-	windows := make(map[uuid.UUID]app.MCPActivityWindow, len(query.Roots))
-	for i, root := range query.Roots {
-		single := query
-		single.Roots, single.After = []uuid.UUID{root}, query.After[min(i, len(query.After)):min(i+1, len(query.After))]
-		raw, shared := byRoot[root], true
-		var window app.MCPActivityWindow
-		window.Rows, window.HasNext, err = app.CollectPage(ctx, first, func(ctx context.Context, span int) (app.RoundRead[app.MCPCommunityActivity], error) {
-			var read app.RoundRead[app.MCPCommunityActivity]
-			if !shared {
-				single.PerRoot = int32(min(span, math.MaxInt32-1) + 1) // #nosec G115 -- held below math.MaxInt32.
-				if raw, err = s.mcpActivityRound(ctx, single); err != nil {
-					return read, err
-				}
+	pages, err := app.CollectPages(ctx, int(query.PerRoot), query.Roots, func(ctx context.Context, span int, reading []uuid.UUID) (map[uuid.UUID]app.RoundRead[app.MCPCommunityActivity], error) {
+		round := query
+		round.Roots, round.After, round.Scopes = reading, nil, nil
+		round.PerRoot = int32(min(span, math.MaxInt32-1) + 1) // #nosec G115 -- held below math.MaxInt32; the statement decides the first span rows.
+		for _, root := range reading {
+			round.Scopes = append(round.Scopes, scopes[root]...)
+			if anchor, ok := after[root]; ok {
+				round.After = append(round.After, anchor) // all or none: a cursor names every community, a scan every reading one
 			}
-			shared = false
-			read.Read, read.Done = min(span, len(raw)), len(raw) <= span
-			for _, row := range raw[:read.Read] {
+		}
+		rows, err := s.mcpActivityRound(ctx, round)
+		if err != nil {
+			return nil, err
+		}
+		byRoot := make(map[uuid.UUID][]sqlc.ListMCPCommunityActivityRow, len(reading))
+		for _, row := range rows {
+			byRoot[row.RootID] = append(byRoot[row.RootID], row)
+		}
+		reads := make(map[uuid.UUID]app.RoundRead[app.MCPCommunityActivity], len(byRoot))
+		for root, rows := range byRoot {
+			read := app.RoundRead[app.MCPCommunityActivity]{Read: min(span, len(rows)), Done: len(rows) <= span}
+			for _, row := range rows[:read.Read] {
 				if row.Readable {
 					read.Rows = append(read.Rows, mcpActivity(row))
 				}
 			}
-			if read.Read > 0 {
-				single.After = []app.MCPCommunityActivity{mcpActivity(raw[read.Read-1])}
-			}
-			return read, nil
-		})
-		if err != nil {
-			return nil, err
+			after[root], reads[root] = mcpActivity(rows[read.Read-1]), read
 		}
-		windows[root] = window
+		return reads, nil
+	})
+	windows := make(map[uuid.UUID]app.MCPActivityWindow, len(pages))
+	for root, page := range pages {
+		windows[root] = app.MCPActivityWindow{Rows: page.Page, HasNext: page.HasNext}
 	}
-	return windows, nil
+	return windows, err
 }
 
 func (s *Store) mcpActivityRound(ctx context.Context, query app.MCPCommunityActivityQuery) ([]sqlc.ListMCPCommunityActivityRow, error) {
@@ -188,16 +190,52 @@ func mcpActivity(row sqlc.ListMCPCommunityActivityRow) app.MCPCommunityActivity 
 	return activity
 }
 
-func (s *Store) ListMCPTemplateCandidates(ctx context.Context, pack *uuid.UUID, kinds []string, after *uuid.UUID, span int32) ([]app.MCPTemplateCandidate, error) {
-	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ListMCPTemplateCandidatesRow, error) {
-		return bound.q.ListMCPTemplateCandidates(ctx, sqlc.ListMCPTemplateCandidatesParams{PackID: pack, Kinds: kinds, AfterPack: after, Span: span,
-			DocumentKind: sqlc.AuthzEntityKindDocument, BoardType: sqlc.AuthzEntityKindExcalidraw})
+// ListMCPTemplates returns the listed packs the caller can read, newest first, each as its own row (the pack's ID, no
+// kind) followed by the templates of kinds it can read in it, through the pack of the page's last template of match. The
+// rounds follow app.CollectPage over the templates of match; a round reads whole packs, since the list counts each shown
+// pack's templates. The scan position stays in this round, so a pack or template the caller cannot read never leaves the
+// store (#237).
+func (s *Store) ListMCPTemplates(ctx context.Context, pack *uuid.UUID, kinds, match []string, first int) ([]app.MCPTemplateCandidate, error) {
+	params := sqlc.ListMCPTemplateCandidatesParams{PackID: pack, Kinds: kinds, DocumentKind: sqlc.AuthzEntityKindDocument, BoardType: sqlc.AuthzEntityKindExcalidraw}
+	var listed []app.MCPTemplateCandidate
+	page, _, err := app.CollectPage(ctx, first, func(ctx context.Context, span int) (app.RoundRead[app.MCPTemplateCandidate], error) {
+		var read app.RoundRead[app.MCPTemplateCandidate]
+		params.Span = int32(min(span, math.MaxInt32)) // #nosec G115 -- held at math.MaxInt32.
+		rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ListMCPTemplateCandidatesRow, error) {
+			return bound.q.ListMCPTemplateCandidates(ctx, params)
+		})
+		if err != nil {
+			return read, mapErr(err)
+		}
+		read.Read, read.Done = len(rows), len(rows) < span // whole packs: fewer rows than the span only when the packs end
+		for i, row := range rows {
+			if !row.PackReadable {
+				continue
+			}
+			if i == 0 || rows[i-1].PackID != row.PackID {
+				listed = append(listed, app.MCPTemplateCandidate{PackID: row.PackID, NodeID: row.PackID})
+			}
+			if template := (app.MCPTemplateCandidate{PackID: row.PackID, NodeID: row.NodeID, Kind: row.Kind}); row.Readable {
+				listed = append(listed, template)
+				if slices.Contains(match, row.Kind) {
+					read.Rows = append(read.Rows, template)
+				}
+			}
+		}
+		if len(rows) > 0 {
+			params.AfterPack = &rows[len(rows)-1].PackID
+		}
+		return read, nil
 	})
-	result := make([]app.MCPTemplateCandidate, len(rows))
-	for i, row := range rows {
-		result[i] = app.MCPTemplateCandidate(row)
+	if err != nil || len(page) == 0 || len(page) < first {
+		return listed, err
 	}
-	return result, mapErr(err)
+	last := page[len(page)-1]
+	end := slices.Index(listed, last) + 1
+	for end < len(listed) && listed[end].PackID == last.PackID {
+		end++
+	}
+	return listed[:end], nil
 }
 
 func (s *Store) ReadMCPTemplateSection(ctx context.Context, id uuid.UUID) (json.RawMessage, error) {

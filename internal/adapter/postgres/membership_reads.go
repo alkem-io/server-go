@@ -10,8 +10,8 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-// MembershipMembers reads a roster page in rounds of the page's span, its readable holders up to input.First, and the
-// total in its own statement when input.Total selects it.
+// MembershipMembers reads a roster page in app.CollectPage rounds, its first input.First readable holders and whether
+// one follows them, and the total in its own statement when input.Total selects it.
 func (s *Store) MembershipMembers(ctx context.Context, input app.MembershipListInput) (*app.MembershipList, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (*app.MembershipList, error) {
 		role := sqlc.NullAuthzRelation{}
@@ -24,34 +24,34 @@ func (s *Store) MembershipMembers(ctx context.Context, input app.MembershipListI
 		}
 		params := sqlc.GetMembershipActorsParams{Resource: input.Resource, Role: role, ActorType: actorType, Terms: input.Terms,
 			AfterID: input.AfterID, AfterName: input.AfterName}
-		page := &app.MembershipList{Members: []app.MembershipMember{}}
-		err := keysetRounds(ctx, input.First, func(ctx context.Context, span int32) (int, bool, error) {
-			params.Span = span
+		page := &app.MembershipList{}
+		var err error
+		page.Members, page.HasNext, err = app.CollectPage(ctx, input.First, func(ctx context.Context, span int) (read app.RoundRead[app.MembershipMember], err error) {
+			params.Span = int32(span) //nolint:gosec // spans start at the clamped page size
 			rows, err := bound.q.GetMembershipActors(ctx, params)
 			if err != nil {
-				return 0, true, mapErr(err)
+				return read, mapErr(err)
 			}
-			read := 0
 			for _, row := range rows {
 				if !row.Allowed {
-					return 0, true, domain.ErrForbidden
+					return read, domain.ErrForbidden
 				}
 				if row.ActorID == nil {
 					continue
 				}
-				read++
+				read.Read++
 				params.AfterID, params.AfterName = row.ActorID, row.DisplayName
-				if *row.Readable && len(page.Members) < int(input.First) {
+				if *row.Readable {
 					roles := make([]string, len(row.Roles))
 					for i, role := range row.Roles {
 						roles[i] = string(role)
 					}
-					page.Members = append(page.Members, app.MembershipMember{
+					read.Rows = append(read.Rows, app.MembershipMember{
 						ActorID: *row.ActorID, DisplayName: *row.DisplayName, Roles: roles, JoinedAt: row.JoinedAt,
 					})
 				}
 			}
-			return read, len(page.Members) == int(input.First), nil
+			return read, nil
 		})
 		if err != nil || !input.Total {
 			return page, err

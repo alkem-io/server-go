@@ -16,6 +16,7 @@ spaceTags	2	79
 spaceEvents	4	193	
 myTasks	3	100	
 GET /calendar/event/{uuid}/ics	3	13	
+MCP community_activity_summary	11	50	A page of 1 in 2 or 5 sparse communities; p95 measured 19-30ms.
 candidates	9	100	
 actors	6	100	
 mentionCandidates	6	100	

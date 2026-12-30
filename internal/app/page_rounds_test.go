@@ -100,3 +100,32 @@ func TestCollectPageReadsOnlyTheSpansThePageNeeds(t *testing.T) {
 	_, _, err = app.CollectPage(t.Context(), 0, source.round)
 	require.NoError(t, err)
 }
+
+// Lists read together cost one round per span for all the keys still reading: a key that fills its page in the first
+// round stops there, the other reads on alone, and a key whose visible rows are followed only by rejected ones gets no
+// next page.
+func TestCollectPagesReadsTheKeysStillReadingInOneRound(t *testing.T) {
+	sources := map[string]*rejectingSource{
+		"full":   {candidates: 10, rejected: map[int]bool{}},
+		"sparse": {candidates: 9, rejected: map[int]bool{0: true, 1: true, 2: true, 5: true, 6: true, 7: true, 8: true}},
+	}
+	var calls [][]string
+	pages, err := app.CollectPages(t.Context(), 2, []string{"full", "sparse"}, func(ctx context.Context, span int, reading []string) (map[string]app.RoundRead[int], error) {
+		calls = append(calls, append([]string(nil), reading...))
+		reads := make(map[string]app.RoundRead[int], len(reading))
+		for _, key := range reading {
+			read, err := sources[key].round(ctx, span)
+			if err != nil {
+				return nil, err
+			}
+			reads[key] = read
+		}
+		return reads, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, [][]string{{"full", "sparse"}, {"sparse"}}, calls)
+	require.Equal(t, []int{3}, sources["full"].rounds)
+	require.Equal(t, []int{3, 6}, sources["sparse"].rounds)
+	require.Equal(t, app.PageResult[int]{Page: []int{0, 1}, HasNext: true}, pages["full"])
+	require.Equal(t, app.PageResult[int]{Page: []int{3, 4}}, pages["sparse"], "rows 5 to 8 are rejected: no next page")
+}

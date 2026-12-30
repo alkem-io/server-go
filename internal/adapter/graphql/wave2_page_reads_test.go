@@ -89,17 +89,19 @@ func TestWave2DashboardActivityHTTP(t *testing.T) {
 	require.Equal(t, ids[0], mine.Edges[0].Node.ID)
 	denied := read(f.stranger, map[string]any{"space": f.space})
 	require.Empty(t, denied.Edges)
-	// a readable scope does not admit an activity about a private subject.
+	// a readable scope does not admit an activity about a private subject: the round reads past it, so the page is the
+	// next visible row and its cursor is that row's
 	_, err = f.pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id)
 		VALUES('seen',$1,$2,$3,$4)`, f.admin, f.foreign, f.first, f.space)
 	require.NoError(t, err)
 	masked := read(f.member, nil)
-	require.Empty(t, masked.Edges)
+	require.Len(t, masked.Edges, 1)
+	require.Equal(t, ids[1], masked.Edges[0].Node.ID)
 	require.True(t, masked.PageInfo.HasNextPage)
-	require.NotEmpty(t, masked.PageInfo.EndCursor)
 	continuation := read(f.member, map[string]any{"after": masked.PageInfo.EndCursor})
 	require.Len(t, continuation.Edges, 1)
-	require.Equal(t, ids[1], continuation.Edges[0].Node.ID)
+	require.Equal(t, ids[0], continuation.Edges[0].Node.ID)
+	require.False(t, continuation.PageInfo.HasNextPage)
 }
 
 func TestWave2SpaceStorageHTTP(t *testing.T) {

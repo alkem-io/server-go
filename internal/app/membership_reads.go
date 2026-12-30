@@ -17,7 +17,7 @@ type MembershipReadRepository interface {
 	MembershipRequestRecords(context.Context, []uuid.UUID) ([]*MembershipRequestRecord, error)
 	MembershipRequestTransitions(context.Context, []string) (map[string][]RequestTransition, error)
 	MembershipResourceRead(context.Context, uuid.UUID) (MembershipResource, error)
-	MembershipRequestsPage(context.Context, RequestPageInput) (admitted bool, total int, page []uuid.UUID, err error)
+	MembershipRequestsPage(context.Context, RequestPageInput) (admitted bool, total int, page []uuid.UUID, hasNext bool, err error)
 	PlatformFieldReader
 	ReadScope
 	// MembershipJoinPreview also reports whether the self-join's ancestor check refuses the space of the face.
@@ -36,7 +36,7 @@ type MembershipListInput struct {
 	ActorType *string
 	Terms     *string
 	State     *string
-	First     int32
+	First     int
 	AfterName *string
 	AfterAt   *time.Time
 	AfterID   *uuid.UUID
@@ -83,11 +83,10 @@ func MembershipMemberCursor(member MembershipMember) string {
 }
 
 func membershipListCursor(in MembershipListInput, first *int, maxFirst int, after *string) (MembershipListInput, error) {
-	limit, err := clampPage(first, maxFirst)
-	if err != nil {
+	if _, err := clampPage(first, maxFirst); err != nil {
 		return in, err
 	}
-	in.First = limit
+	in.First = *first
 	if after == nil {
 		return in, nil
 	}
@@ -113,19 +112,16 @@ func (s *MembershipService) Members(ctx context.Context, input MembershipListInp
 	var page *MembershipList
 	err = s.Reader.WithReadScope(ctx, func(ctx context.Context) error { // one bound session for the roster and its faces
 		if page, err = s.Repository.MembershipMembers(ctx, input); err == nil {
-			page, err = s.completeMembershipActors(ctx, page, first, after != nil, selection)
+			page, err = s.completeMembershipActors(ctx, page, after != nil, selection)
 		}
 		return err
 	})
 	return page, err
 }
 
-// completeMembershipActors pages the members and reads their faces through the actor-face reader.
-func (s *MembershipService) completeMembershipActors(ctx context.Context, page *MembershipList, first int, previous bool, selection SpaceSelection) (*MembershipList, error) {
-	page.HasPrevious, page.HasNext = previous, len(page.Members) > first
-	if page.HasNext {
-		page.Members = page.Members[:first]
-	}
+// completeMembershipActors reads the page's member faces through the actor-face reader.
+func (s *MembershipService) completeMembershipActors(ctx context.Context, page *MembershipList, previous bool, selection SpaceSelection) (*MembershipList, error) {
+	page.HasPrevious = previous
 	ids := make([]uuid.UUID, 0, len(page.Members))
 	for _, member := range page.Members {
 		ids = append(ids, member.ActorID)

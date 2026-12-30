@@ -28,8 +28,8 @@ func (f matrixDirectoryFixture) WithReadScope(ctx context.Context, run func(cont
 	return run(ctx)
 }
 
-func (f matrixDirectoryFixture) DirectoryActors(context.Context, app.DirectoryQuery) (bool, []app.DirectoryCursor, error) {
-	return f.allowed, f.rows, f.readErr
+func (f matrixDirectoryFixture) DirectoryActors(_ context.Context, query app.DirectoryQuery) (bool, []app.DirectoryCursor, bool, error) {
+	return f.allowed, f.rows[:min(query.First, len(f.rows))], len(f.rows) > query.First, f.readErr
 }
 
 func (f matrixDirectoryFixture) Profiles(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]app.SyncProfile, error) {

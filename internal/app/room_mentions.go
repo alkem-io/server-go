@@ -14,7 +14,7 @@ type RoomMentionCandidate struct {
 }
 
 func (d *ActorDirectory) MentionCandidates(ctx context.Context, room uuid.UUID, prefix string, first int, after *string, selection SpaceSelection) (*DirectoryPage, error) {
-	limit, err := clampPage(&first, mentionCandidatesPageLimit)
+	_, err := clampPage(&first, mentionCandidatesPageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +27,8 @@ func (d *ActorDirectory) MentionCandidates(ctx context.Context, room uuid.UUID, 
 	}
 	page := &DirectoryPage{HasPrevious: cursor != nil, GuestNames: make(map[uuid.UUID]string)}
 	err = d.Reader.WithReadScope(ctx, func(ctx context.Context) error {
-		allowed, rows, err := d.MentionRooms.RoomMentionCandidates(ctx, room, prefix, cursor, limit)
+		allowed, rows, hasNext, err := d.MentionRooms.RoomMentionCandidates(ctx, room, prefix, cursor, first)
+		page.HasNext = hasNext
 		switch {
 		case err != nil:
 			return err
@@ -35,9 +36,6 @@ func (d *ActorDirectory) MentionCandidates(ctx context.Context, room uuid.UUID, 
 			return domain.ErrForbidden
 		case len(rows) == 0:
 			return nil
-		}
-		if page.HasNext = len(rows) == int(limit); page.HasNext {
-			rows = rows[:limit-1]
 		}
 		ids := make([]uuid.UUID, 0, len(rows))
 		for _, row := range rows {

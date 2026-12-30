@@ -19,7 +19,7 @@ type DirectoryQuery struct {
 	Types []string
 	Terms *string
 	After *DirectoryCursor
-	Limit int32
+	First int
 }
 
 // DirectoryCursor is a directory row's place in creation order, and its opaque cursor.
@@ -51,13 +51,13 @@ type DirectoryPage struct {
 // (legacy usersPaginated), its rows the repository's, each face by its own verdict on the shared statement.
 type ActorDirectory struct {
 	Repo interface {
-		DirectoryActors(ctx context.Context, query DirectoryQuery) (bool, []DirectoryCursor, error)
+		DirectoryActors(ctx context.Context, query DirectoryQuery) (allowed bool, page []DirectoryCursor, hasNext bool, err error)
 		DirectoryActorKeys(ctx context.Context, ids []uuid.UUID, query DirectoryQuery) ([]uuid.UUID, error)
 		PlatformFieldReader
 	}
 	Reader       SubtreeRepository
 	MentionRooms interface {
-		RoomMentionCandidates(context.Context, uuid.UUID, string, *DirectoryCursor, int32) (bool, []RoomMentionCandidate, error)
+		RoomMentionCandidates(context.Context, uuid.UUID, string, *DirectoryCursor, int) (allowed bool, page []RoomMentionCandidate, hasNext bool, err error)
 	}
 }
 
@@ -66,11 +66,11 @@ func (d *ActorDirectory) Actors(ctx context.Context, ids []uuid.UUID, types []st
 	if ids != nil {
 		maxFirst = actorFacesByIDLimit
 	}
-	limit, err := clampPage(&first, maxFirst)
+	_, err := clampPage(&first, maxFirst)
 	if err != nil {
 		return nil, err
 	}
-	query := DirectoryQuery{Types: types, Terms: terms, Limit: limit}
+	query := DirectoryQuery{Types: types, Terms: terms, First: first}
 	if after != nil {
 		query.After, err = parseDirectoryCursor(*after)
 		if err != nil {
@@ -82,17 +82,14 @@ func (d *ActorDirectory) Actors(ctx context.Context, ids []uuid.UUID, types []st
 	}
 	page := &DirectoryPage{HasPrevious: after != nil, Headers: BootDocument{}}
 	err = d.Reader.WithReadScope(ctx, func(ctx context.Context) error {
-		allowed, rows, err := d.Repo.DirectoryActors(ctx, query)
+		allowed, rows, hasNext, err := d.Repo.DirectoryActors(ctx, query)
 		switch {
 		case err != nil:
 			return err
 		case !allowed:
 			return domain.ErrForbidden
 		}
-		if page.HasNext = len(rows) == int(limit); page.HasNext {
-			rows = rows[:limit-1]
-		}
-		if page.Rows = rows; len(rows) == 0 {
+		if page.Rows, page.HasNext = rows, hasNext; len(rows) == 0 {
 			return nil
 		}
 		ids := make([]uuid.UUID, len(rows))
@@ -119,13 +116,13 @@ func (d *ActorDirectory) actorFacesByID(ctx context.Context, ids []uuid.UUID, qu
 		return cmp.Or(a.At.Compare(b.At), slices.Compare(a.ID[:], b.ID[:]))
 	}
 	err := d.Reader.WithReadScope(ctx, func(ctx context.Context) (err error) {
-		if len(ids) >= int(query.Limit) {
+		if len(ids) > query.First {
 			if ids, err = d.Repo.DirectoryActorKeys(ctx, ids, query); err != nil {
 				return err
 			}
 		}
 		hi := 0 // the scan position over the ids stays inside the round
-		page.Rows, page.HasNext, err = CollectPage(ctx, int(query.Limit)-1, func(ctx context.Context, span int) (RoundRead[DirectoryCursor], error) {
+		page.Rows, page.HasNext, err = CollectPage(ctx, query.First, func(ctx context.Context, span int) (RoundRead[DirectoryCursor], error) {
 			part := ids[hi:min(hi+span, len(ids))]
 			hi += len(part)
 			read := RoundRead[DirectoryCursor]{Read: len(part), Done: hi == len(ids)}

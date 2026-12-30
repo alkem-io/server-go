@@ -458,7 +458,7 @@ At most eight searches are evaluated at once per core process; a search beyond t
 Two MCP tools read the same index (`internal/adapter/http/mcp_search.go`, `internal/adapter/http/mcp_templates.go`, `internal/app/search_mcp.go`):
 
 - `search_content(query, limit)` splits the query into at most five terms and runs the search above over every category as the calling actor. A bucket holds at most 8 hits (40 divided by the five categories), fewer when `limit` is lower. It returns one list of matches ordered by score, each with a type (`space`, `subspace`, `callout`, `post`, `memo`, `whiteboard`, `collabora_document`, `user`, `organization`), id, display name, the containing space and callout when the caller can see them, and a URL.
-- `navigate_templates` with `action: "search"` ranks templates by name, description and tags, optionally within one innovation pack or one template type; `limit` defaults to 20 and is held between 1 and 50. A hit is returned only when the caller has `READ` on both the template and its pack, and only templates of listed packs are returned. It answers as unavailable until the alias points at the compiled index.
+- `navigate_templates` with `action: "search"` ranks templates by name, description and tags, optionally within one innovation pack or one template type; `limit` defaults to 20, a value below 1 is invalid and one above 500 is held at 500. A hit is returned only when the caller has `READ` on both the template and its pack, and only templates of listed packs are returned. It answers as unavailable until the alias points at the compiled index.
 
 ### Message search
 

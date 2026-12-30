@@ -128,10 +128,10 @@ func (r membershipRoles) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[u
 }
 
 // DirectCandidates reads, in one snapshot, the caller's verdict on each grant privilege the role's declarations name on
-// the resource and one round of the first limit candidates after the input's cursor, each marked eligible when setRoles
-// would accept it from the caller.
-func (s *Store) DirectCandidates(ctx context.Context, input app.MembershipListInput, limit int32) ([]app.DirectCandidate, map[app.AuthorizationPrivilege]bool, error) {
-	var candidates []app.DirectCandidate
+// the resource and one app.CollectPage round of span candidates after the input's scan position: the ones setRoles would
+// accept from the caller leave the store, and the scan position moves past every candidate read, rejected ones included.
+func (s *Store) DirectCandidates(ctx context.Context, input *app.MembershipListInput, span int) (app.RoundRead[app.DirectCandidate], map[app.AuthorizationPrivilege]bool, error) {
+	var read app.RoundRead[app.DirectCandidate]
 	allowed := map[app.AuthorizationPrivilege]bool{}
 	resource, role := input.Resource, *input.Role
 	err := s.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
@@ -157,26 +157,20 @@ func (s *Store) DirectCandidates(ctx context.Context, input app.MembershipListIn
 				held = append(held, string(d.Privilege))
 			}
 		}
-		params := sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: input.ActorType, Terms: input.Terms,
-			Allowed: held, AfterID: input.AfterID, AfterUnpromoted: input.AfterUnpromoted, AfterName: input.AfterName}
-		// a rejected candidate stays inside the scan: only the ones setRoles would accept leave the store
-		return keysetRounds(ctx, limit, func(ctx context.Context, span int32) (int, bool, error) {
-			params.PageLimit = span
-			rows, err := bound.q.DirectCandidates(ctx, params)
-			if err != nil {
-				return 0, true, mapErr(err)
+		rows, err := bound.q.DirectCandidates(ctx, sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: input.ActorType,
+			Terms: input.Terms, Allowed: held, AfterID: input.AfterID, AfterUnpromoted: input.AfterUnpromoted, AfterName: input.AfterName,
+			PageLimit: int32(span)}) //nolint:gosec // spans start at the clamped page size
+		if err != nil {
+			return mapErr(err)
+		}
+		for _, row := range rows {
+			input.AfterID, input.AfterName, input.AfterUnpromoted = &row.ID, &row.DisplayName, &row.Unpromoted
+			if row.Eligible {
+				read.Rows = append(read.Rows, app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, Unpromoted: row.Unpromoted})
 			}
-			for _, row := range rows {
-				params.AfterID, params.AfterName, params.AfterUnpromoted = &row.ID, &row.DisplayName, &row.Unpromoted
-				if row.Eligible {
-					candidates = append(candidates, app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, Unpromoted: row.Unpromoted})
-				}
-				if len(candidates) == int(limit) {
-					return len(rows), true, nil
-				}
-			}
-			return len(rows), false, nil
-		})
+		}
+		read.Read = len(rows)
+		return nil
 	})
-	return candidates, allowed, err
+	return read, allowed, err
 }

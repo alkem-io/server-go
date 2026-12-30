@@ -25,7 +25,6 @@ type ActivityRow struct {
 	Payload     json.RawMessage
 	MessageText *string
 	CreatedAt   time.Time
-	Visible     bool
 }
 
 type ActivityQuery struct {
@@ -36,7 +35,7 @@ type ActivityQuery struct {
 	ExcludeTypes []string
 	AfterCreated *time.Time
 	AfterRow     *int64
-	Limit        int32
+	First        int
 	MessageText  bool
 	Total        bool // count the cursor-free readable filtered rows in the same statement
 	SpaceRead    bool // require READ on Space itself in the same statement
@@ -62,7 +61,8 @@ type activityCursor struct {
 
 type ActivityReadRepository interface {
 	ReadScope
-	ActivityPage(context.Context, ActivityQuery) ([]ActivityRow, int, error)
+	// ActivityPage reads the first q.First rows the caller may see in CollectPage rounds and whether one follows them
+	ActivityPage(context.Context, ActivityQuery) (rows []ActivityRow, hasNext bool, total int, err error)
 }
 
 type ActivityRead struct {
@@ -78,11 +78,11 @@ const (
 
 // Page reads the authorized activity rows and faces their distinct references in one batch; maxFirst is the list's maximum.
 func (s *ActivityRead) Page(ctx context.Context, q ActivityQuery, selection SpaceSelection, first, maxFirst int, after *string) (*ActivityPageResult, error) {
-	limit, err := clampPage(&first, maxFirst)
+	_, err := clampPage(&first, maxFirst)
 	if err != nil {
 		return nil, err
 	}
-	q.Limit = limit
+	q.First = first
 	if after != nil {
 		var cursor activityCursor
 		raw, err := base64.RawURLEncoding.DecodeString(*after)
@@ -93,23 +93,21 @@ func (s *ActivityRead) Page(ctx context.Context, q ActivityQuery, selection Spac
 	}
 	page := &ActivityPageResult{HasPrevious: after != nil}
 	err = s.Repo.WithReadScope(ctx, func(ctx context.Context) error {
-		rows, total, err := s.Repo.ActivityPage(ctx, q)
+		rows, hasNext, total, err := s.Repo.ActivityPage(ctx, q)
 		if err != nil {
 			return fmt.Errorf("activity page: %w", err)
 		}
 		if q.Total {
 			page.Total = &total
 		}
-		page.HasNext = len(rows) > first
+		page.HasNext = hasNext
 		ids := map[uuid.UUID]struct{}{}
-		for _, row := range rows[:min(first, len(rows))] {
+		for _, row := range rows { // the page's cursors are its served rows'
 			cursor := encodeJSONCursor(activityCursor{At: row.CreatedAt, Row: row.RowID})
 			page.Start = cmp.Or(page.Start, &cursor)
-			page.End = &cursor // a short or entirely masked page still advances past its candidates.
-			if row.Visible {
-				page.Rows = append(page.Rows, ActivityItem{row, cursor})
-				ids[row.ActorID], ids[row.SubjectID], ids[row.ScopeID] = struct{}{}, struct{}{}, struct{}{}
-			}
+			page.End = &cursor
+			page.Rows = append(page.Rows, ActivityItem{row, cursor})
+			ids[row.ActorID], ids[row.SubjectID], ids[row.ScopeID] = struct{}{}, struct{}{}, struct{}{}
 		}
 		if len(ids) == 0 || selection.Fields == nil {
 			return nil

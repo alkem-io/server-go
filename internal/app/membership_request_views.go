@@ -105,7 +105,7 @@ type RequestPageInput struct {
 	State           *string
 	AfterCreated    *time.Time
 	AfterID         *uuid.UUID
-	Limit           int32
+	First           int
 	Total           bool // totalCount is selected: the page statement also decides every request for the readable total
 }
 
@@ -146,17 +146,17 @@ func (s *MembershipService) RequestsPage(ctx context.Context, in RequestPageInpu
 	if (in.Resource == nil) == (in.Actor == nil) {
 		return nil, domain.ErrInvalid
 	}
-	limit, err := clampPage(&first, requestsPageLimit)
+	_, err := clampPage(&first, requestsPageLimit)
 	if err != nil {
 		return nil, err
 	}
-	in.Limit = limit
+	in.First = first
 	if in.AfterCreated, in.AfterID, err = keysetAfter(after); err != nil {
 		return nil, err
 	}
 	page := &RequestPage{}
 	err = s.Repository.WithReadScope(ctx, func(ctx context.Context) error {
-		admitted, total, rows, err := s.Repository.MembershipRequestsPage(ctx, in)
+		admitted, total, rows, hasNext, err := s.Repository.MembershipRequestsPage(ctx, in)
 		switch {
 		case err != nil:
 			return err
@@ -165,8 +165,7 @@ func (s *MembershipService) RequestsPage(ctx context.Context, in RequestPageInpu
 		case !admitted:
 			return domain.ErrForbidden
 		}
-		page.Total, page.HasNext = total, len(rows) > first
-		page.IDs = rows[:min(len(rows), first)]
+		page.Total, page.HasNext, page.IDs = total, hasNext, rows
 		if page.Views, err = s.RequestViews(ctx, page.IDs, true); err != nil {
 			return err
 		}

@@ -36,12 +36,14 @@ func (t rootedTree) HierarchyRoot(_ context.Context, actor, root uuid.UUID, _ *u
 	return t.spaces(actor, root)
 }
 
-func (rootedTree) HierarchySpaces(context.Context, uuid.UUID, []uuid.UUID) ([]HierarchyNode, error) {
+func (t rootedTree) HierarchyBelow(uuid.UUID) HierarchyBelow { return t }
+
+func (rootedTree) Spaces(context.Context, []uuid.UUID) ([]HierarchyNode, error) {
 	return nil, errors.New("unexpected space read")
 }
 
-func (rootedTree) HierarchyRooms(context.Context, HierarchyRoomsQuery) (HierarchyRoomSpan, error) {
-	return HierarchyRoomSpan{}, errors.New("unexpected room read")
+func (rootedTree) Rooms(context.Context, HierarchyRoomsQuery) ([]HierarchyNode, error) {
+	return nil, errors.New("unexpected room read")
 }
 
 func TestNativeV01HierarchyBindsRequestedRootBeforeDiscovery(t *testing.T) {

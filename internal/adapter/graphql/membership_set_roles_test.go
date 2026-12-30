@@ -299,7 +299,8 @@ type directCandidatesResponse struct {
 	Data *struct {
 		Candidates struct {
 			Edges []struct {
-				Node struct {
+				Cursor string `json:"cursor"`
+				Node   struct {
 					ID        uuid.UUID `json:"id"`
 					ActorType string    `json:"actorType"`
 				} `json:"node"`

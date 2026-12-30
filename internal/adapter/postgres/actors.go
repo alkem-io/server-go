@@ -10,12 +10,13 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-// ListActorsAdmin satisfies app.ActorAdminRepository: the page in rounds of its span, the windowed rows up to first, and the
-// total in its own statement when filter.Total selects it.
-func (s *Store) ListActorsAdmin(ctx context.Context, filter app.ActorAdminFilter, first int, after *app.ActorAdminCursor) ([]app.ActorAdminRow, int, error) {
+// ListActorsAdmin satisfies app.ActorAdminRepository: the page of first rows in app.CollectPage rounds, whether a row
+// follows it, and the total in its own statement when filter.Total selects it.
+func (s *Store) ListActorsAdmin(ctx context.Context, filter app.ActorAdminFilter, first int, after *app.ActorAdminCursor) ([]app.ActorAdminRow, bool, int, error) {
 	type page struct {
-		rows  []app.ActorAdminRow
-		total int
+		rows    []app.ActorAdminRow
+		hasNext bool
+		total   int
 	}
 	read, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (p page, err error) {
 		types := make([]sqlc.AuthzEntityType, len(filter.Types))
@@ -32,22 +33,22 @@ func (s *Store) ListActorsAdmin(ctx context.Context, filter app.ActorAdminFilter
 		if after != nil {
 			params.AfterHandle, params.AfterCreated, params.AfterID = &after.Handle, after.CreatedAt, &after.ID
 		}
-		limit := int32(first) //nolint:gosec // the app requests at most its page maximum plus the next-page sentinel
-		err = keysetRounds(ctx, limit, func(ctx context.Context, span int32) (int, bool, error) {
-			params.Span, params.Need = span, limit-int32(len(p.rows)) //nolint:gosec // at most limit rows are kept
+		kept := 0
+		p.rows, p.hasNext, err = app.CollectPage(ctx, first, func(ctx context.Context, span int) (read app.RoundRead[app.ActorAdminRow], err error) {
+			// the window faces only the rows the page and its next-page row still need
+			params.Span, params.Need = int32(span), int32(first+1-kept) //nolint:gosec // spans start at the clamped page size
 			rows, err := bound.q.ListActorsAdmin(ctx, params)
 			if err != nil {
-				return 0, true, mapErr(err)
+				return read, mapErr(err)
 			}
-			kept, scanned, err := actorAdminRows(rows)
-			if err != nil || len(rows) == 0 {
-				return 0, true, err
+			if read.Rows, read.Read, err = actorAdminRows(rows); err != nil || len(rows) == 0 {
+				return read, err
 			}
-			p.rows = append(p.rows, kept...)
+			kept += len(read.Rows)
 			if last := rows[len(rows)-1]; last.ID != nil {
 				params.AfterHandle, params.AfterCreated, params.AfterID = last.Handle, last.CreatedAt, last.ID
 			}
-			return scanned, len(p.rows) == first, nil
+			return read, nil
 		})
 		if err != nil || !filter.Total {
 			return p, err
@@ -61,9 +62,9 @@ func (s *Store) ListActorsAdmin(ctx context.Context, filter app.ActorAdminFilter
 		return p, mapErr(err)
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, false, 0, err
 	}
-	return read.rows, read.total, nil
+	return read.rows, read.hasNext, read.total, nil
 }
 
 // ListableActorKinds satisfies app.ActorAdminRepository.

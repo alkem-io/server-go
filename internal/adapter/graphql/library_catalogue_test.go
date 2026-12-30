@@ -274,6 +274,67 @@ func TestCatalogueAdminListsAndHubsOverHTTP(t *testing.T) {
 	require.Equal(t, "VALIDATION", invalid.Errors[0].Extensions.Code, "subspaces cannot be added to a hub")
 }
 
+const hubCursors = `query($scope: UUID, $terms: [String!], $first: Int, $after: String) {
+ library(filter: { itemType: INNOVATION_HUB, scope: $scope, terms: $terms }, first: $first, after: $after) {
+  totalCount edges { cursor node { id } } pageInfo { hasNextPage endCursor } } }`
+
+// The hubs' public library and the platform admin's hub catalogue follow the shared paging rule (#237): hubs the viewer
+// may not see between the visible ones and at the end never anchor a page or make a next page. The public library hides
+// the unlisted and the non-public hubs (a hub declares no promote fact, so there is no promoted group); the admin
+// catalogue lists every hub newest first, and its term leaves the others out.
+func TestLibraryHubsServeTheirLastRowsCursorOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newTemplatesFixture(t)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		_, err := f.pool.Exec(t.Context(), statement, args...)
+		require.NoError(t, err)
+	}
+	hub := func(name, scope string, listed bool, year int) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_entity_with_profile('innovation_hub',$1,$2,$3,NULL,NULL,$4)`,
+			f.account, "cursor-hub-"+uuid.NewString(), name, f.owner.Requester).Scan(&id))
+		exec(`INSERT INTO innovation_hub(id,subdomain,listed,discovery_scope) VALUES($1,$2,$3,$4)`, id, "hub-"+id.String()[24:], listed, scope)
+		dateAndTag(t, f, id, time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC))
+		return id
+	}
+	// newest first: shown hubs with hidden ones between them, then a tail of hidden ones only
+	newest := hub("Shown hub 2030", "public", true, 2030)
+	hub("Other hub 2029", "public", false, 2029)
+	second := hub("Shown hub 2028", "public", true, 2028)
+	hub("Other hub 2027", "own_organization", true, 2027)
+	hub("Other hub 2026", "direct_link", false, 2026)
+	third := hub("Shown hub 2025", "public", true, 2025)
+	fourth := hub("Shown hub 2024", "public", true, 2024)
+	hub("Other hub 2023", "public", false, 2023)
+	oldest := hub("Shown hub 2022", "public", true, 2022)
+	hub("Other hub 2021", "own_organization", false, 2021)
+	hub("Other hub 2020", "direct_link", true, 2020)
+	hub("Other hub 2019", "public", false, 2019)
+	var id uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (g->>'user_id')::uuid FROM create_user_graph(NULL,$1,'Cursor','Admin','Cursor admin') g`,
+		uuid.NewString()+"@example.test").Scan(&id))
+	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'content-full-access')`, id)
+	admin := app.ActorContext{Requester: id, Effective: id}
+	ask := func(actor app.ActorContext, scope *uuid.UUID, terms []string, expected int) func(int, *string) chunkPage {
+		return func(first int, after *string) chunkPage {
+			answer := f.request(t, actor, hubCursors, map[string]any{"scope": scope, "terms": terms, "first": first, "after": after})
+			require.Empty(t, answer.Errors, "%+v", answer.Errors)
+			var page chunkPage
+			require.NoError(t, json.Unmarshal(answer.Data["library"], &page))
+			require.Equal(t, expected, *page.TotalCount, "the total is the walk's length")
+			return page
+		}
+	}
+	shown := []uuid.UUID{newest, second, third, fourth, oldest}
+	for _, viewer := range []app.ActorContext{{Anonymous: true}, f.stranger} {
+		assertServedCursors(t, shown, []int{1, 2, 3, 4, 7}, ask(viewer, nil, nil, len(shown)))
+	}
+	platform := entity.PlatformID
+	assertServedCursors(t, shown, []int{1, 2, 3, 4, 7}, ask(admin, &platform, []string{"Shown"}, len(shown)))
+}
+
 func TestHostedPackAndTemplatePickerUsesAccountDiscoveryOverHTTP(t *testing.T) {
 	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newTemplatesFixture(t)

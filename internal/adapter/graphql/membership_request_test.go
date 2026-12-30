@@ -167,13 +167,13 @@ func TestRequestsPageOverHTTP(t *testing.T) {
 
 	t.Run("one snapshot per read scope", func(t *testing.T) { // a request's page, views and faces agree
 		ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
-		in := app.RequestPageInput{Resource: &f.space, Limit: 501, Total: true}
+		in := app.RequestPageInput{Resource: &f.space, First: 500, Total: true}
 		require.NoError(t, f.store.WithReadScope(ctx, func(ctx context.Context) error {
-			_, before, _, err := f.store.MembershipRequestsPage(ctx, in)
+			_, before, _, _, err := f.store.MembershipRequestsPage(ctx, in)
 			require.NoError(t, err)
 			late, _ := inviteUser(t, f.pool, "Late invitee")
 			f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{late}}) // committed by its own request mid-scope
-			_, after, _, err := f.store.MembershipRequestsPage(ctx, in)
+			_, after, _, _, err := f.store.MembershipRequestsPage(ctx, in)
 			require.NoError(t, err)
 			require.Equal(t, before, after, "the scope's later statements read its first statement's snapshot")
 			return nil

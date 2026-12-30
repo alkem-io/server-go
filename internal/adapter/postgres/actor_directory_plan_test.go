@@ -47,14 +47,14 @@ func TestDirectoryActorsReadAgentsOncePerSpanAndNotForUsers(t *testing.T) {
 			return n
 		}
 		before := agentReads()
-		allowed, page, err := b.DirectoryActors(ctx, app.DirectoryQuery{Types: []string{"user"}, Limit: 5})
+		allowed, page, _, err := b.DirectoryActors(ctx, app.DirectoryQuery{Types: []string{"user"}, First: 5})
 		require.NoError(t, err)
 		require.True(t, allowed)
 		require.Len(t, page, 5)
 		require.Zero(t, agentReads()-before, "a page of users never touches the agent table")
 
 		before = agentReads()
-		allowed, page, err = b.DirectoryActors(ctx, app.DirectoryQuery{Types: []string{"virtual_contributor"}, Limit: 5})
+		allowed, page, _, err = b.DirectoryActors(ctx, app.DirectoryQuery{Types: []string{"virtual_contributor"}, First: 5})
 		require.NoError(t, err)
 		require.True(t, allowed)
 		require.Len(t, page, 5)

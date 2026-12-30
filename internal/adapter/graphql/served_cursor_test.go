@@ -10,10 +10,12 @@ import (
 // assertServedCursors is the one test of the paging rule every round-based list follows (alkem-io/server-go#237,
 // app.CollectPage): the public cursor is the last row actually served, scan progress stays internal. expected is the
 // list the viewer may see, in order, read straight from the tables; the fixture must hide rows the viewer may not see
-// in the middle of it (gaps) and at its end (a tail of rejected rows). For each page size the walk must serve every
-// expected row once and in order, end with hasNextPage false and give no cursor on an empty page, and a page that is
-// reported to have a next page must be followed by at least one more served row, so a rejected tail never makes a
-// phantom next page.
+// in the middle of it (gaps) and at its end (a tail of rejected rows). The document must select `edges{cursor node{id}}`.
+// For each page size the walk must serve every expected row once and in order, and every page must be full unless it
+// is the last; the page's endCursor must be exactly the cursor of its last edge (so a cursor on a hidden row, which
+// still passes an id-order check, fails), nil on an empty page; a page that reports a next page must be followed by at
+// least one more served row, so a rejected tail never makes a phantom next page; and the first request of the walk
+// must not depend on anything but its own arguments.
 func assertServedCursors(t *testing.T, expected []uuid.UUID, sizes []int, ask func(first int, after *string) chunkPage) {
 	t.Helper()
 	require.NotEmpty(t, expected)
@@ -26,14 +28,19 @@ func assertServedCursors(t *testing.T, expected []uuid.UUID, sizes []int, ask fu
 			ids := page.ids()
 			if len(ids) == 0 {
 				require.False(t, page.PageInfo.HasNextPage, "an empty page has no next page (size %d)", size)
+				require.Nil(t, page.PageInfo.EndCursor, "an empty page has no cursor (size %d)", size)
 				break
 			}
 			require.LessOrEqual(t, len(ids), size)
+			last := page.Edges[len(page.Edges)-1].Cursor
+			require.NotEmpty(t, last, "the document selects the edge cursor (size %d)", size)
 			require.NotNil(t, page.PageInfo.EndCursor, "a page with rows has the cursor of its last row (size %d)", size)
+			require.Equal(t, last, *page.PageInfo.EndCursor, "the page cursor is the cursor of the last row served, never of a rejected row (size %d)", size)
 			walked = append(walked, ids...)
 			if !page.PageInfo.HasNextPage {
 				break
 			}
+			require.Len(t, ids, size, "a page that has a next page is full (size %d)", size)
 			require.Less(t, len(walked), len(expected), "hasNextPage after the last visible row is a phantom next page (size %d)", size)
 			after = page.PageInfo.EndCursor
 		}

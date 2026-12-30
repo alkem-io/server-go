@@ -87,7 +87,7 @@ func TestNotificationsReadOnlyTheirPageOverHTTP(t *testing.T) {
 			EndCursor   *string
 		}
 	}
-	const query = `query($first:Int,$after:String){notifications(first:$first,after:$after){edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+	const query = `query($first:Int,$after:String){notifications(first:$first,after:$after){edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 	list := func(first int, after *string) ([]uuid.UUID, page) {
 		var p page
 		f.request(t, owner, query, map[string]any{"first": first, "after": after}).read(t, "notifications", &p)
@@ -268,8 +268,9 @@ func TestNotificationRecipientsDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	listed, next, _ = preview(1000, nil)
 	require.Equal(t, expected[:500], listed)
 	require.NotNil(t, next, "a request above the page maximum gets 500 and a next page")
-	// assertServedCursors' rule, mirrored because a preview's last page carries no end cursor (endCursor comes only with
-	// a next page): every recipient once and in order, and no next page after the last one served
+	// assertServedCursors' rule, mirrored because a preview has no edges and its last page carries no end cursor (endCursor
+	// comes only with a next page): every recipient once and in order, every page with a next page full, and no next page
+	// after the last one served
 	for _, size := range []int{7, 50, 333, 500} {
 		var walked []uuid.UUID
 		var after *string
@@ -281,10 +282,20 @@ func TestNotificationRecipientsDecideOnlyTheirPageOverHTTP(t *testing.T) {
 			if next == nil {
 				break
 			}
-			require.NotEmpty(t, listed, "a next page follows a served recipient (size %d)", size)
+			require.Len(t, listed, size, "a page that has a next page is full (size %d)", size)
 			require.Less(t, len(walked), len(expected), "a next page after the last recipient is a phantom (size %d)", size)
 			after = next
 		}
 		require.Equal(t, expected, walked, "paging by %d lists every recipient once, in order", size)
 	}
+	// The cursor is sealed, so its anchor is checked by making hidden rows visible between pages: the page ends at
+	// members[99], its lookahead read past the gap of members 100-109, who then turn the updates back on. The next page
+	// starts with them only if the cursor is the last recipient served; a cursor on the scan position skips them.
+	listed, next, _ = preview(100, nil)
+	require.Equal(t, members[:100], listed)
+	require.NotNil(t, next)
+	_, err = pool.Exec(ctx, `DELETE FROM notification_preference WHERE user_id = ANY($1)`, members[100:110])
+	require.NoError(t, err)
+	listed, _, _ = preview(10, next)
+	require.Equal(t, members[100:110], listed, "the next page starts after the last recipient served, not after the rows its page read past")
 }

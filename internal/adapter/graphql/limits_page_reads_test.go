@@ -344,7 +344,7 @@ func TestMembersReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.Equal(t, users, pageWalk(t, f, f.admin, document, "members", 500, vars(500, nil, nil)))
 	// hidden agents between the users and after the last one ('9999 agent'): every user once, no phantom next page
 	assertServedCursors(t, users, servedSizes, servedPages(t, f, f.admin, `query($resource:UUID!,$first:Int,$after:String,$terms:String){
- members(resource:$resource,first:$first,after:$after,terms:$terms){edges{node{id}} pageInfo{hasNextPage endCursor}}}`, "members",
+ members(resource:$resource,first:$first,after:$after,terms:$terms){edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`, "members",
 		map[string]any{"resource": f.space, "terms": tag}))
 }
 
@@ -386,9 +386,9 @@ func TestRequestsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	handler, trace := pageReadServer(t, f.pool, "MembershipRequestsPage", "MembershipRequestsTotal")
 	f.handler = handler
 	const document = `query($resource:UUID,$actor:UUID,$first:Int,$after:String){requests(resource:$resource,actor:$actor,first:$first,after:$after){
- edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+ edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 	const counted = `query($resource:UUID,$actor:UUID,$first:Int){requests(resource:$resource,actor:$actor,first:$first){
- totalCount edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+ totalCount edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 
 	resource := func(first int, after any) map[string]any {
 		return map[string]any{"resource": f.space, "first": first, "after": after}
@@ -477,9 +477,9 @@ func TestAdminTransferActorsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	handler, trace := pageReadServer(t, f.pool, "ListActorsAdmin", "ListActorsAdminTotal")
 	f.handler = handler
 	const document = `query($terms:String,$accept:Boolean,$first:Int,$after:String){actors(filter:{types:["user"],terms:$terms,canAcceptTransfer:$accept},
- first:$first,after:$after){edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+ first:$first,after:$after){edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 	const counted = `query($terms:String,$accept:Boolean,$first:Int){actors(filter:{types:["user"],terms:$terms,canAcceptTransfer:$accept},first:$first){
- totalCount edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+ totalCount edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 
 	round := func(label string, want []uuid.UUID, variables map[string]any) {
 		page, ids, _ := pageRead(t, f, operator, document, "actors", variables)
@@ -539,7 +539,7 @@ func TestAdminTransferActorsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	for _, email := range []string{"xfer-" + tag + "-1@", "xfer-" + tag} {
 		trace.forget("ListActorsAdmin")
 		_, ids, _ = pageRead(t, f, operator, `query($email:String){actors(filter:{types:["user"],email:$email},first:50){
- edges{node{id}} pageInfo{hasNextPage endCursor}}}`, "actors", map[string]any{"email": email})
+ edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`, "actors", map[string]any{"email": email})
 		decided := trace.verdicts(t, f.pool, operator, "ListActorsAdmin")
 		t.Logf("admin email filter, %d matches on the page, %d users: %d verdicts", len(ids), users, decided)
 		if email == "xfer-"+tag+"-1@" { // one match: the rows the address matched are decided, not the 802 covered users
@@ -566,7 +566,7 @@ func TestActorFacesByIDReadOnlyTheirPageOverHTTP(t *testing.T) {
 	handler, trace := pageReadServer(t, f.pool, "ReadSubtreePage", "ReadKeyedFaces", "ReadCardFaces")
 	f.handler = handler
 	const document = `query($ids:[UUID!]!,$first:Int,$after:String){actors(filter:{ids:$ids},first:$first,after:$after){
- edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+ edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 	faced := func() (sum int64) {
 		for _, rows := range trace.take() {
 			sum += rows
@@ -679,7 +679,7 @@ func TestActorDirectoryReadsOnlyItsPageOverHTTP(t *testing.T) {
 	handler, trace := pageReadServer(t, f.pool, "DirectoryActors")
 	f.handler = handler
 	const document = `query($types:[String!],$first:Int,$after:String){actors(filter:{types:$types},first:$first,after:$after){
- edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+ edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 	vars := func(first int, after string) map[string]any {
 		return map[string]any{"types": kinds, "first": first, "after": after}
 	}
@@ -722,7 +722,7 @@ func TestMentionCandidatesReadOnlyTheirPageOverHTTP(t *testing.T) {
 	handler, trace := pageReadServer(t, f.pool, "RoomMentionCandidates")
 	f.handler = handler
 	const document = `query($room:UUID!,$prefix:String!,$first:Int!,$after:String){mentionCandidates(room:$room,prefix:$prefix,first:$first,after:$after){
- edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+ edges{cursor node{id}} pageInfo{hasNextPage endCursor}}}`
 	vars := func(prefix string, first int, after string) map[string]any {
 		return map[string]any{"room": f.room, "prefix": prefix, "first": first, "after": after}
 	}

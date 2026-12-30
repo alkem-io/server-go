@@ -40,9 +40,8 @@ type IdentityReadService struct {
 	}
 }
 
-// Identities filters the provider's listing by verification under PLATFORM_USERS_ADMIN, reading provider pages from the
-// cursor's position until first matches and a lookahead are found or the provider has no more; hasNextPage holds while a
-// lookahead match remains.
+// Identities filters the provider's listing by verification under PLATFORM_USERS_ADMIN, reading it from the cursor's
+// position in the rounds of CollectPage until first matches and one more are found or the provider has no more.
 func (s *IdentityReadService) Identities(ctx context.Context, verification string, first int, after *string) (*IdentityPage, error) {
 	if _, err := clampPage(&first, identitiesPageLimit); err != nil {
 		return nil, err
@@ -61,44 +60,54 @@ func (s *IdentityReadService) Identities(ctx context.Context, verification strin
 	case !allowed:
 		return nil, domain.ErrForbidden
 	}
-	return s.scan(ctx, at, verification, first)
-}
-
-// scan reads provider pages from at and stops at the lookahead match; the public cursor is always the last edge served, never the
-// lookahead. Otherwise the page ends at its last edge when the provider has no more (#237: no window of pages ends it short).
-func (s *IdentityReadService) scan(ctx context.Context, at identityPosition, verification string, first int) (*IdentityPage, error) {
-	page, next := &IdentityPage{Edges: []IdentityEdge{}}, &at
-	for read := 0; next != nil; read++ {
-		size := 0 // a verification filter reads whole provider pages; without one, every row read is an edge or the lookahead
-		if verification == "" {
-			size = next.Offset + first + 1 - len(page.Edges)
-		}
-		rows, token, err := s.Provider.ListIdentities(ctx, next.Token, size)
-		switch {
-		case err == nil:
-		case read == 0 && next.Token != "" && errors.Is(err, domain.ErrInvalid): // the provider refused the caller's cursor
-			return nil, fmt.Errorf("identity cursor: %w (%s)", domain.ErrInvalid, err.Error())
-		default: // any other provider failure is the provider's: one public cause, the upstream detail kept as text
-			return nil, fmt.Errorf("identity provider: %w (%s)", domain.ErrUnavailable, err.Error())
-		}
-		for i := next.Offset; i < len(rows); i++ {
-			if !identityMatches(rows[i], verification) {
-				continue
-			}
-			if len(page.Edges) == first { // the lookahead match proves a next page; the cursor is the last edge served
-				page.HasNext, page.EndCursor = true, &page.Edges[first-1].Cursor
-				return page, nil
-			}
-			page.Edges = append(page.Edges, IdentityEdge{Identity: rows[i], Cursor: encodeJSONCursor(identityPosition{Token: next.Token, Offset: i + 1})})
-		}
-		if next = nil; token != "" {
-			next = &identityPosition{Token: token}
-		}
+	edges, hasNext, err := CollectPage(ctx, first, s.round(at, verification))
+	if err != nil {
+		return nil, err
 	}
-	if n := len(page.Edges); n > 0 {
-		page.EndCursor = &page.Edges[n-1].Cursor
+	page := &IdentityPage{Edges: edges, HasNext: hasNext}
+	if n := len(edges); n > 0 {
+		page.EndCursor = &edges[n-1].Cursor
 	}
 	return page, nil
+}
+
+// round reads at least span identities of the provider's listing from at, the scan position it keeps and moves past every
+// identity it reads: provider pages are keyset pages, so a position is a page's token and the offset read within it, and a
+// matching identity's cursor is the position just after it. Without a filter every identity is an edge, so a round reads
+// exactly its span; with one it reads whole provider pages, one provider call each, and never reads a page twice.
+func (s *IdentityReadService) round(at identityPosition, verification string) func(context.Context, int) (RoundRead[IdentityEdge], error) {
+	calls := 0
+	return func(ctx context.Context, span int) (RoundRead[IdentityEdge], error) {
+		var read RoundRead[IdentityEdge]
+		for read.Read < span {
+			size := 0
+			if verification == "" {
+				size = at.Offset + span - read.Read
+			}
+			rows, token, err := s.Provider.ListIdentities(ctx, at.Token, size)
+			switch {
+			case err == nil:
+			case calls == 0 && at.Token != "" && errors.Is(err, domain.ErrInvalid): // the provider refused the caller's cursor
+				return read, fmt.Errorf("identity cursor: %w (%s)", domain.ErrInvalid, err.Error())
+			default: // any other provider failure is the provider's: one public cause, the upstream detail kept as text
+				return read, fmt.Errorf("identity provider: %w (%s)", domain.ErrUnavailable, err.Error())
+			}
+			calls++
+			for ; at.Offset < len(rows); at.Offset++ {
+				read.Read++
+				if identityMatches(rows[at.Offset], verification) {
+					read.Rows = append(read.Rows, IdentityEdge{Identity: rows[at.Offset],
+						Cursor: encodeJSONCursor(identityPosition{Token: at.Token, Offset: at.Offset + 1})})
+				}
+			}
+			if token == "" {
+				read.Done = true
+				break
+			}
+			at = identityPosition{Token: token}
+		}
+		return read, nil
+	}
 }
 
 // identityMatches is legacy's filter on the first verifiable address: VERIFIED is a verified address, UNVERIFIED an address

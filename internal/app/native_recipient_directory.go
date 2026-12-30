@@ -17,7 +17,7 @@ type MatrixRecipient struct {
 type MatrixRecipientDirectory struct {
 	Rows interface {
 		ReadScope
-		DirectoryActors(context.Context, DirectoryQuery) (bool, []DirectoryCursor, error)
+		DirectoryActors(context.Context, DirectoryQuery) (allowed bool, page []DirectoryCursor, hasNext bool, err error)
 	}
 	Profiles NativeSyncProfiles
 }
@@ -34,19 +34,19 @@ func (d *MatrixRecipientDirectory) Search(ctx context.Context, actor uuid.UUID, 
 	results := make([]MatrixRecipient, 0, limit)
 	var limited bool
 	err := d.Rows.WithReadScope(ctx, func(ctx context.Context) error {
-		allowed, rows, err := d.Rows.DirectoryActors(ctx, DirectoryQuery{Types: []string{"user"}, Terms: &term, Limit: limit + 1})
+		// a limit of 0 serves no result and only says whether one matches, as Synapse does
+		allowed, rows, hasNext, err := d.Rows.DirectoryActors(ctx, DirectoryQuery{Types: []string{"user"}, Terms: &term, First: max(int(limit), 1)})
 		if err != nil {
 			return err
 		}
 		if !allowed {
 			return domain.ErrForbidden
 		}
-		limited = len(rows) > int(limit)
-		if len(rows) == 0 {
+		if limited = hasNext || len(rows) > int(limit); len(rows) == 0 || limit == 0 {
 			return nil
 		}
-		ids := make([]uuid.UUID, min(len(rows), int(limit)))
-		for i, row := range rows[:len(ids)] {
+		ids := make([]uuid.UUID, len(rows))
+		for i, row := range rows {
 			ids[i] = row.ID
 		}
 		profiles, err := d.Profiles.Profiles(ctx, actor, ids)
