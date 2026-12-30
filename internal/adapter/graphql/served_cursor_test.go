@@ -14,13 +14,14 @@ import (
 // For each page size the walk must serve every expected row once and in order, and every page must be full unless it
 // is the last; the page's endCursor must be exactly the cursor of its last edge (so a cursor on a hidden row, which
 // still passes an id-order check, fails), nil on an empty page; a page that reports a next page must be followed by at
-// least one more served row, so a rejected tail never makes a phantom next page; and the first request of the walk
-// must not depend on anything but its own arguments.
+// least one more served row, so a rejected tail never makes a phantom next page; and one more request after the last
+// served row must return no edge, no cursor and no next page.
 func assertServedCursors(t *testing.T, expected []uuid.UUID, sizes []int, ask func(first int, after *string) chunkPage) {
 	t.Helper()
 	require.NotEmpty(t, expected)
 	for _, size := range sizes {
 		var walked []uuid.UUID
+		var end *string
 		pages := 0
 		for after := (*string)(nil); ; pages++ {
 			require.LessOrEqual(t, pages, len(expected)+1, "paging by %d ends", size)
@@ -37,6 +38,7 @@ func assertServedCursors(t *testing.T, expected []uuid.UUID, sizes []int, ask fu
 			require.NotNil(t, page.PageInfo.EndCursor, "a page with rows has the cursor of its last row (size %d)", size)
 			require.Equal(t, last, *page.PageInfo.EndCursor, "the page cursor is the cursor of the last row served, never of a rejected row (size %d)", size)
 			walked = append(walked, ids...)
+			end = page.PageInfo.EndCursor
 			if !page.PageInfo.HasNextPage {
 				break
 			}
@@ -45,5 +47,10 @@ func assertServedCursors(t *testing.T, expected []uuid.UUID, sizes []int, ask fu
 			after = page.PageInfo.EndCursor
 		}
 		require.Equal(t, expected, walked, "paging by %d serves every visible row once, in order", size)
+		// one more request after the last served row: nothing is left, so the page is empty and carries no cursor
+		tail := ask(size, end)
+		require.Empty(t, tail.Edges, "no row follows the last served row (size %d)", size)
+		require.False(t, tail.PageInfo.HasNextPage, "an empty page has no next page (size %d)", size)
+		require.Nil(t, tail.PageInfo.EndCursor, "an empty page has no cursor (size %d)", size)
 	}
 }

@@ -558,8 +558,8 @@ func TestHierarchyPagesSkipRoomsLeftSinceOverMatrix(t *testing.T) {
 		require.Equal(t, want, got, "limit %d: every room the viewer still has, once, in order, and no page after the last", limit)
 	}
 
-	// next_batch is the last room served (review3 on #456, finding 4): the rooms left right after it come back between
-	// pages, and the next page starts with them.
+	// next_batch is the last room served, never a room the page did not return: the rooms left right after it come back
+	// between pages, and the next page starts with them.
 	order := append([]uuid.UUID{root}, rooms...)
 	for _, limit := range []int{1, 2, 3, 5} {
 		back := maps.Clone(gone)

@@ -106,8 +106,9 @@ type DirectCandidate struct {
 }
 
 type DirectCandidateRepository interface {
-	// DirectCandidates is one CollectPage round: span candidates after input's scan position, which it moves past them
-	DirectCandidates(ctx context.Context, input *MembershipListInput, span int) (RoundRead[DirectCandidate], map[AuthorizationPrivilege]bool, error)
+	// DirectScan opens one request's scan from input's cursor; each call of the round it returns reads span candidates after
+	// a position the scan keeps to itself and hands over the ones setRoles would accept, with the grant privilege verdicts
+	DirectScan(input MembershipListInput) func(ctx context.Context, span int) (RoundRead[DirectCandidate], map[AuthorizationPrivilege]bool, error)
 }
 
 type MembershipRoleService struct {
@@ -710,9 +711,10 @@ func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input Memb
 		return nil, err
 	}
 	page := &MembershipList{HasPrevious: after != nil, Headers: map[uuid.UUID]*NodeHeader{}}
+	scan := s.Candidates.DirectScan(input)
 	page.Members, page.HasNext, err = CollectPage(ctx, first, func(ctx context.Context, span int) (RoundRead[MembershipMember], error) {
 		var read RoundRead[MembershipMember]
-		accepted, allowed, err := s.Candidates.DirectCandidates(ctx, &input, span)
+		accepted, allowed, err := scan(ctx, span)
 		if err != nil {
 			return read, err
 		}
