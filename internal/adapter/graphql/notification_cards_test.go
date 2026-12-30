@@ -36,6 +36,13 @@ const notificationCardsDocument = `query($first:Int!){notifications(first:$first
     ... on DocumentContent{document{id docType engine can{read edit}}}}}}
 }}}}`
 
+// collectionCardsDocument selects a collection post's fields read beside its content: whether a CUSTOM target is hidden from
+// the reader, and the editor's selection.
+const collectionCardsDocument = `query($first:Int!){notifications(first:$first){edges{node{
+  id
+  subject{id ... on Post{content{... on SpacesContent{hasHiddenSpaces selectedIds} ... on ContributorsContent{selectedIds}}}}
+}}}}`
+
 type notificationCard struct {
 	ID    uuid.UUID
 	Actor *struct{ ID uuid.UUID }
@@ -351,6 +358,13 @@ func TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Hidden cards',$2::jsonb,$3,$4)`,
 		"hidden-"+uuid.NewString()[:12], spaceWriteFacts, f.hostAccount, f.admin).Scan(&hidden))
 	subjects = append(subjects, post(hidden, "hidden-card", "text"))
+	// CUSTOM collections: the spaces post lists the hidden space (READ for its admin only), the contributors post the member
+	for _, custom := range []struct{ post, target uuid.UUID }{{subjects[6], hidden}, {subjects[5], f.member}} {
+		_, err = f.pool.Exec(ctx, `UPDATE post SET settings=jsonb_set(COALESCE(settings,'{}'),'{selection}','{"mode":"custom"}'),updated_at=now() WHERE id=$1`, custom.post)
+		require.NoError(t, err)
+		_, err = f.pool.Exec(ctx, `INSERT INTO entity_reference(owner_entity_id,target_entity_id,role,sort_order) VALUES($1,$2,'item',0)`, custom.post, custom.target)
+		require.NoError(t, err)
+	}
 	now := time.Now().UTC()
 	for i, subject := range append(subjects, uuid.Nil) {
 		refs := `{}`
@@ -382,36 +396,27 @@ func TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind(t *testing.T) {
 			Svc: &app.Services{Subtree: reader, Notifications: &app.NotificationService{Repo: repo, Reader: reader}}}}), true, false)
 	}
 	cards, generic := handler(store.Notifications()), handler(genericInbox{store.Notifications()})
-	read := func(caller uuid.UUID, with http.Handler) (json.RawMessage, []string) {
+	read := func(caller uuid.UUID, with http.Handler, document string) (json.RawMessage, []string) {
 		f.handler = with
 		_ = capture.statements()
-		response := f.do(t, caller, notificationCardsDocument, map[string]any{"first": 20})
+		response := f.do(t, caller, document, map[string]any{"first": 20})
 		require.Empty(t, response.Errors, "%+v", response.Errors)
 		return response.Data["notifications"], capture.statements()
 	}
-	read(f.member, cards) // the first request of a handler loads its lazily read declarations
-	read(f.member, generic)
+	read(f.member, cards, notificationCardsDocument) // the first request of a handler loads its lazily read declarations
+	read(f.member, generic, notificationCardsDocument)
 	for _, caller := range []uuid.UUID{f.member, f.admin} {
-		got, statements := read(caller, cards)
-		want, genericStatements := read(caller, generic)
+		got, statements := read(caller, cards, notificationCardsDocument)
+		want, genericStatements := read(caller, generic, notificationCardsDocument)
 		require.Subset(t, genericStatements, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPostFace"},
 			"the generic path reads the faces after the page, the full post read for contributors and spaces posts")
 		content := slices.DeleteFunc(slices.Clone(genericStatements), func(name string) bool { return name == "NotificationInbox" || name == "ReadCardFaces" })
 		require.Equal(t, slices.Sorted(slices.Values(append(content, "NotificationCards"))), statements,
 			"the card page reads its page and faces in one statement, then the generic path's post and document reads")
 		require.JSONEq(t, string(want), string(got), "the card statement answers as the generic path")
-		var page struct {
-			Edges []struct{ Node notificationCard }
-		}
-		require.NoError(t, json.Unmarshal(got, &page))
-		require.Len(t, page.Edges, len(subjects)+1)
+		shown, edges := cardSubjects(t, got)
+		require.Equal(t, len(subjects)+1, edges)
 		if caller == f.admin { // the author of every post: the comparison covers the arms the two paths read differently
-			shown := map[uuid.UUID]json.RawMessage{}
-			for _, edge := range page.Edges {
-				if edge.Node.Subject != nil {
-					shown[edge.Node.Subject.ID] = edge.Node.Subject.Content
-				}
-			}
 			for _, id := range []uuid.UUID{subjects[5], subjects[6], form, response, poll, holder} {
 				require.Contains(t, shown, id, "the contributors, spaces, form, response, poll and document cards are shown")
 			}
@@ -421,4 +426,37 @@ func TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind(t *testing.T) {
 			require.Contains(t, string(shown[holder]), `"EXCALIDRAW"`, "the document card carries its document")
 		}
 	}
+	// the collection fields beside the content: the member sees the hidden CUSTOM target only as hasHiddenSpaces, the editor
+	// reads its selection; both paths answer alike
+	collections := map[uuid.UUID]map[uuid.UUID]string{
+		f.member: {subjects[6]: `{"hasHiddenSpaces":true,"selectedIds":null}`, subjects[5]: `{"selectedIds":null}`},
+		f.admin: {subjects[6]: `{"hasHiddenSpaces":false,"selectedIds":["` + hidden.String() + `"]}`,
+			subjects[5]: `{"selectedIds":["` + f.member.String() + `"]}`},
+	}
+	for caller, expected := range collections {
+		got, statements := read(caller, cards, collectionCardsDocument)
+		want, _ := read(caller, generic, collectionCardsDocument)
+		require.Contains(t, statements, "NotificationCards", "the collection fields stay inside the card envelope")
+		require.JSONEq(t, string(want), string(got), "the card statement answers the collection fields as the generic path")
+		shown, _ := cardSubjects(t, got)
+		for id, content := range expected {
+			require.JSONEq(t, content, string(shown[id]))
+		}
+	}
+}
+
+// cardSubjects is a card page's subject contents by subject id, and its number of cards.
+func cardSubjects(t *testing.T, notifications json.RawMessage) (map[uuid.UUID]json.RawMessage, int) {
+	t.Helper()
+	var page struct {
+		Edges []struct{ Node notificationCard }
+	}
+	require.NoError(t, json.Unmarshal(notifications, &page))
+	shown := map[uuid.UUID]json.RawMessage{}
+	for _, edge := range page.Edges {
+		if edge.Node.Subject != nil {
+			shown[edge.Node.Subject.ID] = edge.Node.Subject.Content
+		}
+	}
+	return shown, len(page.Edges)
 }

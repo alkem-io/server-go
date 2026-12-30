@@ -347,6 +347,17 @@ func TestNotificationCardsFaceOnlyTheFirstRowsReferences(t *testing.T) {
 		require.Contains(t, page.Listing.Headers, id, "a first row's reference is faced")
 	}
 	require.NotContains(t, page.Listing.Headers, posts[2], "the over-fetched row's reference is not faced")
+	// after the two cards, a one-row page holds the row naming nothing; only its over-fetched row names a post
+	limit, after := int32(2), page.Rows[1]
+	require.NoError(t, store.WithReadScope(bound, func(ctx context.Context) error {
+		var err error
+		page, err = store.Notifications().NotificationCards(ctx, user.UserID,
+			app.NotificationInboxQuery{Limit: &limit, AfterCreated: &after.CreatedAt, AfterID: &after.ID}, card)
+		return err
+	}))
+	require.Len(t, page.Rows, 2, "the row naming nothing and the over-fetched one")
+	require.Empty(t, page.Listing.Headers)
+	require.Empty(t, page.Listing.Order, "no first row names a reference: the statement returns no face row, not even the face read's envelope")
 }
 
 // A post's content link carries its file only when a link's file is selected: a card selecting no link field reads the link

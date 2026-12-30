@@ -760,6 +760,7 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  0::integer AS room_message_count,NULL::timestamptz AS room_last_message_at,l.promote,NULL::text[] AS tags,NULL::text[] AS profile_names,NULL::text[] AS profile_values,
  (ar.id IS NOT NULL)::boolean AS archived,l.subspace_sidebar_phase,l.subspace_sidebar
 FROM input i LEFT JOIN status s ON true LEFT JOIN output l ON true LEFT JOIN archived_of ar ON ar.id=l.id
+WHERE EXISTS(SELECT FROM card_keys) -- a page whose first rows name no reference faces nothing, not even the envelope
 
 ORDER BY l.rank NULLS LAST,l.id
 )
