@@ -24,6 +24,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/config"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
@@ -278,7 +279,8 @@ func newEvalCollaboration(t *testing.T, pool *pgxpool.Pool, coreURL string) *App
 	cfg.NATSURL = coreconfig.IntegrationNATSURL()
 	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
 	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: coreURL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
-	collab, err := New(t.Context(), cfg, zap.NewNop())
+	// the room logs through the test, so a failed run shows what the room did (#262)
+	collab, err := New(t.Context(), cfg, zaptest.NewLogger(t))
 	require.NoError(t, err)
 	t.Cleanup(collab.Close)
 	return collab
