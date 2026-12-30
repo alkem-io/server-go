@@ -108,9 +108,10 @@ WITH RECURSIVE root AS MATERIALIZED (
  WHERE v.allowed
 ), readable AS MATERIALIZED (
  SELECT n.id, n.entity_type, n.parent_id, n.created_at, n.kind, n.is_space,
-  NOT $8::boolean AND (n.kind IS NULL OR n.kind NOT IN ('direct','group') OR EXISTS (
-   SELECT FROM credential c WHERE c.resource_id=n.id AND c.actor_id=bound_actor() AND c.role::text IN ('member','admin')
-   AND (c.expires_at IS NULL OR c.expires_at>now()))) AS joined
+  -- a direct or group room is joined through the reader's own live room credentials, read once for all rows (#62)
+  NOT $8::boolean AND (n.kind IS NULL OR n.kind NOT IN ('direct','group') OR n.id IN (
+   SELECT c.resource_id FROM credential c WHERE c.actor_id=bound_actor() AND c.resource_type='room'
+   AND c.role::text IN ('member','admin') AND (c.expires_at IS NULL OR c.expires_at>now()))) AS joined
  FROM nodes n JOIN verdict v ON v.target=n.id AND v.privilege='READ'
 ), parent AS (
  SELECT DISTINCT ON (p.target) p.target,p.id
