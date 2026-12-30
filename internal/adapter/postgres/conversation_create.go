@@ -2,11 +2,11 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
@@ -38,22 +38,28 @@ func (s *BoundStore) openOrCreateConversation(ctx context.Context, in app.Create
 	if !admission.Allowed || len(admission.Invitees) == 0 {
 		return uuid.Nil, domain.ErrForbidden
 	}
+	detail := map[string]any{"kind": "group", "pair_key": nil}
 	if in.Direct {
 		existing, err := s.q.FindDirectConversation(ctx, sqlc.FindDirectConversationParams{
 			Parent: admission.ParentID, Invitee: admission.Invitees[0],
 		})
-		if err == nil {
-			return s.rejoinDirectConversation(ctx, existing)
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil {
 			return uuid.Nil, err
 		}
+		if existing.ID != uuid.Nil {
+			return s.rejoinDirectConversation(ctx, existing)
+		}
+		detail["kind"], detail["pair_key"] = "direct", existing.PairKey
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("allocate conversation room: %w", err)
 	}
-	return id, s.createConversationRoom(ctx, id, in, admission)
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return id, s.createConversationRoom(ctx, id, in, admission, raw)
 }
 
 func (s *BoundStore) rejoinDirectConversation(ctx context.Context, existing sqlc.FindDirectConversationRow) (uuid.UUID, error) {
@@ -76,7 +82,7 @@ func (s *BoundStore) rejoinDirectConversation(ctx context.Context, existing sqlc
 	return existing.ID, nil
 }
 
-func (s *BoundStore) createConversationRoom(ctx context.Context, id uuid.UUID, in app.CreateConversationInput, admission sqlc.CheckConversationCreationRow) error {
+func (s *BoundStore) createConversationRoom(ctx context.Context, id uuid.UUID, in app.CreateConversationInput, admission sqlc.CheckConversationCreationRow, detail []byte) error {
 	var name, topic *string
 	if in.Name != "" {
 		name = &in.Name
@@ -86,8 +92,7 @@ func (s *BoundStore) createConversationRoom(ctx context.Context, id uuid.UUID, i
 	}
 	author := app.AttributedActor(ctx)
 	if err := s.q.InsertConversationRoom(ctx, sqlc.InsertConversationRoomParams{
-		Room: id, Parent: admission.ParentID, Author: author, DisplayName: name, Tagline: topic,
-		Direct: in.Direct, FirstInvitee: admission.Invitees[0],
+		Room: id, Parent: admission.ParentID, Author: author, DisplayName: name, Tagline: topic, Detail: detail,
 	}); err != nil {
 		return err
 	}
