@@ -116,6 +116,8 @@ no `go.mod`; it is part of the root module.
   that record identity changes (`internal/adapter/kratoscapture/*.sql`). Core polls those
   records to keep its actors in step with Kratos identities.
 
+The one-off legacy importer was removed after the production migration (2026-12-14); see git history.
+
 ## External components
 
 Core, File and Collaboration depend on software the project runs but does not implement.

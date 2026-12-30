@@ -236,6 +236,10 @@ A failing step stops startup. Extra bootstrap users can be listed in the configu
 (`bootstrap.extra_users` in the `core` section, or a file named by `BOOTSTRAP_EXTRA_USERS_CONFIG`); Core
 rejects that list in production mode.
 
+## Legacy data importer
+
+The one-off legacy importer was removed after the production migration (2026-12-14); see git history.
+
 ## Quality gates
 
 ### Lint
