@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 
@@ -21,24 +23,40 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-// chunkTrace keeps each statement's last SQL and arguments, so a test can EXPLAIN ANALYZE it as the request ran it.
+// chunkTrace keeps each statement's SQL and arguments since the last reset, so a test can EXPLAIN ANALYZE every run of it as
+// the request ran it.
 type chunkTrace struct {
 	postgres.SQLTracer
 	mu   sync.Mutex
-	last map[string]pgx.TraceQueryStartData
+	runs map[string][]pgx.TraceQueryStartData
 }
 
 func (c *chunkTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.mu.Lock()
-	c.last[pgscope.StatementName(data.SQL)] = data
+	name := pgscope.StatementName(data.SQL)
+	c.runs[name] = append(c.runs[name], data)
 	c.mu.Unlock()
 	return c.SQLTracer.TraceQueryStart(ctx, conn, data)
+}
+
+// reset forgets the runs so far: the next request's are the ones measured.
+func (c *chunkTrace) reset() {
+	c.mu.Lock()
+	c.runs = map[string][]pgx.TraceQueryStartData{}
+	c.mu.Unlock()
+}
+
+// count is how often the statement ran since the last reset.
+func (c *chunkTrace) count(statement string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.runs[statement])
 }
 
 // chunkServer serves GraphQL over a registered store on a traced pool of the fixture's database.
 func chunkServer(t *testing.T, pool *pgxpool.Pool, services func(*postgres.Store, *app.SubtreeService) *app.Services) (http.Handler, *chunkTrace) {
 	t.Helper()
-	trace := &chunkTrace{last: map[string]pgx.TraceQueryStartData{}}
+	trace := &chunkTrace{runs: map[string][]pgx.TraceQueryStartData{}}
 	cfg := pool.Config().Copy()
 	cfg.ConnConfig.Tracer = trace
 	cfg.AfterConnect = pgscope.PrepareConnection
@@ -54,6 +72,8 @@ func chunkServer(t *testing.T, pool *pgxpool.Pool, services func(*postgres.Store
 type chunkPlan struct {
 	Kind      string      `json:"Node Type"`
 	Function  string      `json:"Function Name"`
+	Index     string      `json:"Index Name"`
+	Relation  string      `json:"Relation Name"`
 	Rows      float64     `json:"Actual Rows"`
 	Discarded float64     `json:"Rows Removed by Filter"`
 	Loops     float64     `json:"Actual Loops"`
@@ -73,21 +93,108 @@ func (p chunkPlan) rows(function string) int {
 	return n
 }
 
-// decided re-runs the statement's last execution under EXPLAIN ANALYZE as the actor and sums the rows the function
-// returned over all its calls: one per demand (or file) the statement decided.
-func (c *chunkTrace) decided(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, statement, function string) int {
+// scanned is what the plan read through the indexes the pattern names: the rows its scans returned and their filters
+// removed (rounded as rows is), and the most loops one of those scans ran.
+func (p chunkPlan) scanned(index string) (rows, loops int) {
+	if p.Index != "" && regexp.MustCompile("^(?:"+index+")$").MatchString(p.Index) {
+		rows, loops = int(math.Round((p.Rows+p.Discarded)*p.Loops)), int(p.Loops)
+	}
+	for _, child := range p.Plans {
+		r, l := child.scanned(index)
+		rows, loops = rows+r, max(loops, l)
+	}
+	return rows, loops
+}
+
+// read is what the plan's scans of one table returned and their filters removed, through any index.
+func (p chunkPlan) read(relation string) int {
+	n := 0
+	if p.Relation == relation {
+		n = int(math.Round((p.Rows + p.Discarded) * p.Loops))
+	}
+	for _, child := range p.Plans {
+		n += child.read(relation)
+	}
+	return n
+}
+
+// uses reports whether the plan reads through an index the pattern names.
+func (p chunkPlan) uses(index string) bool {
+	if p.Index != "" && regexp.MustCompile("^(?:"+index+")$").MatchString(p.Index) {
+		return true
+	}
+	for _, child := range p.Plans {
+		if child.uses(index) {
+			return true
+		}
+	}
+	return false
+}
+
+// generic is the plan the server runs for the statement: its pools plan every statement generically
+// (plan_cache_mode=force_generic_plan), while EXPLAIN ANALYZE of a statement with bound values plans it for those values.
+func (c *chunkTrace) generic(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, statement string) chunkPlan {
 	t.Helper()
 	c.mu.Lock()
-	data, ran := c.last[statement]
+	runs := c.runs[statement]
 	c.mu.Unlock()
-	require.True(t, ran, statement)
+	require.NotEmpty(t, runs, statement)
+	conn, err := pool.Acquire(t.Context())
+	require.NoError(t, err)
+	defer conn.Release()
+	results, err := conn.Conn().PgConn().Exec(t.Context(), "BEGIN; SELECT set_config('app.actor','"+actor.String()+"',true),set_config('app.requester','"+
+		actor.String()+"',true); SET LOCAL plan_cache_mode=force_generic_plan; EXPLAIN (GENERIC_PLAN, FORMAT JSON) "+runs[0].SQL+"; ROLLBACK").ReadAll()
+	require.NoError(t, err)
+	require.Len(t, results, 5)
+	var plan []struct{ Plan chunkPlan }
+	require.NoError(t, json.Unmarshal(results[3].Rows[0][0], &plan))
+	return plan[0].Plan
+}
+
+// plans re-runs every run of the statement since the last reset under EXPLAIN ANALYZE as the actor, in run order.
+func (c *chunkTrace) plans(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, statement string) []chunkPlan {
+	t.Helper()
+	c.mu.Lock()
+	runs := c.runs[statement]
+	c.mu.Unlock()
+	require.NotEmpty(t, runs, statement)
 	tx, err := pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, tx.Rollback(t.Context())) }()
 	require.NoError(t, pgscope.SetActorContext(t.Context(), tx, app.ActingIdentity{Requester: actor, Effective: actor}))
-	var plan []struct{ Plan chunkPlan }
-	require.NoError(t, tx.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+data.SQL, data.Args...).Scan(&plan))
-	return plan[0].Plan.rows(function)
+	plans := make([]chunkPlan, len(runs))
+	for i, data := range runs {
+		var plan []struct{ Plan chunkPlan }
+		require.NoError(t, tx.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+data.SQL, data.Args...).Scan(&plan))
+		plans[i] = plan[0].Plan
+	}
+	return plans
+}
+
+// decided sums the rows the function returned over every call in the statement's runs since the last reset: one per demand
+// (or file) the request decided.
+func (c *chunkTrace) decided(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, statement, function string) int {
+	t.Helper()
+	n := 0
+	for _, plan := range c.plans(t, pool, actor, statement) {
+		n += plan.rows(function)
+	}
+	return n
+}
+
+// sourceRead checks a page's rounds against their spans: round i reads at most (first+1)<<i rows through the list's source
+// index (the fixtures keep every row of the list behind one key), each of its scans running loops times, one per key of
+// the list's scope; it answers the rows read over all rounds.
+func sourceRead(t *testing.T, plans []chunkPlan, index string, first, loops int) int {
+	t.Helper()
+	read := 0
+	for i, plan := range plans {
+		rows, scans := plan.scanned(index)
+		require.LessOrEqual(t, rows, (first+1)<<i, "round %d reads at most its span through %s", i, index)
+		require.Equal(t, loops, scans, "round %d probes %s once per key", i, index)
+		read += rows
+	}
+	return read
 }
 
 type chunkPage struct {
@@ -143,7 +250,8 @@ func orderedIDs(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []u
 const chunkBound = 4 * (50 + 1)
 
 // spaceEvents(first: 50) over 900 events decides a page's worth of READ verdicts, not every event after the cursor; events
-// the member may not read never take a slot (public #237).
+// the member may not read never take a slot. The window's events are the calendar's own keyed set (its spaces' posts), read
+// once, as many rows for a late page as for the first (public #237).
 func TestSpaceEventsDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
@@ -165,22 +273,41 @@ func TestSpaceEventsDecideOnlyTheirPageOverHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(r.Data["spaceEvents"], &page))
 		return page
 	}
+	// measure is one page's READ demands and the entity rows it read: the calendar's child spaces and their posts
+	measure := func(after *string) (demands, keyed int) {
+		trace.reset()
+		ask(50, after)
+		plans := trace.plans(t, f.pool, f.member, "ReadSpaceEventWindow")
+		require.Len(t, plans, 1, "one statement")
+		return plans[0].rows("authz_evaluate"), plans[0].read("entity")
+	}
 	assertChunkedPages(t, orderedIDs(t, f.pool, events, []uuid.UUID{f.space}), ask)
-	ask(50, nil)
-	interleaved := trace.decided(t, f.pool, f.member, "ReadSpaceEventWindow", "authz_evaluate")
-	t.Logf("spaceEvents first 50 over 600 readable and 300 unreadable events: %d READ demands", interleaved)
+	late := ask(500, nil).PageInfo.EndCursor
+	interleaved, keyed := measure(nil)
+	t.Logf("spaceEvents first 50 over 600 readable and 300 unreadable events: %d READ demands; keyed set %d entity rows", interleaved, keyed)
 	require.LessOrEqual(t, interleaved, chunkBound+1, "the page's spans and the space's own READ")
+	require.Equal(t, 3+900, keyed, "the three child spaces and their 900 posts, read once")
+	lateDemands, lateKeyed := measure(late)
+	t.Logf("spaceEvents 50 after the 500th: %d READ demands; keyed set %d entity rows", lateDemands, lateKeyed)
+	require.LessOrEqual(t, lateDemands, chunkBound+1)
+	require.Equal(t, keyed, lateKeyed, "the keyed set costs a late page what it costs the first")
 
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.member, f.second)
 	require.NoError(t, err)
-	require.Equal(t, orderedIDs(t, f.pool, events, []uuid.UUID{f.space, f.second})[:50], ask(50, nil).ids())
-	readable := trace.decided(t, f.pool, f.member, "ReadSpaceEventWindow", "authz_evaluate")
+	all := orderedIDs(t, f.pool, events, []uuid.UUID{f.space, f.second})
+	require.Equal(t, all[:50], ask(50, nil).ids())
+	readable, _ := measure(nil)
 	t.Logf("spaceEvents first 50 over 900 readable events: %d READ demands", readable)
 	require.Equal(t, 50+1+1, readable, "one span of first+1 and the space's own READ")
+	late = ask(500, nil).PageInfo.EndCursor
+	trace.reset()
+	require.Equal(t, all[500:550], ask(50, late).ids())
+	require.Equal(t, 50+1+1, trace.decided(t, f.pool, f.member, "ReadSpaceEventWindow", "authz_evaluate"), "a late page decides one span too")
 }
 
 // myTasks(first: 50) over 900 assigned tasks decides a page's worth of READ verdicts; a task on a board the viewer may not
-// read never takes a slot (public #237).
+// read never takes a slot. The tasks are the viewer's own keyed set (its own labels), read once, as many rows for a late page
+// as for the first (public #237).
 func TestMyTasksDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
@@ -216,22 +343,42 @@ func TestMyTasksDecideOnlyTheirPageOverHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(r.Data["myTasks"], &page))
 		return page
 	}
+	measure := func(after *string) (demands, keyed, loops int) {
+		trace.reset()
+		ask(50, after)
+		plans := trace.plans(t, f.pool, f.member, "ReadMyTasks")
+		require.Len(t, plans, 1, "one statement")
+		keyed, loops = plans[0].scanned("idx_label_actor")
+		return plans[0].rows("authz_evaluate"), keyed, loops
+	}
 	assertChunkedPages(t, orderedIDs(t, f.pool, tasks, []uuid.UUID{open}), ask)
-	ask(50, nil)
-	interleaved := trace.decided(t, f.pool, f.member, "ReadMyTasks", "authz_evaluate")
-	t.Logf("myTasks first 50 over 600 readable and 300 unreadable tasks: %d READ demands", interleaved)
+	late := ask(500, nil).PageInfo.EndCursor
+	interleaved, keyed, loops := measure(nil)
+	t.Logf("myTasks first 50 over 600 readable and 300 unreadable tasks: %d READ demands; own labels %d rows in %d loops", interleaved, keyed, loops)
 	require.LessOrEqual(t, interleaved, chunkBound)
+	require.Equal(t, 900, keyed, "the viewer's own labels, read once")
+	require.Equal(t, 1, loops)
+	lateDemands, lateKeyed, _ := measure(late)
+	t.Logf("myTasks 50 after the 500th: %d READ demands; own labels %d rows", lateDemands, lateKeyed)
+	require.LessOrEqual(t, lateDemands, chunkBound)
+	require.Equal(t, keyed, lateKeyed, "the keyed set costs a late page what it costs the first")
 
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.member, f.second)
 	require.NoError(t, err)
-	require.Equal(t, orderedIDs(t, f.pool, tasks, []uuid.UUID{open, closed})[:50], ask(50, nil).ids())
-	readable := trace.decided(t, f.pool, f.member, "ReadMyTasks", "authz_evaluate")
+	all := orderedIDs(t, f.pool, tasks, []uuid.UUID{open, closed})
+	require.Equal(t, all[:50], ask(50, nil).ids())
+	readable, _, _ := measure(nil)
 	t.Logf("myTasks first 50 over 900 readable tasks: %d READ demands", readable)
 	require.Equal(t, 50+1, readable, "one span of first+1")
+	late = ask(500, nil).PageInfo.EndCursor
+	trace.reset()
+	require.Equal(t, all[500:550], ask(50, late).ids())
+	require.Equal(t, 50+1, trace.decided(t, f.pool, f.member, "ReadMyTasks", "authz_evaluate"), "a late page decides one span too")
 }
 
-// files(first: 50) over 900 files decides a page's worth of file verdicts, and every file only when totalCount is
-// selected; a file the member may not read never takes a slot (public #237).
+// files(first: 50) over 900 files reads each round's span from each bucket of the scope through idx_file_bucket and decides
+// a file verdict for those files only, a late page as cheaply as the first; every file is decided only by the scope read of
+// a selected totalCount; a file the member may not read never takes a slot (public #237).
 func TestStorageFilesDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
@@ -246,6 +393,13 @@ func TestStorageFilesDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	 SELECT entity_bucket($1),b.content_hash,'image/png',4,'chunk-'||n||'.png',CASE WHEN n%3=0 THEN $2::uuid ELSE $3::uuid END,
 	  timestamptz '2031-01-01 00:00Z'+n*interval '1 minute','{"format":"png","format_version":1}' FROM b,generate_series(1,900) n`, f.space, f.admin, f.member)
 	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), `VACUUM ANALYZE file`) // the state autovacuum keeps after such an insert
+	require.NoError(t, err)
+	var buckets int // the space's buckets without its subspaces: the space's own and its rooms'
+	require.NoError(t, f.pool.QueryRow(t.Context(), `WITH RECURSIVE s AS (SELECT $1::uuid AS id UNION ALL
+	 SELECT c.id FROM s JOIN entity c ON c.parent_id=s.id AND c.id<>c.parent_id AND c.entity_type<>'space')
+	 SELECT count(*) FROM s JOIN storage_bucket b ON b.entity_id=s.id`, f.space).Scan(&buckets))
+	require.Greater(t, buckets, 1)
 	const files = `SELECT id FROM file WHERE bucket_id=entity_bucket($1) AND created_by=ANY($2) ORDER BY created_at,id`
 	read := func(actor uuid.UUID, total bool, first int, after *string) chunkPage {
 		document := `query($resource:UUID!,$first:Int,$after:String){files(resource:$resource,first:$first,after:$after){
@@ -260,29 +414,55 @@ func TestStorageFilesDecideOnlyTheirPageOverHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(r.Data["files"], &page))
 		return page
 	}
+	// rounds measures one page: the file verdicts its rounds decided and the files they read through idx_file_bucket
+	rounds := func(actor uuid.UUID, after *string) (page chunkPage, verdicts, source, runs int) {
+		trace.reset()
+		page = read(actor, false, 50, after)
+		require.Zero(t, trace.decided(t, f.pool, actor, "StorageScope", "file_access_set"), "no total, no scope-wide verdict")
+		plans := trace.plans(t, f.pool, actor, "StorageFilesRound")
+		require.True(t, trace.generic(t, f.pool, actor, "StorageFilesRound").uses("idx_file_bucket"), "the plan the server runs reads idx_file_bucket")
+		for _, plan := range plans {
+			verdicts += plan.rows("file_access_set")
+		}
+		return page, verdicts, sourceRead(t, plans, "idx_file_bucket", 50, buckets), len(plans)
+	}
 	own := orderedIDs(t, f.pool, files, f.space, []uuid.UUID{f.member})
 	assertChunkedPages(t, own, func(first int, after *string) chunkPage { return read(f.member, false, first, after) })
-	read(f.member, false, 50, nil)
-	interleaved := trace.decided(t, f.pool, f.member, "StorageFiles", "file_access_set")
-	t.Logf("files first 50 over 600 readable and 300 unreadable files: %d file verdicts", interleaved)
+	page, interleaved, source, runs := rounds(f.member, nil)
+	require.Equal(t, own[:50], page.ids())
+	t.Logf("files first 50 over 600 readable and 300 unreadable files: %d rounds, %d file verdicts, %d files read through idx_file_bucket in %d loops each",
+		runs, interleaved, source, buckets)
 	require.LessOrEqual(t, interleaved, chunkBound)
+	require.LessOrEqual(t, source, chunkBound)
+	page, lateVerdicts, lateSource, lateRuns := rounds(f.member, read(f.member, false, 350, nil).PageInfo.EndCursor)
+	require.Equal(t, own[350:400], page.ids(), "the member's 350th file stands about 525 files in")
+	t.Logf("files 50 after the member's 350th: %d rounds, %d file verdicts, %d files read", lateRuns, lateVerdicts, lateSource)
+	require.LessOrEqual(t, lateSource, chunkBound)
+
+	all := orderedIDs(t, f.pool, files, f.space, []uuid.UUID{f.member, f.admin})
+	page, readable, source, runs := rounds(f.admin, nil)
+	require.Equal(t, all[:50], page.ids(), "the space's administrator lists every file")
+	t.Logf("files first 50 over 900 listed files: %d rounds, %d file verdicts, %d files read", runs, readable, source)
+	require.Equal(t, []int{1, 50 + 1, 50 + 1}, []int{runs, readable, source}, "one round: a span of first+1, read and decided")
+	page, readable, source, runs = rounds(f.admin, read(f.admin, false, 500, nil).PageInfo.EndCursor)
+	require.Equal(t, all[500:550], page.ids())
+	t.Logf("files 50 after the 500th: %d rounds, %d file verdicts, %d files read", runs, readable, source)
+	require.Equal(t, []int{1, 50 + 1, 50 + 1}, []int{runs, readable, source}, "a late page costs what the first does")
+
+	trace.reset()
 	counted := read(f.member, true, 50, nil)
 	require.Equal(t, own[:50], counted.ids())
 	require.Equal(t, 600, *counted.TotalCount)
-	require.Equal(t, 900, trace.decided(t, f.pool, f.member, "StorageFiles", "file_access_set"), "a selected total decides every file once")
-
-	all := orderedIDs(t, f.pool, files, f.space, []uuid.UUID{f.member, f.admin})
-	require.Equal(t, all[:50], read(f.admin, false, 50, nil).ids(), "the space's administrator lists every file")
-	readable := trace.decided(t, f.pool, f.admin, "StorageFiles", "file_access_set")
-	t.Logf("files first 50 over 900 listed files: %d file verdicts", readable)
-	require.Equal(t, 50+1, readable, "one span of first+1")
+	require.Equal(t, 900, trace.decided(t, f.pool, f.member, "StorageScope", "file_access_set"), "a selected total decides every file once")
 	next := read(f.admin, true, 50, read(f.admin, false, 50, nil).PageInfo.EndCursor)
 	require.Equal(t, all[50:100], next.ids())
 	require.Equal(t, 900, *next.TotalCount, "the total counts the files before the cursor too")
 }
 
-// library(INNOVATION_PACK, first: 50) over 600 packs and library(TEMPLATE, first: 50) over 600 templates decide a page's
-// worth of READ verdicts, and every candidate only when totalCount is selected (public #237).
+// library(INNOVATION_PACK, first: 50) over 900 packs and library(TEMPLATE, kinds: [POST], first: 50) over 900 templates read
+// each round's span from their source index and decide those rows only, a late page as cheaply as the first; an unlisted
+// pack or a template of another kind never takes a slot; every candidate is decided only by a selected totalCount
+// (public #237).
 func TestLibraryDecidesOnlyItsPageOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newTemplatesFixture(t)
@@ -295,50 +475,84 @@ func TestLibraryDecidesOnlyItsPageOverHTTP(t *testing.T) {
 		_, err := f.pool.Exec(t.Context(), statement, args...)
 		require.NoError(t, err)
 	}
+	// every third pack unlisted, every third template a document template
 	exec(`INSERT INTO innovation_pack(id,listed,discovery_scope) SELECT create_entity_with_profile('innovation_pack',$1,
-	 'chunk-pack-'||n||'-'||left(gen_random_uuid()::text,8),'Chunk pack '||n,NULL,NULL,$2),true,'public' FROM generate_series(1,600) n`,
+	 'chunk-pack-'||n||'-'||left(gen_random_uuid()::text,8),'Chunk pack '||n,NULL,NULL,$2),n%3<>0,'public' FROM generate_series(1,900) n`,
 		f.account, f.owner.Requester)
 	exec(`INSERT INTO template(id,kind) SELECT create_entity_with_profile('template',$1,
-	 'chunk-tpl-'||n||'-'||left(gen_random_uuid()::text,8),'Chunk template '||n,NULL,NULL,$2),'post' FROM generate_series(1,600) n`,
-		f.listed, f.owner.Requester)
+	 'chunk-tpl-'||n||'-'||left(gen_random_uuid()::text,8),'Chunk template '||n,NULL,NULL,$2),(CASE WHEN n%3=0 THEN 'document' ELSE 'post' END)::authz_entity_kind
+	 FROM generate_series(1,900) n`, f.listed, f.owner.Requester)
 	exec(`UPDATE entity e SET created_at=timestamptz '2031-01-01 00:00Z'+substring(p.display_name FROM '[0-9]+$')::int*interval '1 minute'
 	 FROM profile p WHERE p.entity_id=e.id AND p.display_name ~ '^Chunk (pack|template) [0-9]+$'`)
+	// the state autovacuum keeps after such an insert
+	exec(`VACUUM ANALYZE entity, innovation_pack, template, entity_fact`)
+	var parents int // the public library's parents: its listed public packs
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM innovation_pack WHERE listed AND discovery_scope='public'`).Scan(&parents))
 	for _, list := range []struct {
-		name, itemType, expected string
-		candidates               int
+		name, itemType, expected, statement, index string
+		kinds                                      []string
+		candidates, loops                          int
 	}{
 		{"packs", "INNOVATION_PACK", `SELECT e.id FROM entity e JOIN innovation_pack p ON p.id=e.id WHERE p.listed AND p.discovery_scope='public'
-		 ORDER BY e.created_at DESC,e.id DESC`, 601},
+		 ORDER BY e.created_at DESC,e.id DESC`, "ReadLibraryCatalogue", "idx_entity_catalogue_created|idx_entity_actor_created", nil, 601, 1},
 		{"templates", "TEMPLATE", `SELECT e.id FROM entity e JOIN template t ON t.id=e.id JOIN innovation_pack p ON p.id=e.parent_id
-		 WHERE p.listed AND p.discovery_scope='public' ORDER BY e.created_at DESC,e.id DESC`, 601},
+		 WHERE p.listed AND p.discovery_scope='public' AND t.kind='post' ORDER BY e.created_at DESC,e.id DESC`, "ReadTemplates",
+			"idx_entity_library_child_created", []string{"POST"}, 600, parents},
 	} {
 		t.Run(list.name, func(t *testing.T) {
 			read := func(total bool, first int, after *string) chunkPage {
-				document := `query($type:LibraryItemType!,$first:Int,$after:String){library(filter:{itemType:$type},first:$first,after:$after){
-				 edges{node{id}} pageInfo{hasNextPage endCursor}}}`
-				if total {
-					document = `query($type:LibraryItemType!,$first:Int,$after:String){library(filter:{itemType:$type},first:$first,after:$after){
-					 totalCount edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+				filter, counted := "itemType:$type", ""
+				if list.kinds != nil { // a pack list takes no kinds
+					filter = "itemType:$type,kinds:[" + strings.Join(list.kinds, ",") + "]"
 				}
+				if total {
+					counted = "totalCount"
+				}
+				document := `query($type:LibraryItemType!,$first:Int,$after:String){library(filter:{` + filter + `},first:$first,after:$after){
+				 ` + counted + ` edges{node{id}} pageInfo{hasNextPage endCursor}}}`
 				r := f.request(t, f.stranger, document, map[string]any{"type": list.itemType, "first": first, "after": after})
 				require.Empty(t, r.Errors, "%+v", r.Errors)
 				var page chunkPage
 				require.NoError(t, json.Unmarshal(r.Data["library"], &page))
 				return page
 			}
-			statement := map[string]string{"INNOVATION_PACK": "ReadLibraryCatalogue", "TEMPLATE": "ReadTemplates"}[list.itemType]
+			// rounds measures one page without a total: its READ demands and the rows its rounds read from the source index
+			rounds := func(after *string) (page chunkPage, demands, source, runs int) {
+				trace.reset()
+				page = read(false, 50, after)
+				require.Zero(t, trace.count("ReadLibraryCatalogueTotal"), "no total, no count")
+				plans := trace.plans(t, f.pool, f.stranger.Requester, list.statement)
+				require.True(t, trace.generic(t, f.pool, f.stranger.Requester, list.statement).uses(list.index), "the plan the server runs reads %s", list.index)
+				for _, plan := range plans {
+					demands += plan.rows("authz_evaluate")
+					promoted, loops := plan.scanned("idx_entity_fact_promoted") // the promoted part and the rest's promote probe
+					require.Zero(t, promoted, "no pack is promoted")
+					require.LessOrEqual(t, loops, 1, "each read of the promoted set runs once")
+				}
+				return page, demands, sourceRead(t, plans, list.index, 50, list.loops), len(plans)
+			}
 			expected := orderedIDs(t, f.pool, list.expected)
-			require.Len(t, expected, list.candidates, "the fixture's listed pack (template) and the 600")
+			require.Len(t, expected, list.candidates, "the 600 and, for packs, the fixture's listed pack")
 			assertChunkedPages(t, expected, func(first int, after *string) chunkPage { return read(false, first, after) })
-			read(false, 50, nil)
-			paged := trace.decided(t, f.pool, f.stranger.Requester, statement, "authz_evaluate")
-			t.Logf("library %s first 50 over %d readable candidates: %d READ demands", list.name, len(expected), paged)
-			require.Equal(t, 50+1, paged, "one span of first+1")
+			page, demands, source, runs := rounds(nil)
+			require.Equal(t, expected[:50], page.ids())
+			t.Logf("library %s first 50 over 900 rows, a third of them no candidate: %d rounds, %d READ demands, %d rows read through %s in %d loops",
+				list.name, runs, demands, source, list.index, list.loops)
+			require.LessOrEqual(t, demands, chunkBound)
+			require.LessOrEqual(t, source, chunkBound)
+			page, demands, source, runs = rounds(read(false, 350, nil).PageInfo.EndCursor)
+			require.Equal(t, expected[350:400], page.ids(), "the 350th candidate stands about 525 rows in")
+			t.Logf("library %s 50 after the 350th: %d rounds, %d READ demands, %d rows read", list.name, runs, demands, source)
+			require.LessOrEqual(t, demands, chunkBound)
+			require.LessOrEqual(t, source, chunkBound)
+
+			trace.reset()
 			counted := read(true, 50, read(false, 50, nil).PageInfo.EndCursor)
 			require.Equal(t, expected[50:100], counted.ids())
 			require.Equal(t, len(expected), *counted.TotalCount, "the total counts the candidates before the cursor too")
-			require.Equal(t, len(expected), trace.decided(t, f.pool, f.stranger.Requester, statement, "authz_evaluate"),
-				"a selected total decides every candidate once")
+			total := map[string]string{"INNOVATION_PACK": "ReadLibraryCatalogueTotal", "TEMPLATE": "ReadTemplates"}[list.itemType]
+			plans := trace.plans(t, f.pool, f.stranger.Requester, total)
+			require.Equal(t, len(expected), plans[len(plans)-1].rows("authz_evaluate"), "a selected total decides every candidate once, in its own statement")
 		})
 	}
 }

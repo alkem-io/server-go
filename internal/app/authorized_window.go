@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,27 +48,30 @@ func (p mcpCursor[T]) encode() *string {
 	return new(base64.RawURLEncoding.EncodeToString(secretbox.Seal(p.key, p.scope, raw)))
 }
 
+// authorizedWindow is a page cut from a source read in rounds (#237): it keeps the first limit accepted rows and looks for
+// one more accepted row after them, so a continuation exists only when a row the caller may read follows the page, never
+// for a tail that is all hidden. The continuation resumes after last, the row visited before that one.
 type authorizedWindow[T any] struct {
-	after *T
-	left  int
+	rows  []T
+	limit int
+	last  *T
+	more  bool
 }
 
-// take stops at the last accepted slot or the visit bound. The extra source row is never consumed.
-func (w *authorizedWindow[T]) take(raw []T, width int, accept func(T) bool) {
-	visited := min(width, len(raw))
-	for i := range visited {
-		w.after = &raw[i]
+// take visits the width decided rows of a round in source order; raw holds one row more when the source goes on. It
+// reports whether the window needs another round after last.
+func (w *authorizedWindow[T]) take(raw []T, width int, accept func(T) bool) bool {
+	for i := range min(width, len(raw)) {
 		if accept(raw[i]) {
-			w.left--
-			if w.left == 0 {
-				visited = i + 1
-				break
+			if len(w.rows) == w.limit {
+				w.more = true
+				return false
 			}
+			w.rows = append(w.rows, raw[i])
 		}
+		w.last = &raw[i]
 	}
-	if visited == len(raw) {
-		w.after = nil
-	}
+	return len(raw) > width
 }
 
 type MCPFaceRow[T any] struct {
@@ -95,7 +99,10 @@ func mcpFaceHeaders[T any](ctx context.Context, boot *BootService, selection Spa
 	return faces.Headers, nil
 }
 
-func readMCPFaces[T, K any](ctx context.Context, boot *BootService, selection SpaceSelection, limit int, widths []int32,
+// readMCPFaces reads a list after its cursor in rounds: the page and one row more, then twice as many rows each round,
+// until the window holds the page and the readable row after it, or the source ends. A round's rows are admitted by their
+// own verdicts (admitted) or by READ on their faces.
+func readMCPFaces[T, K any](ctx context.Context, boot *BootService, selection SpaceSelection, limit int,
 	position mcpCursor[K], resumed bool, fetch func(context.Context, *K, int32) ([]T, error),
 	id func(T) uuid.UUID, key func(T) K, admitted func(T) bool) (MCPFacePage[T], error) {
 	var page MCPFacePage[T]
@@ -103,33 +110,31 @@ func readMCPFaces[T, K any](ctx context.Context, boot *BootService, selection Sp
 	if resumed {
 		after = &position.After
 	}
-	window := authorizedWindow[T]{left: limit}
+	window := authorizedWindow[T]{limit: limit}
 	err := boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
-		for _, width := range widths {
-			raw, err := fetch(ctx, after, width+1)
+		for width := limit + 1; ; width = min(2*width, math.MaxInt32-1) {
+			raw, err := fetch(ctx, after, int32(width+1)) // #nosec G115 -- width stays below math.MaxInt32.
 			if err != nil {
 				return err
 			}
 			accept := admitted
 			var headers BootDocument
 			if accept == nil {
-				headers, err = mcpFaceHeaders(ctx, boot, selection, raw[:min(int(width), len(raw))], id, false)
+				headers, err = mcpFaceHeaders(ctx, boot, selection, raw[:min(width, len(raw))], id, false)
 				if err != nil {
 					return err
 				}
 				accept = func(row T) bool { return headers[id(row)].Has("READ") }
 			}
-			window.take(raw, int(width), func(row T) bool {
-				if !accept(row) {
-					return false
-				}
+			taken := len(window.rows)
+			again := window.take(raw, width, accept)
+			for _, row := range window.rows[taken:] {
 				page.Rows = append(page.Rows, MCPFaceRow[T]{Candidate: row, Headers: headers})
-				return true
-			})
-			if window.after == nil || window.left == 0 {
+			}
+			if !again {
 				break
 			}
-			after = new(key(*window.after))
+			after = new(key(*window.last))
 		}
 		if admitted != nil {
 			headers, err := mcpFaceHeaders(ctx, boot, selection, page.Rows, func(row MCPFaceRow[T]) uuid.UUID { return id(row.Candidate) }, true)
@@ -142,8 +147,8 @@ func readMCPFaces[T, K any](ctx context.Context, boot *BootService, selection Sp
 		}
 		return nil
 	})
-	if err == nil && window.after != nil {
-		position.After = key(*window.after)
+	if err == nil && window.more {
+		position.After = key(*window.last)
 		page.NextCursor = position.encode()
 	}
 	return page, err
@@ -154,11 +159,9 @@ func (s MCPResourceService) WhiteboardPage(ctx context.Context, sortBy string, o
 	if err != nil || cursor != nil && position.After == uuid.Nil {
 		return MCPFacePage[MCPBoardCandidate]{}, domain.ErrInvalid
 	}
-	// Keep small pages small. Refill only when the verdicts leave the page short.
-	width := int32(limit + 2) // #nosec G115 -- callListWhiteboards clamps limit to 1 through its whiteboardListLimit.
 	boardID := func(row MCPBoardCandidate) uuid.UUID { return row.ID }
 	return readMCPFaces(ctx, s.Boot, SpaceSelection{Fields: []string{"id", "displayName", "about", "description", "url"}, Parents: true},
-		limit, []int32{width, 2 * width, 4 * width}, position, cursor != nil, func(ctx context.Context, key *uuid.UUID, sample int32) ([]MCPBoardCandidate, error) {
+		limit, position, cursor != nil, func(ctx context.Context, key *uuid.UUID, sample int32) ([]MCPBoardCandidate, error) {
 			return s.Boards.ListMCPWhiteboardCandidates(ctx, sortBy, own, key, sample)
 		}, boardID, boardID, func(row MCPBoardCandidate) bool { return row.Readable })
 }
@@ -168,14 +171,14 @@ type mcpContributionPosition struct {
 	ID   uuid.UUID `json:"i"`
 }
 
-func (s MCPResourceService) ContributionPage(ctx context.Context, query MCPContributionQuery, scope string, limit int32, cursor *string) (MCPFacePage[MCPContributionCandidate], error) {
+func (s MCPResourceService) ContributionPage(ctx context.Context, query MCPContributionQuery, scope string, limit int, cursor *string) (MCPFacePage[MCPContributionCandidate], error) {
 	position, err := mcpPosition[mcpContributionPosition](ctx, s.CursorKey, cursor, []any{"analyze_contributions", scope, query.Kinds})
 	if err != nil || cursor != nil && position.After.ID == uuid.Nil {
 		return MCPFacePage[MCPContributionCandidate]{}, domain.ErrInvalid
 	}
 	selection := SpaceSelection{Fields: []string{"id", "displayName", "about", "description", "content", "docType"},
 		Parents: true, PostFields: PostReadFields{Content: true, DocumentFields: []string{"docType"}}}
-	return readMCPFaces(ctx, s.Boot, selection, int(limit), []int32{3 * limit}, position, cursor != nil,
+	return readMCPFaces(ctx, s.Boot, selection, limit, position, cursor != nil,
 		func(ctx context.Context, after *mcpContributionPosition, sample int32) ([]MCPContributionCandidate, error) {
 			if after != nil {
 				query.After = &MCPContributionCandidate{ID: after.ID, UpdatedAt: time.UnixMicro(after.Time)}
@@ -279,16 +282,20 @@ func (s MCPResourceService) activityRoots(ctx context.Context, after map[uuid.UU
 	return groups, nil
 }
 
+// activityWindows fills each community's window in rounds over the communities still short of their page and the readable
+// row after it: the page and one row more, then twice as many each round, each subject's READ decided once. It returns the
+// anchors of the communities a readable row follows.
 func (s MCPResourceService) activityWindows(ctx context.Context, guard Guard, query MCPCommunityActivityQuery, groups []MCPActivityGroup) (map[uuid.UUID]mcpActivityAnchor, error) {
-	width := int(query.PerRoot)
-	query.PerRoot++
+	limit := int(query.PerRoot)
 	index := make(map[uuid.UUID]int, len(groups))
+	windows := make([]authorizedWindow[MCPCommunityActivity], len(groups))
 	for i := range groups {
 		index[groups[i].ID] = i
+		windows[i].limit = limit
 	}
-	remaining := make(map[uuid.UUID]mcpActivityAnchor)
 	verdicts := make(map[uuid.UUID]bool)
-	for range 2 {
+	for width := limit + 1; len(query.Roots) > 0; width = min(2*width, math.MaxInt32-1) {
+		query.PerRoot = int32(width + 1) // #nosec G115 -- width stays below math.MaxInt32.
 		raw, err := s.Communities.ListMCPCommunityActivity(ctx, query)
 		if err != nil {
 			return nil, err
@@ -311,32 +318,21 @@ func (s MCPResourceService) activityWindows(ctx context.Context, guard Guard, qu
 				verdicts[subject] = allowed[i]
 			}
 		}
-		next := query.Roots[:0]
-		query.After = query.After[:0]
+		next, after := query.Roots[:0], query.After[:0]
 		for _, root := range query.Roots {
-			group := &groups[index[root]]
-			window := authorizedWindow[MCPCommunityActivity]{left: width - len(group.Rows)}
-			window.take(byRoot[root], width, func(row MCPCommunityActivity) bool {
-				if !verdicts[row.SubjectID] {
-					return false
-				}
-				group.Rows = append(group.Rows, row)
-				return true
-			})
-			if window.after == nil {
-				delete(remaining, group.ID)
-				continue
-			}
-			remaining[group.ID] = mcpActivityAnchor{window.after.CreatedAt.UnixMicro(), window.after.RowID}
-			if len(group.Rows) < width {
-				next = append(next, group.ID)
-				query.After = append(query.After, *window.after)
+			window := &windows[index[root]]
+			if window.take(byRoot[root], width, func(row MCPCommunityActivity) bool { return verdicts[row.SubjectID] }) {
+				next, after = append(next, root), append(after, *window.last)
 			}
 		}
-		if len(next) == 0 {
-			break
+		query.Roots, query.After = next, after
+	}
+	remaining := make(map[uuid.UUID]mcpActivityAnchor)
+	for i, window := range windows {
+		groups[i].Rows = window.rows
+		if window.more {
+			remaining[groups[i].ID] = mcpActivityAnchor{window.last.CreatedAt.UnixMicro(), window.last.RowID}
 		}
-		query.Roots = next
 	}
 	return remaining, nil
 }

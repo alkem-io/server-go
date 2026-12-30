@@ -22,10 +22,10 @@ import (
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
-// A client that asks spacePosts or Post.responses for N rows gets N rows up to the list's own page maximum of 500 (public #237,
-// S23-LIST-PAGE-500), so a request above the old shared ceiling of 100 gets its rows. A request above the maximum, the
+// A client that asks spacePosts or Post.responses for N rows gets N rows up to the list's own page maximum of 500 (public
+// #237), so a request above the old shared ceiling of 100 gets its rows. A request above the maximum, the
 // largest page size a client can send included, is not refused: it gets 500 rows, a next page and a cursor, and paging to the
-// end returns every row once.
+// end returns every row once. A size below one is invalid, even where no row reads the page.
 func TestPostListsServeTheRequestedPageSizeOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
@@ -96,8 +96,14 @@ func TestPostListsServeTheRequestedPageSizeOverHTTP(t *testing.T) {
 				after = current.PageInfo.EndCursor
 			}
 			require.Len(t, seen, tc.rows, "paging to the end returns every row")
+			for _, first := range []int{0, -1} {
+				f.refused(t, f.do(t, f.admin, tc.doc, map[string]any{"space": f.space, "parent": parent, "first": first}), "VALIDATION")
+			}
 		})
 	}
+	// responses(first:0) under a page with no rows: the size is refused before any parent asks for it
+	f.refused(t, f.do(t, f.admin, `query($space:UUID!){spacePosts(space:$space,tags:["no-such-tag"],first:1){edges{node{responses(first:0){edges{node{id}}}}}}}`,
+		map[string]any{"space": f.space}), "VALIDATION")
 }
 
 // pageRowTrace counts the rows each post page statement returns.

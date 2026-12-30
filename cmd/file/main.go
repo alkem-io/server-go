@@ -72,6 +72,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 		logger = logging.New(os.Stdout, "file", cfg.Logging)
 		restoreLogger := zap.ReplaceGlobals(logger)
 		defer restoreLogger()
+		cfg.Unknown.Log(logger)
 		defer func() {
 			if err != nil {
 				logger.Error("file server exited with error", logging.ErrorDetails(err))

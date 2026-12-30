@@ -410,6 +410,7 @@ func realMain(parent context.Context) int {
 	defer func() { _ = logger.Sync() }()
 	restoreLogger := zap.ReplaceGlobals(logger)
 	defer restoreLogger()
+	cfg.Unknown.Log(logger)
 	stopTracing, err := config.StartTracing(ctx, "core", logger)
 	if err != nil {
 		logger.Error("server exited with error", logging.ErrorDetails(err))

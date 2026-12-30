@@ -103,6 +103,7 @@ type DirectCandidate struct {
 	ID          uuid.UUID
 	DisplayName string
 	Unpromoted  bool // no true promote fact: listed after the promoted
+	Eligible    bool // setRoles would accept it from the caller
 }
 
 type DirectCandidateRepository interface {
@@ -695,7 +696,8 @@ func memberJoinedFact(ctx context.Context, repo MembershipRoleRepository, resour
 // DirectCandidates is candidates(entry: DIRECT): the actors setRoles would give the role to directly, as the
 // caller sees their faces, promoted first (legacy virtual.contributor.lookup.service.ts:205-208 at 77fb57b60), then in
 // (displayName, id) order, first per page. A caller holding none of the role's grant privileges is refused. The candidates
-// are read in chunks of first+1 after the cursor, each twice the last, until first+1 faces are visible or none is left.
+// are read in rounds of first+1 after the cursor, each twice the last, until first+1 eligible faces are visible or a round
+// returns fewer candidates than its span; only a round's eligible candidates are faced.
 func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input MembershipListInput, first int, after *string, selection SpaceSelection) (*MembershipList, error) {
 	if ActorFrom(ctx).Anonymous {
 		return nil, domain.ErrForbidden
@@ -716,21 +718,20 @@ func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input Memb
 		if !slices.Contains(slices.Collect(maps.Values(allowed)), true) {
 			return nil, domain.ErrForbidden
 		}
-		if len(rows) == 0 {
-			break
-		}
-		ids := make([]uuid.UUID, len(rows))
-		for i, c := range rows {
-			ids[i] = c.ID
-		}
-		listing, err := s.Reader.ReadSubtreePage(ctx, SubtreeQuery{Actors: ids, Selection: selection}, nil, nil, len(ids))
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(page.Headers, listing.Headers)
-		for _, c := range rows {
-			if listing.Headers.Actor(c.ID).FaceVisible() {
-				page.Members = append(page.Members, MembershipMember{ActorID: c.ID, DisplayName: c.DisplayName, Unpromoted: c.Unpromoted})
+		if eligible := slices.DeleteFunc(slices.Clone(rows), func(c DirectCandidate) bool { return !c.Eligible }); len(eligible) != 0 {
+			ids := make([]uuid.UUID, len(eligible))
+			for i, c := range eligible {
+				ids[i] = c.ID
+			}
+			listing, err := s.Reader.ReadSubtreePage(ctx, SubtreeQuery{Actors: ids, Selection: selection}, nil, nil, len(ids))
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(page.Headers, listing.Headers)
+			for _, c := range eligible {
+				if listing.Headers.Actor(c.ID).FaceVisible() {
+					page.Members = append(page.Members, MembershipMember{ActorID: c.ID, DisplayName: c.DisplayName, Unpromoted: c.Unpromoted})
+				}
 			}
 		}
 		if len(rows) < int(chunk) {

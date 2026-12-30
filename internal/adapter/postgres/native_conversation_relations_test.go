@@ -157,7 +157,7 @@ func TestNativeConversationThreadPagesAndBundlesUseExplicitRoots(t *testing.T) {
 		require.Empty(t, page.Events, "an unsupported relation kind never broadens the selection")
 	})
 
-	t.Run("oversized context stays bounded on each side", func(t *testing.T) {
+	t.Run("an oversized context limit is served as 500 events split between the sides", func(t *testing.T) {
 		center := newRoom(t)
 		var event uuid.UUID
 		require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -171,12 +171,18 @@ func TestNativeConversationThreadPagesAndBundlesUseExplicitRoots(t *testing.T) {
 				RETURNING id, origin_server_ts
 			) SELECT id FROM events WHERE origin_server_ts=2602`, center, creator, body).Scan(&event)
 		}))
-		page, err := store.ReadConversationContext(ctx, app.RoomContextRequest{Room: center, Event: event, Limit: 1000})
-		require.NoError(t, err)
-		require.Len(t, page.Before, 500) // a limit above the page maximum is served as 500 per side, never refused
-		require.Len(t, page.After, 500)
-		assert.Equal(t, "2102", page.Start)
-		assert.Equal(t, "3102", page.End)
+		// The client's one limit is clamped to 500 before it is split, never refused; each edge token is at its side's end.
+		for _, tc := range []struct {
+			limit, before, after int
+			start, end           string
+		}{{1000, 250, 250, "2352", "2852"}, {501, 250, 250, "2352", "2852"}, {499, 249, 250, "2353", "2852"}} {
+			page, err := store.ReadConversationContext(ctx, app.RoomContextRequest{Room: center, Event: event, Limit: tc.limit})
+			require.NoError(t, err)
+			require.Len(t, page.Before, tc.before, "limit %d", tc.limit)
+			require.Len(t, page.After, tc.after, "limit %d", tc.limit)
+			assert.Equal(t, tc.start, page.Start, "limit %d", tc.limit)
+			assert.Equal(t, tc.end, page.End, "limit %d", tc.limit)
+		}
 	})
 
 	t.Run("an erased actor's replies, reactions and edits take what hangs below them", func(t *testing.T) {

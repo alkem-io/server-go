@@ -93,59 +93,58 @@ FROM entity e JOIN profile p ON p.entity_id=e.id
 WHERE e.id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: DirectCandidates :many
--- Actors setRoles could add the role to directly. Every direct grant needs a held entry role, the same role on the
--- parent, or a host account (placement same_account_at_root), so the sources are those holders and that account's actors.
--- The caller has read the role's declarations on the resource (RoleGrantPrivileges), so the role name is a role.
--- Only the actors setRoles would accept from this caller (allowed: the grant privileges the caller holds) are returned,
--- promoted first, then by display name (byte order) and id, after the cursor, page_limit at most: the per-actor checks run
--- in that order until the page is full (alkem-io/server-go#237).
+-- One round of the actors setRoles could add the role to directly. Every direct grant needs a held entry role, the same
+-- role on the parent, or a host account (placement same_account_at_root), so the sources are those holders and that
+-- account's actors. The caller has read the role's declarations on the resource (RoleGrantPrivileges), so the role name
+-- is a role. The order is promoted first, then display name (byte order) and id; a source's promote fact and name sit in
+-- other tables than the source, so a round reads the sources' keys after the cursor and keeps the first page_limit of
+-- them. Each kept actor's checks run for the round only: eligible marks the ones setRoles would accept from this caller
+-- (allowed: the grant privileges the caller holds). membership_roles.go reads rounds until the page is full or a round
+-- returns fewer actors than its span (alkem-io/server-go#237).
 WITH resource AS MATERIALIZED (
  SELECT r.id,r.parent_id,s.account_id,rc.direct_grant_existing_role
  FROM entity r JOIN entity_type_config rc ON rc.entity_type=r.entity_type LEFT JOIN space s ON s.id=r.id
  WHERE r.id=sqlc.arg(resource)::uuid
-), sources AS (
- SELECT c.actor_id AS id FROM credential c JOIN resource r ON c.resource_id IN (r.id,r.parent_id)
- UNION SELECT e.id FROM entity e JOIN resource r ON e.parent_id=r.account_id
-), actors AS MATERIALIZED (
- SELECT a.id,a.entity_type,COALESCE(p.display_name,'') AS display_name
- FROM sources s JOIN entity a ON a.id=s.id JOIN entity_type_config tc ON tc.entity_type=a.entity_type AND tc.is_actor
- LEFT JOIN profile p ON p.entity_id=a.id
- WHERE (sqlc.narg(actor_type)::text IS NULL OR a.entity_type::text=sqlc.narg(actor_type)::text)
-   AND (sqlc.narg(terms)::text IS NULL OR p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%')
+), span AS MATERIALIZED (
+ SELECT a.id,a.entity_type,a.display_name,a.unpromoted FROM (
+  SELECT a.id,a.entity_type,COALESCE(p.display_name,'') AS display_name,f.promoted IS NULL AS unpromoted
+  FROM (SELECT c.actor_id AS id FROM credential c JOIN resource r ON c.resource_id IN (r.id,r.parent_id)
+    UNION SELECT e.id FROM entity e JOIN resource r ON e.parent_id=r.account_id) s
+  CROSS JOIN LATERAL (SELECT a.id,a.entity_type FROM entity a JOIN entity_type_config tc ON tc.entity_type=a.entity_type AND tc.is_actor
+   WHERE a.id=s.id OFFSET 0) a
+  LEFT JOIN LATERAL (SELECT display_name FROM profile WHERE entity_id=a.id OFFSET 0) p ON true
+  LEFT JOIN LATERAL (SELECT true AS promoted FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='promote'
+   AND (f.value).boolean_value LIMIT 1) f ON true
+  WHERE (sqlc.narg(actor_type)::text IS NULL OR a.entity_type::text=sqlc.narg(actor_type)::text)
+    AND (sqlc.narg(terms)::text IS NULL OR p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%')) a
+ WHERE sqlc.narg(after_id)::uuid IS NULL OR (a.unpromoted,a.display_name COLLATE "C",a.id)
+   >(sqlc.narg(after_unpromoted)::boolean,sqlc.narg(after_name)::text COLLATE "C",sqlc.narg(after_id)::uuid)
+ ORDER BY a.unpromoted,a.display_name COLLATE "C",a.id
+ LIMIT sqlc.arg(page_limit)::int
 ), rules AS MATERIALIZED (
- SELECT ((k.demand).actor_type).entity_type AS entity_type,k.admits,(k.policy).grant_privilege AS grant_privilege,
+ SELECT ((k.demand).actor_type).entity_type AS entity_type,(k.policy).grant_privilege AS grant_privilege,
   (k.policy).direct_grant_new_holder AS direct_grant_new_holder,(k.policy).requires_entry_role AS requires_entry_role,
   (k.policy).requires_same_role_in_parent AS requires_same_role_in_parent,(k.policy).role AS role
  FROM authz_credential_role_selection(ARRAY(
   SELECT DISTINCT ROW(sqlc.arg(resource)::uuid,sqlc.arg(role)::text::public.authz_credential_role,
    ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
-  FROM actors a
+  FROM span a
  ),false) AS k(demand,policy,admits)
  WHERE k.admits AND (k.policy).grant_privilege::text=ANY(sqlc.arg(allowed)::text[])
-), ordered AS (
- SELECT a.id,a.display_name,o.unpromoted,k.*,r.id AS resource_id,r.parent_id AS resource_parent,r.direct_grant_existing_role
- FROM actors a JOIN rules k ON k.entity_type=a.entity_type CROSS JOIN resource r
- CROSS JOIN LATERAL (SELECT NOT EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='promote'
-  AND (f.value).boolean_value) AS unpromoted) o
- WHERE (sqlc.narg(after_id)::uuid IS NULL OR (o.unpromoted,a.display_name COLLATE "C",a.id)
-   >(sqlc.narg(after_unpromoted)::boolean,sqlc.narg(after_name)::text COLLATE "C",sqlc.narg(after_id)::uuid))
- ORDER BY o.unpromoted,a.display_name COLLATE "C",a.id
- OFFSET 0
 )
-SELECT o.id,o.display_name,o.unpromoted::boolean AS unpromoted
-FROM ordered o
-WHERE public.actor_active(o.id)
- AND (public.membership_direct_grant_placement_allowed(o.resource_id,o.id,o.direct_grant_new_holder)
-  OR EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=o.resource_id
-   AND c.role::public.authz_relation=o.direct_grant_existing_role::public.authz_relation))
- AND (o.requires_entry_role IS NULL OR EXISTS(SELECT FROM credential c
-   WHERE c.actor_id=o.id AND c.resource_id=o.resource_id AND c.role::public.authz_relation=o.requires_entry_role))
- AND (NOT o.requires_same_role_in_parent OR EXISTS(SELECT FROM credential c
-   WHERE c.actor_id=o.id AND c.resource_id=o.resource_parent AND c.role::public.authz_relation=o.role::public.authz_relation))
- AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=o.resource_id
-  AND c.role::public.authz_relation=o.role::public.authz_relation)
-ORDER BY o.unpromoted,o.display_name COLLATE "C",o.id
-LIMIT sqlc.arg(page_limit)::int;
+SELECT o.id,o.display_name,o.unpromoted::boolean AS unpromoted,
+ (k.entity_type IS NOT NULL AND public.actor_active(o.id)
+  AND (public.membership_direct_grant_placement_allowed(r.id,o.id,k.direct_grant_new_holder)
+   OR EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=r.id
+    AND c.role::public.authz_relation=r.direct_grant_existing_role::public.authz_relation))
+  AND (k.requires_entry_role IS NULL OR EXISTS(SELECT FROM credential c
+    WHERE c.actor_id=o.id AND c.resource_id=r.id AND c.role::public.authz_relation=k.requires_entry_role))
+  AND (NOT k.requires_same_role_in_parent OR EXISTS(SELECT FROM credential c
+    WHERE c.actor_id=o.id AND c.resource_id=r.parent_id AND c.role::public.authz_relation=k.role::public.authz_relation))
+  AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=r.id
+   AND c.role::public.authz_relation=k.role::public.authz_relation))::boolean AS eligible
+FROM span o CROSS JOIN resource r LEFT JOIN rules k ON k.entity_type=o.entity_type
+ORDER BY o.unpromoted,o.display_name COLLATE "C",o.id;
 
 -- name: RoleGrantPrivileges :many
 -- The picker's gate: the grant privileges the role's declarations on the resource name, read even for an empty picker.

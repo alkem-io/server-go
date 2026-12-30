@@ -81,7 +81,7 @@ func collectBootFields(ctx context.Context, selections ast.SelectionSet) (app.Bo
 					}
 					first = parsed
 				}
-				if first < 0 {
+				if first < 1 {
 					return domain.ErrInvalid
 				}
 				next = append(append([]app.BootSpaceStep{}, path...), app.BootSpaceStep{First: min(first, app.SubspacesLimit)})

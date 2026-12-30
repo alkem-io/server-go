@@ -83,127 +83,171 @@ func (q *Queries) ReadHubDetails(ctx context.Context, arg ReadHubDetailsParams) 
 }
 
 const ReadLibraryCatalogue = `-- name: ReadLibraryCatalogue :one
-WITH RECURSIVE gate AS MATERIALIZED (
+WITH gate AS MATERIALIZED (
  SELECT v.allowed FROM entity_type_config c,
   public.authz_evaluate(ARRAY[ROW(public.platform_id(),c.admin_list_privilege)::public.authz_demand],false) v(target,privilege,allowed,proofs)
- WHERE $1::boolean AND c.entity_type=$3::public.authz_entity_type
+ WHERE $1::boolean AND c.entity_type=$2::public.authz_entity_type
 ), host AS MATERIALIZED (
  SELECT a.id, a.parent_id=bound_actor() OR EXISTS(
   SELECT FROM credential c WHERE c.actor_id=bound_actor() AND c.resource_id=a.parent_id AND c.resource_type='organization'
    AND c.role::public.authz_relation IN ('associate','admin','owner') AND (c.expires_at IS NULL OR c.expires_at>now())) AS associated
- FROM entity a WHERE a.id=$4::uuid AND a.entity_type='account'
-), keys AS MATERIALIZED (
- SELECT e.id,e.created_at,e.entity_type,false AS associated FROM entity e
- WHERE $4::uuid IS NULL AND e.entity_type=$3::public.authz_entity_type
-  AND (NOT $1::boolean OR (SELECT allowed FROM gate))
- UNION ALL
- SELECT e.id,e.created_at,e.entity_type,a.associated FROM host a
- JOIN entity e ON e.parent_id=a.id AND e.entity_type='innovation_pack'
-), discovery AS MATERIALIZED (
- SELECT p.id,p.listed,p.discovery_scope FROM innovation_pack p
- WHERE p.id=ANY(ARRAY(SELECT k.id FROM keys k WHERE k.entity_type='innovation_pack'))
- UNION ALL
- SELECT h.id,h.listed,h.discovery_scope FROM innovation_hub h
- WHERE h.id=ANY(ARRAY(SELECT k.id FROM keys k WHERE k.entity_type='innovation_hub'))
-), visible AS MATERIALIZED (
- SELECT k.id,k.created_at FROM keys k JOIN discovery d ON d.id=k.id
- WHERE ($4::uuid IS NULL AND ($1::boolean OR d.listed AND d.discovery_scope='public'))
-    OR ($4::uuid IS NOT NULL AND (d.discovery_scope='public' OR d.discovery_scope='own_organization' AND k.associated))
-), promotion AS MATERIALIZED (
+ FROM entity a WHERE a.id=$3::uuid AND a.entity_type='account'
+), promoted AS MATERIALIZED (
+ -- the type's promoted set, admin-curated and read once: the promoted part's source, and what the rest leaves out
  SELECT f.entity_id FROM entity_fact f
  WHERE NOT $1::boolean AND f.fact_id='promote' AND (f.value).boolean_value
- AND f.entity_id=ANY(ARRAY(SELECT id FROM visible))
-), profiles AS MATERIALIZED (
- SELECT pr.entity_id,pr.display_name,pr.description
- FROM (SELECT ARRAY(SELECT id FROM visible ORDER BY id) AS ids) k JOIN profile pr
- ON pr.entity_id BETWEEN k.ids[1] AND k.ids[cardinality(k.ids)] AND pr.entity_id=ANY(k.ids)
-), candidate AS MATERIALIZED (
- SELECT k.id,k.created_at,NOT $1::boolean AND promote.entity_id IS NULL AS unpromoted
- FROM visible k JOIN profiles pr ON pr.entity_id=k.id LEFT JOIN promotion promote ON promote.entity_id=k.id
- WHERE NOT EXISTS(SELECT FROM unnest($5::text[]) term
-  WHERE pr.display_name NOT ILIKE '%'||term||'%' AND COALESCE(pr.description,'') NOT ILIKE '%'||term||'%'
-   AND NOT EXISTS(SELECT FROM label l JOIN choice v ON v.id=l.value_id JOIN choice_set cs ON cs.id=v.choice_set_id
-    JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='tags'
-    WHERE l.entity_id=k.id AND v.value ILIKE '%'||term||'%'))
-), ranked AS MATERIALIZED (
- SELECT row_number() OVER (ORDER BY c.unpromoted,c.created_at DESC,c.id DESC) AS pos,c.id,c.created_at,c.unpromoted FROM candidate c
-), cut AS MATERIALIZED (
- -- the candidates up to the cursor, and the first span: the page from the cursor, or every candidate from the start for the total
- SELECT (SELECT count(*) FROM ranked c WHERE $6::uuid IS NOT NULL AND NOT (c.unpromoted>$7::boolean
-   OR c.unpromoted=$7::boolean AND (c.created_at,c.id)<($8::timestamptz,$6::uuid))) AS after,
-  CASE WHEN $2::boolean THEN (SELECT count(*) FROM ranked) ELSE $9::integer END::bigint AS size
-), chunk(k,hi,found,pos) AS (
- -- the progress row (pos NULL) carries the decided span and the readable count; the admin list's rows need no verdict
- SELECT 0,CASE WHEN $2::boolean THEN 0 ELSE x.after END,0::bigint,NULL::bigint FROM cut x
+  AND f.entity_type=CASE WHEN $3::uuid IS NULL THEN $2::public.authz_entity_type ELSE 'innovation_pack' END
+), source AS (
+ -- the promoted part from the cursor, when the cursor stands in it, and the rest from the cursor or from its top
+ SELECT u.id,u.created_at,u.associated,u.unpromoted FROM (
+  (SELECT e.id,e.created_at,COALESCE(a.associated,false) AS associated,false AS unpromoted
+   FROM (SELECT e.id,e.created_at,e.parent_id FROM entity e WHERE e.id=ANY(ARRAY(SELECT f.entity_id FROM promoted f)) OFFSET 0) e
+   LEFT JOIN host a ON true
+   WHERE NOT COALESCE($4::boolean,false) AND ($3::uuid IS NULL OR e.parent_id=a.id)
+    AND (e.created_at,e.id)<(COALESCE($5::timestamptz,'infinity'),COALESCE($6::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+   ORDER BY e.created_at DESC,e.id DESC LIMIT $7::integer)
+  UNION ALL
+  (SELECT e.id,e.created_at,false,NOT $1::boolean FROM entity e
+   WHERE $3::uuid IS NULL AND (NOT $1::boolean OR (SELECT allowed FROM gate))
+    -- the kinds' list lets a generic plan read idx_entity_catalogue_created, whose predicate it is
+    AND e.entity_type=$2::public.authz_entity_type AND e.entity_type IN ('innovation_pack','innovation_hub')
+    AND (e.created_at,e.id)<(COALESCE(CASE WHEN $1::boolean OR $4::boolean THEN $5::timestamptz END,'infinity'),
+     COALESCE(CASE WHEN $1::boolean OR $4::boolean THEN $6::uuid END,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+   ORDER BY e.created_at DESC,e.id DESC LIMIT $7::integer)
+  UNION ALL
+  (SELECT e.id,e.created_at,a.associated,NOT $1::boolean FROM host a JOIN entity e ON e.parent_id=a.id AND e.entity_type='innovation_pack'
+   WHERE (e.created_at,e.id)<(COALESCE(CASE WHEN $1::boolean OR $4::boolean THEN $5::timestamptz END,'infinity'),
+     COALESCE(CASE WHEN $1::boolean OR $4::boolean THEN $6::uuid END,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+   ORDER BY e.created_at DESC,e.id DESC LIMIT $7::integer)
+ ) u ORDER BY u.unpromoted,u.created_at DESC,u.id DESC LIMIT $7::integer
+), discovery AS (
+ SELECT p.id,p.listed,p.discovery_scope FROM innovation_pack p WHERE p.id=ANY(ARRAY(SELECT s.id FROM source s))
  UNION ALL
- SELECT w.k+1,w.hi+(x.size<<w.k),w.found+count(d.pos) OVER (),d.pos
- FROM chunk w CROSS JOIN cut x CROSS JOIN LATERAL (
-  SELECT NULL::bigint AS pos
-  UNION ALL
-  SELECT c.pos FROM ranked c WHERE $1::boolean AND c.pos>w.hi AND c.pos<=w.hi+(x.size<<w.k)
-  UNION ALL
-  SELECT c.pos FROM public.authz_evaluate(ARRAY(SELECT ROW(y.id,CASE WHEN $4::uuid IS NULL THEN 'READ' ELSE 'READ_META' END
-   )::public.authz_demand FROM ranked y WHERE NOT $1::boolean AND y.pos>w.hi AND y.pos<=w.hi+(x.size<<w.k)),false)
-   v(target,privilege,allowed,proofs) JOIN ranked c ON c.id=v.target WHERE v.allowed) d
- WHERE w.pos IS NULL AND w.found<x.size AND w.hi<(SELECT count(*) FROM ranked)
-), page AS MATERIALIZED (
- SELECT c.id,c.created_at,c.unpromoted FROM chunk w JOIN ranked c ON c.pos=w.pos WHERE c.pos>(SELECT after FROM cut)
- ORDER BY c.pos LIMIT $9::integer
+ SELECT h.id,h.listed,h.discovery_scope FROM innovation_hub h WHERE h.id=ANY(ARRAY(SELECT s.id FROM source s))
+), candidate AS (
+ SELECT s.id FROM source s JOIN discovery d ON d.id=s.id JOIN profile pr ON pr.entity_id=s.id
+ LEFT JOIN promoted p ON s.unpromoted AND p.entity_id=s.id -- the rest leaves out a promoted row: its part listed it
+ WHERE p.entity_id IS NULL
+  AND (($3::uuid IS NULL AND ($1::boolean OR d.listed AND d.discovery_scope='public'))
+   OR ($3::uuid IS NOT NULL AND (d.discovery_scope='public' OR d.discovery_scope='own_organization' AND s.associated)))
+  AND NOT EXISTS(SELECT FROM unnest($8::text[]) term
+   WHERE pr.display_name NOT ILIKE '%'||term||'%' AND COALESCE(pr.description,'') NOT ILIKE '%'||term||'%'
+    AND NOT EXISTS(SELECT FROM label l JOIN choice v ON v.id=l.value_id JOIN choice_set cs ON cs.id=v.choice_set_id
+     JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='tags'
+     WHERE l.entity_id=s.id AND v.value ILIKE '%'||term||'%'))
+), listed AS (
+ -- the admin list's rows need no verdict
+ SELECT c.id FROM candidate c WHERE $1::boolean
+ UNION ALL
+ SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT ROW(c.id,CASE WHEN $3::uuid IS NULL THEN 'READ' ELSE 'READ_META' END
+  )::public.authz_demand FROM candidate c WHERE NOT $1::boolean),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 )
 SELECT COALESCE((SELECT allowed FROM gate),NOT $1::boolean)::boolean AS admitted,
- CASE WHEN $2::boolean THEN (SELECT count(*) FROM chunk w WHERE w.pos IS NOT NULL) ELSE 0 END::integer AS total,
- ARRAY(SELECT p.id FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::uuid[] AS ids,
- ARRAY(SELECT p.created_at FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::timestamptz[] AS created,
- ARRAY(SELECT p.unpromoted FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::boolean[] AS unpromoted
+ ARRAY(SELECT s.id FROM source s ORDER BY s.unpromoted,s.created_at DESC,s.id DESC)::uuid[] AS ids,
+ ARRAY(SELECT s.created_at FROM source s ORDER BY s.unpromoted,s.created_at DESC,s.id DESC)::timestamptz[] AS created,
+ ARRAY(SELECT s.unpromoted FROM source s ORDER BY s.unpromoted,s.created_at DESC,s.id DESC)::boolean[] AS unpromoted,
+ ARRAY(SELECT l.id IS NOT NULL FROM source s LEFT JOIN listed l ON l.id=s.id ORDER BY s.unpromoted,s.created_at DESC,s.id DESC)::boolean[] AS listed
 `
 
 type ReadLibraryCatalogueParams struct {
 	Admin           bool
-	Total           bool
 	EntityType      AuthzEntityType
 	Account         *uuid.UUID
-	Terms           []string
-	AfterID         *uuid.UUID
 	AfterUnpromoted *bool
 	AfterAt         *time.Time
-	Page            int32
+	AfterID         *uuid.UUID
+	Span            int32
+	Terms           []string
 }
 
 type ReadLibraryCatalogueRow struct {
 	Admitted   bool
-	Total      int32
 	Ids        []uuid.UUID
 	Created    []time.Time
 	Unpromoted []bool
+	Listed     []bool
 }
 
-// The innovation library's packs and hubs of one type (legacy library.service.ts:73-80,
-// 202-223 at 77fb57b60): the listed ones whose discovery scope is public that the caller may READ, promoted first (the
-// promote fact), then newest; with admin, the platform admin list: every one of the type, newest first,
-// admitted by the type's declared admin list privilege on the platform (legacy
-// platform.admin.resolver.fields.ts:105-150). Each term in the display name, the description or a tag; the page after the
-// (unpromoted, created_at, id) cursor, each candidate's verdict deciding it before the page boundary in chunks of the page
-// after the cursor doubling until the page is full or the candidates end, and the exact total only when asked (every
-// candidate decided in one span). The page's values come from the shared reader by id.
+// One round of an innovation library page of packs or hubs of one type (legacy library.service.ts:73-80,202-223 at
+// 77fb57b60): the listed ones whose discovery scope is public that the caller may READ, promoted first (the promote fact),
+// then newest; with admin, the platform admin list: every one of the type, newest first, admitted by the type's declared
+// admin list privilege on the platform (legacy platform.admin.resolver.fields.ts:105-150); with an account, its packs by
+// discovery under READ_META. Each term in the display name, the description or a tag. A round reads the first span rows
+// after the (unpromoted, created_at, id) cursor (#237): the promoted part from idx_entity_fact_promoted while the cursor
+// stands in it, and the rest (the admin list's one part) from idx_entity_catalogue_created or, for an account,
+// idx_entity_library_child_created, each stopped at the span; discovery, terms and verdicts decide those rows only. The
+// page's values come from the shared reader by id.
 func (q *Queries) ReadLibraryCatalogue(ctx context.Context, arg ReadLibraryCatalogueParams) (ReadLibraryCatalogueRow, error) {
 	row := q.db.QueryRow(ctx, ReadLibraryCatalogue,
 		arg.Admin,
-		arg.Total,
 		arg.EntityType,
 		arg.Account,
-		arg.Terms,
-		arg.AfterID,
 		arg.AfterUnpromoted,
 		arg.AfterAt,
-		arg.Page,
+		arg.AfterID,
+		arg.Span,
+		arg.Terms,
 	)
 	var i ReadLibraryCatalogueRow
 	err := row.Scan(
 		&i.Admitted,
-		&i.Total,
 		&i.Ids,
 		&i.Created,
 		&i.Unpromoted,
+		&i.Listed,
 	)
 	return i, err
+}
+
+const ReadLibraryCatalogueTotal = `-- name: ReadLibraryCatalogueTotal :one
+WITH host AS MATERIALIZED (
+ SELECT a.id, a.parent_id=bound_actor() OR EXISTS(
+  SELECT FROM credential c WHERE c.actor_id=bound_actor() AND c.resource_id=a.parent_id AND c.resource_type='organization'
+   AND c.role::public.authz_relation IN ('associate','admin','owner') AND (c.expires_at IS NULL OR c.expires_at>now())) AS associated
+ FROM entity a WHERE a.id=$2::uuid AND a.entity_type='account'
+), keys AS MATERIALIZED (
+ SELECT e.id,false AS associated FROM entity e
+ WHERE $2::uuid IS NULL AND e.entity_type=$3::public.authz_entity_type
+  AND e.entity_type IN ('innovation_pack','innovation_hub')
+ UNION ALL
+ SELECT e.id,a.associated FROM host a JOIN entity e ON e.parent_id=a.id AND e.entity_type='innovation_pack'
+), discovery AS (
+ SELECT p.id,p.listed,p.discovery_scope FROM innovation_pack p WHERE p.id=ANY(ARRAY(SELECT k.id FROM keys k))
+ UNION ALL
+ SELECT h.id,h.listed,h.discovery_scope FROM innovation_hub h WHERE h.id=ANY(ARRAY(SELECT k.id FROM keys k))
+), candidate AS MATERIALIZED (
+ SELECT k.id FROM keys k JOIN discovery d ON d.id=k.id JOIN profile pr ON pr.entity_id=k.id
+ WHERE (($2::uuid IS NULL AND ($1::boolean OR d.listed AND d.discovery_scope='public'))
+   OR ($2::uuid IS NOT NULL AND (d.discovery_scope='public' OR d.discovery_scope='own_organization' AND k.associated)))
+  AND NOT EXISTS(SELECT FROM unnest($4::text[]) term
+   WHERE pr.display_name NOT ILIKE '%'||term||'%' AND COALESCE(pr.description,'') NOT ILIKE '%'||term||'%'
+    AND NOT EXISTS(SELECT FROM label l JOIN choice v ON v.id=l.value_id JOIN choice_set cs ON cs.id=v.choice_set_id
+     JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='tags'
+     WHERE l.entity_id=k.id AND v.value ILIKE '%'||term||'%'))
+)
+SELECT CASE WHEN $1::boolean THEN (SELECT count(*) FROM candidate)
+ ELSE (SELECT count(*) FROM public.authz_evaluate(ARRAY(SELECT ROW(c.id,CASE WHEN $2::uuid IS NULL THEN 'READ' ELSE 'READ_META' END
+  )::public.authz_demand FROM candidate c),false) v(target,privilege,allowed,proofs) WHERE v.allowed) END::integer AS total
+`
+
+type ReadLibraryCatalogueTotalParams struct {
+	Admin      bool
+	Account    *uuid.UUID
+	EntityType AuthzEntityType
+	Terms      []string
+}
+
+// A library list's exact total, read only when it is selected: every candidate of ReadLibraryCatalogue's list (its keys,
+// discovery and terms, promoted or not) that the caller may READ (READ_META for an account's packs; the admin list, which its
+// page round has admitted, counts every one).
+func (q *Queries) ReadLibraryCatalogueTotal(ctx context.Context, arg ReadLibraryCatalogueTotalParams) (int32, error) {
+	row := q.db.QueryRow(ctx, ReadLibraryCatalogueTotal,
+		arg.Admin,
+		arg.Account,
+		arg.EntityType,
+		arg.Terms,
+	)
+	var total int32
+	err := row.Scan(&total)
+	return total, err
 }

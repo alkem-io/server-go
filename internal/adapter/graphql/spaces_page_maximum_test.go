@@ -115,6 +115,10 @@ func TestSpaceListsServeAboveTheirMaximumOverHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(r.Data["node"], &node))
 		require.Len(t, node.Wide, app.SubspacesLimit, "first 800 is the list's maximum of 500")
 		require.Len(t, node.Plain, 60, "the schema default")
+		for _, first := range []int{0, -1} {
+			f.refused(t, f.do(t, f.admin, `query($id:UUID!,$first:Int){node(id:$id){... on Space{subspaces(first:$first){id}}}}`,
+				map[string]any{"id": f.second, "first": first}), "VALIDATION")
+		}
 	})
 	t.Run("readMeta of more ids than a page", func(t *testing.T) {
 		named := slices.Clone(ids)

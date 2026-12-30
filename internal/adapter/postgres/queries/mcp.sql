@@ -202,19 +202,32 @@ LEFT JOIN message m ON sqlc.arg(with_excerpts)::bool AND m.id=(a.payload->>'mess
 ORDER BY r.id,a.created_at DESC,a.row_id DESC;
 
 -- name: ListMCPTemplateCandidates :many
--- Listed packs are seen even when outside public discovery. The shared page decides both pack and template READ.
+-- One span of listed packs, newest first after the last pack read, each with its templates; listed packs are seen even
+-- when outside public discovery. The shared page decides both pack and template READ.
+WITH anchor AS MATERIALIZED (
+ SELECT e.created_at FROM entity e WHERE e.id=sqlc.narg(after_pack)::uuid
+), packs AS (
+ SELECT pe.id,pe.created_at FROM entity pe JOIN innovation_pack p ON p.id=pe.id
+ WHERE pe.id=sqlc.narg(pack_id)::uuid AND pe.entity_type='innovation_pack' AND p.listed
+ UNION ALL
+ (SELECT pe.id,pe.created_at FROM entity pe JOIN innovation_pack p ON p.id=pe.id
+  WHERE sqlc.narg(pack_id)::uuid IS NULL AND pe.entity_type='innovation_pack' AND p.listed
+   AND pe.created_at<=COALESCE((SELECT a.created_at FROM anchor a),'infinity')
+   AND (sqlc.narg(after_pack)::uuid IS NULL OR pe.created_at<(SELECT a.created_at FROM anchor a) OR pe.id>sqlc.narg(after_pack)::uuid)
+  ORDER BY pe.created_at DESC,pe.id LIMIT sqlc.arg(span)::integer)
+)
 SELECT p.id AS pack_id,COALESCE(candidate.id,p.id)::uuid AS node_id,COALESCE(candidate.kind::text,'')::text AS kind
-FROM innovation_pack p JOIN entity pe ON pe.id=p.id
+FROM packs p
 LEFT JOIN LATERAL (
  SELECT t.id,t.kind,e.created_at
  FROM entity e JOIN template t ON t.id=e.id
  WHERE e.parent_id=p.id AND t.kind=ANY(sqlc.arg(kinds)::text[]::authz_entity_kind[])
   AND (t.kind<>sqlc.arg(document_kind)::authz_entity_kind OR EXISTS(
-   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=sqlc.arg(board_type)::authz_entity_kind
+   -- OFFSET 0 keeps the probe keyed by the template, never a hash of every board in the database
+   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=sqlc.arg(board_type)::authz_entity_kind OFFSET 0
   ))
 ) candidate ON true
-WHERE p.listed AND (sqlc.narg(pack_id)::uuid IS NULL OR p.id=sqlc.narg(pack_id)::uuid)
-ORDER BY pe.created_at DESC,p.id,candidate.created_at DESC,candidate.id;
+ORDER BY p.created_at DESC,p.id,candidate.created_at DESC,candidate.id;
 
 -- name: ReadMCPTemplateSection :one
 -- Called for a READ-admitted template whose declared body is a section.

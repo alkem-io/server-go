@@ -39,7 +39,7 @@ func (r *subscriptionResolver) ActivityCreated(ctx context.Context, scope uuid.U
 		if err := json.Unmarshal(payload, &created); err != nil || created.Kind != "activity" {
 			return nil, false, err
 		}
-		page, err := r.Svc.ActivityRead.Page(ctx, app.ActivityQuery{Space: &scope, SpaceRead: true, Types: types, MessageText: messageText}, selection, 1, nil)
+		page, err := r.Svc.ActivityRead.Page(ctx, app.ActivityQuery{Space: &scope, SpaceRead: true, Types: types, MessageText: messageText}, selection, 1, app.SpaceActivityPageLimit, nil)
 		if err != nil || len(page.Rows) == 0 || page.Rows[0].ID == last {
 			return nil, false, err
 		}

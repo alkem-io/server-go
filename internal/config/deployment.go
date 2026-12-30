@@ -10,17 +10,38 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type Inputs struct {
-	file   string
-	values map[string]yaml.Node
-	err    error
-	Shared Shared
+	file    string
+	values  map[string]yaml.Node
+	err     error
+	unknown *UnknownSettings
+	Shared  Shared
 }
+
+// UnknownSettings are the keys a service section of the deployment file names that the service does not read, for
+// example settings an upgrade removed. They are ignored; the service logs them once as a warning (Log), so a leftover
+// setting never stops a start. A required setting that is missing still fails.
+type UnknownSettings struct {
+	File    string
+	Service string
+	Keys    []string
+}
+
+// Log reports the ignored settings once; it does nothing for nil.
+func (u *UnknownSettings) Log(logger *zap.Logger) {
+	if u != nil {
+		logger.Warn("unknown deployment settings are ignored", zap.String("file", u.File), zap.String("service", u.Service), zap.Strings("keys", u.Keys))
+	}
+}
+
+// UnknownSettings returns the ignored keys of the service section, or nil when there are none.
+func (i *Inputs) UnknownSettings() *UnknownSettings { return i.unknown }
 
 type Shared struct {
 	PlatformTimezone string        `yaml:"platform_timezone"`
@@ -152,7 +173,7 @@ func (i *Inputs) read(service string) error {
 	}
 	if len(unknown) != 0 {
 		slices.Sort(unknown)
-		return logging.Diagnostic("unknown deployment settings").Annotate(fmt.Errorf("%s.%s: unknown settings: %s", i.file, service, strings.Join(unknown, ", ")))
+		i.unknown = &UnknownSettings{File: i.file, Service: service, Keys: unknown}
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package kratos_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -133,23 +134,16 @@ func TestKratosSupportResetOnNativeProvider(t *testing.T) {
 	}
 }
 
-func TestKratosSupportResetUsesFiveSecondRequestDeadline(t *testing.T) {
+// A hung Kratos holds the reset only until the caller's own deadline.
+func TestKratosSupportResetEndsWithTheCallersDeadline(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-time.After(7 * time.Second):
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
-	}))
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(server.Close)
-	ctx := t.Context()
-	client := kratos.NewClient(server.URL, server.URL)
-	begin := time.Now()
-	removed, err := client.RemoveSecondFactors(ctx, uuid.New())
-	require.ErrorContains(t, err, "context deadline exceeded")
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	removed, err := kratos.NewClient(server.URL, server.URL).RemoveSecondFactors(ctx, uuid.New())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Empty(t, removed)
-	require.InDelta(t, 5, time.Since(begin).Seconds(), 0.9)
 }
 
 // The reset's one PATCH removes TOTP, the recovery codes and the WebAuthn credential when it holds a key; a credential

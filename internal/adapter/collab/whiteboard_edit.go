@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -46,7 +45,6 @@ func NewWhiteboardEditor(origin string) *WhiteboardEditor {
 	protocols.SetUnencryptedHTTP2(true)
 	return &WhiteboardEditor{origin: origin, client: &http.Client{
 		Transport:     &http.Transport{Protocols: protocols},
-		Timeout:       12 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }

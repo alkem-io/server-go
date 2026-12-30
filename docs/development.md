@@ -105,8 +105,10 @@ Rules the loader applies:
   (`database_url` and `DATABASE_URL`). When both are set, the environment
   variable wins.
 - An omitted setting takes its built-in default.
-- An unknown key in a service section fails startup. The accepted keys per
-  service are listed in `serviceSettings` in `internal/config/deployment.go`.
+- An unknown key in a service section does not stop the start: the service ignores it and logs one warning that
+  names the file, the service and the keys, so a setting an upgrade removed can stay in a deployment file until
+  it is tidied. A missing required setting still fails startup. The keys each service reads are listed in
+  `serviceSettings` in `internal/config/deployment.go`.
 - A YAML `null` fails startup, except for a small set of optional fields under
   `core.public` and the bucket of a bootstrap storage target.
 - The file must contain exactly one YAML document.

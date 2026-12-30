@@ -274,25 +274,39 @@ func (q *Queries) ListMCPReadableActivityScopes(ctx context.Context, arg ListMCP
 }
 
 const ListMCPTemplateCandidates = `-- name: ListMCPTemplateCandidates :many
+WITH anchor AS MATERIALIZED (
+ SELECT e.created_at FROM entity e WHERE e.id=$4::uuid
+), packs AS (
+ SELECT pe.id,pe.created_at FROM entity pe JOIN innovation_pack p ON p.id=pe.id
+ WHERE pe.id=$5::uuid AND pe.entity_type='innovation_pack' AND p.listed
+ UNION ALL
+ (SELECT pe.id,pe.created_at FROM entity pe JOIN innovation_pack p ON p.id=pe.id
+  WHERE $5::uuid IS NULL AND pe.entity_type='innovation_pack' AND p.listed
+   AND pe.created_at<=COALESCE((SELECT a.created_at FROM anchor a),'infinity')
+   AND ($4::uuid IS NULL OR pe.created_at<(SELECT a.created_at FROM anchor a) OR pe.id>$4::uuid)
+  ORDER BY pe.created_at DESC,pe.id LIMIT $6::integer)
+)
 SELECT p.id AS pack_id,COALESCE(candidate.id,p.id)::uuid AS node_id,COALESCE(candidate.kind::text,'')::text AS kind
-FROM innovation_pack p JOIN entity pe ON pe.id=p.id
+FROM packs p
 LEFT JOIN LATERAL (
  SELECT t.id,t.kind,e.created_at
  FROM entity e JOIN template t ON t.id=e.id
  WHERE e.parent_id=p.id AND t.kind=ANY($1::text[]::authz_entity_kind[])
   AND (t.kind<>$2::authz_entity_kind OR EXISTS(
-   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=$3::authz_entity_kind
+   -- OFFSET 0 keeps the probe keyed by the template, never a hash of every board in the database
+   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=$3::authz_entity_kind OFFSET 0
   ))
 ) candidate ON true
-WHERE p.listed AND ($4::uuid IS NULL OR p.id=$4::uuid)
-ORDER BY pe.created_at DESC,p.id,candidate.created_at DESC,candidate.id
+ORDER BY p.created_at DESC,p.id,candidate.created_at DESC,candidate.id
 `
 
 type ListMCPTemplateCandidatesParams struct {
 	Kinds        []string
 	DocumentKind AuthzEntityKind
 	BoardType    AuthzEntityKind
+	AfterPack    *uuid.UUID
 	PackID       *uuid.UUID
+	Span         int32
 }
 
 type ListMCPTemplateCandidatesRow struct {
@@ -301,13 +315,16 @@ type ListMCPTemplateCandidatesRow struct {
 	Kind   string
 }
 
-// Listed packs are seen even when outside public discovery. The shared page decides both pack and template READ.
+// One span of listed packs, newest first after the last pack read, each with its templates; listed packs are seen even
+// when outside public discovery. The shared page decides both pack and template READ.
 func (q *Queries) ListMCPTemplateCandidates(ctx context.Context, arg ListMCPTemplateCandidatesParams) ([]ListMCPTemplateCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPTemplateCandidates,
 		arg.Kinds,
 		arg.DocumentKind,
 		arg.BoardType,
+		arg.AfterPack,
 		arg.PackID,
+		arg.Span,
 	)
 	if err != nil {
 		return nil, err

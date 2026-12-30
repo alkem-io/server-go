@@ -33,22 +33,48 @@ func (r *NativeHierarchyRepo) ProjectedDescendants(ctx context.Context, roots []
 	})
 }
 
-// HierarchySpaces reads the root's frame as the bound actor sees it; an unreadable root has no row.
-func (s *Store) HierarchySpaces(ctx context.Context, actor, root uuid.UUID, anchor *uuid.UUID) ([]app.HierarchyNode, error) {
+// HierarchyRoot reads the root and the anchor below it as the bound actor sees them; an unreadable root has no row.
+func (s *Store) HierarchyRoot(ctx context.Context, actor, root uuid.UUID, anchor *uuid.UUID) ([]app.HierarchyNode, error) {
 	if bound := app.VerdictActor(ctx); bound == uuid.Nil || bound != actor {
 		return nil, domain.ErrForbidden
 	}
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.HierarchyNode, error) {
-		rows, err := bound.q.NativeHierarchySpaces(ctx, sqlc.NativeHierarchySpacesParams{
+		rows, err := bound.q.NativeHierarchyRoot(ctx, sqlc.NativeHierarchyRootParams{
 			RootID: root, AnchorID: anchor, Anonymous: actor == entity.AnonymousActorID, SpaceTypes: bound.registry.matrixSpaceTypes,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("read hierarchy spaces: %w", mapErr(err))
+			return nil, fmt.Errorf("read hierarchy root: %w", mapErr(err))
 		}
 		nodes := make([]app.HierarchyNode, len(rows))
 		for i, row := range rows {
 			nodes[i] = app.HierarchyNode{ID: row.ID, SpaceParent: row.SpaceParent, CreatedAt: row.CreatedAt, IsSpace: row.IsSpace,
 				IsRoot: row.IsRoot, Projected: row.Projected, Readable: row.Readable, Joined: row.Joined}
+		}
+		return nodes, nil
+	})
+}
+
+// HierarchySpaces reads the Matrix spaces whose nearest space above is one of parents, with their READ verdict.
+func (s *Store) HierarchySpaces(ctx context.Context, actor uuid.UUID, parents []uuid.UUID) ([]app.HierarchyNode, error) {
+	if bound := app.VerdictActor(ctx); bound == uuid.Nil || bound != actor {
+		return nil, domain.ErrForbidden
+	}
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.HierarchyNode, error) {
+		through := bound.registry.matrixSpacePath
+		params := sqlc.NativeHierarchySpacesParams{Through: through, SpaceTypes: bound.registry.matrixSpaceTypes}
+		for _, parent := range parents {
+			for _, t := range through {
+				params.Parents, params.Types = append(params.Parents, parent), append(params.Types, t)
+			}
+		}
+		rows, err := bound.q.NativeHierarchySpaces(ctx, params)
+		if err != nil {
+			return nil, fmt.Errorf("read hierarchy spaces: %w", mapErr(err))
+		}
+		nodes := make([]app.HierarchyNode, len(rows))
+		for i, row := range rows {
+			nodes[i] = app.HierarchyNode{ID: row.ID, SpaceParent: row.Parent, CreatedAt: row.CreatedAt, IsSpace: true, Projected: true,
+				Readable: row.Readable, Joined: actor != entity.AnonymousActorID}
 		}
 		return nodes, nil
 	})
@@ -72,7 +98,7 @@ func (s *Store) HierarchyRooms(ctx context.Context, query app.HierarchyRoomsQuer
 		params.Span = &span
 	}
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.HierarchyNode, error) {
-		params.SpaceTypes = bound.registry.matrixSpaceTypes
+		params.Through = bound.registry.matrixRoomPath
 		rows, err := bound.q.NativeHierarchyRooms(ctx, params)
 		if err != nil {
 			return nil, fmt.Errorf("read hierarchy rooms: %w", mapErr(err))

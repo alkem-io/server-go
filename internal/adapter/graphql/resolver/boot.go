@@ -174,7 +174,7 @@ func (r *spaceResolver) Subspaces(_ context.Context, obj *model.Space, first *in
 	if first != nil {
 		limit = *first
 	}
-	if limit < 0 {
+	if limit < 1 {
 		return nil, domain.ErrInvalid
 	}
 	children := bootSpaceFaces(obj.Document[obj.ID].ChildIDs, obj.Document)

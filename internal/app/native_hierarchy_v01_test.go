@@ -32,8 +32,12 @@ type rootedTree struct {
 	spaces func(actor, root uuid.UUID) ([]HierarchyNode, error)
 }
 
-func (t rootedTree) HierarchySpaces(_ context.Context, actor, root uuid.UUID, _ *uuid.UUID) ([]HierarchyNode, error) {
+func (t rootedTree) HierarchyRoot(_ context.Context, actor, root uuid.UUID, _ *uuid.UUID) ([]HierarchyNode, error) {
 	return t.spaces(actor, root)
+}
+
+func (rootedTree) HierarchySpaces(context.Context, uuid.UUID, []uuid.UUID) ([]HierarchyNode, error) {
+	return nil, errors.New("unexpected space read")
 }
 
 func (rootedTree) HierarchyRooms(context.Context, HierarchyRoomsQuery) ([]HierarchyNode, error) {

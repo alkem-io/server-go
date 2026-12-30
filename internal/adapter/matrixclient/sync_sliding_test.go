@@ -314,7 +314,8 @@ func TestSlidingSyncsChatsPlusNamedAndSubscribedRooms(t *testing.T) {
 	require.Nil(t, reader.last.SelectRooms, "a rejected room set never reads room data")
 }
 
-// A timeline_limit above the list maximum of 500 is served as a full page of 500, never refused (S23-LIST-PAGE-500).
+// A timeline_limit above the sliding sync maximum of 500 is served as a full page of 500, never refused
+// (alkem-io/server-go#237).
 func TestSlidingTimelineLimitAboveTheMaximumIsServedAsAFullPage(t *testing.T) {
 	ctx, sess := platformEntryContext()
 	ids := MatrixIDs{Server: "fixture.test"}

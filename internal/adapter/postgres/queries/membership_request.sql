@@ -345,54 +345,71 @@ WHERE CASE WHEN message_budget_usage.window_start<EXCLUDED.window_start THEN 0 E
  +EXCLUDED.used<=sqlc.arg(budget_limit)::bigint;
 
 -- name: MembershipRequestsPage :many
--- requests(resource | actor): the resource key keeps READ on the resource,
--- the actor key takes PLATFORM_USERS_ADMIN on the platform, asked first; under either, each request its own READ and
--- READ_META on its resource (the face the request answers with) decides it before the keyset page (newest first), in
--- chunks of page_size doubling until the page is full or the requests end (actor_directory.sql's chunks), so a request
--- the viewer may not read never takes a slot and only the span the page needs is decided; with_total (totalCount
--- selected) decides every request for the cursor-free readable total. Offers are no request row here,
--- so every state served is a RequestState value.
-WITH RECURSIVE gate AS MATERIALIZED (
+-- One round of requests(resource | actor), newest first after the cursor, at most span of them: the resource key keeps
+-- READ on the resource, the actor key takes PLATFORM_USERS_ADMIN on the platform, asked first. The resource's requests
+-- are read from its newest-first index and stopped at span; an actor's requests carry their creation time in another
+-- table, so their round reads the actor's request keys after the cursor and keeps the first span. Under either key a
+-- request is readable when it is served here (no offer, the asked or an open state) and its own READ and READ_META on its
+-- resource (the face the request answers with) are allowed, so a request the viewer may not read never takes a slot;
+-- membership_request.go reads rounds of first+1, then twice the last, until the page is full or a round returns fewer
+-- requests than its span (#237). Offers are no request row here, so every state served is a RequestState value.
+WITH gate AS MATERIALIZED (
  SELECT EXISTS(SELECT FROM authz_evaluate(ARRAY(
    SELECT ROW(sqlc.narg(resource)::uuid,'READ')::public.authz_demand WHERE sqlc.narg(resource)::uuid IS NOT NULL
    UNION SELECT ROW(platform_id(),'PLATFORM_USERS_ADMIN')::public.authz_demand WHERE sqlc.narg(actor)::uuid IS NOT NULL
   ),false) d(target,privilege,allowed,proofs) WHERE d.allowed) AS admitted
-), requests AS MATERIALIZED (
- SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
- WHERE (SELECT admitted FROM gate) AND r.kind<>'membership_offer' AND (sqlc.narg(state)::text IS NULL OR r.state=sqlc.narg(state)::text)
+), span AS MATERIALIZED (
+ SELECT q.id,q.created_at,q.resource FROM (
+  -- the resource's requests from its newest-first index (idx_entity_request_created), stopped at span; the walk compares
+  -- the cursor behind the kind and the resource, so only that index can start there
+  (SELECT re.id,re.created_at,re.parent_id AS resource FROM entity re
+   WHERE re.entity_type='membership_request' AND re.parent_id=sqlc.narg(resource)::uuid
+    AND (re.entity_type,re.parent_id,re.created_at,re.id)<('membership_request',sqlc.narg(resource)::uuid,
+     COALESCE(sqlc.narg(after_created)::timestamptz,'infinity'),COALESCE(sqlc.narg(after_id)::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+   ORDER BY re.created_at DESC,re.id DESC LIMIT sqlc.arg(span)::integer)
+  UNION
+  (SELECT re.id,re.created_at,re.parent_id FROM membership_request r
+   CROSS JOIN LATERAL (SELECT re.id,re.created_at,re.parent_id FROM entity re WHERE re.id=r.id OFFSET 0) re
+   WHERE r.actor_id=sqlc.narg(actor)::uuid
+    AND (re.created_at,re.id)<(COALESCE(sqlc.narg(after_created)::timestamptz,'infinity'),
+     COALESCE(sqlc.narg(after_id)::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+   ORDER BY re.created_at DESC,re.id DESC LIMIT sqlc.arg(span)::integer)
+ ) q WHERE (SELECT admitted FROM gate)
+ ORDER BY q.created_at DESC,q.id DESC LIMIT sqlc.arg(span)::integer
+), listed AS MATERIALIZED (
+ -- the span's requests served here: no offer, the asked state or a state still open
+ SELECT s.id,s.resource FROM span s JOIN LATERAL (SELECT kind,state FROM membership_request WHERE id=s.id OFFSET 0) r ON true
+ WHERE r.kind<>'membership_offer' AND (sqlc.narg(state)::text IS NULL OR r.state=sqlc.narg(state)::text)
   AND (sqlc.narg(state)::text IS NOT NULL OR r.state NOT IN ('archived','cancelled'))
-  AND (re.parent_id=sqlc.narg(resource)::uuid OR r.actor_id=sqlc.narg(actor)::uuid)
-), candidates AS MATERIALIZED (
- SELECT row_number() OVER (ORDER BY r.created_at DESC,r.id DESC) AS pos,r.* FROM requests r
- WHERE sqlc.narg(after_created)::timestamptz IS NULL OR (r.created_at,r.id)<(sqlc.narg(after_created)::timestamptz,sqlc.narg(after_id)::uuid)
-), chunk(k,hi,found,pos) AS (
- -- the progress row (pos NULL) carries the decided span and the readable count; the readable requests ride beside it
- SELECT 0,0::bigint,0::bigint,NULL::bigint
- UNION ALL
- SELECT w.k+1,w.hi+(sqlc.arg(page_size)::integer::bigint<<w.k),w.found+count(d.pos) OVER (),d.pos
- FROM chunk w CROSS JOIN LATERAL (
-  SELECT NULL::bigint AS pos
-  UNION ALL
-  SELECT c.pos FROM (SELECT v.target,v.privilege,array_agg(v.target) FILTER (WHERE v.privilege='READ_META') OVER () AS faced
-   FROM authz_evaluate(ARRAY(SELECT DISTINCT q.demand FROM candidates c CROSS JOIN LATERAL (VALUES
-     (ROW(c.id,'READ')::public.authz_demand),(ROW(c.resource,'READ_META')::public.authz_demand)) q(demand)
-    WHERE c.pos>w.hi AND c.pos<=w.hi+(sqlc.arg(page_size)::integer::bigint<<w.k)),false) v(target,privilege,allowed,proofs)
-   WHERE v.allowed) a
-  JOIN candidates c ON c.id=a.target AND a.privilege='READ' AND c.pos>w.hi AND c.pos<=w.hi+(sqlc.arg(page_size)::integer::bigint<<w.k)
-  WHERE c.resource=ANY(a.faced)) d
- WHERE w.pos IS NULL AND w.found<sqlc.arg(page_size)::integer::bigint AND w.hi<(SELECT count(*) FROM candidates)
-), page AS (
- SELECT c.id,c.created_at FROM chunk w JOIN candidates c ON c.pos=w.pos ORDER BY c.pos LIMIT sqlc.arg(page_size)::integer
-), total AS MATERIALIZED (
- -- the cursor-free readable total by the chunks' rule, every request in one call; run only when with_total asks for it
- SELECT count(*) AS n FROM (SELECT v.target,v.privilege,array_agg(v.target) FILTER (WHERE v.privilege='READ_META') OVER () AS faced
-   FROM authz_evaluate(ARRAY(SELECT DISTINCT q.demand FROM requests r CROSS JOIN LATERAL (VALUES
-    (ROW(r.id,'READ')::public.authz_demand),(ROW(r.resource,'READ_META')::public.authz_demand)) q(demand)),false) v(target,privilege,allowed,proofs)
-   WHERE v.allowed) a
-  JOIN requests r ON r.id=a.target AND a.privilege='READ' WHERE r.resource=ANY(a.faced)
+), decided AS MATERIALIZED (
+ SELECT v.target,v.privilege FROM authz_evaluate(ARRAY(SELECT DISTINCT q.demand FROM listed s CROSS JOIN LATERAL (VALUES
+   (ROW(s.id,'READ')::public.authz_demand),(ROW(s.resource,'READ_META')::public.authz_demand)) q(demand)),false)
+  v(target,privilege,allowed,proofs) WHERE v.allowed
 )
-SELECT gate.admitted::boolean AS admitted,(CASE WHEN sqlc.arg(with_total)::boolean THEN (SELECT n FROM total) ELSE 0 END)::int AS total,page.id
-FROM gate LEFT JOIN page ON true ORDER BY page.created_at DESC,page.id DESC;
+SELECT gate.admitted::boolean AS admitted,s.id,s.created_at,
+ (s.id IN (SELECT l.id FROM listed l) AND s.id IN (SELECT d.target FROM decided d WHERE d.privilege='READ')
+  AND s.resource IN (SELECT d.target FROM decided d WHERE d.privilege='READ_META'))::boolean AS readable
+FROM gate LEFT JOIN span s ON gate.admitted ORDER BY s.created_at DESC,s.id DESC;
+
+-- name: MembershipRequestsTotal :one
+-- requests' totalCount, run only when it is selected: every request of the key the rounds' rule makes readable,
+-- cursor-free, in one evaluator call.
+WITH requests AS MATERIALIZED (
+ SELECT q.id,q.resource FROM (
+  SELECT re.id,re.parent_id AS resource,r.kind,r.state FROM entity re JOIN membership_request r ON r.id=re.id
+  WHERE re.entity_type='membership_request' AND re.parent_id=sqlc.narg(resource)::uuid
+  UNION
+  SELECT re.id,re.parent_id,r.kind,r.state FROM membership_request r JOIN entity re ON re.id=r.id WHERE r.actor_id=sqlc.narg(actor)::uuid
+ ) q WHERE q.kind<>'membership_offer' AND (sqlc.narg(state)::text IS NULL OR q.state=sqlc.narg(state)::text)
+  AND (sqlc.narg(state)::text IS NOT NULL OR q.state NOT IN ('archived','cancelled'))
+), decided AS MATERIALIZED (
+ SELECT v.target,v.privilege FROM authz_evaluate(ARRAY(SELECT DISTINCT q.demand FROM requests r CROSS JOIN LATERAL (VALUES
+   (ROW(r.id,'READ')::public.authz_demand),(ROW(r.resource,'READ_META')::public.authz_demand)) q(demand)),false)
+  v(target,privilege,allowed,proofs) WHERE v.allowed
+)
+SELECT count(*)::int AS total FROM requests r
+WHERE r.id IN (SELECT d.target FROM decided d WHERE d.privilege='READ')
+ AND r.resource IN (SELECT d.target FROM decided d WHERE d.privilege='READ_META');
 
 -- name: MembershipJoiningSpaces :many
 -- Each request's space chain, root first, with what the addressed actor would join: the resource, and its missing

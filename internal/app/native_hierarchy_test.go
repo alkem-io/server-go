@@ -27,9 +27,9 @@ func (snapshotProjection) WorldReadable(context.Context, []uuid.UUID) (map[uuid.
 	return map[uuid.UUID]bool{}, nil
 }
 
-// snapshotTree serves the hierarchy reads from the same snapshot as the SQL does: the frame is the root, the spaces
-// and the anchor room; the rooms of groups come in (owner, created_at, id) order after the keyset, cut to the span.
-// No snapshot here hides a space, so a node's collapsed parent is also the nearest space above it.
+// snapshotTree serves the hierarchy reads from the same snapshot as the SQL does: the root with the anchor, the spaces
+// directly below given spaces, and the rooms of groups in (owner, created_at, id) order after the keyset, cut to the
+// span. No snapshot here hides a space, so a node's collapsed parent is also the nearest space above it.
 type snapshotTree struct {
 	nodes []app.ProjectedNode
 	read  *int // rooms the reads returned, each one evaluated
@@ -44,11 +44,21 @@ func (s snapshotTree) node(n app.ProjectedNode) app.HierarchyNode {
 	return out
 }
 
-func (s snapshotTree) HierarchySpaces(_ context.Context, _, root uuid.UUID, anchor *uuid.UUID) ([]app.HierarchyNode, error) {
+func (s snapshotTree) HierarchyRoot(_ context.Context, _, root uuid.UUID, anchor *uuid.UUID) ([]app.HierarchyNode, error) {
 	var out []app.HierarchyNode
 	for _, n := range s.nodes {
-		if node := s.node(n); n.ID == root || node.IsSpace || anchor != nil && n.ID == *anchor {
+		if node := s.node(n); n.ID == root || anchor != nil && n.ID == *anchor {
 			node.IsRoot = n.ID == root
+			out = append(out, node)
+		}
+	}
+	return out, nil
+}
+
+func (s snapshotTree) HierarchySpaces(_ context.Context, _ uuid.UUID, parents []uuid.UUID) ([]app.HierarchyNode, error) {
+	var out []app.HierarchyNode
+	for _, n := range s.nodes {
+		if node := s.node(n); node.IsSpace && slices.Contains(parents, node.SpaceParent) {
 			out = append(out, node)
 		}
 	}
@@ -168,7 +178,7 @@ func TestHierarchyFreshMembershipNarrowsRowsEdgesAndRoot(t *testing.T) {
 }
 
 // A limit above the hierarchy maximum of 500 is served as a full page of 500 with a continuation anchor, never refused;
-// paging by the anchor reaches every room once (S23-LIST-PAGE-500).
+// paging by the anchor reaches every room once (alkem-io/server-go#237).
 func TestHierarchyServesTheMaximumPageAndPagesThroughTheRest(t *testing.T) {
 	ctx := context.Background()
 	root := uuid.New()
@@ -211,11 +221,12 @@ func TestHierarchyServesTheMaximumPageAndPagesThroughTheRest(t *testing.T) {
 // structureTree is a structural snapshot read as the SQL reads it: spaces and rooms with the nearest space above each
 // (parent) and the projection's visibility; rooms come per group in (owner, created_at, id) order after the keyset.
 type structureTree struct {
-	root    uuid.UUID
-	parent  map[uuid.UUID]uuid.UUID
-	space   map[uuid.UUID]bool
-	visible map[uuid.UUID]bool
-	created map[uuid.UUID]time.Time
+	root     uuid.UUID
+	parent   map[uuid.UUID]uuid.UUID
+	space    map[uuid.UUID]bool
+	visible  map[uuid.UUID]bool
+	created  map[uuid.UUID]time.Time
+	expanded *[]uuid.UUID // every space whose child spaces were read
 }
 
 func (s structureTree) node(id uuid.UUID) app.HierarchyNode {
@@ -223,10 +234,23 @@ func (s structureTree) node(id uuid.UUID) app.HierarchyNode {
 		Projected: true, Readable: s.visible[id], Joined: s.visible[id]}
 }
 
-func (s structureTree) HierarchySpaces(_ context.Context, _, _ uuid.UUID, anchor *uuid.UUID) ([]app.HierarchyNode, error) {
+func (s structureTree) HierarchyRoot(_ context.Context, _, _ uuid.UUID, anchor *uuid.UUID) ([]app.HierarchyNode, error) {
+	out := []app.HierarchyNode{s.node(s.root)}
+	if anchor != nil && *anchor != s.root {
+		if _, ok := s.created[*anchor]; ok {
+			out = append(out, s.node(*anchor))
+		}
+	}
+	return out, nil
+}
+
+func (s structureTree) HierarchySpaces(_ context.Context, _ uuid.UUID, parents []uuid.UUID) ([]app.HierarchyNode, error) {
+	if s.expanded != nil {
+		*s.expanded = append(*s.expanded, parents...)
+	}
 	var out []app.HierarchyNode
 	for id := range s.created {
-		if s.space[id] || anchor != nil && id == *anchor {
+		if s.space[id] && id != s.root && slices.Contains(parents, s.parent[id]) {
 			out = append(out, s.node(id))
 		}
 	}
@@ -340,4 +364,40 @@ func TestHierarchyPagesMatchTheWholeTreeOrder(t *testing.T) {
 		}
 		require.Equal(t, want, got, "seed %d (max_depth %d, limit %d)", seed, maxDepth, limit)
 	}
+}
+
+// A page reads the child spaces of the spaces it serves or continues through, never deeper (alkem-io/server-go#237):
+// root → {r1, r2, A}, A → {a1, B}, B → {b1, C}, C → {c1}, in creation order.
+func TestHierarchyPageReadsNoSpaceBelowItsOwn(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	root, r1, r2, a, a1, b, b1, c, c1 := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	s := structureTree{root: root, parent: map[uuid.UUID]uuid.UUID{r1: root, r2: root, a: root, a1: a, b: a, b1: b, c: b, c1: c},
+		space: map[uuid.UUID]bool{root: true, a: true, b: true, c: true}, visible: map[uuid.UUID]bool{}, created: map[uuid.UUID]time.Time{},
+		expanded: &[]uuid.UUID{}}
+	nodes := make([]app.ProjectedNode, 0, 9)
+	for i, id := range []uuid.UUID{root, r1, r2, a, a1, b, b1, c, c1} {
+		s.visible[id], s.created[id] = true, at.Add(time.Duration(i)*time.Second)
+		nodes = append(nodes, app.ProjectedNode{ID: id, Readable: true, Joined: true})
+	}
+	service := &app.NativeHierarchyService{Tree: s, Projection: snapshotProjection{nodes}, Membership: freshMembership{}}
+	page := func(after *uuid.UUID) ([]uuid.UUID, []uuid.UUID) {
+		*s.expanded = nil
+		got, err := service.Hierarchy(ctx, app.HierarchyQuery{ActorID: uuid.New(), RootID: root, MaxDepth: -1, Limit: 3, After: after})
+		require.NoError(t, err)
+		ids := make([]uuid.UUID, len(got.Rooms))
+		for i, room := range got.Rooms {
+			ids[i] = room.Node.ID
+		}
+		return ids, *s.expanded
+	}
+	served, expanded := page(nil)
+	require.Equal(t, []uuid.UUID{root, r1, r2}, served)
+	require.Equal(t, []uuid.UUID{root}, expanded, "the root's children; A is the lookahead, its own spaces are not read")
+	served, expanded = page(&r2)
+	require.Equal(t, []uuid.UUID{a, a1, b}, served)
+	require.ElementsMatch(t, []uuid.UUID{root, a, b}, expanded, "the spaces served and continued through; never C below B")
+	served, expanded = page(&b)
+	require.Equal(t, []uuid.UUID{b1, c, c1}, served)
+	require.ElementsMatch(t, []uuid.UUID{root, a, b, c}, expanded, "the levels above place the page; C is served")
 }

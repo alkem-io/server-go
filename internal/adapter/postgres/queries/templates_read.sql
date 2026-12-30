@@ -1,17 +1,15 @@
 -- name: ReadTemplates :many
--- The library's, a scope's and a scope's defaults' templates: the scope's own READ and READ_META, then the page after the
--- (created_at, id) cursor, newest first, each candidate's READ deciding it before the page boundary in chunks of the page
--- after the cursor doubling until the page is full or the candidates end, and the exact readable total only when asked
--- (the total and a list without a page decide every candidate in one span); the page's values come from the shared
--- reader by id. No scope is the public library: the
--- templates of listed packs whose discovery scope is public; each term in the display name, the description or a tag
--- (legacy library.service.ts:233-262,326-352 at 77fb57b60); an account scope, its packs' templates (the create
--- dialog's account source); any other scope its own templates; defaults, the templates the scope's slots and stages name.
-WITH RECURSIVE input AS MATERIALIZED (
+-- One round of the library's, a scope's or a scope's defaults' templates: the scope's own READ and READ_META, then the
+-- templates newest first after the (created_at, id) cursor, each parent's read from the cursor in
+-- idx_entity_library_child_created and stopped at the span (#237; no span: a list without a page or a total, every
+-- template), each candidate's READ deciding these rows only; the page's values come from the shared reader by id. No scope
+-- is the public library: the templates of listed packs whose discovery scope is public; each term in the display name, the
+-- description or a tag (legacy library.service.ts:233-262,326-352 at 77fb57b60); an account scope, its packs' templates
+-- (the create dialog's account source); any other scope its own templates; defaults, the templates the scope's slots and
+-- stages name.
+WITH input AS MATERIALIZED (
  SELECT sqlc.narg(scope)::uuid AS scope,sqlc.narg(kinds)::text[]::public.authz_entity_kind[] AS kinds,sqlc.arg(terms)::text[] AS terms,
-  sqlc.arg(defaults)::boolean AS defaults,sqlc.narg(after_at)::timestamptz AS after_at,sqlc.narg(after_id)::uuid AS after_id,
-  sqlc.narg(page)::integer AS page,sqlc.arg(total)::boolean AS total,
-  COALESCE(a.entity_type='account',false) AS account,a.parent_id AS host
+  sqlc.arg(defaults)::boolean AS defaults,COALESCE(a.entity_type='account',false) AS account,a.parent_id AS host
  FROM (SELECT sqlc.narg(scope)::uuid AS id) s LEFT JOIN LATERAL (
   SELECT e.entity_type,e.parent_id FROM entity e WHERE e.id=s.id OFFSET 0
  ) a ON true
@@ -39,21 +37,19 @@ WITH RECURSIVE input AS MATERIALIZED (
  SELECT p.id FROM input i CROSS JOIN pack_keys k JOIN packs p ON p.id=k.id
  WHERE p.discovery_scope='public' AND (i.scope IS NOT NULL OR p.listed)
     OR p.discovery_scope='own_organization' AND k.associated
-), keys AS MATERIALIZED (
- SELECT e.id,e.created_at FROM entity e
- WHERE e.parent_id=ANY(ARRAY(SELECT id FROM parent)) AND e.entity_type='template' AND e.id<>e.parent_id
- UNION
+), source AS MATERIALIZED (
+ SELECT k.id,k.created_at FROM parent p CROSS JOIN LATERAL (
+  SELECT e.id,e.created_at FROM entity e WHERE e.parent_id=p.id AND e.entity_type='template' AND e.id<>e.parent_id
+   AND (e.created_at,e.id)<(COALESCE(sqlc.narg(after_at)::timestamptz,'infinity'),COALESCE(sqlc.narg(after_id)::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+  ORDER BY e.created_at DESC,e.id DESC LIMIT sqlc.narg(span)::integer) k
+ UNION ALL
  SELECT e.id,e.created_at FROM entity e WHERE e.id=ANY(ARRAY(SELECT template_id FROM slot))
+ ORDER BY created_at DESC,id DESC LIMIT sqlc.narg(span)::integer
 ), typed AS MATERIALIZED (
  SELECT t.id FROM template t CROSS JOIN input i
- WHERE t.id=ANY(ARRAY(SELECT id FROM keys)) AND (i.kinds IS NULL OR t.kind=ANY(i.kinds))
-), profiles AS MATERIALIZED (
- SELECT pr.entity_id,pr.display_name,pr.description
- FROM (SELECT ARRAY(SELECT id FROM typed ORDER BY id) AS ids) k JOIN profile pr
- ON pr.entity_id BETWEEN k.ids[1] AND k.ids[cardinality(k.ids)] AND pr.entity_id=ANY(k.ids)
+ WHERE t.id=ANY(ARRAY(SELECT id FROM source)) AND (i.kinds IS NULL OR t.kind=ANY(i.kinds))
 ), eligible AS MATERIALIZED (
- SELECT k.id,k.created_at,pr.display_name,pr.description
- FROM keys k JOIN typed t ON t.id=k.id JOIN profiles pr ON pr.entity_id=k.id
+ SELECT s.id,pr.display_name,pr.description FROM source s JOIN typed t ON t.id=s.id JOIN profile pr ON pr.entity_id=s.id
 ), unmatched AS MATERIALIZED (
  SELECT e.id,term FROM eligible e CROSS JOIN input i CROSS JOIN unnest(i.terms) term
  WHERE e.display_name NOT ILIKE '%'||term||'%' AND COALESCE(e.description,'') NOT ILIKE '%'||term||'%'
@@ -68,44 +64,24 @@ WITH RECURSIVE input AS MATERIALIZED (
 ), blocked AS MATERIALIZED (
  SELECT DISTINCT u.id FROM unmatched u WHERE NOT EXISTS(
   SELECT FROM tags t WHERE t.entity_id=u.id AND t.value ILIKE '%'||u.term||'%')
-), candidate AS MATERIALIZED (
- SELECT e.id,e.created_at FROM eligible e WHERE NOT EXISTS(SELECT FROM blocked b WHERE b.id=e.id)
 ), verdict AS MATERIALIZED (
  SELECT v.privilege FROM public.authz_evaluate(ARRAY(SELECT ROW(i.scope,x.privilege)::public.authz_demand
   FROM input i,unnest('{READ,READ_META}'::public.authz_privilege[]) x(privilege) WHERE i.scope IS NOT NULL),false) v(target,privilege,allowed,proofs)
  WHERE v.allowed
-), ranked AS MATERIALIZED (
- SELECT row_number() OVER (ORDER BY c.created_at DESC,c.id DESC) AS pos,c.id,c.created_at FROM candidate c
-), cut AS MATERIALIZED (
- -- the candidates up to the cursor, and the first span: the page from the cursor, or every candidate from the start for
- -- the total and for a list without a page
- SELECT (SELECT count(*) FROM ranked c WHERE (c.created_at,c.id)>=(i.after_at,i.after_id)) AS after,
-  CASE WHEN i.total OR i.page IS NULL THEN (SELECT count(*) FROM ranked) ELSE i.page END::bigint AS size FROM input i
-), chunk(k,hi,found,pos) AS (
- -- the progress row (pos NULL) carries the decided span and the readable count; the readable candidates ride beside it
- SELECT 0,CASE WHEN i.total THEN 0 ELSE x.after END,0::bigint,NULL::bigint FROM cut x,input i
- UNION ALL
- SELECT w.k+1,w.hi+(x.size<<w.k),w.found+count(d.pos) OVER (),d.pos
- FROM chunk w CROSS JOIN cut x CROSS JOIN LATERAL (
-  SELECT NULL::bigint AS pos
-  UNION ALL
-  SELECT c.pos FROM public.authz_evaluate(ARRAY(SELECT ROW(y.id,'READ')::public.authz_demand FROM ranked y
-   WHERE y.pos>w.hi AND y.pos<=w.hi+(x.size<<w.k)),false) v(target,privilege,allowed,proofs) JOIN ranked c ON c.id=v.target WHERE v.allowed) d
- WHERE w.pos IS NULL AND w.found<x.size AND w.hi<(SELECT count(*) FROM ranked)
 ), readable AS MATERIALIZED (
- SELECT c.id,c.created_at,c.pos FROM chunk w JOIN ranked c ON c.pos=w.pos
-), ordered AS MATERIALIZED (
- SELECT r.id,r.created_at FROM readable r WHERE r.pos>(SELECT after FROM cut) ORDER BY r.pos LIMIT (SELECT i.page FROM input i)
+ SELECT v.target::uuid AS id FROM public.authz_evaluate(ARRAY(SELECT ROW(e.id,'READ')::public.authz_demand FROM eligible e
+  WHERE NOT EXISTS(SELECT FROM blocked b WHERE b.id=e.id)),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 ), page AS MATERIALIZED (
  SELECT EXISTS(SELECT FROM verdict v WHERE v.privilege='READ') AS scope_read,EXISTS(SELECT FROM verdict) AS scope_face,
-  CASE WHEN (SELECT i.total FROM input i) THEN (SELECT count(*) FROM readable) ELSE 0 END AS total,
-  ARRAY(SELECT r.id FROM ordered r ORDER BY r.created_at DESC,r.id DESC)::uuid[] AS ids,
-  ARRAY(SELECT r.created_at FROM ordered r ORDER BY r.created_at DESC,r.id DESC)::timestamptz[] AS created
+  (SELECT count(*) FROM readable)::integer AS readable,
+  ARRAY(SELECT s.id FROM source s ORDER BY s.created_at DESC,s.id DESC)::uuid[] AS ids,
+  ARRAY(SELECT s.created_at FROM source s ORDER BY s.created_at DESC,s.id DESC)::timestamptz[] AS created,
+  ARRAY(SELECT r.id IS NOT NULL FROM source s LEFT JOIN readable r ON r.id=s.id ORDER BY s.created_at DESC,s.id DESC)::boolean[] AS listed
 ), slots AS (
  SELECT s.slot,s.stage_id,s.stage_name,r.id AS template_id
  FROM slot s LEFT JOIN readable r ON r.id=s.template_id
 )
-SELECT p.scope_read,p.scope_face,p.total,p.ids,p.created,s.slot,s.stage_id,s.stage_name,s.template_id
+SELECT p.scope_read,p.scope_face,p.readable,p.ids,p.created,p.listed,s.slot,s.stage_id,s.stage_name,s.template_id
 FROM page p LEFT JOIN slots s ON true;
 
 -- name: ReadTemplateFaces :many

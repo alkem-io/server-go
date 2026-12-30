@@ -1166,7 +1166,7 @@ func TestFileWritesLeaveNothingOnAFailedStatement(t *testing.T) {
 		present, _ := f.ownerRow(t, f.post, image)
 		require.True(t, present, statement)
 	}
-	for _, statement := range []string{"StorageResource", "StorageFiles", "ReadSubtreePage"} {
+	for _, statement := range []string{"StorageScope", "StorageFilesRound", "ReadSubtreePage"} {
 		restore := failing(statement)
 		_, answer := f.storageTab(t, f.admin, map[string]any{"resource": f.space})
 		restore()

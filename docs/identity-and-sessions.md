@@ -342,7 +342,7 @@ When the request carries an `Origin` header, it must be one of `CORS_ALLOWED_ORI
 
 ## Configuration
 
-Every setting is read in `internal/config/`. A setting can come from an environment variable or from the service's section of the YAML file named by `ALKEMIO_CONFIG_PATH` (the repository's `alkemio.yml` is the reference). The YAML key is the lower-case form of the variable name, and the environment variable wins when both are present. An unknown key in a service section stops startup. Secrets are expected from the environment.
+Every setting is read in `internal/config/`. A setting can come from an environment variable or from the service's section of the YAML file named by `ALKEMIO_CONFIG_PATH` (the repository's `alkemio.yml` is the reference). The YAML key is the lower-case form of the variable name, and the environment variable wins when both are present. An unknown key in a service section is ignored with one logged warning that names the file, the service and the keys; it does not stop the start. Secrets are expected from the environment.
 
 Core refuses to start unless `IDENTITY_ENABLED` is `true`.
 

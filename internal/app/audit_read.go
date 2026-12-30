@@ -77,7 +77,7 @@ func (s *AuditReadService) Entries(ctx context.Context, query AuditQuery, first 
 	return s.readPage(ctx, query, limit, faces)
 }
 
-// AuditHistoryLimit is analyze_audit_log's user_history maximum (S23-LIST-PAGE-500; the user, 2026-12-29).
+// AuditHistoryLimit is analyze_audit_log's user_history maximum (#237).
 const AuditHistoryLimit = 500
 
 func (s *AuditReadService) History(ctx context.Context, query AuditQuery, limit int32) (*AuditPage, error) {

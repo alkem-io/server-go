@@ -656,23 +656,35 @@ func readSlidingListRooms(ctx context.Context, bound *BoundStore, req app.Conver
 	return rooms, nil
 }
 
-// readSlidingRoomDetails reads the selected rooms' computed state and summary. A room's m.space.child edges name the
-// eligible rooms it is the collapsed parent of. A conversation sits under the messaging umbrella below no Matrix space,
-// so it is nobody's child: the graph is the selected rooms and the other eligible (named, subscribed or held) rooms.
+// readSlidingRoomDetails reads the selected rooms' computed state and summary. A room's own projection gives its
+// m.space.parent; a selected space's m.space.child edges name the eligible rooms it is the collapsed parent of, which
+// are below it. So the graph is the selected rooms and, when a space is among them, the other eligible (named,
+// subscribed or held) rooms below one; a conversation sits under the messaging umbrella below no Matrix space.
 func readSlidingRoomDetails(ctx context.Context, bound *BoundStore, selected, eligible []app.ConversationSyncRoom) error {
 	if len(selected) == 0 {
 		return nil
 	}
 	ids := make([]uuid.UUID, len(selected))
 	index := make(map[uuid.UUID]int, len(selected))
+	var spaces, others []uuid.UUID
 	for i, room := range selected {
 		ids[i], index[room.ID] = room.ID, i
+		if room.State.IsSpace {
+			spaces = append(spaces, room.ID)
+		}
+	}
+	for _, room := range eligible {
+		if _, chosen := index[room.ID]; !chosen && !room.IsConversation && len(spaces) != 0 {
+			others = append(others, room.ID)
+		}
 	}
 	graph := slices.Clone(ids)
-	for _, room := range eligible {
-		if !room.IsConversation {
-			graph = append(graph, room.ID)
+	if len(others) != 0 {
+		below, err := bound.q.NativeSyncRoomsBelow(ctx, sqlc.NativeSyncRoomsBelowParams{Rooms: others, Spaces: spaces})
+		if err != nil {
+			return fmt.Errorf("read rooms below the selected spaces: %w", err)
 		}
+		graph = append(graph, below...)
 	}
 	slices.SortFunc(graph, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 	nodes, err := bound.ProjectedNodes(ctx, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), IDs: slices.Compact(graph)})

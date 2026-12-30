@@ -438,7 +438,8 @@ SELECT count(*) FROM message m WHERE m.relation_root_id = $2 AND m.relation_kind
 
 // testMatrixRedactionRemovesRelationsBelow proves that redacting a reply, reaction or edit removes what hangs below it
 // in the redaction's transaction, keeps the stub and its redaction, leaves a redacted root's relations as they were,
-// and that the root's recursive page then equals the walk it replaced.
+// that the root's recursive page then equals the walk it replaced, and that a retry of a removed event's transaction
+// ID is a new request.
 func testMatrixRedactionRemovesRelationsBelow(t *testing.T, pool *pgxpool.Pool, router http.Handler, member, peer uuid.UUID,
 	memberCookie, peerCookie *http.Cookie, request convMatrixRequest, read func(path string) *http.Request,
 ) {
@@ -453,6 +454,13 @@ func testMatrixRedactionRemovesRelationsBelow(t *testing.T, pool *pgxpool.Pool, 
 		require.NoError(t, err)
 		return parsed
 	}
+	sent := map[uuid.UUID][2]string{} // each write's path and body, to retry it
+	put := func(cookie *http.Cookie, path, body string) uuid.UUID {
+		t.Helper()
+		written := id(request(t, http.MethodPut, path, body, cookie, http.StatusOK))
+		sent[written] = [2]string{path, body}
+		return written
+	}
 	send := func(cookie *http.Cookie, kind, content string, args ...any) uuid.UUID {
 		t.Helper()
 		txn++
@@ -461,7 +469,7 @@ func testMatrixRedactionRemovesRelationsBelow(t *testing.T, pool *pgxpool.Pool, 
 				args[i] = matrixclient.Event(event)
 			}
 		}
-		return id(request(t, http.MethodPut, fmt.Sprintf("%s/send/%s/t%d", base, kind, txn), fmt.Sprintf(content, args...), cookie, http.StatusOK))
+		return put(cookie, fmt.Sprintf("%s/send/%s/t%d", base, kind, txn), fmt.Sprintf(content, args...))
 	}
 	const text, answer = `{"msgtype":"m.text","body":%q}`, `{"msgtype":"m.text","body":"answer","m.relates_to":{"rel_type":"m.thread","event_id":%q}}`
 	const react = `{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":%q}}`
@@ -469,7 +477,7 @@ func testMatrixRedactionRemovesRelationsBelow(t *testing.T, pool *pgxpool.Pool, 
 	redact := func(cookie *http.Cookie, target uuid.UUID) uuid.UUID {
 		t.Helper()
 		txn++
-		return id(request(t, http.MethodPut, fmt.Sprintf("%s/redact/%s/t%d", base, url.PathEscape(matrixclient.Event(target)), txn), "{}", cookie, http.StatusOK))
+		return put(cookie, fmt.Sprintf("%s/redact/%s/t%d", base, url.PathEscape(matrixclient.Event(target)), txn), "{}")
 	}
 	stored := func(ids ...uuid.UUID) []uuid.UUID {
 		t.Helper()
@@ -543,6 +551,33 @@ func testMatrixRedactionRemovesRelationsBelow(t *testing.T, pool *pgxpool.Pool, 
 	afterClassic, afterSliding := unread()
 	require.Equal(t, classic, afterClassic)
 	require.Equal(t, sliding, afterSliding)
+
+	// The removed rows took their retry identity with them. A retry of the reaction or the edit on the redacted reply, or
+	// of the redaction of a reaction on it, is answered as the same write under a new transaction ID is, and writes nothing.
+	count := func() (n int) {
+		t.Helper()
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE scope_id = $1`, room).Scan(&n))
+		return n
+	}
+	rows := count()
+	forbidden := map[string]json.RawMessage{"errcode": json.RawMessage(`"M_FORBIDDEN"`), "error": json.RawMessage(`"forbidden"`)}
+	for event, cookie := range map[uuid.UUID]*http.Cookie{onReply: peerCookie, replyEdit: peerCookie, undo: memberCookie} {
+		retry := sent[event]
+		require.Equal(t, forbidden, request(t, http.MethodPut, retry[0], retry[1], cookie, http.StatusForbidden))
+		require.Equal(t, forbidden, request(t, http.MethodPut, retry[0]+"-new", retry[1], cookie, http.StatusForbidden))
+	}
+	require.Equal(t, rows, count())
+	// The same transaction ID sent to another live target is a new send: a new event on that target, which its own retry
+	// returns, and nothing removed comes back.
+	moved := fmt.Sprintf(react, matrixclient.Event(root), "🎈")
+	again := id(request(t, http.MethodPut, sent[onReply][0], moved, peerCookie, http.StatusOK))
+	require.Equal(t, again, id(request(t, http.MethodPut, sent[onReply][0], moved, peerCookie, http.StatusOK)))
+	require.NotContains(t, below, again)
+	var on uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT relation_id FROM message WHERE id = $1`, again).Scan(&on))
+	require.Equal(t, root, on)
+	require.Empty(t, stored(below...))
+	require.Equal(t, rows+1, count())
 
 	// A redacted reaction takes the reactions on it; a redacted edit takes the reactions on the edit, not the original's.
 	reaction := send(memberCookie, "m.reaction", react, root, "❤️")

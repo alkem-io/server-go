@@ -107,8 +107,9 @@ func TestAdminUsersConsoleOverHTTP(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal(f.graphql(t, ctx, manager, query, map[string]any{"filter": filter}).Body.Bytes(), &traced))
-	// Showing the newly readable account IDs adds the existing batched ReadActorAccounts.
-	require.Equal(t, 4, traced.Extensions.SQL)
+	// Showing the newly readable account IDs adds the existing batched ReadActorAccounts; the selected totalCount is a
+	// statement of its own beside the page's one round (#237).
+	require.Equal(t, 5, traced.Extensions.SQL)
 
 	_, err = f.pool.Exec(ctx, `UPDATE "user" SET first_name='ListSearchProbe' WHERE id=$1`, consoleUsers[0])
 	require.NoError(t, err)

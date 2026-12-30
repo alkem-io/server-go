@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -30,7 +31,7 @@ func EncodeMemoMarkdown(ctx context.Context, markdown string, maxBytes int) ([]b
 	}
 	source := []byte(markdown)
 	tree := parser.New(parser.WithExtensions(extension.NewTableParser(), extension.NewStrikethroughParser())).Parse(source)
-	memo := memoMarkdown{ctx: ctx, limits: memoRenderLimits}
+	memo := memoMarkdown{ctx: ctx, maxDepth: memoNestingDepth}
 	doc := ycrdt.NewDoc("")
 	defer doc.Destroy()
 	root := doc.GetXMLFragment(memoRoot)
@@ -39,7 +40,7 @@ func EncodeMemoMarkdown(ctx context.Context, markdown string, maxBytes int) ([]b
 		err = memo.seedChildren(root, tree, source, ycrdt.MakeObject(), 1)
 	}, nil)
 	if errors.Is(err, ErrSavedContent) {
-		return nil, ErrInitialMarkdown
+		return nil, fmt.Errorf("%w: %w", ErrInitialMarkdown, err)
 	}
 	if err != nil {
 		return nil, err

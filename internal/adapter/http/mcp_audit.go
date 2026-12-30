@@ -37,7 +37,7 @@ func callAnalyzeAudit(w http.ResponseWriter, ctx context.Context, _ app.Whiteboa
 		Limit          float64
 		IncludeDetails bool
 	}{WindowDays: 30, Limit: 50}
-	if _, err := app.DecodeStrictJSON(arguments, &input, "action", "subjectUserId", "category", "windowDays", "limit", "includeDetails"); err != nil {
+	if _, err := app.DecodeStrictJSON(arguments, &input, "action", "subjectUserId", "category", "windowDays", "limit", "includeDetails"); err != nil || input.Limit < 1 {
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}
 	var result map[string]any
@@ -57,7 +57,7 @@ func callAnalyzeAudit(w http.ResponseWriter, ctx context.Context, _ app.Whiteboa
 			return mcpToolFailure(w, "VALIDATION", "Set subjectUserId to the UUID of the user whose audit history you want to read.")
 		}
 		query.Subject = &input.SubjectUserID
-		result, err = mcpAuditHistory(ctx, svc.Audit, query, int32(min(max(input.Limit, 1), app.AuditHistoryLimit)), input.IncludeDetails)
+		result, err = mcpAuditHistory(ctx, svc.Audit, query, int32(min(input.Limit, app.AuditHistoryLimit)), input.IncludeDetails)
 	default:
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}

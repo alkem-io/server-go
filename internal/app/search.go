@@ -20,8 +20,7 @@ import (
 // SearchRankLimit is how many candidates a bucket examines: nothing ranked lower is looked at.
 const SearchRankLimit = 1000
 
-// SearchBucketLimit is the page maximum of each search bucket (S23-LIST-PAGE-500; the user, 2026-12-29): a larger size is a
-// full page of it and a cursor.
+// SearchBucketLimit is the page maximum of each search bucket (#237): a larger size is a full page of it and a cursor.
 const SearchBucketLimit = 500
 
 // searchSlots is how many searches one core evaluates at once: the root is anonymous and one request costs five ranking

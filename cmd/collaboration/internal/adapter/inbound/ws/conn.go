@@ -18,8 +18,9 @@ import (
 var errConnClosed = errors.New("ws: connection closed")
 
 // handshakeSendTimeout bounds how long the handshake batch will wait for queue
-// space. A peer that has not drained a single frame in this long is not reading
-// at all, and shedding it then is correct rather than merely impatient.
+// space: it is the only end for a client holding the connection without
+// reading, whose connection context stays open as long as TCP does. Kept by the
+// maintainer on 2026-12-30 (#237); 10 s has no measurement yet.
 const handshakeSendTimeout = 10 * time.Second
 
 // wsConn adapts a coder/websocket connection to the room's service.Conn port:

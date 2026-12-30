@@ -540,9 +540,8 @@ func postHeaderIDs(result *PostReadResult) []uuid.UUID {
 	return ids
 }
 
-// Each post list names its own page maximum until release: the user's 500 per request (S23-LIST-PAGE-500), reduced later with
-// care (OPS-LIST-LIMITS-REDUCE-LATER). A client that asks for more is not refused: it gets a full page of that size with a
-// next page and a cursor, and keeps paging.
+// Each post list names its own page maximum of 500 per request (#237). A client that asks for more is not refused: it gets
+// a full page of that size with a next page and a cursor, and keeps paging. A size below one is invalid.
 const (
 	SpacePostsLimit    = 500
 	PostResponsesLimit = 500
@@ -550,7 +549,7 @@ const (
 
 func newPostReadRequest(key string, f PostFilter, first, maxFirst int, after *string) (PostReadRequest, error) {
 	first = min(first, maxFirst)
-	if first < 0 || !slices.Contains([]string{"MANUAL", "NEWEST", "OLDEST", "MOST_ACTIVE"}, f.Order) || f.ID == nil && f.Parent == nil {
+	if first < 1 || !slices.Contains([]string{"MANUAL", "NEWEST", "OLDEST", "MOST_ACTIVE"}, f.Order) || f.ID == nil && f.Parent == nil {
 		return PostReadRequest{}, domain.ErrInvalid
 	}
 	cursor, fingerprint, err := f.cursor(after)

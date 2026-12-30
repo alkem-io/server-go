@@ -15,9 +15,10 @@ import (
 )
 
 // StartTracing exports spans when OTEL_EXPORTER_OTLP_ENDPOINT is set. The exporter, the sampler and the resource
-// attributes follow the standard OTEL_* variables. The returned function sends the remaining spans; only the end of the
-// process (the pod's grace period) cuts it short, and the exporter's own OTEL_EXPORTER_OTLP_TIMEOUT and retry settings
-// bound each export.
+// attributes follow the standard OTEL_* variables. The returned function sends the remaining spans. The SDK exports
+// them on its own context, so the context given to Shutdown would only stop the wait, not the export: each export of
+// the final batches ends at OTEL_BSP_EXPORT_TIMEOUT and each request at OTEL_EXPORTER_OTLP_TIMEOUT, the bounds the
+// operator sets, and the end of the process (the pod's grace period) ends them all.
 func StartTracing(ctx context.Context, service string, logger *zap.Logger) (func(), error) {
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" {
 		return func() {}, nil

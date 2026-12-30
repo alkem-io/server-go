@@ -845,6 +845,18 @@ CREATE TABLE entity (
 );
 CREATE INDEX idx_entity_parent ON entity(parent_id,id);
 CREATE INDEX idx_entity_type_parent ON entity(entity_type,parent_id,id);
+-- The library and the platform admin list read packs or hubs newest first from the cursor (#237).
+CREATE INDEX idx_entity_catalogue_created ON entity(entity_type,created_at,id) WHERE entity_type IN ('innovation_pack','innovation_hub');
+-- An account's packs and each pack's or scope's templates, newest first from the cursor (#237).
+CREATE INDEX idx_entity_library_child_created ON entity(parent_id,entity_type,created_at,id) WHERE entity_type IN ('innovation_pack','template');
+-- Query.actors' directory, the room mention list and the admin actor list oldest first read one kind in creation order (#237).
+-- Every row qualifies; the predicate is a condition only those walks state, so no other plan takes this index.
+CREATE INDEX idx_entity_actor_created ON entity(entity_type,created_at,id) WHERE created_at>'-infinity';
+-- The admin actor list reads one kind in handle order from the cursor (#237); every handled row, under the same rule.
+CREATE INDEX idx_entity_actor_handle ON entity(entity_type,handle,id) WHERE handle>'';
+-- requests(resource) reads a resource's membership requests newest first from the cursor (#237); led by the kind, so
+-- the walk compares its cursor behind the kind and the resource and only this index can start there.
+CREATE INDEX idx_entity_request_created ON entity(entity_type,parent_id,created_at,id) WHERE entity_type='membership_request';
 -- Mention keyset: skip kinds outside the deployment list without fetching their heap rows.
 CREATE INDEX idx_entity_mention_keyset ON entity(created_at,id) INCLUDE (entity_type);
 CREATE UNIQUE INDEX uq_entity_platform ON entity((true)) INCLUDE(id) WHERE parent_id=id;
@@ -1045,6 +1057,8 @@ CREATE TABLE entity_fact (
   FOREIGN KEY (fact_id, entity_type, value_kind) REFERENCES fact_type(fact_id, entity_type, value_kind),
   CONSTRAINT entity_fact_value_kind CHECK (public.authz_scalar_valid(value))
 );
+-- The library lists promoted packs first and reads them from this index, never every pack (#237).
+CREATE INDEX idx_entity_fact_promoted ON entity_fact(entity_type,entity_id) WHERE fact_id='promote' AND (value).boolean_value;
 
 -- per-actor-per-entity state: reactions, votes, read watermarks, bookmarks, last-seen
 CREATE TABLE entity_actor_attribute (
@@ -1231,7 +1245,8 @@ CREATE TABLE file (
 CREATE INDEX idx_file_created ON file(created_at);
 -- Seek expired staging uploads without reading attached files.
 CREATE INDEX idx_file_never_attached_age ON file(created_at,id) WHERE attachment_state='never';
-CREATE INDEX idx_file_bucket ON file(bucket_id);
+-- The Storage tab reads each bucket of its scope in upload order from the cursor (#237).
+CREATE INDEX idx_file_bucket ON file(bucket_id,created_at,id);
 CREATE INDEX idx_file_content_hash ON file(content_hash); -- authorizing-carrier byte admission across bucket copies
 CREATE INDEX idx_file_owner ON file(owner_entity_id) WHERE owner_entity_id IS NOT NULL;
 

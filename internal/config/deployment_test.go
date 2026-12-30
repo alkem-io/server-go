@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestCoreConfigurationPrecedence(t *testing.T) {
@@ -159,7 +161,6 @@ func TestDeploymentYAMLRefusesInvalidDocuments(t *testing.T) {
 		{"core: {}\n---\nfile: {}\n", "one YAML document"},
 		{"core: {port: 1, port: 2}\n", "already defined"},
 		{"core: {port: null}\n", "core.port"},
-		{"core: {bootstrap_admins: []}\n", "unknown settings: bootstrap_admins"},
 	} {
 		t.Run(test.yaml, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "alkemio.yml")
@@ -169,6 +170,29 @@ func TestDeploymentYAMLRefusesInvalidDocuments(t *testing.T) {
 			require.ErrorContains(t, err, test.errorPart)
 		})
 	}
+}
+
+// A key the service does not read, such as a setting an upgrade removed, never stops the start: it is recorded for the
+// service to log once, and every setting the service does read still loads.
+func TestDeploymentYAMLIgnoresUnknownSettingsWithAWarning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alkemio.yml")
+	require.NoError(t, os.WriteFile(path, []byte("core: {port: 3000, bootstrap_admins: [], matrix_sync_poll: 1s}\n"), 0o600))
+	t.Setenv("ALKEMIO_CONFIG_PATH", path)
+	inputs, err := OpenInputs("core")
+	require.NoError(t, err)
+	unknown := inputs.UnknownSettings()
+	require.NotNil(t, unknown)
+	require.Equal(t, path, unknown.File)
+	require.Equal(t, "core", unknown.Service)
+	require.Equal(t, []string{"bootstrap_admins", "matrix_sync_poll"}, unknown.Keys)
+	core, logs := observer.New(zap.WarnLevel)
+	unknown.Log(zap.New(core))
+	require.Equal(t, 1, logs.Len())
+	require.Equal(t, "unknown deployment settings are ignored", logs.All()[0].Message)
+	(*UnknownSettings)(nil).Log(zap.NewNop())
+	// a typo in a key the service requires is still caught: the required key is missing
+	_, err = LoadCore()
+	require.Error(t, err)
 }
 
 func TestFileLoadsSharedAndOwnedSettings(t *testing.T) {

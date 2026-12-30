@@ -18,11 +18,10 @@ type RoomContextRequest struct {
 	Limit int
 }
 
+// NeighborLimits splits the client's one limit, served as at most contextLimit events, between the two sides.
 func (r RoomContextRequest) NeighborLimits() (before, after int) {
-	if r.Limit <= 0 {
-		return 0, 0
-	}
-	return min(r.Limit/2, contextNeighborLimit), min(r.Limit-r.Limit/2, contextNeighborLimit)
+	limit := min(max(r.Limit, 0), contextLimit)
+	return limit / 2, limit - limit/2
 }
 
 // RoomContextPage is the event, the events before it (newest first) and after it (oldest first), the cursors that
@@ -35,7 +34,7 @@ type RoomContextPage struct {
 	Profiles      map[uuid.UUID]SyncProfile
 }
 
-// RoomContext reads through M2's one history implementation under its fresh READ gate; an event of another room or
+// RoomContext reads through the one history implementation under its fresh READ gate; an event of another room or
 // one absent from a readable room is not found; an unreadable room is forbidden.
 func (s *NativeSyncService) RoomContext(ctx context.Context, req RoomContextRequest) (RoomContextPage, error) {
 	return inSnapshot(ctx, s, func(ctx context.Context, r *reading) (RoomContextPage, error) { return r.roomContext(ctx, req) })

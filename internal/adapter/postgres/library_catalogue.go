@@ -12,20 +12,46 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+// ReadLibraryCatalogue reads a library page in rounds after the cursor, the first as long as the page and each next twice
+// the last, after the last row read, until the page holds its rows or the list ends (#237). The total is its own
+// statement, read only when selected.
 func (s *Store) ReadLibraryCatalogue(ctx context.Context, query app.LibraryCatalogueQuery) (int, []app.LibraryItem, error) {
-	row, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (sqlc.ReadLibraryCatalogueRow, error) {
-		return bound.q.ReadLibraryCatalogue(ctx, sqlc.ReadLibraryCatalogueParams{Admin: query.Admin, EntityType: sqlc.AuthzEntityType(query.EntityType),
-			Account: query.Account, Terms: query.Terms, AfterUnpromoted: query.AfterUnpromoted, AfterAt: query.AfterAt, AfterID: query.AfterID, Page: query.Page,
-			Total: query.Total})
+	type page struct {
+		total int
+		items []app.LibraryItem
+	}
+	result, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (page, error) {
+		params := sqlc.ReadLibraryCatalogueParams{Admin: query.Admin, EntityType: sqlc.AuthzEntityType(query.EntityType), Account: query.Account,
+			Terms: query.Terms, AfterUnpromoted: query.AfterUnpromoted, AfterAt: query.AfterAt, AfterID: query.AfterID, Span: query.Page}
+		var listed page
+		for {
+			row, err := bound.q.ReadLibraryCatalogue(ctx, params)
+			if err != nil {
+				return page{}, err
+			}
+			if !row.Admitted { // the admin list without the type's declared list privilege: no rows, no count
+				return page{}, domain.ErrForbidden
+			}
+			for i, id := range row.Ids {
+				if row.Listed[i] && len(listed.items) < int(query.Page) {
+					listed.items = append(listed.items, app.LibraryItem{ID: id, CreatedAt: row.Created[i], Unpromoted: row.Unpromoted[i]})
+				}
+			}
+			n := len(row.Ids)
+			if len(listed.items) == int(query.Page) || n < int(params.Span) {
+				break
+			}
+			params.AfterUnpromoted, params.AfterAt, params.AfterID, params.Span = &row.Unpromoted[n-1], &row.Created[n-1], &row.Ids[n-1], params.Span*2
+		}
+		if query.Total {
+			total, err := bound.q.ReadLibraryCatalogueTotal(ctx, sqlc.ReadLibraryCatalogueTotalParams{Admin: query.Admin,
+				EntityType: sqlc.AuthzEntityType(query.EntityType), Account: query.Account, Terms: query.Terms})
+			listed.total = int(total)
+			return listed, err
+		}
+		return listed, nil
 	})
-	if err == nil && !row.Admitted { // the admin list without the type's declared list privilege: no rows, no count
-		return 0, nil, domain.ErrForbidden
-	}
-	items := make([]app.LibraryItem, len(row.Ids)) // none on an error
-	for i, id := range row.Ids {
-		items[i] = app.LibraryItem{ID: id, CreatedAt: row.Created[i], Unpromoted: row.Unpromoted[i]}
-	}
-	return int(row.Total), items, mapErr(err)
+	return result.total, result.items, mapErr(err)
 }
 
 func (s *Store) ReadHubDetails(ctx context.Context, selected, curated []uuid.UUID, verifyRead bool) ([]app.HubDetail, error) {

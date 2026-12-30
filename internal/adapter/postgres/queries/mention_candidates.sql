@@ -1,6 +1,13 @@
 -- name: RoomMentionCandidates :many
--- Scope comment mentions to the nearest private community before evaluating candidate readability.
-WITH RECURSIVE readable_room AS MATERIALIZED (
+-- One round of a room's mention candidates in creation order after the cursor, at most span of them. With no prefix each
+-- mentionable kind is read from its creation-order index and stopped at span; in a comment room under a private community
+-- the community's member credentials are the candidates. With a prefix the name index finds the matches. A community's
+-- members and the name matches carry no creation order of their own, so their round reads their keys after the cursor and
+-- keeps the first span; profiles, listing exclusions, room holders and verdicts are read for the span only. A candidate is
+-- readable when it is listed, may READ the room and the viewer may face it (a guest by its name, the viewer itself);
+-- actor_directory.go reads rounds of first+1, then twice the last, until the page is full or a round returns fewer
+-- candidates than its span (#237).
+WITH readable_room AS MATERIALIZED (
  SELECT r.id,r.kind
  FROM room r CROSS JOIN LATERAL public.authz_evaluate(
    ARRAY[ROW(r.id,'READ'::public.authz_privilege)::public.authz_demand],false) v
@@ -12,80 +19,81 @@ WITH RECURSIVE readable_room AS MATERIALIZED (
  JOIN entity_fact f ON f.entity_id=a.id AND f.fact_id='parent_rights_policy'
  WHERE r.kind='comments' AND a.entity_type='space' AND (f.value).string_value='closed'
  ORDER BY a.depth LIMIT 1
-), eligible AS NOT MATERIALIZED (
- SELECT e.id,e.created_at,e.entity_type
- FROM entity e
- WHERE e.entity_type=ANY(ARRAY(SELECT cfg.entity_type FROM entity_type_config cfg
-   WHERE cfg.is_actor AND cfg.entity_type::text=ANY(sqlc.arg(actor_kinds)::text[])
-     AND NOT ('mentions'=ANY(cfg.listing_exclusions))))
-   AND NOT (e.entity_type=ANY(ARRAY(SELECT cfg.entity_type FROM entity_type_config cfg
-     WHERE 'mentions'=ANY(cfg.service_profile_listing_exclusions))) AND EXISTS(
-     SELECT FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
-     WHERE a.entity_id=e.id AND t.namespace='core' AND t.name='service_profile' AND a.value='true'::jsonb))
-   AND (e.entity_type<>'guest' OR EXISTS(SELECT FROM guest g WHERE g.id=e.id AND g.expires_at>now()))
-   AND (NOT EXISTS(SELECT FROM private_community) OR e.id IN (
-     SELECT c.actor_id FROM private_community pc JOIN credential c ON c.resource_id=pc.id
-     WHERE c.role::public.authz_relation='member' AND (c.expires_at IS NULL OR c.expires_at>now())
-   ))
-), prefix_matches AS MATERIALIZED (
- -- Read the name range once. The walk slices this row in the same order as the empty-prefix keyset.
- SELECT array_agg(e.id ORDER BY e.created_at,e.id) AS ids,
-   array_agg(e.created_at ORDER BY e.created_at,e.id) AS times,
-   array_agg(CASE WHEN e.entity_type='guest' THEN p.display_name END ORDER BY e.created_at,e.id) AS names
- FROM profile p JOIN LATERAL (
-   SELECT id,created_at,entity_type FROM eligible WHERE id=p.entity_id
-     AND (created_at,id)>(COALESCE(sqlc.narg(after_at)::timestamptz,'-infinity'),
-       COALESCE(sqlc.narg(after_id)::uuid,'00000000-0000-0000-0000-000000000000'))
-   OFFSET 0
- ) e ON true
- WHERE (SELECT allowed FROM gate) AND sqlc.arg(prefix)::text<>''
-   AND lower(p.display_name) ^@ lower(sqlc.arg(prefix)::text)
-), chunk(after_at,after_id,scanned,found,id,created_at,guest_name) AS (
- SELECT COALESCE(sqlc.narg(after_at)::timestamptz,'-infinity'),
-   COALESCE(sqlc.narg(after_id)::uuid,'00000000-0000-0000-0000-000000000000'),
-   0::integer,0::bigint,NULL::uuid,NULL::timestamptz,NULL::text
- WHERE (SELECT allowed FROM gate)
- UNION ALL
- SELECT batch.times[cardinality(batch.ids)],batch.ids[cardinality(batch.ids)],
-   w.scanned+cardinality(batch.ids),w.found+count(d.id) OVER (),d.id,d.created_at,d.guest_name
- FROM chunk w
- CROSS JOIN LATERAL (
-   SELECT array_agg(c.id ORDER BY c.created_at,c.id) AS ids,
-     array_agg(c.created_at ORDER BY c.created_at,c.id) AS times,
-     array_agg(c.guest_name ORDER BY c.created_at,c.id) AS names,
-     array_agg(ROW(c.id,'READ_META'::public.authz_privilege)::public.authz_demand)
-       FILTER (WHERE c.guest_name IS NULL) AS demands
-   FROM (
-     (SELECT e.id,e.created_at,CASE WHEN e.entity_type='guest' THEN p.display_name END AS guest_name
-      FROM eligible e JOIN LATERAL (SELECT display_name FROM profile WHERE entity_id=e.id OFFSET 0) p ON true
-      WHERE sqlc.arg(prefix)::text='' AND (e.created_at,e.id)>(w.after_at,w.after_id)
-      ORDER BY e.created_at,e.id LIMIT 100)
+), kinds AS MATERIALIZED (
+ SELECT cfg.entity_type FROM entity_type_config cfg
+ WHERE cfg.is_actor AND cfg.entity_type=ANY(sqlc.arg(actor_kinds)::public.authz_entity_type[]) AND NOT ('mentions'=ANY(cfg.listing_exclusions))
+), place AS MATERIALIZED (
+ SELECT COALESCE(sqlc.narg(after_at)::timestamptz,'-infinity') AS at,
+  COALESCE(sqlc.narg(after_id)::uuid,'00000000-0000-0000-0000-000000000000') AS id
+), keyed AS NOT MATERIALIZED (
+ SELECT e.id,e.created_at,e.entity_type FROM entity e
+ WHERE (e.created_at,e.id)>((SELECT p.at FROM place p),(SELECT p.id FROM place p))
+), span AS MATERIALIZED (
+ SELECT c.id,c.created_at,c.entity_type FROM (
+   -- each mentionable kind is read from its creation-order index (idx_entity_actor_created) from the cursor and stopped at
+   -- span: a walk compares the cursor behind its kind, so only an index led by the kind can start there (the
+   -- creation-order index of every entity would read the other kinds in between); created_at>'-infinity' is that
+   -- index's predicate, which no other statement states; the first four kinds are named one by one
+   (SELECT e.* FROM (
+     (SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=(sqlc.arg(actor_kinds)::public.authz_entity_type[])[1]
+      AND (e.entity_type,e.created_at,e.id)>((sqlc.arg(actor_kinds)::public.authz_entity_type[])[1],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
+      AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT sqlc.arg(span)::integer)
      UNION ALL
-     SELECT c.id,m.times[w.scanned+c.pos::integer],m.names[w.scanned+c.pos::integer]
-     FROM prefix_matches m CROSS JOIN LATERAL
-       unnest(m.ids[w.scanned+1:w.scanned+100]::uuid[]) WITH ORDINALITY AS c(id,pos)
-     WHERE sqlc.arg(prefix)::text<>''
-   ) c HAVING count(*)>0
- ) batch
- CROSS JOIN LATERAL (
-   SELECT ARRAY(SELECT v.target FROM public.authz_evaluate(COALESCE(batch.demands,'{}'::public.authz_demand[]),false) v
-     WHERE v.allowed) AS visible
-   OFFSET 0 -- Keep the face verdict at the batch boundary, outside the per-candidate join.
- ) face
- CROSS JOIN LATERAL (
-   SELECT NULL::uuid AS id,NULL::timestamptz AS created_at,NULL::text AS guest_name
-   WHERE cardinality(batch.ids)=100
+     (SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=(sqlc.arg(actor_kinds)::public.authz_entity_type[])[2]
+      AND (e.entity_type,e.created_at,e.id)>((sqlc.arg(actor_kinds)::public.authz_entity_type[])[2],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
+      AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT sqlc.arg(span)::integer)
+     UNION ALL
+     (SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=(sqlc.arg(actor_kinds)::public.authz_entity_type[])[3]
+      AND (e.entity_type,e.created_at,e.id)>((sqlc.arg(actor_kinds)::public.authz_entity_type[])[3],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
+      AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT sqlc.arg(span)::integer)
+     UNION ALL
+     (SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=(sqlc.arg(actor_kinds)::public.authz_entity_type[])[4]
+      AND (e.entity_type,e.created_at,e.id)>((sqlc.arg(actor_kinds)::public.authz_entity_type[])[4],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
+      AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT sqlc.arg(span)::integer)
+     UNION ALL
+     (SELECT e.* FROM unnest((sqlc.arg(actor_kinds)::public.authz_entity_type[])[5:]) k(kind) CROSS JOIN LATERAL (
+       SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=k.kind
+        AND (e.entity_type,e.created_at,e.id)>(k.kind,(SELECT p.at FROM place p),(SELECT p.id FROM place p))
+        AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT sqlc.arg(span)::integer) e)
+    ) e
+    WHERE sqlc.arg(prefix)::text='' AND NOT EXISTS(SELECT FROM private_community) AND e.entity_type IN (SELECT k.entity_type FROM kinds k))
    UNION ALL
-   SELECT c.id,batch.times[c.pos::integer],batch.names[c.pos::integer]
-   FROM public.authz_holders(ARRAY[sqlc.arg(room)::uuid],ARRAY['READ']::public.authz_privilege[],
-     ARRAY['held','identity','audience']::public.authz_subject_match[],batch.ids) h
-   JOIN unnest(batch.ids::uuid[]) WITH ORDINALITY AS c(id,pos) ON c.id=h.actor
-   WHERE batch.names[c.pos::integer] IS NOT NULL OR c.id=bound_actor() OR c.id=ANY(face.visible)
- ) d
- WHERE w.id IS NULL AND w.found<sqlc.arg(page_size)::integer
-), page AS (
- SELECT id,created_at,guest_name FROM chunk WHERE id IS NOT NULL
- ORDER BY created_at,id LIMIT sqlc.arg(page_size)::integer
+   (SELECT e.* FROM private_community pc
+    CROSS JOIN LATERAL (SELECT m.actor_id FROM credential m WHERE m.resource_id=pc.id AND m.role::public.authz_relation='member'
+     AND (m.expires_at IS NULL OR m.expires_at>now()) OFFSET 0) m
+    CROSS JOIN LATERAL (SELECT e.* FROM keyed e WHERE e.id=m.actor_id AND e.entity_type=ANY(ARRAY(SELECT k.entity_type FROM kinds k))
+     OFFSET 0) e
+    WHERE sqlc.arg(prefix)::text='')
+   UNION ALL
+   (SELECT e.* FROM (SELECT entity_id FROM profile
+        WHERE sqlc.arg(prefix)::text<>'' AND lower(display_name) ^@ lower(sqlc.arg(prefix)::text) OFFSET 0) p
+       CROSS JOIN LATERAL (SELECT e.* FROM keyed e WHERE e.id=p.entity_id AND e.entity_type=ANY(ARRAY(SELECT k.entity_type FROM kinds k))
+        OFFSET 0) e
+       WHERE NOT EXISTS(SELECT FROM private_community) OR EXISTS(SELECT FROM private_community pc JOIN credential m ON m.resource_id=pc.id
+        WHERE m.actor_id=e.id AND m.role::public.authz_relation='member' AND (m.expires_at IS NULL OR m.expires_at>now())))
+ ) c WHERE (SELECT allowed FROM gate)
+ ORDER BY c.created_at,c.id LIMIT sqlc.arg(span)::integer
+), listed AS MATERIALIZED (
+ -- the span's rows mentions list: a profile, no excluded service profile, no expired guest
+ SELECT s.id,CASE WHEN s.entity_type='guest' THEN p.display_name END AS guest_name FROM span s
+ JOIN LATERAL (SELECT display_name FROM profile WHERE entity_id=s.id OFFSET 0) p ON true
+ LEFT JOIN LATERAL (SELECT true AS service FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+      AND t.namespace='core' AND t.name='service_profile'
+     WHERE a.entity_id=s.id AND a.value='true'::jsonb AND s.entity_type=ANY(ARRAY(SELECT cfg.entity_type FROM entity_type_config cfg
+      WHERE 'mentions'=ANY(cfg.service_profile_listing_exclusions))) LIMIT 1) x ON true
+ LEFT JOIN LATERAL (SELECT g.expires_at FROM guest g WHERE g.id=s.id AND s.entity_type='guest' OFFSET 0) g ON true
+ WHERE x.service IS NULL AND (s.entity_type<>'guest' OR g.expires_at>now())
+), visible AS MATERIALIZED (
+ SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT ROW(s.id,'READ_META'::public.authz_privilege)::public.authz_demand
+      FROM listed s WHERE s.guest_name IS NULL),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+), holders AS MATERIALIZED (
+ SELECT h.actor::uuid AS actor FROM public.authz_holders(ARRAY[sqlc.arg(room)::uuid],ARRAY['READ']::public.authz_privilege[],
+      ARRAY['held','identity','audience']::public.authz_subject_match[],ARRAY(SELECT s.id FROM listed s)) h(target,actor,privilege)
+), page AS MATERIALIZED (
+ SELECT s.id,s.created_at,l.guest_name,(l.id IS NOT NULL AND s.id IN (SELECT h.actor FROM holders h)
+     AND (l.guest_name IS NOT NULL OR s.id=bound_actor() OR s.id IN (SELECT v.target FROM visible v)))::boolean AS readable
+ FROM span s LEFT JOIN listed l ON l.id=s.id
 )
-SELECT g.allowed,p.id,p.created_at,coalesce(p.guest_name,'')::text AS guest_name FROM gate g LEFT JOIN page p ON g.allowed
+SELECT g.allowed,p.id,p.created_at,coalesce(p.guest_name,'')::text AS guest_name,coalesce(p.readable,false)::boolean AS readable
+FROM gate g LEFT JOIN page p ON g.allowed
 ORDER BY p.created_at,p.id;

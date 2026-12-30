@@ -10,6 +10,7 @@ import (
 // File configures the file container: download serving, the browser upload and the internal ingest listener.
 type File struct {
 	Logging           logging.Settings
+	Unknown           *UnknownSettings // deployment keys the File service does not read: ignored, logged once at start
 	Imaging           FileImaging
 	CacheMaxResidence time.Duration
 	Shared            Shared
@@ -73,7 +74,7 @@ func LoadFile() (File, error) {
 	if cache.MaxResidence <= 0 {
 		return File{}, logging.Diagnostic("file.cache.max_residence must be a positive duration")
 	}
-	return File{Logging: inputs.Logging(), Imaging: imaging, CacheMaxResidence: cache.MaxResidence, Shared: inputs.Shared, FileServe: serve, InternalAddress: inputs.String("FILE_INTERNAL_ADDRESS", ":8443"), UploadPublicKeys: keys, UploadStallTimeout: stall,
+	return File{Logging: inputs.Logging(), Unknown: inputs.UnknownSettings(), Imaging: imaging, CacheMaxResidence: cache.MaxResidence, Shared: inputs.Shared, FileServe: serve, InternalAddress: inputs.String("FILE_INTERNAL_ADDRESS", ":8443"), UploadPublicKeys: keys, UploadStallTimeout: stall,
 		ReplicaInterval: replicaInterval, WOPI: wopi, NATSURL: natsURL, Trust: loadTrust(inputs), CollabInternalURL: collab, PublicFileOrigin: publicOrigin}, inputs.Err()
 }
 

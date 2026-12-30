@@ -386,6 +386,16 @@ type mcpChoiceTrace struct {
 	fileFaults
 	acting, choice, samples, sampleWidth, contributions, pages, audits atomic.Int32
 	sampleAfter                                                        atomic.Pointer[uuid.UUID]
+	sourceRows                                                         atomic.Int64 // rows the list candidate reads returned
+}
+
+type mcpSourceRowsKey struct{}
+
+func (t *mcpChoiceTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if counted, _ := ctx.Value(mcpSourceRowsKey{}).(bool); counted {
+		t.sourceRows.Add(data.CommandTag.RowsAffected())
+	}
+	t.fileFaults.TraceQueryEnd(ctx, conn, data)
 }
 
 func (t *mcpChoiceTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -399,9 +409,11 @@ func (t *mcpChoiceTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 		t.samples.Add(1)
 		t.sampleWidth.Store(data.Args[3].(int32))
 		t.sampleAfter.Store(data.Args[1].(*uuid.UUID))
+		ctx = context.WithValue(ctx, mcpSourceRowsKey{}, true)
 	}
 	if strings.HasPrefix(data.SQL, "-- name: ListMCPContributionCandidates ") {
 		t.contributions.Add(1)
+		ctx = context.WithValue(ctx, mcpSourceRowsKey{}, true)
 	}
 	if strings.HasPrefix(data.SQL, "-- name: ReadSubtreePage ") || strings.HasPrefix(data.SQL, "-- name: ReadKeyedFaces ") {
 		t.pages.Add(1)

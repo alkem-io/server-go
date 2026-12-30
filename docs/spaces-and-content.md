@@ -411,10 +411,15 @@ List fields use Relay-style connections: `edges { node, cursor }`, `pageInfo { h
   with `hasNextPage` and a cursor, never refused; `first` below 1 is invalid. `Viewer.recentSpaces` and `Space.subspaces`
   are plain lists without a cursor, so they stop at 500.
 - A cursor is opaque and bound to the whole request and the acting identity; a cursor reused with different arguments or by another actor is invalid.
-- Pages are never short for authorization reasons: rows the caller may not see are skipped before the page is cut. If a walk would end before it can fill a page within its visit budget, the read is refused as unavailable rather than returning a partial page.
-- `spaceEvents`, `myTasks`, `library` (packs, hubs and templates) and `files` check access only for the rows the page needs.
-  The statement orders the candidates after the cursor and checks them in spans: first `first`+1 rows, then twice as many
-  as the span before, until the page is full or no candidates are left. A `totalCount` costs a check of every candidate,
-  so the statement runs it only when the request selects `totalCount`. It then checks all candidates in one span and cuts
-  the page from those results.
+- Pages are never short for authorization reasons: rows the caller may not see are skipped before the page is cut. A read keeps going after the cursor in growing spans until the page is full and a readable row follows it, or the candidates end; it has no visit budget and never refuses. A next page and its cursor are given only when a readable row follows the page, so a tail the caller cannot see ends the list.
+- `files`, `library` (packs, hubs and templates) read the page in rounds. A round reads the next span of rows after the
+  cursor from an index in the list's order and stops there, so a late page costs what the first one does: `files` reads
+  each bucket of the scope from `idx_file_bucket`, packs and hubs come from `idx_entity_catalogue_created` (promoted
+  packs first, from `idx_entity_fact_promoted`), an account's packs and each pack's or scope's templates from
+  `idx_entity_library_child_created`. Filters and access checks run on that span only. The first span is `first`+1 rows
+  and each next one twice the last, until the page is full or the rows end. `totalCount` is its own read of every
+  candidate, made only when the request selects it.
+- `spaceEvents` and `myTasks` have no index in their order: a space's events are read from its posts, and the caller's
+  tasks from its own assignee labels. One statement reads that set once, after the cursor, and checks access in the same
+  growing spans, so access is checked only for the rows the page needs.
 - `Post.responses` is itself a connection, with filters for stage, lane and the caller's own responses and an `order` of `MANUAL`, `NEWEST`, `OLDEST` or `MOST_ACTIVE`.

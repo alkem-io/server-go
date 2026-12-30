@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"strconv"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -21,9 +20,6 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/logging"
 )
-
-// fileIngestTimeout bounds Core's internal file request.
-const fileIngestTimeout = 10 * time.Second
 
 // ingestRefusals maps the ingest's refusal statuses (fileErrorCodes) back to their sentinels.
 var ingestRefusals = map[int]error{
@@ -49,8 +45,6 @@ func NewFileIngestClient(origin string) *FileIngestClient {
 
 // ReadBlob reads the immutable bytes of a file the caller has already admitted.
 func (c *FileIngestClient) ReadBlob(ctx context.Context, hash [32]byte, size int64) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, fileIngestTimeout)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.origin+"/internal/blob/"+hex.EncodeToString(hash[:])+"/content", nil)
 	if err != nil {
 		return nil, err
@@ -73,8 +67,6 @@ func (c *FileIngestClient) ReadBlob(ctx context.Context, hash [32]byte, size int
 
 // Ingest is the trusted file-service create for a named bucket and creator.
 func (c *FileIngestClient) Ingest(ctx context.Context, file app.InternalFileCreate, content []byte) (uuid.UUID, error) {
-	ctx, cancel := context.WithTimeout(ctx, fileIngestTimeout)
-	defer cancel()
 	var body bytes.Buffer
 	parts := multipart.NewWriter(&body)
 	for name, value := range map[string]string{"displayName": file.Name, "storageBucketId": file.Bucket.String(),
@@ -110,7 +102,7 @@ func (c *FileIngestClient) Ingest(ctx context.Context, file app.InternalFileCrea
 	if resp.StatusCode != http.StatusCreated {
 		if resp.StatusCode == http.StatusConflict {
 			var reply struct{ Error string }
-			if json.NewDecoder(io.LimitReader(resp.Body, wopiResponseLimit)).Decode(&reply) == nil && reply.Error == fileQuotaErrorCode {
+			if json.NewDecoder(resp.Body).Decode(&reply) == nil && reply.Error == fileQuotaErrorCode {
 				return uuid.Nil, app.ErrFileQuota
 			}
 		}
@@ -123,7 +115,7 @@ func (c *FileIngestClient) Ingest(ctx context.Context, file app.InternalFileCrea
 	var result struct {
 		ID uuid.UUID `json:"id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, wopiResponseLimit)).Decode(&result); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return uuid.Nil, fmt.Errorf("file ingest response: %w", err)
 	}
 	if result.ID == uuid.Nil {

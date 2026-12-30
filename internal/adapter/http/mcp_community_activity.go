@@ -20,18 +20,18 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-// communityActivityLimit is community_activity_summary's page maximum per community (S23-LIST-PAGE-500; the user,
-// 2026-12-29): a larger limit is a full page of it and a cursor.
+// communityActivityLimit is community_activity_summary's page maximum per community (#237): a larger limit is a full page
+// of it and a cursor.
 const communityActivityLimit = 500
 
 func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
 	input := struct {
 		AnalysisType    string
-		Limit, DaysBack int32
+		Limit, DaysBack int64
 		Types           []string
 		Cursor          *string
 	}{AnalysisType: "summary", Limit: 20, DaysBack: 30}
-	if _, err := app.DecodeStrictJSON(arguments, &input, "analysisType", "limit", "daysBack", "types", "cursor"); err != nil ||
+	if _, err := app.DecodeStrictJSON(arguments, &input, "analysisType", "limit", "daysBack", "types", "cursor"); err != nil || input.Limit < 1 ||
 		!slices.Contains([]string{"summary", "detailed", "semantic"}, input.AnalysisType) {
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}
@@ -40,7 +40,7 @@ func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.
 			return mcpToolFailure(w, "VALIDATION", mcpArguments)
 		}
 	}
-	query := app.MCPCommunityActivityQuery{PerRoot: min(max(input.Limit, 1), communityActivityLimit),
+	query := app.MCPCommunityActivityQuery{PerRoot: int32(min(input.Limit, communityActivityLimit)), // #nosec G115 -- at most communityActivityLimit.
 		WithExcerpts: input.AnalysisType != "summary"}
 	if len(input.Types) != 0 {
 		slices.Sort(input.Types)
@@ -52,7 +52,8 @@ func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.
 	var descriptions map[uuid.UUID]string
 	err := svc.Boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
 		var err error
-		groups, next, err = svc.CommunityActivityPage(ctx, edit.Guard, query, int(max(input.DaysBack, 1)), input.Cursor)
+		// the day count held to an int32's range: a wider window already starts before year 1 (DaysBefore)
+		groups, next, err = svc.CommunityActivityPage(ctx, edit.Guard, query, int(min(max(input.DaysBack, 1), math.MaxInt32)), input.Cursor)
 		if err != nil || len(groups) == 0 || !query.WithExcerpts {
 			return err
 		}

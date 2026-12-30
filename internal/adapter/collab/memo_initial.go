@@ -34,7 +34,7 @@ func (c *WhiteboardEditor) initialize(ctx context.Context, path, body string, st
 	defer func() { _ = response.Body.Close() }()
 	switch response.StatusCode {
 	case status:
-		return io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+		return io.ReadAll(response.Body)
 	case http.StatusBadRequest:
 		return nil, domain.ErrInvalid
 	default:

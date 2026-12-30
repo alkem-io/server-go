@@ -128,7 +128,8 @@ func (r membershipRoles) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[u
 }
 
 // DirectCandidates reads, in one snapshot, the caller's verdict on each grant privilege the role's declarations name on
-// the resource and the first limit candidates after the input's cursor that setRoles would accept from the caller.
+// the resource and one round of the first limit candidates after the input's cursor, each marked eligible when setRoles
+// would accept it from the caller.
 func (s *Store) DirectCandidates(ctx context.Context, input app.MembershipListInput, limit int32) ([]app.DirectCandidate, map[app.AuthorizationPrivilege]bool, error) {
 	var candidates []app.DirectCandidate
 	allowed := map[app.AuthorizationPrivilege]bool{}
@@ -163,7 +164,7 @@ func (s *Store) DirectCandidates(ctx context.Context, input app.MembershipListIn
 		}
 		candidates = make([]app.DirectCandidate, len(rows))
 		for i, row := range rows {
-			candidates[i] = app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, Unpromoted: row.Unpromoted}
+			candidates[i] = app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, Unpromoted: row.Unpromoted, Eligible: row.Eligible}
 		}
 		return nil
 	})

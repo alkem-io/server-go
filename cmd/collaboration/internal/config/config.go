@@ -83,6 +83,7 @@ const (
 // environment variables by Load.
 type Config struct {
 	Logging    logging.Settings
+	Unknown    *coreconfig.UnknownSettings // deployment keys the service does not read: ignored, logged once at start
 	FileOrigin string
 	Shared     coreconfig.Shared
 	// Port is the HTTP/WS listen port.
@@ -121,8 +122,7 @@ type Config struct {
 // disables that limit; a zero cadence disables that sweep.
 type LimitsConfig struct {
 	// MaxDocBytes rejects an update growing the encoded snapshot past this size
-	// (MAX_DOC_BYTES, default 30 MiB — deliberately below file-service's 32 MiB
-	// rewrite-body cap; see defaultMaxDocBytes).
+	// (MAX_DOC_BYTES, default 30 MiB; see defaultMaxDocBytes).
 	MaxDocBytes int
 	// ContributionWindowSeconds is the contribution-metric flush cadence
 	// (CONTRIBUTION_WINDOW_SECONDS, default 600s; 0 disables).
@@ -212,6 +212,7 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		Logging:          inputs.Logging(),
+		Unknown:          inputs.UnknownSettings(),
 		FileOrigin:       inputs.Get("PUBLIC_BASE_URL"),
 		Shared:           inputs.Shared,
 		Port:             port,
@@ -262,12 +263,12 @@ func validateMemoAddress(addr string, publicPort int) error {
 // Default limit/presence values — kept in sync with the domain
 // service.DefaultRoomConfig so config and core agree on the same defaults.
 const (
-	// MaxDocBytes is capped BELOW file-service's 32 MiB request-body limit on
-	// PUT /internal/file/{id}/content, not at it. A document sitting exactly on a
-	// 32 MiB budget would encode to slightly more than 32 MiB once v2 framing is
-	// added, so the snapshot would be refused by the transport after passing our
-	// own budget check — the document would be accepted and then permanently
-	// unsaveable. 30 MiB leaves headroom for framing.
+	// MaxDocBytes is the one stored-size limit of a Yjs document: a room holds
+	// the whole document in memory and every save sends the whole snapshot. File
+	// takes that snapshot whole (PUT /internal/file/{id}/content has no body
+	// cap), so nothing else limits it. The 30 MiB default was picked to stay
+	// below File's former 32 MiB rewrite-body cap, which is gone; the maintainer
+	// kept the limit, and its number has no measurement of its own yet (#237).
 	defaultMaxDocBytes           = 30 << 20 // 30 MiB
 	defaultContributionWindowSec = 600
 	defaultIdleReleaseSec        = 30   // matches service.DefaultRoomConfig().IdleTimeout

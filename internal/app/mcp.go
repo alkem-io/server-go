@@ -89,7 +89,7 @@ type MCPResourceService struct {
 		ListMCPCommunityActivity(context.Context, MCPCommunityActivityQuery) ([]MCPCommunityActivity, error)
 	}
 	Templates interface {
-		ListMCPTemplateCandidates(context.Context, *uuid.UUID, []string) ([]MCPTemplateCandidate, error)
+		ListMCPTemplateCandidates(ctx context.Context, pack *uuid.UUID, kinds []string, after *uuid.UUID, span int32) ([]MCPTemplateCandidate, error)
 		ReadMCPTemplateSection(context.Context, uuid.UUID) (json.RawMessage, error)
 	}
 	Scenes interface {

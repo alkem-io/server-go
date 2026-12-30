@@ -198,7 +198,7 @@ func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *sy
 	out := make(map[uuid.UUID]app.ConversationSyncWindow, len(s.selected))
 	for room, cfg := range s.selected {
 		_, delivered := delivery.old[room]
-		limit := (app.ConversationSyncRead{Limit: cfg.TimelineLimit}).TimelineLimit()
+		limit := app.SlidingTimelineLimit(cfg.TimelineLimit)
 		out[room] = app.ConversationSyncWindow{Limit: limit, Fresh: !delivered || limit > delivery.depth[room], FullRoster: cfg.fullRoster()}
 	}
 	return out
@@ -402,7 +402,7 @@ func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts 
 	if err != nil {
 		return nil, err
 	}
-	limit := (app.ConversationSyncRead{Limit: cfg.TimelineLimit}).TimelineLimit()
+	limit := app.SlidingTimelineLimit(cfg.TimelineLimit)
 	_, seen := delivery.old[room.ID]
 	now := time.Now()
 	if typing != nil {

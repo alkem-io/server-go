@@ -13,22 +13,22 @@ import (
 
 func (r *queryResolver) Activity(ctx context.Context, space *uuid.UUID, mine *bool, roles []string, types []string, excludeTypes []string, first *int, after *string) (*model.ActivityConnection, error) {
 	q := app.ActivityQuery{Space: space, Mine: mine, Roles: roles, Types: types, ExcludeTypes: excludeTypes}
-	return r.activityConnection(ctx, q, first, after)
+	return r.activityConnection(ctx, q, first, app.ActivityPageLimit, after)
 }
 
 func (r *queryResolver) SpaceActivity(ctx context.Context, space uuid.UUID, types []string, first *int, after *string) (*model.ActivityConnection, error) {
 	q := app.ActivityQuery{Space: &space, Types: types}
-	return r.activityConnection(ctx, q, first, after)
+	return r.activityConnection(ctx, q, first, app.SpaceActivityPageLimit, after)
 }
 
-func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQuery, first *int, after *string) (*model.ActivityConnection, error) {
+func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQuery, first *int, maxFirst int, after *string) (*model.ActivityConnection, error) {
 	if err := mounted(r.Svc.ActivityRead); err != nil {
 		return nil, err
 	}
 	operation, nodes := graphql.GetOperationContext(ctx), connectionNodes(ctx)
 	q.Total = selectsField(operation, "totalCount", graphql.GetFieldContext(ctx).Field.Selections)
 	q.MessageText = selectsField(operation, "messageText", nodes...)
-	page, err := r.Svc.ActivityRead.Page(ctx, q, referenceSelection(ctx, "Activity", nodes...), firstOr(first), after)
+	page, err := r.Svc.ActivityRead.Page(ctx, q, referenceSelection(ctx, "Activity", nodes...), firstOr(first), maxFirst, after)
 	if err != nil {
 		return nil, err
 	}

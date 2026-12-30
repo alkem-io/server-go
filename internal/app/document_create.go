@@ -320,11 +320,11 @@ func stageDocumentBlueprint(ctx context.Context, tx Transaction, in CreateDocume
 
 func (s *DocumentService) scheduleDocumentPreview(creation DocumentCreationRepository, id uuid.UUID, engine string, hasContent bool) {
 	if engine == engineWOPI && s.Preview != nil {
-		creation.AfterCommit(func(ctx context.Context) { s.Preview(context.WithoutCancel(ctx), id) })
+		creation.AfterCommit(func(ctx context.Context) { s.Preview(ctx, id) })
 	}
 	if engine == engineYjs && hasContent && s.CollabContent != nil {
 		creation.AfterCommit(func(ctx context.Context) {
-			if err := s.CollabContent.PublishMissingPreview(context.WithoutCancel(ctx), id); err != nil {
+			if err := s.CollabContent.PublishMissingPreview(ctx, id); err != nil {
 				RequestLogger(ctx).Error("publish initial collaboration preview", zap.Stringer("document_id", id), zap.Error(err))
 			}
 		})

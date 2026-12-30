@@ -266,6 +266,9 @@ func postSelectionArguments(args map[string]any) (app.PostSelection, error) {
 		if err != nil {
 			return selection, fmt.Errorf("responses first: %w: %w", domain.ErrInvalid, err)
 		}
+		if parsed < 1 { // refused even when no parent row reads the page
+			return selection, fmt.Errorf("responses first %d: %w", parsed, domain.ErrInvalid)
+		}
 		selection.First = parsed
 	}
 	if value := args["after"]; value != nil {

@@ -14,12 +14,12 @@ import (
 func TestActorAdminTypedRowsPreserveOptionalKind(t *testing.T) {
 	t.Parallel()
 	admitted, created, id := true, time.Now(), uuid.New()
-	row := sqlc.ListActorsAdminRow{Admitted: &admitted, ID: &id, CreatedAt: &created, TotalCount: 1,
+	row := sqlc.ListActorsAdminRow{Admitted: &admitted, ID: &id, CreatedAt: &created, Passes: true,
 		EntityType: sqlc.NullAuthzEntityType{AuthzEntityType: sqlc.AuthzEntityTypeVirtualContributor, Valid: true},
 		AgentKind:  sqlc.NullAuthzEntityKind{AuthzEntityKind: sqlc.AuthzEntityKindVc, Valid: true}}
-	rows, total, err := actorAdminRows([]sqlc.ListActorsAdminRow{row})
+	rows, scanned, err := actorAdminRows([]sqlc.ListActorsAdminRow{row})
 	require.NoError(t, err)
-	require.Equal(t, 1, total)
+	require.Equal(t, 1, scanned)
 	require.Len(t, rows, 1)
 	require.Equal(t, id, rows[0].ID)
 	require.Equal(t, "virtual_contributor", rows[0].EntityType)
@@ -37,8 +37,13 @@ func TestActorAdminTypedRowsRequireAdmissionForEmptyPage(t *testing.T) {
 	_, _, err := actorAdminRows([]sqlc.ListActorsAdminRow{{Admitted: &admitted}})
 	require.ErrorIs(t, err, domain.ErrForbidden)
 	admitted = true
-	rows, total, err := actorAdminRows([]sqlc.ListActorsAdminRow{{Admitted: &admitted, TotalCount: 3}})
+	rows, scanned, err := actorAdminRows([]sqlc.ListActorsAdminRow{{Admitted: &admitted}})
 	require.NoError(t, err)
 	require.Empty(t, rows)
-	require.Equal(t, 3, total, "an empty continuation keeps the control row's total")
+	require.Zero(t, scanned, "an admitted empty round read no candidate")
+	id := uuid.New()
+	rows, scanned, err = actorAdminRows([]sqlc.ListActorsAdminRow{{Admitted: &admitted, ID: &id}})
+	require.NoError(t, err)
+	require.Empty(t, rows, "a candidate outside the window is read, not kept")
+	require.Equal(t, 1, scanned)
 }

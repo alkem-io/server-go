@@ -10,6 +10,8 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+// MembershipMembers reads a roster page in rounds of the page's span, its readable holders up to input.First, and the
+// total in its own statement when input.Total selects it.
 func (s *Store) MembershipMembers(ctx context.Context, input app.MembershipListInput) (*app.MembershipList, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (*app.MembershipList, error) {
 		role := sqlc.NullAuthzRelation{}
@@ -20,39 +22,45 @@ func (s *Store) MembershipMembers(ctx context.Context, input app.MembershipListI
 		if input.ActorType != nil {
 			actorType = sqlc.NullAuthzEntityType{AuthzEntityType: sqlc.AuthzEntityType(*input.ActorType), Valid: true}
 		}
-		rows, err := bound.q.GetMembershipActors(ctx, sqlc.GetMembershipActorsParams{
-			Resource: input.Resource, Role: role, ActorType: actorType, Terms: input.Terms,
-			AfterID: input.AfterID, AfterName: input.AfterName, PageSize: input.First, WithTotal: input.Total,
+		params := sqlc.GetMembershipActorsParams{Resource: input.Resource, Role: role, ActorType: actorType, Terms: input.Terms,
+			AfterID: input.AfterID, AfterName: input.AfterName}
+		page := &app.MembershipList{Members: []app.MembershipMember{}}
+		err := keysetRounds(ctx, input.First, func(ctx context.Context, span int32) (int, bool, error) {
+			params.Span = span
+			rows, err := bound.q.GetMembershipActors(ctx, params)
+			if err != nil {
+				return 0, true, mapErr(err)
+			}
+			read := 0
+			for _, row := range rows {
+				if !row.Allowed {
+					return 0, true, domain.ErrForbidden
+				}
+				if row.ActorID == nil {
+					continue
+				}
+				read++
+				params.AfterID, params.AfterName = row.ActorID, row.DisplayName
+				if *row.Readable && len(page.Members) < int(input.First) {
+					roles := make([]string, len(row.Roles))
+					for i, role := range row.Roles {
+						roles[i] = string(role)
+					}
+					page.Members = append(page.Members, app.MembershipMember{
+						ActorID: *row.ActorID, DisplayName: *row.DisplayName, Roles: roles, JoinedAt: row.JoinedAt,
+					})
+				}
+			}
+			return read, len(page.Members) == int(input.First), nil
 		})
-		return membershipActorPage(rows, err, input.Total)
+		if err != nil || !input.Total {
+			return page, err
+		}
+		total, err := bound.q.GetMembershipTotal(ctx, sqlc.GetMembershipTotalParams{Resource: input.Resource, ActorType: actorType,
+			Terms: input.Terms, Role: role})
+		page.Total = new(int(total))
+		return page, mapErr(err)
 	})
-}
-
-func membershipActorPage(rows []sqlc.GetMembershipActorsRow, queryErr error, withTotal bool) (*app.MembershipList, error) {
-	if queryErr != nil {
-		return nil, mapErr(queryErr)
-	}
-	page := &app.MembershipList{Members: make([]app.MembershipMember, 0, len(rows))}
-	for _, row := range rows {
-		if !row.Allowed {
-			return nil, domain.ErrForbidden
-		}
-		if withTotal {
-			total := int(row.Total)
-			page.Total = &total
-		}
-		if row.ActorID == nil {
-			continue
-		}
-		roles := make([]string, len(row.Roles))
-		for i, role := range row.Roles {
-			roles[i] = string(role)
-		}
-		page.Members = append(page.Members, app.MembershipMember{
-			ActorID: *row.ActorID, DisplayName: *row.DisplayName, Roles: roles, JoinedAt: row.JoinedAt,
-		})
-	}
-	return page, nil
 }
 
 func (s *Store) MembershipRolePolicies(ctx context.Context, resource uuid.UUID) ([]app.MembershipPolicy, error) {

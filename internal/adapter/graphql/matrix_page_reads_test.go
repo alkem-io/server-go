@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -85,6 +86,215 @@ func matrixActorRequest(t *testing.T, router http.Handler, actor uuid.UUID, meth
 	var out map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 	return out
+}
+
+// matrixPlanReads sums, per statement, what PostgreSQL's executed plans (auto_explain) read: the entity rows its scans
+// returned or filtered out, times their loops; the index probes into entity; and the READ demands it evaluated.
+type matrixPlanReads struct {
+	mu   sync.Mutex
+	read map[string]matrixPlanRead
+}
+
+type matrixPlanRead struct{ statements, entityRows, entityProbes, demands int }
+
+type matrixPlanNode struct {
+	Relation  string           `json:"Relation Name"`
+	Function  string           `json:"Function Name"`
+	Rows      float64          `json:"Actual Rows"`
+	Loops     float64          `json:"Actual Loops"`
+	Discarded float64          `json:"Rows Removed by Filter"`
+	Children  []matrixPlanNode `json:"Plans"`
+}
+
+func (n matrixPlanNode) add(r *matrixPlanRead) {
+	switch {
+	case n.Relation == "entity":
+		r.entityRows += int((n.Rows + n.Discarded) * n.Loops)
+		r.entityProbes += int(n.Loops)
+	case n.Function == "authz_evaluate":
+		r.demands += int(n.Rows * n.Loops)
+	}
+	for _, kid := range n.Children {
+		kid.add(r)
+	}
+}
+
+func (m *matrixPlanReads) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
+	header, body, ok := strings.Cut(notice.Message, "\n")
+	var plan struct {
+		Query string         `json:"Query Text"`
+		Plan  matrixPlanNode `json:"Plan"`
+	}
+	if !ok || !strings.HasSuffix(header, "plan:") || json.Unmarshal([]byte(body), &plan) != nil {
+		return
+	}
+	name := pgscope.StatementName(plan.Query)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.read[name]
+	r.statements++
+	plan.Plan.add(&r)
+	m.read[name] = r
+}
+
+func (m *matrixPlanReads) take() map[string]matrixPlanRead {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	read := m.read
+	m.read = map[string]matrixPlanRead{}
+	return read
+}
+
+// matrixExplainedStore is a store whose connections report every executed plan to the returned reads.
+func matrixExplainedStore(t *testing.T, pool *pgxpool.Pool) (*postgres.Store, *matrixPlanReads) {
+	t.Helper()
+	reads := &matrixPlanReads{read: map[string]matrixPlanRead{}}
+	cfg := pool.Config().Copy()
+	for k, v := range map[string]string{"session_preload_libraries": "auto_explain", "auto_explain.log_min_duration": "0",
+		"auto_explain.log_analyze": "on", "auto_explain.log_timing": "off", "auto_explain.log_format": "json",
+		"auto_explain.log_level": "notice"} {
+		cfg.ConnConfig.RuntimeParams[k] = v
+	}
+	cfg.ConnConfig.OnNotice = reads.notice
+	explained, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(explained.Close)
+	source := pgscope.New(explained)
+	store := postgres.NewStore(source, deploymentconfig.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(t.Context(), source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	return store.WithNativeRoster(postgres.ReadNativeRosterHolders), reads
+}
+
+// A hierarchy page over a deep and wide tree reads the spaces and rooms of the spaces whose children it serves, and the
+// spaces of the levels above it that place it in the order, never the whole subtree (alkem-io/server-go#237). The root
+// has 8 subspaces of 6 subspaces each; every space holds 30 discussions with a comment room (the root 40), created after
+// the subspaces. The executed plans show what each page read from entity.
+func TestHierarchyPageOverADeepAndWideTreeReadsItsOwnPartOverMatrix(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	suffix := uuid.NewString()[:8]
+	var viewer, owner, root, system uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_user_graph(NULL,$1,'Deep','Viewer','Deep viewer')->>'user_id')::uuid,
+	 (create_user_graph(NULL,$2,'Deep','Owner','Deep owner')->>'user_id')::uuid,
+	 (SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1)`,
+		"deep-viewer-"+suffix+"@example.test", "deep-owner-"+suffix+"@example.test").Scan(&viewer, &owner, &system))
+	spaces := func(parents []uuid.UUID, each int, level string) []uuid.UUID {
+		t.Helper()
+		var ids []uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(create_space_graph(p,'deep-'||$3||'-'||$4||'-'||o||'-'||n,'Deep space',
+	 '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
+	 CASE WHEN p=platform_id() THEN (SELECT e.id FROM entity e WHERE e.parent_id=$5 AND e.entity_type='account') END,$5) ORDER BY o,n)
+	 FROM unnest($1::uuid[]) WITH ORDINALITY u(p,o), generate_series(1,$2::int) n`, parents, each, suffix, level, owner).Scan(&ids))
+		return ids
+	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT platform_id()`).Scan(&root))
+	root = spaces([]uuid.UUID{root}, 1, "r")[0]
+	level1 := spaces([]uuid.UUID{root}, 8, "a")
+	level2 := spaces(level1, 6, "b")
+	_, err := pool.Exec(ctx, `WITH p AS (
+	  INSERT INTO post(id,content_kind)
+	  SELECT create_entity_with_profile('post',s,NULL,'Deep post '||n,p_created_by=>$3::uuid),'text'::authz_entity_kind
+	  FROM unnest($1::uuid[]) s, generate_series(1,30) n UNION ALL
+	  SELECT create_entity_with_profile('post',$2::uuid,NULL,'Deep root post '||n,p_created_by=>$3::uuid),'text' FROM generate_series(1,40) n
+	  RETURNING id)
+	 INSERT INTO room(id,kind) SELECT create_entity_with_profile('room',p.id,NULL,'Deep room',p_created_by=>$3::uuid),'comments' FROM p`,
+		append(slices.Clone(level1), level2...), root, owner)
+	require.NoError(t, err)
+	ids := matrixclient.MatrixIDs{Server: "deep.test", System: system}
+	// own: what a space's children_state reads (its posts, their rooms, its subspaces; none for a room); above: the
+	// space each room or space hangs under.
+	own, above := map[string]int{}, map[string]string{}
+	var subtree int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM entity_subtree($1)`, root).Scan(&subtree))
+	rows, err := pool.Query(ctx, `SELECT d.id,(SELECT count(*) FROM entity c WHERE c.parent_id=d.id)
+	 +(SELECT count(*) FROM entity r JOIN entity p ON p.id=r.parent_id WHERE p.parent_id=d.id AND p.entity_type='post'),
+	 COALESCE((SELECT CASE WHEN e.entity_type='post' THEN e.parent_id ELSE e.id END FROM entity e WHERE e.id=x.parent_id),d.id)
+	 FROM entity_subtree($1) d JOIN entity x ON x.id=d.id WHERE d.entity_type IN ('space','room')`, root)
+	require.NoError(t, err)
+	for rows.Next() {
+		var id, parent uuid.UUID
+		var children int
+		require.NoError(t, rows.Scan(&id, &children, &parent))
+		own[ids.Room(id)], above[ids.Room(id)] = children, ids.Room(parent)
+	}
+	require.NoError(t, rows.Err())
+
+	store, reads := matrixExplainedStore(t, pool)
+	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens, Logger: zap.NewNop()}
+	hierarchy := &app.NativeHierarchyService{Tree: store, Projection: &app.NativeProjectionService{Repository: store},
+		Membership: &app.NativeMembershipService{Repository: store}}
+	router := chi.NewRouter()
+	router.Route("/_matrix/client", func(r chi.Router) { routes.HierarchyRoutes(hierarchy)(r) })
+	type page struct {
+		rooms []string
+		read  matrixPlanRead
+	}
+	var pages []page
+	for from := ""; ; {
+		reads.take()
+		path := fmt.Sprintf("/v1/rooms/%s/hierarchy?limit=50", url.PathEscape(ids.Room(root)))
+		if from != "" {
+			path += "&from=" + url.QueryEscape(from)
+		}
+		body := matrixActorRequest(t, router, viewer, http.MethodGet, path, "")
+		var rooms []struct {
+			ID string `json:"room_id"`
+		}
+		require.NoError(t, json.Unmarshal(body["rooms"], &rooms))
+		p := page{}
+		for _, room := range rooms {
+			p.rooms = append(p.rooms, room.ID)
+		}
+		for name, r := range reads.take() {
+			if strings.HasPrefix(name, "NativeHierarchy") {
+				p.read.statements += r.statements
+				p.read.entityRows += r.entityRows
+				p.read.entityProbes += r.entityProbes
+				p.read.demands += r.demands
+			}
+		}
+		pages = append(pages, p)
+		raw, more := body["next_batch"]
+		if !more {
+			break
+		}
+		require.NoError(t, json.Unmarshal(raw, &from))
+		require.Less(t, len(pages), 100, "paging ends")
+	}
+	served := map[string]bool{}
+	for _, p := range pages {
+		for _, id := range p.rooms {
+			require.False(t, served[id], "a room is served once")
+			served[id] = true
+		}
+	}
+	require.Len(t, served, 1+8+48+40+8*30+48*30, "every space and room once")
+	// A page reads the root and its anchor, the spaces of the levels above it that place it (57 spaces in all), and the
+	// own children of each space it serves or continues through, plus the next one when it looks for one more child.
+	// It never reads the rest of the subtree: the deepest spaces' rooms are read by the pages that serve them.
+	for i, p := range pages {
+		touched := map[string]bool{}
+		for _, id := range p.rooms {
+			touched[id], touched[above[id]] = true, true
+		}
+		bound := 2 + 57 + 88
+		for id := range touched {
+			bound += own[id]
+		}
+		require.LessOrEqual(t, p.read.entityRows, bound, "page %d reads its own part of the tree", i+1)
+		require.Less(t, p.read.entityRows, subtree/3, "page %d", i+1)
+	}
+	t.Logf("subtree %d entities; %d pages of 50", subtree, len(pages))
+	for _, i := range []int{0, 1, len(pages) * 3 / 4, len(pages) - 1} {
+		r := pages[i].read
+		t.Logf("page %d: %d hierarchy statements read %d entity rows in %d index probes and evaluated %d READ demands",
+			i+1, r.statements, r.entityRows, r.entityProbes, r.demands)
+	}
 }
 
 // A hierarchy page reads the rooms it serves, not the root's whole subtree (alkem-io/server-go#237). The root holds 621
@@ -367,4 +577,70 @@ func TestSlidingListWindowReadsOnlyItsRoomsOverMatrix(t *testing.T) {
 	for _, id := range unreadable {
 		require.False(t, seen[ids.Room(id)])
 	}
+}
+
+// A selected space's m.space.child edges name the eligible rooms below it, so the room details project the selected
+// rooms and the named rooms below a selected space, never the other named rooms (alkem-io/server-go#237). The viewer
+// names a space with two discussion rooms, a room of another space, and subscribes to the first space alone.
+func TestSlidingSpaceDetailsProjectOnlyTheRoomsBelowItOverMatrix(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	suffix := uuid.NewString()[:8]
+	var viewer, owner, system uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_user_graph(NULL,$1,'Edges','Viewer','Edges viewer')->>'user_id')::uuid,
+	 (create_user_graph(NULL,$2,'Edges','Owner','Edges owner')->>'user_id')::uuid,
+	 (SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1)`,
+		"edges-viewer-"+suffix+"@example.test", "edges-owner-"+suffix+"@example.test").Scan(&viewer, &owner, &system))
+	space := func(handle string) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Edges space',
+	 '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
+	 (SELECT e.id FROM entity e WHERE e.parent_id=$2 AND e.entity_type='account'),$2)`, handle+"-"+suffix, owner).Scan(&id))
+		return id
+	}
+	room := func(parent uuid.UUID) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `WITH p AS (INSERT INTO post(id,content_kind)
+	 VALUES(create_entity_with_profile('post',$1,NULL,'Edges post',p_created_by=>$2),'text') RETURNING id)
+	 INSERT INTO room(id,kind) SELECT create_entity_with_profile('room',p.id,NULL,'Edges room',p_created_by=>$2),'comments' FROM p
+	 RETURNING id`, parent, owner).Scan(&id))
+		return id
+	}
+	selected, other := space("edges-selected"), space("edges-other")
+	first, second, elsewhere := room(selected), room(selected), room(other)
+
+	store, trace := matrixTracedStore(t, pool)
+	ids := matrixclient.MatrixIDs{Server: "edges.test", System: system}
+	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens, Logger: zap.NewNop(),
+		MaxRequestBytes: 1 << 20, RoomTags: store, Preferences: store, Deliveries: store}
+	router := chi.NewRouter()
+	router.Route("/_matrix/client", func(r chi.Router) { routes.Sliding(r, store, nil, nil) })
+	named, err := json.Marshal([]string{ids.Room(selected), ids.Room(first), ids.Room(second), ids.Room(elsewhere)})
+	require.NoError(t, err)
+	trace.take()
+	body := matrixActorRequest(t, router, viewer, http.MethodPost, "/unstable/org.matrix.simplified_msc3575/sync",
+		fmt.Sprintf(`{"conn_id":"edges","room_subscriptions":{%q:{"timeline_limit":1,"required_state":[["m.space.child","*"]]}},"io.alkemio.rooms":%s}`,
+			ids.Room(selected), named))
+	read := trace.take()
+	var rooms map[string]struct {
+		State []struct {
+			Type     string `json:"type"`
+			StateKey string `json:"state_key"`
+		} `json:"required_state"`
+	}
+	require.NoError(t, json.Unmarshal(body["rooms"], &rooms))
+	var children []string
+	for _, event := range rooms[ids.Room(selected)].State {
+		if event.Type == "m.space.child" {
+			children = append(children, event.StateKey)
+		}
+	}
+	require.ElementsMatch(t, []string{ids.Room(first), ids.Room(second)}, children, "the space names the named rooms below it")
+	require.Equal(t, []int64{2}, read["NativeSyncRoomsBelow"], "of the three other named rooms, two are below the space")
+	require.Equal(t, []int64{3}, read["NativeProjectedNodes"], "the space and the rooms below it; never the other space's room")
 }

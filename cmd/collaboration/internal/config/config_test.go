@@ -248,10 +248,13 @@ func TestRemovedCollaborationLimitsAreNotRead(t *testing.T) {
 	}
 }
 
-// TestDeploymentRefusesRemovedCollaborationLimitKeys: a deployment file still
-// naming a removed limit refuses startup and names the key, rather than starting
-// with a setting nothing reads.
-func TestDeploymentRefusesRemovedCollaborationLimitKeys(t *testing.T) {
+// TestDeploymentIgnoresRemovedCollaborationLimitKeys: a deployment file still naming a removed limit starts the
+// service, and the key is recorded for it to warn about once (a leftover setting never stops a start).
+func TestDeploymentIgnoresRemovedCollaborationLimitKeys(t *testing.T) {
+	pinKnownGood(t)
+	t.Setenv("CHECKPOINT_STORE", "file-service")
+	nativeBackend(t)
+	t.Setenv("FILE_SERVICE_URL", "http://fs:4003")
 	for _, key := range []string{
 		"max_upload_size", "max_conns_per_room", "update_rate_per_sec", "update_burst", "flush_failure_threshold",
 		"auth_breaker_failure_threshold", "auth_breaker_timeout_seconds", "auth_breaker_half_open_max_requests",
@@ -262,8 +265,12 @@ func TestDeploymentRefusesRemovedCollaborationLimitKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("ALKEMIO_CONFIG_PATH", path)
-			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "unknown settings: "+key) {
-				t.Fatalf("Load = %v, want unknown settings: %s", err, key)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load = %v, want a start with the key ignored", err)
+			}
+			if cfg.Unknown == nil || len(cfg.Unknown.Keys) != 1 || cfg.Unknown.Keys[0] != key {
+				t.Fatalf("Unknown = %+v, want the key %s", cfg.Unknown, key)
 			}
 		})
 	}

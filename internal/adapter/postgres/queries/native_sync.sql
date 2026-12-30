@@ -106,6 +106,19 @@ WHERE EXISTS (
     AND (mark.kind = 'receipt' OR mark.reader_id = bound_actor())
 );
 
+-- name: NativeSyncRoomsBelow :many
+-- The rooms below one of the spaces: only those can be a space's collapsed child. Each room walks up to the first of the
+-- spaces or to the platform (the one entity that is its own parent).
+WITH RECURSIVE up(room,id,parent_id) AS (
+  SELECT e.id,e.id,e.parent_id FROM unnest(sqlc.arg(rooms)::uuid[]) r(id)
+  CROSS JOIN LATERAL (SELECT id,parent_id FROM entity WHERE id=r.id OFFSET 0) e
+  UNION ALL
+  SELECT u.room,e.id,e.parent_id FROM up u
+  CROSS JOIN LATERAL (SELECT id,parent_id FROM entity WHERE id=u.parent_id OFFSET 0) e
+  WHERE u.parent_id<>u.id AND NOT u.id=ANY(sqlc.arg(spaces)::uuid[])
+)
+SELECT u.room::uuid AS room FROM up u WHERE u.id=ANY(sqlc.arg(spaces)::uuid[]);
+
 -- name: NativeSyncConversationScope :many
 -- The reader's direct and group rooms, from the live credentials the projection's conversation scope starts from, each
 -- with a direct room's pair key and whether a change mark (MarkRoomChanges) is after the client's snapshot.

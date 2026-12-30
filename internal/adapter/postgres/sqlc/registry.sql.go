@@ -249,11 +249,12 @@ SELECT entity_type,is_actor,(is_actor AND principal_capable)::boolean AS invitee
  (CASE WHEN entity_type::text=ANY($1::text[]) THEN read_meta_fields END)::text[] AS read_meta_fields,
  ''::text AS field,''::text AS privilege,
  ((options#>'{messaging,matrix_space}'='true'::jsonb) IS TRUE)::boolean AS matrix_space,
- EXISTS(SELECT FROM credential_allowed_role r WHERE r.resource_type=c.entity_type AND r.acts_for)::boolean AS can_lend
+ EXISTS(SELECT FROM credential_allowed_role r WHERE r.resource_type=c.entity_type AND r.acts_for)::boolean AS can_lend,
+ ARRAY(SELECT h.child_type::text FROM entity_type_allowed_hierarchy h WHERE h.parent_type=c.entity_type)::text[] AS child_types
 FROM entity_type_config c
 UNION ALL
 SELECT c.entity_type,c.is_actor,false,NULL,NULL,NULL,r.field::text,r.privilege::text,
- ((c.options#>'{messaging,matrix_space}'='true'::jsonb) IS TRUE)::boolean,false
+ ((c.options#>'{messaging,matrix_space}'='true'::jsonb) IS TRUE)::boolean,false,NULL
 FROM entity_type_config c CROSS JOIN unnest(c.read_field_privileges) r(field,privilege)
 WHERE c.entity_type::text=ANY($1::text[])
  OR (c.options#>'{messaging,matrix_space}'='true'::jsonb AND r.field IN ('displayName','tagline','avatar'))
@@ -270,8 +271,10 @@ type LoadRegistryTypeOptionsRow struct {
 	Privilege          string
 	MatrixSpace        bool
 	CanLend            bool
+	ChildTypes         []string
 }
 
+// child_types are the types declared below the type (entity_type_allowed_hierarchy).
 func (q *Queries) LoadRegistryTypeOptions(ctx context.Context, fieldPolicyTypes []string) ([]LoadRegistryTypeOptionsRow, error) {
 	rows, err := q.db.Query(ctx, LoadRegistryTypeOptions, fieldPolicyTypes)
 	if err != nil {
@@ -292,6 +295,7 @@ func (q *Queries) LoadRegistryTypeOptions(ctx context.Context, fieldPolicyTypes 
 			&i.Privilege,
 			&i.MatrixSpace,
 			&i.CanLend,
+			&i.ChildTypes,
 		); err != nil {
 			return nil, err
 		}

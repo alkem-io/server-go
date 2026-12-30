@@ -45,7 +45,7 @@ func NewClient(adminBaseURL, publicBaseURL string, providers ...string) *Client 
 		baseURL:   strings.TrimRight(adminBaseURL, "/"),
 		publicURL: strings.TrimRight(publicBaseURL, "/"),
 		providers: providers,
-		http:      &http.Client{Timeout: 10 * time.Second},
+		http:      &http.Client{},
 		Logger:    zap.NewNop(),
 	}
 }
@@ -75,7 +75,7 @@ func (c *Client) admin(ctx context.Context, method, path string, body []byte) ([
 		}
 		return nil, nil, adminStatusError{status: resp.StatusCode, cause: cause}
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, nil, fmt.Errorf("kratos admin response: %w", err)
 	}
@@ -388,7 +388,7 @@ func (c *Client) Session(ctx context.Context, cookieHeader string) (*identity.Se
 		} `json:"error"`
 	}
 	switch {
-	case resp.StatusCode == http.StatusForbidden && json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&refusal) == nil &&
+	case resp.StatusCode == http.StatusForbidden && json.NewDecoder(resp.Body).Decode(&refusal) == nil &&
 		refusal.Error.ID == "session_aal2_required":
 		return nil, fmt.Errorf("kratos session: %w: %w", identity.ErrSecondFactorOwed, domain.ErrNotFound)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
@@ -425,8 +425,6 @@ func (c *Client) Session(ctx context.Context, cookieHeader string) (*identity.Se
 // SecondFactorWays requests WebAuthn public key metadata only. The other
 // credential types are counted from their presence without fetching secrets.
 func (c *Client) SecondFactorWays(ctx context.Context, id uuid.UUID) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	raw, _, err := c.admin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
 	if err != nil {
 		return 0, fmt.Errorf("kratos second-factor ways: %w", err)

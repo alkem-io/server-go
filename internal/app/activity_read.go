@@ -70,9 +70,15 @@ type ActivityRead struct {
 	Reader *SubtreeService
 }
 
-// Page reads the authorized activity rows and faces their distinct references in one batch.
-func (s *ActivityRead) Page(ctx context.Context, q ActivityQuery, selection SpaceSelection, first int, after *string) (*ActivityPageResult, error) {
-	limit, err := clampPage(&first, activityPageLimit)
+// Query.activity and Query.spaceActivity each name their own page maximum (#237).
+const (
+	ActivityPageLimit      = 500
+	SpaceActivityPageLimit = 500
+)
+
+// Page reads the authorized activity rows and faces their distinct references in one batch; maxFirst is the list's maximum.
+func (s *ActivityRead) Page(ctx context.Context, q ActivityQuery, selection SpaceSelection, first, maxFirst int, after *string) (*ActivityPageResult, error) {
+	limit, err := clampPage(&first, maxFirst)
 	if err != nil {
 		return nil, err
 	}

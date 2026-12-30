@@ -129,12 +129,10 @@ func encodeJSONCursor(v any) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// Each list names its own page maximum until release: 500 per request (S23-LIST-PAGE-500; the user, 2026-12-29), reduced
-// later with care (OPS-LIST-LIMITS-REDUCE-LATER). A request above it is never refused: it gets a full page of the maximum
-// with a next page and a cursor, and the client keeps paging.
+// Each list names its own page maximum of 500 per request (#237). A request above it is never refused: it gets a full page
+// of the maximum with a next page and a cursor, and the client keeps paging.
 const (
 	notificationsPageLimit       = 500
-	activityPageLimit            = 500
 	auditEntriesPageLimit        = 500
 	identitiesPageLimit          = 500
 	myTasksPageLimit             = 500

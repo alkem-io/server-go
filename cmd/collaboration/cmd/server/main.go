@@ -27,6 +27,7 @@ func run(ctx context.Context) int {
 	defer func() { _ = logger.Sync() }()
 	restoreLogger := zap.ReplaceGlobals(logger)
 	defer restoreLogger()
+	cfg.Unknown.Log(logger)
 
 	stopTracing, err := sharedconfig.StartTracing(ctx, "collaboration", logger)
 	if err != nil {

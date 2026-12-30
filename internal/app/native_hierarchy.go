@@ -15,10 +15,11 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-// NativeHierarchyService answers GET /v1/rooms/{roomId}/hierarchy (package M6) over the collapsed projection of
-// projection contract 4467c31 §2/§6: current READ on the root, breadth first over joined projected nodes in a
+// NativeHierarchyService answers GET /v1/rooms/{roomId}/hierarchy over the collapsed projection (each visible node
+// under the nearest visible space above it): current READ on the root, breadth first over joined projected nodes in a
 // deterministic order, summaries from the canonical sanitized projection. No hidden node, count or summary fills a gap.
-// A page reads the root's frame (its Matrix spaces) and then only the rooms it serves, level by level from the anchor.
+// A page reads the root and its anchor, the Matrix spaces a level at a time as far as the page and its place in the
+// order need them, and the rooms of the spaces whose children it serves, level by level from the anchor.
 type NativeHierarchyService struct {
 	Tree       HierarchyTreeRepository
 	Projection NativeProjectionRepository
@@ -47,7 +48,7 @@ type HierarchyPage struct {
 	Next  *uuid.UUID // anchor for the next page; nil = complete
 }
 
-// HierarchyNode is one structural row of a hierarchy read: the root, a Matrix space below it, the anchor room, or a
+// HierarchyNode is one structural row of a hierarchy read: the root, the anchor, a Matrix space below the root, or a
 // room of a group. Readable and Joined are the projection's visibility test.
 type HierarchyNode struct {
 	ID          uuid.UUID
@@ -71,10 +72,11 @@ type HierarchyRoomsQuery struct {
 	Limit   int
 }
 
-// HierarchyTreeRepository reads the hierarchy's frame (the root, the Matrix spaces below it and the anchor room) and the
-// rooms of a page; each read asks READ for the rows it returns only.
+// HierarchyTreeRepository reads the hierarchy's root and anchor, the Matrix spaces directly below given spaces (the
+// nearest space above each is its SpaceParent) and the rooms of a page; each read asks READ for the rows it returns only.
 type HierarchyTreeRepository interface {
-	HierarchySpaces(ctx context.Context, actor, root uuid.UUID, anchor *uuid.UUID) ([]HierarchyNode, error)
+	HierarchyRoot(ctx context.Context, actor, root uuid.UUID, anchor *uuid.UUID) ([]HierarchyNode, error)
+	HierarchySpaces(ctx context.Context, actor uuid.UUID, parents []uuid.UUID) ([]HierarchyNode, error)
 	HierarchyRooms(ctx context.Context, query HierarchyRoomsQuery) ([]HierarchyNode, error)
 }
 
@@ -85,7 +87,7 @@ var ErrHierarchyAnchorGone = errors.New("hierarchy anchor is no longer visible")
 const hierarchyPageLimit = 500
 
 func (s *NativeHierarchyService) Hierarchy(ctx context.Context, q HierarchyQuery) (*HierarchyPage, error) {
-	frame, err := s.Tree.HierarchySpaces(ctx, q.ActorID, q.RootID, q.After)
+	frame, err := s.Tree.HierarchyRoot(ctx, q.ActorID, q.RootID, q.After)
 	if err != nil {
 		return nil, fmt.Errorf("hierarchy %s: %w", q.RootID, err)
 	}
@@ -232,7 +234,7 @@ func (s *NativeHierarchyService) order(ctx context.Context, t *hierarchyTree, q 
 	if q.SuggestedOnly || t.levels == nil {
 		return hierarchyPage([]uuid.UUID{q.RootID}, q)
 	}
-	level, from, after, err := t.resume(q.After, q.MaxDepth)
+	level, from, after, err := s.resume(ctx, t, q)
 	if err != nil {
 		return nil, false, err
 	}
@@ -241,8 +243,15 @@ func (s *NativeHierarchyService) order(ctx context.Context, t *hierarchyTree, q 
 	if q.After == nil {
 		page = append(page, q.RootID)
 	}
-	for ; len(page) <= limit && level <= len(t.levels) && (q.MaxDepth < 0 || level <= q.MaxDepth); level++ {
-		got, err := s.levelChildren(ctx, t, q.ActorID, t.levels[level-1], from, after, page, limit+1-len(page))
+	for ; len(page) <= limit && (q.MaxDepth < 0 || level <= q.MaxDepth); level++ {
+		parents, err := s.levelAt(ctx, t, q.ActorID, level-1)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(parents) == 0 {
+			break
+		}
+		got, err := s.levelChildren(ctx, t, q.ActorID, parents, from, after, page, limit+1-len(page))
 		if err != nil {
 			return nil, false, err
 		}
@@ -273,33 +282,46 @@ func (s *NativeHierarchyService) levelChildren(ctx context.Context, t *hierarchy
 	return out, nil
 }
 
-// levelPage serves the next visible children of parents[from:] in order, at most need of them. Rooms are read a span
-// at a time from the keyset; a span holding rooms the reader cannot see is followed by one twice as long.
+// levelPage serves the next visible children of parents[from:] in order, at most need of them. The parents are read a
+// batch at a time, each batch twice as long as the one before, so the page reads the spaces and rooms of the parents it
+// reaches and of none after them. A batch's rooms are read a span at a time from the keyset; a span holding rooms the
+// reader cannot see is followed by one twice as long.
 func (s *NativeHierarchyService) levelPage(ctx context.Context, t *hierarchyTree, actor uuid.UUID, parents []uuid.UUID,
 	from int, after *HierarchyNode, need int,
 ) ([]uuid.UUID, error) {
-	groups, owners := t.groupsOf(parents[from:], from)
+	if err := s.expand(ctx, t, actor, parents[from:from+1]); err != nil {
+		return nil, err
+	}
 	m := newChildMerge(t, parents, from, after, need)
-	for span := need; ; span *= 2 {
-		rooms, err := s.Tree.HierarchyRooms(ctx, HierarchyRoomsQuery{ActorID: actor, Groups: groups, Owners: owners, After: m.last, Limit: span})
-		if err != nil {
-			return nil, fmt.Errorf("hierarchy rooms: %w", err)
+	for lo, hi := from, from+1; lo < len(parents); lo, hi = hi, min(len(parents), hi+2*(hi-lo)) {
+		if err := s.expand(ctx, t, actor, parents[lo:hi]); err != nil {
+			return nil, err
 		}
-		for _, room := range rooms {
-			if m.room(room) {
-				return m.out, nil
+		groups, owners := t.groupsOf(parents[lo:hi], lo)
+		for span := need - len(m.out); ; span *= 2 {
+			rooms, err := s.Tree.HierarchyRooms(ctx, HierarchyRoomsQuery{ActorID: actor, Groups: groups, Owners: owners, After: m.last, Limit: span})
+			if err != nil {
+				return nil, fmt.Errorf("hierarchy rooms: %w", err)
+			}
+			for _, room := range rooms {
+				if m.room(room) {
+					return m.out, nil
+				}
+			}
+			if len(rooms) < span {
+				break
 			}
 		}
-		if len(rooms) < span {
-			m.finish()
+		if m.finish(hi) {
 			return m.out, nil
 		}
 	}
+	return m.out, nil
 }
 
 // children completes t.full with every visible child of each space on the page, for its children_state.
 func (s *NativeHierarchyService) children(ctx context.Context, t *hierarchyTree, actor uuid.UUID, page []uuid.UUID) error {
-	spaces := slices.DeleteFunc(slices.Clone(page), func(id uuid.UUID) bool { _, ok := t.level[id]; return !ok })
+	spaces := slices.DeleteFunc(slices.Clone(page), func(id uuid.UUID) bool { return !t.nodes[id].IsSpace })
 	return s.readChildren(ctx, t, actor, spaces)
 }
 
@@ -308,6 +330,9 @@ func (s *NativeHierarchyService) readChildren(ctx context.Context, t *hierarchyT
 	spaces = slices.DeleteFunc(slices.Clone(spaces), func(id uuid.UUID) bool { _, read := t.full[id]; return read })
 	if len(spaces) == 0 {
 		return nil
+	}
+	if err := s.expand(ctx, t, actor, spaces); err != nil {
+		return err
 	}
 	groups, owners := t.groupsOf(spaces, 0)
 	rooms, err := s.Tree.HierarchyRooms(ctx, HierarchyRoomsQuery{ActorID: actor, Groups: groups, Owners: owners})
@@ -318,7 +343,7 @@ func (s *NativeHierarchyService) readChildren(ctx context.Context, t *hierarchyT
 	for _, room := range rooms {
 		m.room(room)
 	}
-	m.finish()
+	m.finish(len(spaces))
 	for _, id := range spaces {
 		t.full[id] = nil
 	}
@@ -328,95 +353,134 @@ func (s *NativeHierarchyService) readChildren(ctx context.Context, t *hierarchyT
 	return nil
 }
 
-// hierarchyTree is the root's frame as the collapsed projection sees it: each visible space hangs under the nearest
+// expand reads, for the visible spaces not read yet, their visible child spaces and the hidden spaces that collapse into
+// them: the spaces directly below each, then below each hidden one found, until no hidden space is left.
+func (s *NativeHierarchyService) expand(ctx context.Context, t *hierarchyTree, actor uuid.UUID, spaces []uuid.UUID) error {
+	var frontier []uuid.UUID
+	for _, id := range spaces {
+		if _, read := t.groups[id]; !read {
+			t.groups[id] = []uuid.UUID{id}
+			frontier = append(frontier, id)
+		}
+	}
+	expanded := slices.Clone(frontier)
+	for len(frontier) > 0 {
+		found, err := s.Tree.HierarchySpaces(ctx, actor, frontier)
+		if err != nil {
+			return fmt.Errorf("hierarchy spaces: %w", err)
+		}
+		frontier = nil
+		for _, n := range found {
+			owner := t.owner[n.SpaceParent]
+			t.nodes[n.ID] = n
+			if n.Visible() {
+				t.owner[n.ID] = n.ID
+				t.kids[owner] = append(t.kids[owner], n)
+			} else {
+				t.owner[n.ID] = owner
+				t.groups[owner] = append(t.groups[owner], n.ID)
+				frontier = append(frontier, n.ID)
+			}
+		}
+	}
+	for _, id := range expanded {
+		slices.SortFunc(t.kids[id], compareHierarchyKey)
+	}
+	return nil
+}
+
+// levelAt returns the visible spaces of level i (the root's is 0), reading every level above it first; nil when a level
+// above it is empty.
+func (s *NativeHierarchyService) levelAt(ctx context.Context, t *hierarchyTree, actor uuid.UUID, i int) ([]uuid.UUID, error) {
+	for len(t.levels) <= i {
+		last := t.levels[len(t.levels)-1]
+		if len(last) == 0 {
+			return nil, nil
+		}
+		if err := s.expand(ctx, t, actor, last); err != nil {
+			return nil, err
+		}
+		next := []uuid.UUID{}
+		for _, id := range last {
+			for _, kid := range t.kids[id] {
+				t.level[kid.ID] = len(t.levels)
+				next = append(next, kid.ID)
+			}
+		}
+		t.levels = append(t.levels, next)
+	}
+	return t.levels[i], nil
+}
+
+// resume locates the anchor in the current order: the level it is on, its parent's position there and the keyset
+// within that parent, reading the levels down to the anchor's parent. An anchor that is not a visible node of this
+// hierarchy, or lies below max_depth, restarts pagination.
+func (s *NativeHierarchyService) resume(ctx context.Context, t *hierarchyTree, q HierarchyQuery) (int, int, *HierarchyNode, error) {
+	if q.After == nil || *q.After == t.root.ID {
+		return 1, 0, nil, nil
+	}
+	a := t.anchor // the root read returns the requested anchor alone
+	if a == nil || !a.Projected || !a.Visible() {
+		return 0, 0, nil, ErrHierarchyAnchorGone
+	}
+	placed := a.SpaceParent // a room is read below its space; a space must itself be read
+	if a.IsSpace {
+		placed = a.ID
+	}
+	for i := 1; ; i++ {
+		if _, ok := t.owner[placed]; ok {
+			break
+		}
+		if spaces, err := s.levelAt(ctx, t, q.ActorID, i); err != nil {
+			return 0, 0, nil, err
+		} else if spaces == nil {
+			return 0, 0, nil, ErrHierarchyAnchorGone
+		}
+	}
+	anchor, parent := *a, t.owner[a.SpaceParent]
+	if a.IsSpace {
+		if t.owner[a.ID] != a.ID {
+			return 0, 0, nil, ErrHierarchyAnchorGone
+		}
+		anchor = t.nodes[a.ID]
+	}
+	level := t.level[parent] + 1
+	if q.MaxDepth >= 0 && level > q.MaxDepth {
+		return 0, 0, nil, ErrHierarchyAnchorGone
+	}
+	anchor.Owner = slices.Index(t.levels[level-1], parent)
+	return level, anchor.Owner, &anchor, nil
+}
+
+// hierarchyTree is the part of the root's collapsed projection read so far: each visible space hangs under the nearest
 // visible space above it, and the rooms below a hidden space belong to that same visible space.
 type hierarchyTree struct {
 	root   HierarchyNode
 	anchor *HierarchyNode
-	nodes  map[uuid.UUID]HierarchyNode
-	owner  map[uuid.UUID]uuid.UUID       // a space below the root: the visible space its rooms belong to
-	kids   map[uuid.UUID][]HierarchyNode // a visible space: its visible child spaces in collapsed order
-	groups map[uuid.UUID][]uuid.UUID     // a visible space: itself and the hidden spaces that collapse into it
-	levels [][]uuid.UUID                 // the visible spaces by depth, breadth first; nil when nothing hangs below
-	level  map[uuid.UUID]int             // a visible space: its depth
+	nodes  map[uuid.UUID]HierarchyNode   // the root and the spaces read below it
+	owner  map[uuid.UUID]uuid.UUID       // a space read: the visible space its rooms belong to
+	kids   map[uuid.UUID][]HierarchyNode // an expanded visible space: its visible child spaces in collapsed order
+	groups map[uuid.UUID][]uuid.UUID     // an expanded visible space: itself and the hidden spaces that collapse into it
+	levels [][]uuid.UUID                 // the visible spaces by depth as far as read; nil when nothing hangs below
+	level  map[uuid.UUID]int             // a visible space on a level read: its depth
 	full   map[uuid.UUID][]uuid.UUID     // a space whose children were read in full: its visible children
 }
 
 func newHierarchyTree(frame []HierarchyNode, root uuid.UUID) *hierarchyTree {
-	t := &hierarchyTree{nodes: make(map[uuid.UUID]HierarchyNode, len(frame)), owner: map[uuid.UUID]uuid.UUID{},
-		kids: map[uuid.UUID][]HierarchyNode{}, groups: map[uuid.UUID][]uuid.UUID{}, level: map[uuid.UUID]int{},
-		full: map[uuid.UUID][]uuid.UUID{}}
+	t := &hierarchyTree{nodes: map[uuid.UUID]HierarchyNode{}, owner: map[uuid.UUID]uuid.UUID{}, kids: map[uuid.UUID][]HierarchyNode{},
+		groups: map[uuid.UUID][]uuid.UUID{}, level: map[uuid.UUID]int{}, full: map[uuid.UUID][]uuid.UUID{}}
 	for _, n := range frame {
-		switch {
-		case n.ID == root:
+		if n.ID == root {
 			t.root = n
-		case !n.IsSpace:
+		} else {
 			anchor := n
 			t.anchor = &anchor
-			continue
 		}
-		t.nodes[n.ID] = n
 	}
-	if t.root.Readable && t.root.Joined && t.root.IsSpace {
-		t.collapse(root)
+	if t.root.Visible() && t.root.IsSpace {
+		t.nodes[root], t.owner[root], t.level[root], t.levels = t.root, root, 0, [][]uuid.UUID{{root}}
 	}
 	return t
-}
-
-// collapse hangs each visible space under the nearest visible space above it, gathers each visible space's group
-// and lists the visible spaces by depth.
-func (t *hierarchyTree) collapse(root uuid.UUID) {
-	t.owner[root] = root
-	for id := range t.nodes {
-		t.ownerOf(id)
-	}
-	for id, n := range t.nodes {
-		owner, ok := t.owner[id]
-		if !ok || id == root {
-			continue
-		}
-		if owner == id {
-			parent := t.owner[n.SpaceParent]
-			t.kids[parent] = append(t.kids[parent], n)
-		}
-		t.groups[owner] = append(t.groups[owner], id)
-	}
-	for _, kids := range t.kids {
-		slices.SortFunc(kids, compareHierarchyKey)
-	}
-	t.groups[root] = append(t.groups[root], root)
-	for level := []uuid.UUID{root}; len(level) > 0; {
-		next := []uuid.UUID{}
-		for _, id := range level {
-			t.level[id] = len(t.levels)
-			for _, kid := range t.kids[id] {
-				next = append(next, kid.ID)
-			}
-		}
-		t.levels = append(t.levels, level)
-		level = next
-	}
-}
-
-// ownerOf resolves, once per space, the visible space its rooms belong to: itself when visible, else its parent's.
-func (t *hierarchyTree) ownerOf(id uuid.UUID) (uuid.UUID, bool) {
-	if owner, ok := t.owner[id]; ok {
-		return owner, true
-	}
-	n, ok := t.nodes[id]
-	if !ok || n.SpaceParent == uuid.Nil {
-		return uuid.Nil, false
-	}
-	parent, ok := t.ownerOf(n.SpaceParent)
-	if !ok {
-		return uuid.Nil, false
-	}
-	owner := parent
-	if n.Readable && n.Joined {
-		owner = id
-	}
-	t.owner[id] = owner
-	return owner, true
 }
 
 // groupsOf lists the groups whose rooms are the children of parents, each tagged with its parent's position.
@@ -429,35 +493,6 @@ func (t *hierarchyTree) groupsOf(parents []uuid.UUID, first int) ([]uuid.UUID, [
 		}
 	}
 	return groups, owners
-}
-
-// resume locates the anchor in the current order: the level it is on, its parent's position there and the keyset
-// within that parent. An anchor that is not a visible node of this hierarchy, or lies below max_depth, restarts
-// pagination.
-func (t *hierarchyTree) resume(after *uuid.UUID, maxDepth int) (int, int, *HierarchyNode, error) {
-	if after == nil || *after == t.root.ID {
-		return 1, 0, nil, nil
-	}
-	var anchor HierarchyNode
-	var parent uuid.UUID
-	if _, ok := t.level[*after]; ok {
-		anchor = t.nodes[*after]
-		parent = t.owner[anchor.SpaceParent]
-	} else if a := t.anchor; a != nil && a.ID == *after && a.Projected && a.Visible() {
-		owner, ok := t.owner[a.SpaceParent]
-		if !ok {
-			return 0, 0, nil, ErrHierarchyAnchorGone
-		}
-		anchor, parent = *a, owner
-	} else {
-		return 0, 0, nil, ErrHierarchyAnchorGone
-	}
-	level := t.level[parent] + 1
-	if maxDepth >= 0 && level > maxDepth {
-		return 0, 0, nil, ErrHierarchyAnchorGone
-	}
-	anchor.Owner = slices.Index(t.levels[level-1], parent)
-	return level, anchor.Owner, &anchor, nil
 }
 
 func compareHierarchyKey(a, b HierarchyNode) int {
@@ -511,13 +546,15 @@ func (m *childMerge) room(room HierarchyNode) bool {
 	return len(m.out) >= m.need
 }
 
-// finish serves the child spaces left after the last room, for this parent and every later one.
-func (m *childMerge) finish() {
-	for ; m.parent < len(m.parents); m.parent, m.space = m.parent+1, 0 {
+// finish serves the child spaces left after the last room, for this parent and every later one before end; it reports
+// a full page.
+func (m *childMerge) finish(end int) bool {
+	for ; m.parent < end; m.parent, m.space = m.parent+1, 0 {
 		if m.spaces(nil) {
-			return
+			return true
 		}
 	}
+	return false
 }
 
 // spaces serves the current parent's child spaces ordered before bound (all of them when bound is nil).

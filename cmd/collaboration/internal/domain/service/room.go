@@ -462,30 +462,29 @@ type RoomConfig struct {
 // message; other collaborators are unaffected.
 type Limits struct {
 	// MaxDocBytes rejects an update that would grow the encoded snapshot past
-	// this size (default ~32 MiB). Zero disables the size check.
+	// this size (default 30 MiB). Zero disables the size check.
 	MaxDocBytes int
 }
 
 // Default limit/presence values.
 const (
-	// MaxDocBytes is capped BELOW file-service's 32 MiB request-body limit on
-	// PUT /internal/file/{id}/content, not at it. A document sitting exactly on a
-	// 32 MiB budget would encode to slightly more than 32 MiB once v2 framing is
-	// added, so the snapshot would be refused by the transport after passing our
-	// own budget check — the document would be accepted and then permanently
-	// unsaveable. 30 MiB leaves headroom for framing.
+	// MaxDocBytes is the one stored-size limit of a Yjs document (MAX_DOC_BYTES;
+	// see the config package's defaultMaxDocBytes): File takes the snapshot whole,
+	// with no body cap of its own. The 30 MiB default was picked below File's
+	// former 32 MiB rewrite-body cap, which is gone; its number has no
+	// measurement of its own yet (#237).
 	defaultMaxDocBytes             = 30 << 20 // 30 MiB
 	defaultContributionWindowEvery = 10 * time.Minute
-	// defaultBackendTimeout bounds each backend call on the run loop (authZ,
-	// persist, teardown, publish) so a hung backend cannot wedge the single-writer
-	// loop. Generous enough for a slow-but-alive backend; far below any human-
-	// noticeable room stall.
+	// defaultBackendTimeout bounds each backend call on the run loop (open,
+	// persist, file placement, contribution flush, publish): background room calls
+	// have no caller deadline, and a hung call would freeze the room for everyone.
+	// Kept by the maintainer on 2026-12-30 (#237); 30 s has no measurement yet.
 	defaultBackendTimeout = 30 * time.Second
 	// budgetSkipSlack is the fixed headroom (on top of the 2x update-length margin)
 	// the cheap MaxDocBytes short-circuit requires before skipping the exact
 	// O(docsize) re-encode. It absorbs the small per-snapshot v2 framing/varint
 	// overhead so the skip stays sound even at tiny limits; it is negligible against
-	// the ~32 MiB production cap, so the skip still fires on essentially every edit
+	// the 30 MiB default limit, so the skip still fires on essentially every edit
 	// until the doc nears half the cap.
 	budgetSkipSlack = 1024
 )

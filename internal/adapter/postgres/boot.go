@@ -13,19 +13,18 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
+// ReadTemplates reads a template list and, for a page that selects it, its total: one more round over the whole list.
 func (s *Store) ReadTemplates(ctx context.Context, query app.TemplateQuery) (*app.TemplateSet, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (*app.TemplateSet, error) {
-		rows, err := bound.q.ReadTemplates(ctx, sqlc.ReadTemplatesParams{Scope: query.Scope, Kinds: query.Kinds, Terms: query.Terms,
-			Defaults: query.Defaults, AfterAt: query.AfterAt, AfterID: query.AfterID, Page: query.Page, Total: query.Total})
+		set, err := bound.templateRounds(ctx, query)
+		if err == nil && query.Total && query.Page != nil && (query.Scope == nil || set.ScopeRead) {
+			var rows []sqlc.ReadTemplatesRow
+			if rows, err = bound.q.ReadTemplates(ctx, sqlc.ReadTemplatesParams{Scope: query.Scope, Kinds: query.Kinds, Terms: query.Terms}); err == nil {
+				set.Total = int(rows[0].Readable)
+			}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("templates: %w", mapErr(err))
-		}
-		set := &app.TemplateSet{}
-		for _, row := range rows {
-			set.ScopeRead, set.ScopeFace, set.Total, set.IDs, set.Created = row.ScopeRead, row.ScopeFace, int(row.Total), row.Ids, row.Created
-			if row.Slot != nil {
-				set.Slots = append(set.Slots, app.TemplateDefault{Slot: *row.Slot, StageID: row.StageID, StageName: row.StageName, TemplateID: row.TemplateID})
-			}
 		}
 		slices.SortFunc(set.Slots, func(a, b app.TemplateDefault) int {
 			if order := cmp.Compare(a.Slot, b.Slot); order != 0 || a.StageID == nil || b.StageID == nil {
@@ -35,6 +34,38 @@ func (s *Store) ReadTemplates(ctx context.Context, query app.TemplateQuery) (*ap
 		})
 		return set, nil
 	})
+}
+
+// templateRounds reads a template page in rounds after the cursor, the first as long as the page and each next twice the
+// last, after the last template read, until the page holds its rows or the templates end (#237); a list without a page is
+// one round of every template. A scope the caller may not read refuses the list, so no later round is read.
+func (s *BoundStore) templateRounds(ctx context.Context, query app.TemplateQuery) (*app.TemplateSet, error) {
+	params := sqlc.ReadTemplatesParams{Scope: query.Scope, Kinds: query.Kinds, Terms: query.Terms, Defaults: query.Defaults,
+		AfterAt: query.AfterAt, AfterID: query.AfterID, Span: query.Page}
+	set := &app.TemplateSet{}
+	for {
+		rows, err := s.q.ReadTemplates(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		page := rows[0] // the page row, repeated once for each slot
+		set.ScopeRead, set.ScopeFace, set.Total = page.ScopeRead, page.ScopeFace, int(page.Readable)
+		for _, row := range rows {
+			if row.Slot != nil {
+				set.Slots = append(set.Slots, app.TemplateDefault{Slot: *row.Slot, StageID: row.StageID, StageName: row.StageName, TemplateID: row.TemplateID})
+			}
+		}
+		for i, id := range page.Ids {
+			if page.Listed[i] && (query.Page == nil || len(set.IDs) < int(*query.Page)) {
+				set.IDs, set.Created = append(set.IDs, id), append(set.Created, page.Created[i])
+			}
+		}
+		n := len(page.Ids)
+		if query.Page == nil || len(set.IDs) == int(*query.Page) || n < int(*params.Span) || query.Scope != nil && !page.ScopeRead {
+			return set, nil
+		}
+		params.AfterAt, params.AfterID, params.Span = &page.Created[n-1], &page.Ids[n-1], new(*params.Span*2)
+	}
 }
 
 // BatchSpaceEntitlements loads space_entitlements for all supplied space IDs in

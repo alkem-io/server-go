@@ -7,15 +7,20 @@ import (
 	"github.com/google/uuid"
 )
 
-// Each Matrix list the client sizes names its own page maximum until release: 500 (S23-LIST-PAGE-500; the user, 2026-12-29). A
-// larger limit is a full page of 500 and the continuation token, never a refusal.
+// Each Matrix list the client sizes names its own page maximum: 500 (alkem-io/server-go#237). A larger limit is a full
+// page of 500 and the continuation token, never a refusal. A /context limit is the events around the event, both sides
+// together.
 const (
-	syncTimelineLimit     = 500
-	threadTimelineLimit   = 500
-	relationTimelineLimit = 500
-	contextNeighborLimit  = 500
-	roomHistoryPageLimit  = 500
+	classicSyncTimelineLimit = 500
+	slidingSyncTimelineLimit = 500
+	threadTimelineLimit      = 500
+	relationTimelineLimit    = 500
+	contextLimit             = 500
+	roomHistoryPageLimit     = 500
 )
+
+// SlidingTimelineLimit is the timeline a sliding sync serves a room for the client's timeline_limit.
+func SlidingTimelineLimit(limit int) int { return min(limit, slidingSyncTimelineLimit) }
 
 func timelineSenders(events []MessageView) []uuid.UUID {
 	seen := map[uuid.UUID]bool{}

@@ -21,8 +21,8 @@ type SpacePage struct {
 	HasPrevious bool
 }
 
-// Each spaces list names its own page maximum until release: 500 per request (S23-LIST-PAGE-500; the user, 2026-12-29). A
-// request above it is a full page of the maximum with a next page and a cursor where the list has one, never a refusal.
+// Each spaces list names its own page maximum of 500 per request (#237). A request above it is a full page of the maximum
+// with a next page and a cursor where the list has one, never a refusal.
 const (
 	SpacesListLimit   = 500 // Query.spaces
 	SubtreeListLimit  = 500 // Query.subtree

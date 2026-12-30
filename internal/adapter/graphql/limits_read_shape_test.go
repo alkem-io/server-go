@@ -57,10 +57,11 @@ func (s *statementRowTrace) take() []int64 {
 	return rows
 }
 
-// tracedStore is a registered store on its own pool of the fixture's database whose named statements' rows are counted.
-func tracedStore(t *testing.T, pool *pgxpool.Pool, names ...string) (*postgres.Store, *statementRowTrace) {
+// tracedStore is a registered store on its own pool of the fixture's database whose named statements' rows are counted
+// and whose executions are kept for replay.
+func tracedStore(t *testing.T, pool *pgxpool.Pool, names ...string) (*postgres.Store, *verdictTrace) {
 	t.Helper()
-	trace := &statementRowTrace{names: names}
+	trace := &verdictTrace{names: names, sent: map[string][]pgx.TraceQueryStartData{}}
 	cfg := pool.Config().Copy()
 	cfg.ConnConfig.Tracer = trace
 	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
@@ -97,13 +98,15 @@ func TestSpaceSubspacesReadOnlyTheirFirstOverHTTP(t *testing.T) {
 	}
 }
 
-// candidates(entry: DIRECT, first: N) reads N+1 admitted candidates of 603, and a request above the page maximum gets 500
-// rows and a next page; paging to the end returns every candidate once (alkem-io/server-go#237).
+// candidates(entry: DIRECT, first: N) reads one round of N+1 candidates of 603 and faces only those; a late page is one
+// round too; a request above the page maximum gets 500 rows and a next page; paging to the end returns every candidate once
+// (alkem-io/server-go#237). A candidate's promote fact and name sit in other tables than its source credential, so each
+// round reads the sources' credential keys after the cursor: the test reports those reads.
 func TestDirectCandidatesReadOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSetRolesFixture(t)
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id,issued_by)
-	 SELECT (create_user_graph(NULL,'rows-'||n||'-'||gen_random_uuid()||'@example.test','Rows','Candidate '||n,'Rows candidate '||n)->>'user_id')::uuid,
+	 SELECT (create_user_graph(NULL,'rows-'||n||'-'||gen_random_uuid()||'@example.test','Rows','Candidate '||n,'Rows candidate '||lpad(n::text,4,'0'))->>'user_id')::uuid,
 	  'member',$1,$2 FROM generate_series(1,600) n`, f.space, f.admin)
 	require.NoError(t, err)
 	store, trace := tracedStore(t, f.pool, "DirectCandidates")
@@ -113,13 +116,30 @@ func TestDirectCandidatesReadOnlyTheirPageOverHTTP(t *testing.T) {
 		MembershipRoles: &app.MembershipRoleService{Tx: store, Candidates: store, Reader: store},
 		Membership:      &app.MembershipService{Repository: store, Reader: store},
 	}}}), true, false)
-	for _, tc := range []struct{ first, served, read int }{{50, 50, 51}, {1000, 500, 501}} {
+	var after500 *string
+	for _, tc := range []struct {
+		first, served, read int
+		after               **string
+	}{{50, 50, 51, nil}, {500, 500, 501, nil}, {50, 50, 51, &after500}, {1000, 500, 501, nil}} {
 		trace.take()
-		page := f.candidates(t, f.admin, f.subspace, "member", tc.first, nil, nil)
+		trace.forget("DirectCandidates")
+		var after *string
+		if tc.after != nil {
+			after = *tc.after
+		}
+		page := f.candidates(t, f.admin, f.subspace, "member", tc.first, after, nil)
 		require.Empty(t, page.Errors)
 		require.Len(t, page.Data.Candidates.Edges, tc.served, "first=%d", tc.first)
 		require.True(t, page.Data.Candidates.PageInfo.HasNextPage)
-		require.Equal(t, []int64{int64(tc.read)}, trace.take(), "first=%d reads its page, not the 603 candidates", tc.first)
+		require.Equal(t, []int64{int64(tc.read)}, trace.take(), "first=%d is one round of its page, not the 603 candidates", tc.first)
+		if tc.first == 500 {
+			after500 = page.Data.Candidates.PageInfo.EndCursor
+		}
+		if tc.first == 50 {
+			plans := trace.rounds(t, f.pool, f.admin, "DirectCandidates")
+			keys, _ := plans[0].read("credential_holders_typed")
+			t.Logf("candidates(DIRECT) first 50 (after the 500th: %t): 1 round of 51, %.0f source credential keys read", tc.after != nil, keys)
+		}
 	}
 	seen := map[uuid.UUID]bool{}
 	var after *string

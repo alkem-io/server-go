@@ -105,9 +105,9 @@ func (s *Store) ListMCPCommunityActivity(ctx context.Context, query app.MCPCommu
 	return result, mapErr(err)
 }
 
-func (s *Store) ListMCPTemplateCandidates(ctx context.Context, pack *uuid.UUID, kinds []string) ([]app.MCPTemplateCandidate, error) {
+func (s *Store) ListMCPTemplateCandidates(ctx context.Context, pack *uuid.UUID, kinds []string, after *uuid.UUID, span int32) ([]app.MCPTemplateCandidate, error) {
 	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ListMCPTemplateCandidatesRow, error) {
-		return bound.q.ListMCPTemplateCandidates(ctx, sqlc.ListMCPTemplateCandidatesParams{PackID: pack, Kinds: kinds,
+		return bound.q.ListMCPTemplateCandidates(ctx, sqlc.ListMCPTemplateCandidatesParams{PackID: pack, Kinds: kinds, AfterPack: after, Span: span,
 			DocumentKind: sqlc.AuthzEntityKindDocument, BoardType: sqlc.AuthzEntityKindExcalidraw})
 	})
 	result := make([]app.MCPTemplateCandidate, len(rows))

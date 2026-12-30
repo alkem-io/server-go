@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -23,13 +25,13 @@ import (
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
-// verdictTrace keeps each named statement's last SQL and arguments, to replay it under EXPLAIN ANALYZE, and the rows
-// each of its executions returned.
+// verdictTrace keeps every execution of each named statement since its last replay, to replay them under EXPLAIN ANALYZE,
+// and the rows each of its executions returned.
 type verdictTrace struct {
 	postgres.SQLTracer
 	names []string
 	mu    sync.Mutex
-	sent  map[string]pgx.TraceQueryStartData
+	sent  map[string][]pgx.TraceQueryStartData
 	rows  []int64
 }
 
@@ -42,7 +44,7 @@ func (v *verdictTrace) keep(sql string, args []any) bool {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.sent[name] = pgx.TraceQueryStartData{SQL: sql, Args: args}
+	v.sent[name] = append(v.sent[name], pgx.TraceQueryStartData{SQL: sql, Args: args})
 	return true
 }
 
@@ -79,9 +81,11 @@ func (v *verdictTrace) take() []int64 {
 	return rows
 }
 
-// verdictPlan is an EXPLAIN (ANALYZE, FORMAT JSON) node: an authz_evaluate scan's rows are the verdicts it returned.
+// verdictPlan is an EXPLAIN (ANALYZE, FORMAT JSON) node: an authz_evaluate scan's rows are the verdicts it returned, an
+// index scan's rows and the rows its filter removed are the index entries it read on each loop.
 type verdictPlan struct {
 	Function string        `json:"Function Name"`
+	Index    string        `json:"Index Name"`
 	Rows     float64       `json:"Actual Rows"`
 	Removed  float64       `json:"Rows Removed by Filter"`
 	Loops    float64       `json:"Actual Loops"`
@@ -98,32 +102,86 @@ func (p verdictPlan) verdicts() (sum float64) {
 	return sum
 }
 
-// verdicts replays the named statement's last execution as the viewer and counts the verdicts its evaluator calls
-// returned: every demand the statement decided, the page's candidates among them.
-func (v *verdictTrace) verdicts(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, name string) int {
+// read is what the plan's scans of the named index read: the entries over every loop, and the loops.
+func (p verdictPlan) read(index string) (rows, loops float64) {
+	if p.Index == index {
+		rows, loops = (p.Rows+p.Removed)*p.Loops, p.Loops
+	}
+	for _, child := range p.Plans {
+		r, l := child.read(index)
+		rows, loops = rows+r, loops+l
+	}
+	return rows, loops
+}
+
+// rounds replays the named statement's executions since the last replay as the viewer, in order, and returns their plans.
+func (v *verdictTrace) rounds(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, name string) []verdictPlan {
 	t.Helper()
 	ctx := t.Context()
 	v.mu.Lock()
-	sent, ok := v.sent[name]
+	sent := v.sent[name]
+	v.sent[name] = nil
 	v.mu.Unlock()
-	require.True(t, ok, "%s was executed", name)
-	tx, err := pool.Begin(ctx)
+	require.NotEmpty(t, sent, "%s was executed", name)
+	// a connection of its own that knows the authorization types the store's statements bind
+	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
 	require.NoError(t, err)
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	_, err = tx.Exec(ctx, `SELECT set_config('app.requester',$1,true),set_config('app.actor',$1,true)`, viewer.String())
-	require.NoError(t, err)
-	var raw []byte
-	require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sent.SQL, sent.Args...).Scan(&raw))
-	var plans []struct{ Plan verdictPlan }
-	require.NoError(t, json.Unmarshal(raw, &plans))
-	return int(plans[0].Plan.verdicts())
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	require.NoError(t, pgscope.PrepareConnection(ctx, conn))
+	plans := make([]verdictPlan, 0, len(sent))
+	for _, round := range sent {
+		var raw []byte
+		require.NoError(t, pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT set_config('app.requester',$1,true),set_config('app.actor',$1,true)`, viewer.String()); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+round.SQL, round.Args...).Scan(&raw)
+		}))
+		var explained []struct{ Plan verdictPlan }
+		require.NoError(t, json.Unmarshal(raw, &explained))
+		plans = append(plans, explained[0].Plan)
+	}
+	return plans
+}
+
+// executed counts the named statement's executions since its last replay; forget drops them unreplayed.
+func (v *verdictTrace) executed(name string) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.sent[name])
+}
+
+func (v *verdictTrace) forget(names ...string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, name := range names {
+		v.sent[name] = nil
+	}
+}
+
+// verdicts replays the named statement's executions since the last replay as the viewer and counts the verdicts their
+// evaluator calls returned: every demand the rounds decided, the page's candidates among them.
+func (v *verdictTrace) verdicts(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, name string) (sum int) {
+	t.Helper()
+	for _, plan := range v.rounds(t, pool, viewer, name) {
+		sum += int(plan.verdicts())
+	}
+	return sum
+}
+
+// roundRead is one round's read of its list's source index: the entries it read over every loop, and the loops.
+func roundRead(t *testing.T, plans []verdictPlan, index string) (rows, loops int) {
+	t.Helper()
+	require.Len(t, plans, 1, "one round")
+	r, l := plans[0].read(index)
+	return int(r), int(l)
 }
 
 // pageReadServer serves the membership and actor lists from a store on its own pool of the fixture's database whose named
 // statements the returned trace keeps.
 func pageReadServer(t *testing.T, pool *pgxpool.Pool, names ...string) (http.Handler, *verdictTrace) {
 	t.Helper()
-	trace := &verdictTrace{names: names, sent: map[string]pgx.TraceQueryStartData{}}
+	trace := &verdictTrace{names: names, sent: map[string][]pgx.TraceQueryStartData{}}
 	cfg := pool.Config().Copy()
 	cfg.ConnConfig.Tracer = trace
 	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
@@ -135,7 +193,7 @@ func pageReadServer(t *testing.T, pool *pgxpool.Pool, names ...string) (http.Han
 	svc := &app.Services{Boot: boot, Guard: guard,
 		Membership:     &app.MembershipService{Repository: store, Boot: boot, Repo: store, Guard: guard, Reader: store},
 		ActorAdmin:     &app.ActorAdminService{Repo: store},
-		ActorDirectory: &app.ActorDirectory{Repo: store, Reader: store}}
+		ActorDirectory: &app.ActorDirectory{Repo: store, Reader: store, MentionRooms: store}}
 	return graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
 		Resolvers: &resolver.Resolver{Svc: svc}}), true, false), trace
 }
@@ -189,9 +247,11 @@ func pageWalk(t *testing.T, f *inviteFixture, viewer uuid.UUID, document, root s
 	}
 }
 
-// members(first: N) decides N+1 of 600 holders, not all of them: agents the viewer may not face, interleaved by name, never
-// take a slot and cost only the next span; totalCount is counted only when selected; a request above the page maximum
-// is served 500 and a cursor, and paging by 500 reaches every member once (alkem-io/server-go#237).
+// members(first: N) reads rounds of N+1 holders and decides only those: agents the viewer may not face, interleaved by
+// name, never take a slot and cost a second round; a late page costs what the first does; totalCount is counted only when
+// selected, in its own statement; a request above the page maximum is served 500 and a cursor, and paging by 500 reaches
+// every member once (alkem-io/server-go#237). A holder's name sits in profile, not in its credential, so each round reads
+// the holders' credential keys after the cursor: the test reports those reads beside the span's.
 func TestMembersReadOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newInviteFixture(t)
@@ -209,51 +269,62 @@ func TestMembersReadOnlyTheirPageOverHTTP(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `DELETE FROM grant_rule WHERE target_type='virtual_contributor' AND privilege='READ_META'`)
 	require.NoError(t, err)
 	f.pool.Reset() // type-level rules are built once per backend: ask on fresh ones
-	handler, trace := pageReadServer(t, f.pool, "GetMembershipActors")
+	handler, trace := pageReadServer(t, f.pool, "GetMembershipActors", "GetMembershipTotal")
 	f.handler = handler
 	const document = `query($resource:UUID!,$first:Int,$after:String,$terms:String,$actorType:String){
  members(resource:$resource,first:$first,after:$after,terms:$terms,actorType:$actorType){edges{node{actor{id}}} pageInfo{hasNextPage endCursor}}}`
 	const counted = `query($resource:UUID!,$first:Int,$terms:String){members(resource:$resource,first:$first,terms:$terms){
  totalCount edges{node{actor{id}}} pageInfo{hasNextPage endCursor}}}`
-	vars := func(first int) map[string]any {
-		return map[string]any{"resource": f.space, "first": first, "terms": tag}
+	vars := func(first int, actorType any, after any) map[string]any {
+		return map[string]any{"resource": f.space, "first": first, "terms": tag, "actorType": actorType, "after": after}
+	}
+	round := func(label string, want []uuid.UUID, variables map[string]any) []verdictPlan {
+		page, ids, _ := pageRead(t, f, f.admin, document, "members", variables)
+		require.Equal(t, want, ids, label)
+		require.True(t, page.PageInfo.HasNextPage, label)
+		plans := trace.rounds(t, f.pool, f.admin, "GetMembershipActors")
+		for i, plan := range plans {
+			keys, _ := plan.read("credential_holders_typed")
+			t.Logf("members %s, round %d: %.0f verdicts, %.0f holder credential keys read", label, i+1, plan.verdicts(), keys)
+		}
+		return plans
 	}
 
-	// every candidate readable: one span of first+1 holders and the resource's own question
-	users50 := vars(50)
-	users50["actorType"] = "user"
-	page, ids, _ := pageRead(t, f, f.admin, document, "members", users50)
-	require.Equal(t, users[:50], ids)
-	require.True(t, page.PageInfo.HasNextPage)
-	readable := trace.verdicts(t, f.pool, f.admin, "GetMembershipActors")
-	t.Logf("members first 50 of 600 readable: %d verdicts", readable)
-	require.LessOrEqual(t, readable, 4*51, "a page's worth of holders, not 600")
+	// every candidate readable: one round, the span's faces and the resource's own question
+	plans := round("first 50 of 600 users", users[:50], vars(50, "user", nil))
+	require.Len(t, plans, 1)
+	require.LessOrEqual(t, plans[0].verdicts(), float64(51+1), "the span's faces, not 600")
+	page, _, _ := pageRead(t, f, f.admin, document, "members", vars(500, "user", nil))
+	trace.forget("GetMembershipActors")
+	plans = round("50 after the 500th user", users[500:550], vars(50, "user", *page.PageInfo.EndCursor))
+	require.Len(t, plans, 1, "a late page is one round too")
+	require.LessOrEqual(t, plans[0].verdicts(), float64(51+1), "a late page decides what the first does")
 
-	// the agents interleaved by name are refused faces: the page is the first 50 users, the next span pays for them
-	_, ids, _ = pageRead(t, f, f.admin, document, "members", vars(50))
-	require.Equal(t, users[:50], ids, "an agent the viewer may not face never takes a slot")
-	mixed := trace.verdicts(t, f.pool, f.admin, "GetMembershipActors")
-	t.Logf("members first 50 of 800 with 200 hidden agents: %d verdicts", mixed)
-	require.Greater(t, mixed, readable, "the hidden agents were candidates and were decided")
-	require.LessOrEqual(t, mixed, 4*51)
+	// the agents interleaved by name are refused faces: the page is the first 50 users, a second round pays for them
+	plans = round("first 50 of 800 with 200 hidden agents", users[:50], vars(50, nil, nil))
+	require.Len(t, plans, 2, "the hidden agents in the first span cost a second, twice as large")
+	require.LessOrEqual(t, plans[0].verdicts()+plans[1].verdicts(), float64(51+102+2))
 
-	// totalCount only when selected, in the same one statement
-	_, _, plain := pageRead(t, f, f.admin, document, "members", vars(50))
-	page, _, withTotal := pageRead(t, f, f.admin, counted, "members", vars(50))
+	// totalCount only when selected, in its own statement
+	_, _, plain := pageRead(t, f, f.admin, document, "members", vars(50, nil, nil))
+	require.Zero(t, trace.executed("GetMembershipTotal"), "no total without totalCount")
+	page, _, withTotal := pageRead(t, f, f.admin, counted, "members", vars(50, nil, nil))
 	require.Equal(t, 600, *page.TotalCount, "the faceable holders, the hidden agents not counted")
-	require.Equal(t, plain, withTotal, "the count adds no statement")
-	require.Greater(t, trace.verdicts(t, f.pool, f.admin, "GetMembershipActors"), 800, "a selected total decides every holder")
+	require.Equal(t, plain+1, withTotal, "a selected total is one statement of its own")
+	trace.forget("GetMembershipActors")
+	require.GreaterOrEqual(t, trace.verdicts(t, f.pool, f.admin, "GetMembershipTotal"), 800, "a selected total decides every holder")
 
 	// above the maximum: 500 and a cursor; by 500 every member once, in order
-	page, ids, _ = pageRead(t, f, f.admin, document, "members", vars(1000))
+	page, ids, _ := pageRead(t, f, f.admin, document, "members", vars(1000, nil, nil))
 	require.Len(t, ids, 500)
 	require.True(t, page.PageInfo.HasNextPage)
-	require.Equal(t, users, pageWalk(t, f, f.admin, document, "members", 500, vars(500)))
+	require.Equal(t, users, pageWalk(t, f, f.admin, document, "members", 500, vars(500, nil, nil)))
 }
 
-// requests(first: N) decides N+1 of 600 invitations, not all of them; under the actor key, requests on spaces the viewer
-// may not read never take a slot and cost only the next span; totalCount is counted only when selected; paging by 500
-// reaches every request once (alkem-io/server-go#237).
+// requests(first: N) reads a resource's requests in rounds of N+1 from its newest-first index and decides only those; a
+// late page costs what the first does; under the actor key, requests on spaces the viewer may not read never take a slot
+// and cost only the next round; totalCount is counted only when selected, in its own statement; paging by 500 reaches
+// every request once (alkem-io/server-go#237).
 func TestRequestsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newInviteFixture(t)
@@ -283,27 +354,45 @@ func TestRequestsReadOnlyTheirPageOverHTTP(t *testing.T) {
 		}
 	}
 	slices.Reverse(readable) // newest first
-	handler, trace := pageReadServer(t, f.pool, "MembershipRequestsPage")
+	analyzed(t, f.pool)
+	handler, trace := pageReadServer(t, f.pool, "MembershipRequestsPage", "MembershipRequestsTotal")
 	f.handler = handler
 	const document = `query($resource:UUID,$actor:UUID,$first:Int,$after:String){requests(resource:$resource,actor:$actor,first:$first,after:$after){
  edges{node{id}} pageInfo{hasNextPage endCursor}}}`
 	const counted = `query($resource:UUID,$actor:UUID,$first:Int){requests(resource:$resource,actor:$actor,first:$first){
  totalCount edges{node{id}} pageInfo{hasNextPage endCursor}}}`
 
-	page, ids, _ := pageRead(t, f, f.admin, document, "requests", map[string]any{"resource": f.space, "first": 50})
-	require.Len(t, ids, 50)
-	require.True(t, page.PageInfo.HasNextPage)
-	decided := trace.verdicts(t, f.pool, f.admin, "MembershipRequestsPage")
-	t.Logf("requests first 50 of 600: %d verdicts", decided)
-	require.LessOrEqual(t, decided, 4*51, "a page's worth of requests, not 600")
+	resource := func(first int, after any) map[string]any {
+		return map[string]any{"resource": f.space, "first": first, "after": after}
+	}
+	round := func(label string, variables map[string]any) []uuid.UUID {
+		page, ids, _ := pageRead(t, f, f.admin, document, "requests", variables)
+		require.Len(t, ids, 50, label)
+		require.True(t, page.PageInfo.HasNextPage, label)
+		plans := trace.rounds(t, f.pool, f.admin, "MembershipRequestsPage")
+		read, loops := roundRead(t, plans, "idx_entity_request_created")
+		t.Logf("requests %s: 1 round, %.0f verdicts, %d requests read through idx_entity_request_created in %d loop",
+			label, plans[0].verdicts(), read, loops)
+		require.LessOrEqual(t, read, 2*51, label)
+		require.Equal(t, 1, loops, label)
+		require.LessOrEqual(t, plans[0].verdicts(), float64(1+51+1), "the key's admission, the span's requests and their one resource")
+		return ids
+	}
+	first := round("first 50 of 600", resource(50, nil))
+	page, _, _ := pageRead(t, f, f.admin, document, "requests", resource(500, nil))
+	trace.forget("MembershipRequestsPage")
+	late := round("50 after the 500th", resource(50, *page.PageInfo.EndCursor))
+	require.NotContains(t, late, first[0])
 
-	_, _, plain := pageRead(t, f, f.admin, document, "requests", map[string]any{"resource": f.space, "first": 50})
+	_, _, plain := pageRead(t, f, f.admin, document, "requests", resource(50, nil))
+	require.Zero(t, trace.executed("MembershipRequestsTotal"), "no total without totalCount")
 	page, _, withTotal := pageRead(t, f, f.admin, counted, "requests", map[string]any{"resource": f.space, "first": 50})
 	require.Equal(t, 600, *page.TotalCount)
-	require.Equal(t, plain, withTotal, "the count adds no statement")
-	require.Greater(t, trace.verdicts(t, f.pool, f.admin, "MembershipRequestsPage"), 600, "a selected total decides every request")
+	require.Equal(t, plain+1, withTotal, "a selected total is one statement of its own")
+	trace.forget("MembershipRequestsPage")
+	require.Greater(t, trace.verdicts(t, f.pool, f.admin, "MembershipRequestsTotal"), 600, "a selected total decides every request")
 
-	page, ids, _ = pageRead(t, f, f.admin, document, "requests", map[string]any{"resource": f.space, "first": 1000})
+	page, ids, _ := pageRead(t, f, f.admin, document, "requests", map[string]any{"resource": f.space, "first": 1000})
 	require.Len(t, ids, 500)
 	require.True(t, page.PageInfo.HasNextPage)
 	walked := pageWalk(t, f, f.admin, document, "requests", 500, map[string]any{"resource": f.space})
@@ -324,9 +413,10 @@ func TestRequestsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.Equal(t, 3, *page.TotalCount, "the readable three")
 }
 
-// actors(admin, canAcceptTransfer) decides TRANSFER_RESOURCE_ACCEPT on the accounts a page needs, not every match's:
-// refused accounts interleaved by handle never take a slot; totalCount is counted only when selected; paging by 500
-// reaches every passing actor once (alkem-io/server-go#237).
+// actors(admin, canAcceptTransfer) reads rounds of N+1 users from the handle index and decides TRANSFER_RESOURCE_ACCEPT on
+// those users' accounts only: a late page costs what the first does; refused accounts interleaved by handle never take a
+// slot and cost a second round; totalCount is counted only when selected, in its own statement; paging by 500 reaches
+// every passing actor once (alkem-io/server-go#237).
 func TestAdminTransferActorsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newInviteFixture(t)
@@ -354,33 +444,53 @@ func TestAdminTransferActorsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
 	 SELECT $1,a.id,'admin' FROM entity a WHERE a.entity_type='account' AND a.parent_id=ANY($2::uuid[])`, operator, accepting)
 	require.NoError(t, err)
-	handler, trace := pageReadServer(t, f.pool, "ListActorsAdmin")
+	analyzed(t, f.pool)
+	handler, trace := pageReadServer(t, f.pool, "ListActorsAdmin", "ListActorsAdminTotal")
 	f.handler = handler
 	const document = `query($terms:String,$accept:Boolean,$first:Int,$after:String){actors(filter:{types:["user"],terms:$terms,canAcceptTransfer:$accept},
  first:$first,after:$after){edges{node{id}} pageInfo{hasNextPage endCursor}}}`
 	const counted = `query($terms:String,$accept:Boolean,$first:Int){actors(filter:{types:["user"],terms:$terms,canAcceptTransfer:$accept},first:$first){
  totalCount edges{node{id}} pageInfo{hasNextPage endCursor}}}`
 
-	page, ids, _ := pageRead(t, f, operator, document, "actors", map[string]any{"terms": tag + "yes", "accept": true, "first": 50})
-	require.Equal(t, accepting[:50], ids)
-	require.True(t, page.PageInfo.HasNextPage)
-	passing := trace.verdicts(t, f.pool, operator, "ListActorsAdmin")
-	t.Logf("admin transfer first 50 of 600 accepting: %d verdicts (admission, the span's accounts, the page's READ_USER_PII)", passing)
-	require.LessOrEqual(t, passing, 4*51, "a page's worth of accounts, not 600")
+	round := func(label string, want []uuid.UUID, variables map[string]any) {
+		page, ids, _ := pageRead(t, f, operator, document, "actors", variables)
+		require.Equal(t, want, ids, label)
+		require.True(t, page.PageInfo.HasNextPage, label)
+		plans := trace.rounds(t, f.pool, operator, "ListActorsAdmin")
+		for i, plan := range plans {
+			read, loops := plan.read("idx_entity_actor_handle")
+			span := 51 << i
+			t.Logf("admin transfer %s, round %d of %d: %.0f verdicts (admission, the span's accounts, the window's READ_USER_PII), "+
+				"%.0f users read through idx_entity_actor_handle in %.0f loop", label, i+1, len(plans), plan.verdicts(), read, loops)
+			require.LessOrEqual(t, read, float64(span), label)
+			require.Equal(t, float64(1), loops, label)
+			require.LessOrEqual(t, plan.verdicts(), float64(1+span+51), "admission, the span's accounts and the window, not 600")
+		}
+		require.LessOrEqual(t, len(plans), 2, "the refusing ones the terms filter drops cost at most a second round")
+	}
+	accept := func(terms string, first int, after any) map[string]any {
+		return map[string]any{"terms": terms, "accept": true, "first": first, "after": after}
+	}
+	round("first 50 of 600 accepting", accepting[:50], accept(tag+"yes", 50, nil))
+	page, _, _ := pageRead(t, f, operator, document, "actors", accept(tag+"yes", 500, nil))
+	trace.forget("ListActorsAdmin")
+	round("50 after the 500th accepting", accepting[500:550], accept(tag+"yes", 50, *page.PageInfo.EndCursor))
 
-	_, ids, _ = pageRead(t, f, operator, document, "actors", map[string]any{"terms": tag, "accept": true, "first": 50})
+	_, ids, _ := pageRead(t, f, operator, document, "actors", accept(tag, 50, nil))
 	require.Equal(t, accepting[:50], ids, "a refusing account never takes a slot")
-	mixed := trace.verdicts(t, f.pool, operator, "ListActorsAdmin")
-	t.Logf("admin transfer first 50 of 800, every fourth refusing: %d verdicts", mixed)
-	require.Less(t, mixed, 600, "never every match's account")
+	plans := trace.rounds(t, f.pool, operator, "ListActorsAdmin")
+	t.Logf("admin transfer first 50 of 800, every fourth refusing: %d rounds, %.0f and %.0f verdicts", len(plans), plans[0].verdicts(),
+		plans[len(plans)-1].verdicts())
+	require.Len(t, plans, 2, "the refusing ones in the first span cost a second, twice as large")
 	_, ids, _ = pageRead(t, f, operator, document, "actors", map[string]any{"terms": tag, "accept": false, "first": 50})
 	require.Equal(t, refusing[:50], ids, "canAcceptTransfer false lists the refusing ones")
 
 	_, _, plain := pageRead(t, f, operator, document, "actors", map[string]any{"terms": tag, "accept": true, "first": 50})
+	require.Zero(t, trace.executed("ListActorsAdminTotal"), "no total without totalCount")
 	page, _, withTotal := pageRead(t, f, operator, counted, "actors", map[string]any{"terms": tag, "accept": true, "first": 50})
 	require.Equal(t, 600, *page.TotalCount)
-	require.Equal(t, plain, withTotal, "the count adds no statement")
-	require.Greater(t, trace.verdicts(t, f.pool, operator, "ListActorsAdmin"), 800, "a selected total decides every match's account")
+	require.Equal(t, plain+1, withTotal, "a selected total is one statement of its own")
+	require.Greater(t, trace.verdicts(t, f.pool, operator, "ListActorsAdminTotal"), 800, "a selected total decides every match's account")
 	page, _, _ = pageRead(t, f, operator, `query($terms:String){actors(filter:{types:["user"],terms:$terms,admin:true},first:1){totalCount}}`,
 		"actors", map[string]any{"terms": tag})
 	require.Equal(t, 800, *page.TotalCount, "without the transfer filter, every match")
@@ -396,6 +506,7 @@ func TestAdminTransferActorsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	var users int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM "user"`).Scan(&users))
 	for _, email := range []string{"xfer-" + tag + "-1@", "xfer-" + tag} {
+		trace.forget("ListActorsAdmin")
 		_, ids, _ = pageRead(t, f, operator, `query($email:String){actors(filter:{types:["user"],email:$email},first:50){
  edges{node{id}} pageInfo{hasNextPage endCursor}}}`, "actors", map[string]any{"email": email})
 		decided := trace.verdicts(t, f.pool, operator, "ListActorsAdmin")
@@ -448,4 +559,164 @@ func TestActorFacesByIDReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.Len(t, ids, 500)
 	require.True(t, page.PageInfo.HasNextPage)
 	require.Equal(t, visible, pageWalk(t, f, f.admin, document, "actors", 500, map[string]any{"ids": batch}))
+}
+
+// keysetActors creates n actors in one statement, of the kind build makes for each ordinal n, members of the
+// fixture's space where member says so (an expression of n, so the statement makes every actor), and returns them in creation order with the cursor of the actor of the asked kinds
+// created just before them.
+func keysetActors(t *testing.T, f *inviteFixture, kinds []string, n int, build, member string, args ...any) (before string, actors []uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	var at time.Time
+	var id uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT created_at,id FROM entity WHERE entity_type::text=ANY($1)
+	 ORDER BY created_at DESC,id DESC LIMIT 1`, kinds).Scan(&at, &id))
+	before = app.DirectoryCursor{At: at, ID: id}.String()
+	_, err := f.pool.Exec(ctx, `WITH made AS MATERIALIZED (SELECT n,`+build+` AS id FROM generate_series(1,`+strconv.Itoa(n)+`) n)
+	 INSERT INTO credential(actor_id,resource_id,role) SELECT id,$1::uuid,'member' FROM made WHERE `+member, append([]any{f.space}, args...)...)
+	require.NoError(t, err)
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT array_agg(id ORDER BY created_at,id) FROM entity
+	 WHERE entity_type::text=ANY($1) AND (created_at,id)>($2,$3)`, kinds, at, id).Scan(&actors))
+	return before, actors
+}
+
+// analyzed refreshes the fixture database's statistics once its rows exist, as autovacuum does on a live database, so
+// the plans the tests measure are the ones the rows call for rather than a guess about an empty database.
+func analyzed(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), `ANALYZE`)
+	require.NoError(t, err)
+}
+
+// actorCursor is the directory cursor of an actor: its place in creation order.
+func actorCursor(t *testing.T, f *inviteFixture, actor uuid.UUID) string {
+	t.Helper()
+	var at time.Time
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT created_at FROM entity WHERE id=$1`, actor).Scan(&at))
+	return app.DirectoryCursor{At: at, ID: actor}.String()
+}
+
+// keysetPage reads first 50 after a cursor and asserts that each of its rounds reads at most twice a span per asked kind
+// from the kind's creation-order index, in one walk per kind (the plan may read a kind with few rows left after the cursor
+// at once rather than in order), and decides at most that span and the list's own question.
+func keysetPage(t *testing.T, f *inviteFixture, trace *verdictTrace, document, root, statement string, kinds int,
+	label string, want []uuid.UUID, variables map[string]any) []verdictPlan {
+	t.Helper()
+	page, ids, _ := pageRead(t, f, f.admin, document, root, variables)
+	require.Equal(t, want, ids, label)
+	require.True(t, page.PageInfo.HasNextPage, label)
+	plans := trace.rounds(t, f.pool, f.admin, statement)
+	for i, plan := range plans {
+		read, loops := plan.read("idx_entity_actor_created")
+		_, mixed := plan.read("idx_entity_mention_keyset")
+		t.Logf("%s %s, round %d of %d: %.0f verdicts, %.0f actors read through idx_entity_actor_created in %.0f loops", root, label,
+			i+1, len(plans), plan.verdicts(), read, loops)
+		span := 51 << i
+		require.LessOrEqual(t, read, float64(2*kinds*span), label)
+		require.Equal(t, float64(kinds), loops, "one walk per asked kind")
+		require.Zero(t, mixed, "never the creation order of every entity, which holds the other kinds in between")
+		require.LessOrEqual(t, plan.verdicts(), float64(span+1), "the span and the list's own question")
+	}
+	return plans
+}
+
+// actors(types, first: N) reads rounds of N+1 actors of each asked kind from the creation-order index and decides only the
+// round's span: virtual contributors the viewer may not face, interleaved in creation order, never take a slot and cost a
+// second round; a late page costs what the first does; a request above the page maximum is served 500 and a cursor, and
+// paging by 500 reaches every visible actor once (alkem-io/server-go#237).
+func TestActorDirectoryReadsOnlyItsPageOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	owner, account := inviteUser(t, f.pool, "Hidden agents' owner")
+	kinds := []string{"user", "virtual_contributor"}
+	// 600 users, then 400 alternating users and virtual contributors the viewer may not face
+	before, block := keysetActors(t, f, kinds, 600, `(create_user_graph(NULL,'dir-'||n||'-'||gen_random_uuid()||'@example.test','Dir','User',
+	 'Dir user '||n)->>'user_id')::uuid`, "n<0")
+	_, mixed := keysetActors(t, f, kinds, 400, `CASE WHEN n%2=0 THEN (create_agent_graph($2,NULL,'Dir agent '||n,'generic','{}','none',
+	 p_created_by=>$3)->>'agent_id')::uuid ELSE (create_user_graph(NULL,'dir-b-'||n||'-'||gen_random_uuid()||'@example.test','Dir','User',
+	 'Dir user b'||n)->>'user_id')::uuid END`, "n<0", account, owner)
+	var users []uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT array_agg(id ORDER BY created_at,id) FROM entity WHERE id=ANY($1) AND entity_type='user'`,
+		mixed).Scan(&users))
+	visible := append(slices.Clone(block), users...)
+	_, err := f.pool.Exec(t.Context(), `DELETE FROM grant_rule WHERE target_type='virtual_contributor' AND privilege='READ_META'`)
+	require.NoError(t, err)
+	f.pool.Reset() // type-level rules are built once per backend: ask on fresh ones
+	analyzed(t, f.pool)
+	handler, trace := pageReadServer(t, f.pool, "DirectoryActors")
+	f.handler = handler
+	const document = `query($types:[String!],$first:Int,$after:String){actors(filter:{types:$types},first:$first,after:$after){
+ edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+	vars := func(first int, after string) map[string]any {
+		return map[string]any{"types": kinds, "first": first, "after": after}
+	}
+	cursor := func(i int) string { return actorCursor(t, f, visible[i-1]) }
+
+	require.Len(t, keysetPage(t, f, trace, document, "actors", "DirectoryActors", 2, "first 50 after the fixture", visible[:50], vars(50, before)), 1)
+	require.Len(t, keysetPage(t, f, trace, document, "actors", "DirectoryActors", 2, "50 after the 500th", visible[500:550], vars(50, cursor(500))), 1)
+	interleaved := keysetPage(t, f, trace, document, "actors", "DirectoryActors", 2, "50 among hidden agents", visible[600:650], vars(50, cursor(600)))
+	require.Len(t, interleaved, 2, "the hidden agents in the first span cost a second, twice as large")
+
+	page, ids, _ := pageRead(t, f, f.admin, document, "actors", vars(1000, before))
+	require.Len(t, ids, 500)
+	require.True(t, page.PageInfo.HasNextPage)
+	require.Equal(t, visible, pageWalk(t, f, f.admin, document, "actors", 500, vars(500, before)))
+}
+
+// mentionCandidates(first: N) reads rounds of N+1 actors of each mentionable kind from the creation-order index and
+// decides only the round's span: actors who may not read the room, interleaved in creation order, never take a slot and
+// cost a second round; a late page costs what the first does. With a prefix the name index finds the matches, whose keys a
+// round reads after the cursor: the test reports those reads. A request above the page maximum is served 500 and a
+// cursor, and paging by 500 reaches every candidate once (alkem-io/server-go#237).
+func TestMentionCandidatesReadOnlyTheirPageOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	tag := "mention-" + uuid.NewString()[:8]
+	kinds := []string{"user", "organization", "virtual_contributor", "guest"}
+	// 600 members of the room's space, then 400 users of whom every second one is a member
+	before, block := keysetActors(t, f, kinds, 600, `(create_user_graph(NULL,'men-'||n||'-'||gen_random_uuid()||'@example.test','Men','User',
+	 $2||' a'||lpad(n::text,4,'0'))->>'user_id')::uuid`, "true", tag)
+	_, mixed := keysetActors(t, f, kinds, 400, `(create_user_graph(NULL,'men-b-'||n||'-'||gen_random_uuid()||'@example.test','Men','User',
+	 $2||' b'||lpad(n::text,4,'0'))->>'user_id')::uuid`, "n%2=1", tag)
+	var members []uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT array_agg(c.actor_id ORDER BY e.created_at,e.id) FROM credential c
+	 JOIN entity e ON e.id=c.actor_id WHERE c.actor_id=ANY($1) AND c.resource_id=$2`, mixed, f.space).Scan(&members))
+	require.Len(t, members, 200)
+	visible := append(slices.Clone(block), members...)
+	analyzed(t, f.pool)
+	handler, trace := pageReadServer(t, f.pool, "RoomMentionCandidates")
+	f.handler = handler
+	const document = `query($room:UUID!,$prefix:String!,$first:Int!,$after:String){mentionCandidates(room:$room,prefix:$prefix,first:$first,after:$after){
+ edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+	vars := func(prefix string, first int, after string) map[string]any {
+		return map[string]any{"room": f.room, "prefix": prefix, "first": first, "after": after}
+	}
+	cursor := func(i int) string { return actorCursor(t, f, visible[i-1]) }
+
+	page := func(label string, want []uuid.UUID, variables map[string]any) []verdictPlan {
+		return keysetPage(t, f, trace, document, "mentionCandidates", "RoomMentionCandidates", len(kinds), label, want, variables)
+	}
+	require.Len(t, page("first 50 after the fixture", visible[:50], vars("", 50, before)), 1)
+	require.Len(t, page("50 after the 500th", visible[500:550], vars("", 50, cursor(500))), 1)
+	require.Len(t, page("50 among room outsiders", visible[600:650], vars("", 50, cursor(600))), 2,
+		"the outsiders in the first span cost a second round, twice as large")
+
+	// a prefix: the name index's matches carry no creation order, so the round reads their keys after the cursor
+	for _, after := range []string{before, cursor(500)} {
+		connection, ids, _ := pageRead(t, f, f.admin, document, "mentionCandidates", vars(tag, 50, after))
+		require.True(t, connection.PageInfo.HasNextPage)
+		plans := trace.rounds(t, f.pool, f.admin, "RoomMentionCandidates")
+		require.Len(t, plans, 1)
+		// each name match's key is probed once for its place after the cursor, however the plan finds the matches
+		_, matches := plans[0].read("entity_pkey")
+		t.Logf("mentionCandidates prefix, %d served: 1 round, %.0f verdicts, %.0f name matches probed after the cursor",
+			len(ids), plans[0].verdicts(), matches)
+		require.LessOrEqual(t, plans[0].verdicts(), float64(51+1), "the room's READ and the span's faces")
+	}
+
+	connection, ids, _ := pageRead(t, f, f.admin, document, "mentionCandidates", vars("", 1000, before))
+	require.Len(t, ids, 500)
+	require.True(t, connection.PageInfo.HasNextPage)
+	walked := pageWalk(t, f, f.admin, document, "mentionCandidates", 500, vars("", 500, before))
+	require.Equal(t, visible, walked)
 }
