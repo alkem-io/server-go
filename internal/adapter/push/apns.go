@@ -46,6 +46,10 @@ func NewAPNs(client *http.Client, endpoint, topic, team, keyName string, keyPEM 
 func (s APNs) Send(ctx context.Context, device, deliveryKey string, _, content json.RawMessage) error {
 	var message app.PushMessage
 	_ = json.Unmarshal(content, &message)
+	token, err := ringToken(s.Tokens, message)
+	if err != nil {
+		return err
+	}
 	endpoint := s.Endpoint + "/3/device/" + url.PathEscape(device)
 	headers := map[string]string{
 		"apns-topic": s.Topic, "apns-push-type": "alert",
@@ -84,8 +88,8 @@ func (s APNs) Send(ctx context.Context, device, deliveryKey string, _, content j
 		}
 		payload["aps"], payload["url"] = aps, message.URL
 	}
-	client := nativePushClient{s.Client, s.Tokens, "bearer", 5 * time.Second}
-	return client.send(ctx, endpoint, payload, headers, apnsEndpointGone)
+	client := nativePushClient{s.Client, "bearer", 5 * time.Second}
+	return client.send(ctx, token, endpoint, payload, headers, apnsEndpointGone)
 }
 
 func apnsEndpointGone(status int, body io.Reader) bool {
@@ -103,18 +107,23 @@ func apnsEndpointGone(status int, body io.Reader) bool {
 		(refusal.Reason == "BadDeviceToken" || refusal.Reason == "DeviceTokenNotForTopic")
 }
 
+// ringToken is the provider's access token, fetched before the payload is built: a ring that stopped while the token
+// was fetched is not sent, and an FCM ring's ttl counts from after the fetch (#265).
+func ringToken(tokens oauth2.TokenSource, message app.PushMessage) (*oauth2.Token, error) {
+	token, err := tokens.Token()
+	if err == nil && message.Expires != nil && time.Now().UnixMilli() >= *message.Expires {
+		return nil, app.ErrNotificationRingEnded
+	}
+	return token, err
+}
+
 type nativePushClient struct {
 	client  *http.Client
-	tokens  oauth2.TokenSource
 	scheme  string
 	timeout time.Duration
 }
 
-func (s nativePushClient) send(ctx context.Context, endpoint string, payload map[string]any, headers map[string]string, gone func(int, io.Reader) bool) error {
-	token, err := s.tokens.Token()
-	if err != nil {
-		return err
-	}
+func (s nativePushClient) send(ctx context.Context, token *oauth2.Token, endpoint string, payload map[string]any, headers map[string]string, gone func(int, io.Reader) bool) error {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	body, _ := json.Marshal(payload)

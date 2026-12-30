@@ -15,7 +15,9 @@ const MatrixAllMessagesTag = "io.alkemio.all_messages"
 // Clients set and see them only as their push rules; the tag route neither shows nor takes them (#375, #453).
 var MatrixNotificationTags = []string{MatrixMutedTag, MatrixMentionsOnlyTag, MatrixAllMessagesTag}
 
-// MatrixRoomTag is a private Matrix tag's optional position within that tag.
+// MatrixRoomTag is a private Matrix tag's optional position within that tag. Quiet keeps an "All messages" room rule
+// written without the default sound, `["notify"]` alone, as it was written; only the room-rule route sets it (#450).
 type MatrixRoomTag struct {
 	Order *float64 `json:"order,omitempty"`
+	Quiet bool     `json:"quiet,omitempty"`
 }

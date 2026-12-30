@@ -51,7 +51,7 @@ func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.Conver
 		page.Preferences = make(map[string]json.RawMessage, len(rows))
 	}
 	if params.GlobalTags {
-		page.MutedRooms, page.MentionsOnlyRooms, page.AllMessagesRooms = []uuid.UUID{}, []uuid.UUID{}, []uuid.UUID{}
+		page.MutedRooms, page.MentionsOnlyRooms, page.AllMessagesRooms, page.QuietRooms = []uuid.UUID{}, []uuid.UUID{}, []uuid.UUID{}, []uuid.UUID{}
 	}
 	indices := make(map[uuid.UUID]int, len(page.Rooms))
 	for i, room := range page.Rooms {
@@ -93,8 +93,11 @@ func readRoomTagsRow(page *app.ConversationSyncPage, indices map[uuid.UUID]int, 
 	if _, mentions := value.Tags[app.MatrixMentionsOnlyTag]; global && mentions {
 		page.MentionsOnlyRooms = append(page.MentionsOnlyRooms, *row.Room)
 	}
-	if _, all := value.Tags[app.MatrixAllMessagesTag]; global && all {
+	if rule, all := value.Tags[app.MatrixAllMessagesTag]; global && all {
 		page.AllMessagesRooms = append(page.AllMessagesRooms, *row.Room)
+		if rule.Quiet {
+			page.QuietRooms = append(page.QuietRooms, *row.Room)
+		}
 	}
 	if i, joined := indices[*row.Room]; joined {
 		room := &page.Rooms[i]

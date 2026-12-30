@@ -262,14 +262,14 @@ func (r recipientPushRules) silences(plan notificationPurposePlan, reader uuid.U
 	}
 	event := *plan.push
 	event.MentionsMe, event.Muted = slices.Contains(plan.mentioned, reader), level.muted
-	event.MentionsOnly, event.AllMessages = level.mentionsOnly, level.allMessages
+	event.MentionsOnly, event.AllMessages, event.Quiet = level.mentionsOnly, level.allMessages, level.quiet
 	outcome := rules.Evaluate(event)
 	plan.outcomes[reader] = outcome
 	return !outcome.Notify
 }
 
 // roomLevel is a reader's notification level of a room, translated from Matrix push rules into private tags.
-type roomLevel struct{ muted, mentionsOnly, allMessages bool }
+type roomLevel struct{ muted, mentionsOnly, allMessages, quiet bool }
 
 func (s *BoundStore) roomLevelPairs(ctx context.Context, actors, rooms []uuid.UUID) (map[[2]uuid.UUID]roomLevel, error) {
 	if len(rooms) == 0 {
@@ -287,8 +287,8 @@ func (s *BoundStore) roomLevelPairs(ctx context.Context, actors, rooms []uuid.UU
 		}
 		_, muted := tags.Tags[app.MatrixMutedTag]
 		_, mentionsOnly := tags.Tags[app.MatrixMentionsOnlyTag]
-		_, allMessages := tags.Tags[app.MatrixAllMessagesTag]
-		levels[[2]uuid.UUID{row.ActorID, row.RoomID}] = roomLevel{muted, mentionsOnly, allMessages}
+		rule, allMessages := tags.Tags[app.MatrixAllMessagesTag]
+		levels[[2]uuid.UUID{row.ActorID, row.RoomID}] = roomLevel{muted, mentionsOnly, allMessages, rule.Quiet}
 	}
 	return levels, nil
 }

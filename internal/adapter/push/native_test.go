@@ -1,6 +1,7 @@
 package push_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -206,11 +208,13 @@ func TestAPNsConfiguredAppCarriesRoomAndEvent(t *testing.T) {
 func TestAPNsVoIPAppSendsTheCall(t *testing.T) {
 	room, event, caller := uuid.New(), uuid.New(), uuid.New()
 	keyPEM := apnsKey(t)
+	expires := time.Now().Add(time.Hour).Unix()*1000 + 500 // a ring still ringing, half a second past a whole second
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 		assert.Equal(t, "io.alkem.messenger.voip", request.Header.Get("apns-topic"))
 		assert.Equal(t, "voip", request.Header.Get("apns-push-type"))
 		assert.Equal(t, "10", request.Header.Get("apns-priority"))
-		assert.Equal(t, "1767000001", request.Header.Get("apns-expiration"), "the ring's sender_ts plus lifetime, rounded up to the second")
+		assert.Equal(t, strconv.FormatInt(expires/1000+1, 10), request.Header.Get("apns-expiration"),
+			"the ring's sender_ts plus lifetime, rounded up to the second")
 		body, err := io.ReadAll(request.Body)
 		assert.NoError(t, err)
 		assert.JSONEq(t, `{"purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
@@ -222,7 +226,6 @@ func TestAPNsVoIPAppSendsTheCall(t *testing.T) {
 	sender, err := push.NewAPNs(server.Client(), server.URL, "io.alkem.messenger.voip", "team", "key", keyPEM)
 	require.NoError(t, err)
 	sender.App, sender.VoIP, sender.Matrix = true, true, matrixclient.MatrixIDs{Server: "alkemio.test"}
-	expires := int64(1767000000500)
 	message, _ := json.Marshal(app.PushMessage{URL: "/?chat=" + room.String(), Room: &room, Event: &event, Caller: &caller,
 		CallerName: "Ann", Purpose: "user_conversation_call", Video: true, Expires: &expires})
 	require.NoError(t, sender.Send(t.Context(), "pushkit-token", "1:key", nil, message))
@@ -250,16 +253,61 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 	notice := uuid.New() // the inbox row the activity's notice created, which the app fetches by node(id)
 	activity, _ := json.Marshal(app.PushMessage{Title: "Update in Space", Body: "Ann shared an update", URL: "/space/updates",
 		Purpose: "space_communication_updates", Badge: &badge, Notification: &notice})
+	live := time.Now().Add(time.Hour).UnixMilli()
+	ringing, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller, CallerName: "Ann",
+		Purpose: "user_conversation_call", Expires: &live})
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, chat))
-	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, ring))
+	require.ErrorIs(t, sender.Send(t.Context(), "device-token", "", nil, ring), app.ErrNotificationRingEnded, "an ended ring is not sent")
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, ringing))
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, activity))
 	require.Len(t, bodies, 3)
 	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high"},
 		"data":{"type":"message","purpose":"user_conversation_message_direct","room_id":"!`+room.String()+`:alkemio.test",
 		"tag":"messaging-digest-direct"}}}`, bodies[0])
-	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high","ttl":"0s"},
+	var call struct {
+		Message struct {
+			Android map[string]string `json:"android"`
+		} `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(bodies[1]), &call))
+	assert.Regexp(t, `^(3599|3600|3601)s$`, call.Message.Android["ttl"], "a ring expires with the ring")
+	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high","ttl":"`+call.Message.Android["ttl"]+`"},
 		"data":{"purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
-		"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","has_video":"false"}}}`, bodies[1], "an ended ring is not kept")
+		"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","has_video":"false"}}}`, bodies[1])
 	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"normal"},
 		"data":{"type":"activity","purpose":"space_communication_updates","unread_count":"4","notification_id":"`+notice.String()+`"}}}`, bodies[2])
+}
+
+// slowTokens is a provider token source whose fetch takes the given time, as a credential refresh may.
+type slowTokens time.Duration
+
+func (d slowTokens) Token() (*oauth2.Token, error) {
+	time.Sleep(time.Duration(d))
+	return &oauth2.Token{AccessToken: "access-token"}, nil
+}
+
+// A ring is checked after the provider's token is fetched: one that stopped during the fetch is not sent, on FCM or APNs
+// (CodeRabbit on #450).
+func TestNativeRingEndedDuringTheTokenFetchIsNotSent(t *testing.T) {
+	var sent int
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent++ }))
+	defer server.Close()
+	room, caller := uuid.New(), uuid.New()
+	ring := func(left time.Duration) json.RawMessage {
+		expires := time.Now().Add(left).UnixMilli()
+		raw, _ := json.Marshal(app.PushMessage{Room: &room, Caller: &caller, Purpose: "user_conversation_call", Expires: &expires})
+		return raw
+	}
+	ids := matrixclient.MatrixIDs{Server: "alkemio.test"}
+	fcm := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", App: true, Matrix: ids, Tokens: slowTokens(200 * time.Millisecond)}
+	apns := push.APNs{Client: server.Client(), Endpoint: server.URL, Topic: "app.voip", App: true, VoIP: true, Matrix: ids,
+		Tokens: slowTokens(200 * time.Millisecond)}
+	for name, sender := range map[string]interface {
+		Send(context.Context, string, string, json.RawMessage, json.RawMessage) error
+	}{"fcm": fcm, "apns": apns} {
+		require.ErrorIs(t, sender.Send(t.Context(), "device-token", "ring", nil, ring(50*time.Millisecond)), app.ErrNotificationRingEnded,
+			"%s: the ring stopped while the token was fetched", name)
+		require.NoError(t, sender.Send(t.Context(), "device-token", "ring", nil, ring(time.Minute)), "%s: a ring still ringing goes", name)
+	}
+	require.Equal(t, 2, sent, "only the rings still ringing reached the providers")
 }

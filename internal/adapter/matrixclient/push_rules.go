@@ -2,6 +2,7 @@ package matrixclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -27,7 +28,7 @@ type pushRulesContent struct {
 // tags were read in; the internal tags and settings never appear as such.
 func (m MatrixIDs) pushRules(actor uuid.UUID, state app.ConversationSyncPage) (pushRulesContent, error) {
 	global, err := state.PushSettings.Ruleset(m.User(actor), actor.String(), m.sortedRooms(state.MutedRooms),
-		m.sortedRooms(state.MentionsOnlyRooms), m.sortedRooms(state.AllMessagesRooms))
+		m.sortedRooms(state.MentionsOnlyRooms), m.sortedRooms(state.AllMessagesRooms), m.sortedRooms(state.QuietRooms))
 	return pushRulesContent{Global: global}, err
 }
 
@@ -149,27 +150,54 @@ func (s *SyncRoutes) writeKeywordRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	before, after := r.URL.Query().Get("before"), r.URL.Query().Get("after")
 	err = s.RoomTags.ChangeMatrixPushSettings(ctx, func(settings *kind.PushSettings) error {
-		return changeKeywordRule(settings, r.Method == http.MethodPut, rule)
+		if r.Method == http.MethodDelete {
+			return removeKeywordRule(settings, rule)
+		}
+		return putKeywordRule(settings, rule, before, after)
 	})
 	writePushRuleResult(ctx, w, s, err)
 }
 
-// changeKeywordRule keeps, replaces or removes the keyword rule with the rule's id; a new one past the hundredth is refused.
-func changeKeywordRule(settings *kind.PushSettings, put bool, rule kind.PushRule) error {
-	i := slices.IndexFunc(settings.Content, func(existing kind.PushRule) bool { return existing.ID == rule.ID })
-	switch {
-	case put && i < 0 && len(settings.Content) >= keywordRules:
-		return &Error{Status: http.StatusRequestEntityTooLarge, Code: "M_TOO_LARGE", Message: "at most 100 keyword rules"}
-	case put && i < 0:
-		settings.Content = append(settings.Content, rule)
-	case put:
-		settings.Content[i] = rule
-	case i < 0:
-		return domain.ErrNotFound
-	default:
-		settings.Content = slices.Delete(settings.Content, i, i+1)
+// putKeywordRule keeps the keyword rule in the order Matrix gives (#450): a new rule is the most important one unless
+// before or after names the rule it goes next to (before wins when both do), and a changed rule keeps its place unless
+// one of them moves it. A new rule past the hundredth is refused, as is a before or after naming no keyword rule.
+func putKeywordRule(settings *kind.PushSettings, rule kind.PushRule, before, after string) error {
+	index := func(rules []kind.PushRule, id string) int {
+		return slices.IndexFunc(rules, func(existing kind.PushRule) bool { return existing.ID == id })
 	}
+	i := index(settings.Content, rule.ID)
+	switch {
+	case i < 0 && len(settings.Content) >= keywordRules:
+		return &Error{Status: http.StatusRequestEntityTooLarge, Code: "M_TOO_LARGE", Message: "at most 100 keyword rules"}
+	case i >= 0 && before == "" && after == "":
+		settings.Content[i] = rule
+		return nil
+	}
+	rules := slices.Clone(settings.Content)
+	if i >= 0 {
+		rules = slices.Delete(rules, i, i+1)
+	}
+	at := 0
+	if anchor := cmp.Or(before, after); anchor != "" {
+		if at = index(rules, anchor); at < 0 {
+			return InvalidParam("before or after names no keyword rule of yours")
+		}
+		if before == "" {
+			at++
+		}
+	}
+	settings.Content = slices.Insert(rules, at, rule)
+	return nil
+}
+
+func removeKeywordRule(settings *kind.PushSettings, rule kind.PushRule) error {
+	i := slices.IndexFunc(settings.Content, func(existing kind.PushRule) bool { return existing.ID == rule.ID })
+	if i < 0 {
+		return domain.ErrNotFound
+	}
+	settings.Content = slices.Delete(settings.Content, i, i+1)
 	return nil
 }
 
@@ -283,8 +311,8 @@ func validActions(actions []any) bool {
 var unrecognizedRule = &Error{Status: http.StatusMethodNotAllowed, Code: "M_UNRECOGNIZED", Message: "unrecognized request"}
 
 func (s *SyncRoutes) writeMuteRule(w http.ResponseWriter, r *http.Request) {
-	s.writeRoomRule(w, r, app.MatrixMutedTag, func(raw []byte, room string) (string, error) {
-		return app.MatrixMutedTag, acceptMuteRule(raw, room)
+	s.writeRoomRule(w, r, app.MatrixMutedTag, func(raw []byte, room string) (string, app.MatrixRoomTag, error) {
+		return app.MatrixMutedTag, app.MatrixRoomTag{}, acceptMuteRule(raw, room)
 	})
 }
 
@@ -295,7 +323,7 @@ func (s *SyncRoutes) writeMentionsRule(w http.ResponseWriter, r *http.Request) {
 
 // writeRoomRule stores a per-room push rule as the reader's private room tag: PUT sets the tag accept names for the
 // body, DELETE clears tag, both under the room READ verdict of a tag write.
-func (s *SyncRoutes) writeRoomRule(w http.ResponseWriter, r *http.Request, tag string, accept func(raw []byte, roomID string) (string, error)) {
+func (s *SyncRoutes) writeRoomRule(w http.ResponseWriter, r *http.Request, tag string, accept func(raw []byte, roomID string) (string, app.MatrixRoomTag, error)) {
 	ctx, _, err := verifiedWriteContext(r.Context())
 	if err != nil {
 		WriteError(w, err)
@@ -314,14 +342,15 @@ func (s *SyncRoutes) writeRoomRule(w http.ResponseWriter, r *http.Request, tag s
 	var value *app.MatrixRoomTag
 	if r.Method == http.MethodPut {
 		raw, err := readSendBody(w, r, s.MaxRequestBytes)
+		var accepted app.MatrixRoomTag
 		if err == nil {
-			tag, err = accept(raw, id)
+			tag, accepted, err = accept(raw, id)
 		}
 		if err != nil {
 			WriteError(w, err)
 			return
 		}
-		value = &app.MatrixRoomTag{}
+		value = &accepted
 	}
 	if err := s.RoomTags.SetMatrixRoomTag(ctx, room, tag, value); err != nil {
 		WriteError(w, messageError(ctx, s.Logger, err))
@@ -350,22 +379,23 @@ func acceptMuteRule(raw []byte, room string) error {
 }
 
 // acceptRoomRule admits Element's per-room levels as their tag: "Mentions and keywords only", the room rule with no
-// notify action (#375), and "All messages", the room rule that notifies, with or without the default sound (#450).
-func acceptRoomRule(raw []byte, _ string) (string, error) {
+// notify action (#375), and "All messages", the room rule that notifies, with the default sound or quiet (#450).
+func acceptRoomRule(raw []byte, _ string) (string, app.MatrixRoomTag, error) {
 	var rule struct {
 		Actions []any `json:"actions"`
 	}
 	if _, err := app.DecodeStrictJSON(raw, &rule, "actions"); err != nil || rule.Actions == nil {
-		return "", BadJSON("invalid push rule")
+		return "", app.MatrixRoomTag{}, BadJSON("invalid push rule")
 	}
 	switch {
 	case silent(rule.Actions):
-		return app.MatrixMentionsOnlyTag, nil
-	case len(rule.Actions) == 1 && rule.Actions[0] == "notify",
-		len(rule.Actions) == 2 && rule.Actions[0] == "notify" && defaultSound(rule.Actions[1]):
-		return app.MatrixAllMessagesTag, nil
+		return app.MatrixMentionsOnlyTag, app.MatrixRoomTag{}, nil
+	case len(rule.Actions) == 1 && rule.Actions[0] == "notify":
+		return app.MatrixAllMessagesTag, app.MatrixRoomTag{Quiet: true}, nil
+	case len(rule.Actions) == 2 && rule.Actions[0] == "notify" && defaultSound(rule.Actions[1]):
+		return app.MatrixAllMessagesTag, app.MatrixRoomTag{}, nil
 	}
-	return "", unrecognizedRule
+	return "", app.MatrixRoomTag{}, unrecognizedRule
 }
 
 // defaultSound is whether an action is the tweak that plays the default sound.

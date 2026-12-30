@@ -127,33 +127,14 @@ func decodeMatrixRoomTags(raw []byte) (matrixRoomTags, error) {
 	return value, nil
 }
 
-// changeMatrixRoomRule changes a tag; a room rule's tag also clears the rule's other form, and clearing finds either.
+// changeMatrixRoomRule sets or clears a tag in one compare-and-swap write of the reader's whole room-tag row. A room
+// rule's tag clears the rule's other form in that same write, and clearing finds either form, so the row holds at most
+// one room rule whatever writes race, and the last one committed wins (#450). A lost swap reads and writes again.
 func (s *BoundStore) changeMatrixRoomRule(ctx context.Context, room, kind uuid.UUID, tag string, value *app.MatrixRoomTag) error {
-	if !slices.Contains(roomRuleTags, tag) {
-		return s.changeMatrixRoomTag(ctx, room, kind, tag, value)
+	forms := []string{tag}
+	if slices.Contains(roomRuleTags, tag) {
+		forms = roomRuleTags
 	}
-	found := false
-	for _, form := range roomRuleTags {
-		set := value
-		if form != tag {
-			set = nil
-		}
-		err := s.changeMatrixRoomTag(ctx, room, kind, form, set)
-		if set == nil && errors.Is(err, domain.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		found = true
-	}
-	if !found {
-		return domain.ErrNotFound
-	}
-	return nil
-}
-
-func (s *BoundStore) changeMatrixRoomTag(ctx context.Context, room, kind uuid.UUID, tag string, value *app.MatrixRoomTag) error {
 	query := sqlc.ReadNativeRoomAccountDataParams{Rooms: []uuid.UUID{room}, Kind: kind}
 	for {
 		rows, err := s.q.ReadNativeRoomAccountData(ctx, query)
@@ -169,13 +150,16 @@ func (s *BoundStore) changeMatrixRoomTag(ctx context.Context, room, kind uuid.UU
 				return err
 			}
 		}
-		if value == nil {
-			if _, exists := tags.Tags[tag]; !exists {
-				return domain.ErrNotFound
-			}
-			delete(tags.Tags, tag)
-		} else {
+		found := false
+		for _, form := range forms {
+			_, held := tags.Tags[form]
+			found = found || held
+			delete(tags.Tags, form)
+		}
+		if value != nil {
 			tags.Tags[tag] = *value
+		} else if !found {
+			return domain.ErrNotFound
 		}
 		encoded, err := json.Marshal(tags)
 		if err != nil {
@@ -233,7 +217,8 @@ func actorStateKind(ctx context.Context, bound *BoundStore, name string) (uuid.U
 }
 
 // ChangeMatrixPushSettings applies change to the reader's account-level push settings, compared and swapped as a room's
-// tags are, and wakes the reader's syncs so every device reads the new rules (#375).
+// tags are, and wakes the reader's syncs so every device reads the new rules (#375). It marks the reader's direct and
+// group rooms, so a continuing classic sync counts their unread events again under the new rules (#325, #450).
 func (s *Store) ChangeMatrixPushSettings(ctx context.Context, change func(*kind.PushSettings) error) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
 		reader := app.VerdictActor(ctx)
@@ -269,6 +254,9 @@ func (s *Store) ChangeMatrixPushSettings(ctx context.Context, change func(*kind.
 			if err != nil {
 				return err
 			}
+		}
+		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{reader}); err != nil {
+			return err
 		}
 		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{RoomID: reader, WakeChannel: pgscope.NativeStreamChannel})
 	})

@@ -436,6 +436,15 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/pushrules/", "", http.StatusOK), &listed))
 	require.Equal(t, "plain-word", listed.Global["content"][0].RuleID, "a keyword precedes the server content rules")
+	// A new keyword rule is the most important unless before or after places it (Matrix; the cases are in
+	// TestKeywordRulesKeepMatrixOrder): before puts this one ahead of plain-word.
+	first := "/v3/pushrules/global/content/first?before=plain-word"
+	request(http.MethodPut, first, `{"pattern":"zzfirst","actions":[]}`, http.StatusOK)
+	require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/pushrules/", "", http.StatusOK), &listed))
+	require.Equal(t, []string{"first", "plain-word"}, []string{listed.Global["content"][0].RuleID, listed.Global["content"][1].RuleID})
+	require.Contains(t, string(request(http.MethodPut, "/v3/pushrules/global/content/stray?after=.m.rule.contains_user_name",
+		`{"pattern":"zz","actions":[]}`, http.StatusBadRequest)), "M_INVALID_PARAM", "a rule goes only next to a keyword rule of the reader's")
+	request(http.MethodDelete, "/v3/pushrules/global/content/first", "", http.StatusOK)
 	both(app.ConversationUnread{Notifications: 4, Highlights: 2}, "a keyword alerts and highlights through mentions-only")
 	request(http.MethodPut, keyword+"/enabled", `{"enabled":false}`, http.StatusOK)
 	both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "a disabled keyword matches nothing")
@@ -463,6 +472,8 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "a room has one room rule: mentions only replaces all messages")
 	request(http.MethodPut, rule, `{"actions":["notify"]}`, http.StatusOK)
 	both(every, "all messages replaces mentions only")
+	require.JSONEq(t, fmt.Sprintf(`{"rule_id":%q,"default":false,"enabled":true,"actions":["notify"]}`, roomID), string(roomRules()[0]),
+		"an all-messages rule written without the sound reads back without it")
 	request(http.MethodDelete, rule, "", http.StatusOK)
 	require.Empty(t, roomRules(), "deleting the room rule clears it in either form")
 	both(app.ConversationUnread{Notifications: 3, Highlights: 1}, "without its room rule the room follows the account's rules again")

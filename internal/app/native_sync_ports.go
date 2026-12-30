@@ -210,6 +210,7 @@ type ConversationSyncPage struct {
 	MutedRooms        []uuid.UUID
 	MentionsOnlyRooms []uuid.UUID
 	AllMessagesRooms  []uuid.UUID
+	QuietRooms        []uuid.UUID       // the all-messages rooms whose rule plays no sound
 	PushSettings      kind.PushSettings // the reader's account-level push rules, read with the room tags
 	Rooms             []ConversationSyncRoom
 	RoomFacts         *SyncRoomFacts

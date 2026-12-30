@@ -957,6 +957,9 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		put(strings.TrimPrefix(roomRule, rules), `{"actions":["notify",{"set_tweak":"sound","value":"default"}]}`)
 		_, prio = pushedAs("pusher-all-messages", string(plain))
 		require.Equal(t, "high", prio, "an all-messages room rule pushes every message, with its sound")
+		put(strings.TrimPrefix(roomRule, rules), `{"actions":["notify"]}`)
+		_, prio = pushedAs("pusher-all-quiet", string(plain))
+		require.Equal(t, "low", prio, "an all-messages room rule written without the sound only notifies (CodeRabbit on #450)")
 		// It rings no one, though: a ring naming no one reaches no pusher and no call-capable app under "All messages".
 		_, before = latest(otherGroup, recipient)
 		_, err = store.WriteCallEvent(caller, app.CallEvent{Room: otherGroup, Type: "org.matrix.msc4075.rtc.notification", Txn: "pusher-unnamed-ring",

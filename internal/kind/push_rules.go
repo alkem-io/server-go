@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -55,9 +56,9 @@ func ServerPushRule(kind, name string) (PushRule, bool) {
 
 // Ruleset is the person's global ruleset: the server defaults with their changes, their keyword rules before the
 // default content rule, each muted room an override after the master rule, each mentions-only room a silent room rule
-// and each all-messages room a room rule that notifies (S17-MATRIX-MUTE-ROOM-TAG, #375, #450). The rooms are Matrix room
-// ids in the order given.
-func (s PushSettings) Ruleset(user, localpart string, muted, mentionsOnly, allMessages []string) (map[string][]PushRule, error) {
+// and each all-messages room a room rule that notifies, with the default sound unless the room is among quiet
+// (S17-MATRIX-MUTE-ROOM-TAG, #375, #450). The rooms are Matrix room ids in the order given.
+func (s PushSettings) Ruleset(user, localpart string, muted, mentionsOnly, allMessages, quiet []string) (map[string][]PushRule, error) {
 	userID, _ := json.Marshal(user)
 	local, _ := json.Marshal(localpart)
 	raw := bytes.ReplaceAll(defaultPushRules, []byte(`"__user__"`), userID)
@@ -85,7 +86,11 @@ func (s PushSettings) Ruleset(user, localpart string, muted, mentionsOnly, allMe
 		rooms = append(rooms, PushRule{ID: room, Enabled: true, Actions: []any{}})
 	}
 	for _, room := range allMessages {
-		rooms = append(rooms, PushRule{ID: room, Enabled: true, Actions: roomNotify})
+		actions := roomNotify
+		if slices.Contains(quiet, room) {
+			actions = roomNotify[:1]
+		}
+		rooms = append(rooms, PushRule{ID: room, Enabled: true, Actions: actions})
 	}
 	global["room"] = rooms
 	return global, nil
@@ -122,8 +127,8 @@ type PushEvent struct {
 	content             int
 	displayName, atRoom bool
 	// The reader's notification level of the event's room: muted, or its room rule silent (mentions only) or notifying
-	// (all messages).
-	Muted, MentionsOnly, AllMessages bool
+	// (all messages), Quiet when that rule plays no sound.
+	Muted, MentionsOnly, AllMessages, Quiet bool
 }
 
 // roomNotify is the actions of a room rule that notifies, as Element sets "All messages" on a room.
@@ -305,10 +310,7 @@ func (r PushRules) evaluateKind(kind string, e PushEvent) (PushOutcome, bool) {
 		}
 		return PushOutcome{}, false
 	case "room":
-		if e.AllMessages && !e.Ring { // a ring rings only whom its own rules reach (FR-009), whatever the room's rule
-			return pushOutcome(roomNotify), true
-		}
-		return PushOutcome{}, e.MentionsOnly || e.AllMessages
+		return roomRuleOutcome(e)
 	}
 	for i, rule := range serverPushRules[kind] {
 		if kind == "override" && i == 1 && e.Muted { // the room's mute follows the master rule
@@ -319,6 +321,18 @@ func (r PushRules) evaluateKind(kind string, e PushEvent) (PushOutcome, bool) {
 		}
 	}
 	return PushOutcome{}, false
+}
+
+// roomRuleOutcome is what the reader's room rule says of the event, if the room has one: all messages notifies, with the
+// default sound unless the rule is quiet. A ring rings only whom its own rules reach (FR-009), whatever the room's rule.
+func roomRuleOutcome(e PushEvent) (PushOutcome, bool) {
+	if !e.AllMessages || e.Ring {
+		return PushOutcome{}, e.MentionsOnly || e.AllMessages
+	}
+	if e.Quiet {
+		return pushOutcome(roomNotify[:1]), true
+	}
+	return pushOutcome(roomNotify), true
 }
 
 // Count is n events like e counted under the rules: their notifications and highlights.
