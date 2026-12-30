@@ -1361,24 +1361,25 @@ type ComplexityRoot struct {
 	}
 
 	SpaceCan struct {
-		Apply           func(childComplexity int) int
-		Archive         func(childComplexity int) int
-		CreateDocument  func(childComplexity int) int
-		CreateEvent     func(childComplexity int) int
-		CreatePost      func(childComplexity int) int
-		CreateSubspace  func(childComplexity int) int
-		Delete          func(childComplexity int) int
-		Invite          func(childComplexity int) int
-		Join            func(childComplexity int) int
-		ManageMembers   func(childComplexity int) int
-		ManageStages    func(childComplexity int) int
-		ManageTemplates func(childComplexity int) int
-		Privileges      func(childComplexity int) int
-		Read            func(childComplexity int) int
-		ReadActivity    func(childComplexity int) int
-		SaveAsTemplate  func(childComplexity int) int
-		Update          func(childComplexity int) int
-		Upload          func(childComplexity int) int
+		Apply                func(childComplexity int) int
+		Archive              func(childComplexity int) int
+		CreateDocument       func(childComplexity int) int
+		CreateEvent          func(childComplexity int) int
+		CreatePost           func(childComplexity int) int
+		CreateSubspace       func(childComplexity int) int
+		Delete               func(childComplexity int) int
+		EditPlatformSettings func(childComplexity int) int
+		Invite               func(childComplexity int) int
+		Join                 func(childComplexity int) int
+		ManageMembers        func(childComplexity int) int
+		ManageStages         func(childComplexity int) int
+		ManageTemplates      func(childComplexity int) int
+		Privileges           func(childComplexity int) int
+		Read                 func(childComplexity int) int
+		ReadActivity         func(childComplexity int) int
+		SaveAsTemplate       func(childComplexity int) int
+		Update               func(childComplexity int) int
+		Upload               func(childComplexity int) int
 	}
 
 	SpaceConnection struct {
@@ -7955,6 +7956,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.SpaceCan.Delete(childComplexity), true
+	case "SpaceCan.editPlatformSettings":
+		if e.ComplexityRoot.SpaceCan.EditPlatformSettings == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SpaceCan.EditPlatformSettings(childComplexity), true
 	case "SpaceCan.invite":
 		if e.ComplexityRoot.SpaceCan.Invite == nil {
 			break
@@ -9356,6 +9363,7 @@ type SpaceCan {
   join: Boolean! @canField
   apply: Boolean! @canField
   saveAsTemplate: Boolean! @canField # its facts beside the gate
+  editPlatformSettings: Boolean! @canField # ACCOUNT_LICENSE_MANAGE on the space: the platform admin list's settings action
 }
 enum ResolveState { OK, NOT_FOUND, FORBIDDEN }
 type ResolveResult { matchedPrefix: String, remainder: [String!]!, state: ResolveState!, node: Node, ancestors: [Node!]!, closestReadable: Node, space: Space, homepage: InnovationHub }
@@ -12505,6 +12513,8 @@ func (ec *executionContext) childFields_SpaceCan(ctx context.Context, field grap
 		return ec.fieldContext_SpaceCan_apply(ctx, field)
 	case "saveAsTemplate":
 		return ec.fieldContext_SpaceCan_saveAsTemplate(ctx, field)
+	case "editPlatformSettings":
+		return ec.fieldContext_SpaceCan_editPlatformSettings(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type SpaceCan", field.Name)
 }
@@ -45869,6 +45879,42 @@ func (ec *executionContext) fieldContext_SpaceCan_saveAsTemplate(_ context.Conte
 	return graphql.NewScalarFieldContext("SpaceCan", field, false, false, "Boolean")
 }
 
+func (ec *executionContext) _SpaceCan_editPlatformSettings(ctx context.Context, field graphql.CollectedField, obj *model.SpaceCan) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_SpaceCan_editPlatformSettings(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.EditPlatformSettings, nil
+		},
+		func(ctx context.Context, next graphql.Resolver) graphql.Resolver {
+			directive0 := next
+
+			directive1 := func(ctx context.Context) (any, error) {
+				if ec.Directives.CanField == nil {
+					var zeroVal bool
+					return zeroVal, errors.New("directive canField is not implemented")
+				}
+				return ec.Directives.CanField(ctx, obj, directive0)
+			}
+
+			next = directive1
+			return next
+		},
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_SpaceCan_editPlatformSettings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("SpaceCan", field, false, false, "Boolean")
+}
+
 func (ec *executionContext) _SpaceConnection_edges(ctx context.Context, field graphql.CollectedField, obj *model.SpaceConnection) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -62309,6 +62355,11 @@ func (ec *executionContext) _SpaceCan(ctx context.Context, sel ast.SelectionSet,
 			}
 		case "saveAsTemplate":
 			out.Values[i] = ec._SpaceCan_saveAsTemplate(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "editPlatformSettings":
+			out.Values[i] = ec._SpaceCan_editPlatformSettings(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
