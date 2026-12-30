@@ -141,7 +141,8 @@ Each run:
 
 1. Pulls the newest snapshot. Set `ACC_PULL=0` to use the checked-out one.
 2. Verifies it against this checkout's migration and native PostgreSQL build.
-3. Replaces the Core and Kratos databases and the stored files with the snapshot.
+3. Replaces the Core and Kratos databases and the stored files with the snapshot, and moves PostgreSQL's transaction
+   counter past the snapshot's transaction IDs (`deploy/advance-xid.sh`).
 4. Sets the passwords of the snapshot's preset logins and of `admin@alkem.io`.
 5. Starts the stack.
 

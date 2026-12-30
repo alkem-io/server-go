@@ -223,6 +223,33 @@ Each version commits its SQL, clean version row and cumulative SHA-256 fingerpri
 retried. Run migrations before starting the new Core. Core verifies the fingerprint in the `public` schema
 comment against its embedded chain and refuses to start on a mismatch.
 
+### Restoring a database
+
+Several tables store the ID of the transaction that wrote a row, as `xid8`: `message.tx`, `read_marker.tx`,
+`room.change_tx`, `audit_entry.recorded_tx` and the `admitted_tx` columns. Matrix sync tests them against the snapshot
+in a client's sync token ([messaging](messaging-and-matrix.md)), and the audit trail takes an actor's latest entry by
+`recorded_tx`. Both are right only while the cluster's transaction counter is past every stored value.
+
+Prefer a physical copy: a base backup (`pg_basebackup`), a volume snapshot or `pg_upgrade` keeps the counter. A logical
+copy (`pg_dump`, then `pg_restore`) restored into the cluster it was dumped from is safe too, as that counter is already
+past every value. Restored into any other cluster, the values are ahead of its counter (#464). Every idle sync then sends
+again each room that holds such a row, and a new audit entry sorts before the restored ones.
+
+After a logical restore into another cluster, and before Core serves, run `deploy/advance-xid.sh <postgres-container>`;
+`deploy/local/restore-acc.sh` and `make dev-qa-up` run it. It does nothing when the counter is already past every stored
+value. Otherwise it stops PostgreSQL, runs `pg_resetwal -e <epoch> -x <xid>` and starts it again:
+
+- `<epoch>` is the epoch of the largest stored value plus one, so the 64-bit counter passes every stored value.
+- `<xid>` is the start of the cluster's next `pg_xact` segment: its own next transaction ID from `pg_controldata`,
+  rounded up to a multiple of 1,048,576, the value the `pg_resetwal` manual gives as safe. The 32-bit counter moves less
+  than one segment, so no row needs freezing first.
+
+Setting the counter just past the largest value in its own epoch is not safe in general. When the source cluster's
+counter was far ahead, the 32-bit counter jumps by more than 2^31, and PostgreSQL then stops assigning transaction IDs to
+prevent wraparound. No row changes either way, so the restored rows keep their order, the audit order with them. A
+cluster outside Docker takes the same two arguments by hand; infrastructure-operations has the Kubernetes form
+(`phoenix/base/postgres-advance-xid.sh`).
+
 ### The Go seed in Core
 
 The migration holds the schema and the declaration rows. Initial data is created by Go code in
