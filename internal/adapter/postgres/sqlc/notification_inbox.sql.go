@@ -365,9 +365,9 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  FROM shown p JOIN read_field_type f ON f.entity_type=p.entity_type AND f.page CROSS JOIN input i
  UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY($27::text[])
   THEN enum_range(NULL::public.authz_privilege)
-  -- a card's actor (its notification's actor) shows its identity, which needs READ_META; each selected field adds its
-  -- declared privilege below, and a type without read_meta_fields opens no undeclared field to READ
-  WHEN r.ref='actor' AND r.entity_type<>ALL(ARRAY(SELECT d.entity_type FROM face_declaration d WHERE d.read_meta_fields IS NOT NULL))
+  -- a card's actor is named by its card's key: READ_META for identity; selected fields add their declared privileges
+  WHEN r.ref='actor'
+   AND r.entity_type<>ALL(ARRAY(SELECT d.entity_type FROM face_declaration d WHERE d.read_meta_fields IS NOT NULL))
   THEN '{READ_META}'::public.authz_privilege[] ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM refs r WHERE r.ref NOT IN ('child','room_ref')
 

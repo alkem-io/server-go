@@ -84,7 +84,7 @@ func (h *legacyHandler) fileContent(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "invalid document ID")
 		return
 	}
-	file, reader, err := h.download.OpenInternalFile(r.Context(), id)
+	file, reader, err := h.download.OpenInternalFile(r.Context(), id, nil)
 	if errors.Is(err, domain.ErrNotFound) {
 		writeJSONError(w, http.StatusNotFound, "document not found")
 		return

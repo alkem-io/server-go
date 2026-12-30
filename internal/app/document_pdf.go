@@ -35,7 +35,7 @@ type DocumentPDFRepository interface {
 type DocumentPDFService struct {
 	Repository DocumentPDFRepository
 	Files      interface {
-		OpenInternalFile(ctx context.Context, id uuid.UUID) (FileDownload, BlobReader, error)
+		OpenInternalFile(ctx context.Context, id uuid.UUID, need func(width, height int) (int, int)) (FileDownload, BlobReader, error)
 	}
 	Office     func(ctx context.Context, mime string, content io.Reader) (io.ReadCloser, error)
 	Whiteboard func(ctx context.Context, document uuid.UUID) (io.ReadCloser, error)
@@ -86,7 +86,7 @@ func (s *DocumentPDFService) render(ctx context.Context, id uuid.UUID, source Do
 	case source.Content == nil:
 		return nil, domain.ErrNotFound // an Office document without content has nothing to render
 	}
-	file, content, err := s.Files.OpenInternalFile(ctx, *source.Content)
+	file, content, err := s.Files.OpenInternalFile(ctx, *source.Content, nil)
 	if err != nil {
 		return nil, err
 	}

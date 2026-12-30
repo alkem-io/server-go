@@ -110,7 +110,7 @@ type memoPrep struct {
 }
 
 // memoOpen reads one of the memo's own images at the cached size level that covers the pixels need asks for its recorded size
-// (app.FileDownloadService.OpenInternalImage).
+// (app.FileDownloadService.OpenInternalFile).
 type memoOpen func(ctx context.Context, id uuid.UUID, need func(width, height int) (int, int)) (app.FileDownload, app.BlobReader, error)
 
 // memoPage is legacy's preparation of the HTML (memo.pdf.render.core.ts:88-215).

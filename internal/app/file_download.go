@@ -167,12 +167,6 @@ func (s *FileDownloadService) openLevel(ctx context.Context, file FileDownload, 
 	return file, reader, err
 }
 
-// OpenInternalImage opens an internal image at the smallest cached level that covers the pixels need asks for its recorded size,
-// or its original bytes when none does (a renderer's read of an embedded image, #245).
-func (s *FileDownloadService) OpenInternalImage(ctx context.Context, id uuid.UUID, need func(width, height int) (int, int)) (FileDownload, BlobReader, error) {
-	return s.readContent(ctx, id, math.MaxInt64, need)
-}
-
 // variantMIME is the type a level's copy is served as: its source's, except BMP's, written as JPEG, and AVIF's, written as WebP.
 func variantMIME(source, stored string) string {
 	switch source {
@@ -221,9 +215,11 @@ func (s *FileDownloadService) ReadContentBatch(ctx context.Context, ids []uuid.U
 	return results
 }
 
-// OpenInternalFile opens verified bytes for the trusted file-service content route.
-func (s *FileDownloadService) OpenInternalFile(ctx context.Context, id uuid.UUID) (FileDownload, BlobReader, error) {
-	return s.readContent(ctx, id, math.MaxInt64, nil)
+// OpenInternalFile opens verified bytes for the trusted file-service content route. With need, an image opens at the smallest
+// cached level that covers the pixels need asks for its recorded size, or as its original bytes when none does (a renderer's
+// read of an embedded image, #245).
+func (s *FileDownloadService) OpenInternalFile(ctx context.Context, id uuid.UUID, need func(width, height int) (int, int)) (FileDownload, BlobReader, error) {
+	return s.readContent(ctx, id, math.MaxInt64, need)
 }
 
 // OpenInternalBlob opens an immutable blob selected by the trusted file-service hash route, as its cached copy at level when the

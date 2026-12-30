@@ -78,7 +78,7 @@ func TestInternalImageOpensTheLevelItsBoxNeeds(t *testing.T) {
 		},
 	}
 	asked := [2]int{}
-	file, reader, err := service.OpenInternalImage(t.Context(), uuid.New(), func(width, height int) (int, int) {
+	file, reader, err := service.OpenInternalFile(t.Context(), uuid.New(), func(width, height int) (int, int) {
 		asked = [2]int{width, height}
 		return 900, 600
 	})
@@ -87,7 +87,7 @@ func TestInternalImageOpensTheLevelItsBoxNeeds(t *testing.T) {
 	require.Equal(t, []any{"card", []string{"card"}, 0}, []any{file.SizeLevel, levels, opened})
 	copied, _ := io.ReadAll(reader)
 	require.Equal(t, "copy", string(copied))
-	file, reader, err = service.OpenInternalImage(t.Context(), uuid.New(), func(int, int) (int, int) { return 3000, 2000 })
+	file, reader, err = service.OpenInternalFile(t.Context(), uuid.New(), func(int, int) (int, int) { return 3000, 2000 })
 	require.NoError(t, err)
 	original, _ := io.ReadAll(reader)
 	require.Equal(t, []any{"", "original", 1, []string{"card"}}, []any{file.SizeLevel, string(original), opened, levels},

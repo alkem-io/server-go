@@ -198,7 +198,7 @@ func (s *FileRepairs) repairDimensions(ctx context.Context, file FileRepairCandi
 	if s.Images == nil {
 		return repairSkipped, nil
 	}
-	current, reader, err := s.Files.OpenInternalFile(ctx, file.ID)
+	current, reader, err := s.Files.OpenInternalFile(ctx, file.ID, nil)
 	if err != nil {
 		return repairSkipped, err
 	}
