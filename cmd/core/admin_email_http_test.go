@@ -701,7 +701,13 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
  WHERE outbox_id=$1 AND channel='email' AND state='sent' AND recipient_id=$2`, outboxID, recipient).Scan(&count))
 	require.Equal(t, 1, count)
-	require.Equal(t, int32(1), pushReceived.Load())
+	// The activity stream is pushed to phones and tablets only (the user, 2026-12-30): the person's browser gets none,
+	// and with no other device the push row ends as having no device to reach.
+	require.Zero(t, pushReceived.Load(), "a browser gets no activity push")
+	var pushState string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT state||'/'||COALESCE(outcome,'') FROM notification_delivery
+ WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`, outboxID, recipient).Scan(&pushState))
+	require.Equal(t, "suppressed/endpoint_gone", pushState)
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
  WHERE outbox_id=$1 AND recipient_id=$2`, outboxID, f.admin).Scan(&count))
 	require.Zero(t, count)

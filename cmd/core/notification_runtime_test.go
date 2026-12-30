@@ -437,7 +437,9 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	var outboxID int64
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload)
 	 VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`, recipient).Scan(&outboxID))
-	content := json.RawMessage(`{"title":"Update","body":"A space update","url":"/","eventType":"fixture","tag":"updates"}`)
+	// A chat push (it names a room), which browsers take; they take no activity push.
+	content := json.RawMessage(`{"title":"Ann","body":"sent you a message","url":"/","eventType":"fixture","tag":"messaging-digest-direct",
+	 "room":"0193f4a2-7c4e-7d10-8a2b-3c4d5e6f7a8b"}`)
 	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
 	 VALUES($1,'mention',$2,'actor','push',$3)`, outboxID, recipient, content)
 	require.NoError(t, err)
