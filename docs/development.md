@@ -397,7 +397,7 @@ Every job has a time limit.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Pushes every image `scripts/ci/deploy.sh` names to the Scaleway registry, tagged with the commit SHA (PostgreSQL as below), and rolls each one out: PostgreSQL when its image changed, the capture in Kratos's init containers, then Core, File and Collaboration. Manual runs select dev, test or sandbox. |
+| `build-push-deploy.yml` | push to `develop`, or manual | Pushes every image `scripts/ci/deploy.sh` names to the Scaleway registry, tagged with the commit SHA (PostgreSQL as below), and rolls each one out: PostgreSQL when its image changed, the capture through the Kratos release, then Core, File and Collaboration. Manual runs select dev, test or sandbox. |
 | `build-push-postgres.yml` | called by `build-push-deploy.yml` | Builds and pushes PostgreSQL with the native extension, tagged with the last commit that changed `integration/authz/native/**` or this workflow; skipped when that tag is already pushed. |
 | `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs the workflow file as it is in the pull request and checks out no code. |
 | `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, kratos-capture). |
