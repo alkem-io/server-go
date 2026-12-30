@@ -52,7 +52,7 @@ func (p *stageChoicePatch) write(ctx context.Context, repo StageWriteRepository,
 		return err
 	}
 	if p.order != nil {
-		if err := repo.ReorderChoices(ctx, set.ID, p.order, nil); err != nil {
+		if err := repo.ReorderChoices(ctx, set.ID, p.order, false); err != nil {
 			return err
 		}
 		if set.Current == nil {
@@ -107,7 +107,7 @@ type StageWriteRepository interface {
 	// there was one.
 	PatchFirstSubspaceStage(ctx context.Context, owner uuid.UUID, settings json.RawMessage) (bool, error)
 	DeleteChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
-	ReorderChoices(ctx context.Context, set uuid.UUID, ids, sidebarSources []uuid.UUID) error
+	ReorderChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID, subspace bool) error
 	Reflow(ctx context.Context, source, destination uuid.UUID) ([]uuid.UUID, error)
 	SetCurrent(ctx context.Context, space, stage uuid.UUID) error
 	Touch(ctx context.Context, ids ...uuid.UUID) error
@@ -359,15 +359,7 @@ func (s *PostService) ReorderStages(ctx context.Context, owner uuid.UUID, ids []
 				return domain.ErrNotFound
 			}
 		}
-		var sidebarSources []uuid.UUID
-		if set.Subspace {
-			// The list of each rank stays at that rank while phases move.
-			sidebarSources = make([]uuid.UUID, len(stages))
-			for i, stage := range stages {
-				sidebarSources[i] = stage.ID
-			}
-		}
-		return r.ReorderChoices(ctx, set.ID, ids, sidebarSources)
+		return r.ReorderChoices(ctx, set.ID, ids, set.Subspace) // a subspace's sidebars stay at their ranks
 	})
 	return err
 }
