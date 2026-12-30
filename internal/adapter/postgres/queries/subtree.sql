@@ -1047,7 +1047,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
    AND (sqlc.arg(banner_meta)::boolean OR sqlc.arg(actor_banner_meta)::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
-  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) THEN l.file_id END AS file_id
+  -- a selected role's link file is read unless no selected field shows one (meta_link_files false: content links without a file)
+  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) AND sqlc.narg(meta_link_files)::boolean IS NOT FALSE THEN l.file_id END AS file_id
  FROM meta_target h JOIN link l ON l.owner_entity_id=h.id AND (h.typed_links OR l.role=ANY(h.links))
  WHERE h.typed_links OR cardinality(h.links)>0
 ), meta_link_file AS MATERIALIZED (
@@ -2459,7 +2460,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
    AND (sqlc.arg(banner_meta)::boolean OR sqlc.arg(actor_banner_meta)::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
-  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) THEN l.file_id END AS file_id
+  -- a selected role's link file is read unless no selected field shows one (meta_link_files false: content links without a file)
+  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) AND sqlc.narg(meta_link_files)::boolean IS NOT FALSE THEN l.file_id END AS file_id
  FROM meta_target h JOIN link l ON l.owner_entity_id=h.id AND (h.typed_links OR l.role=ANY(h.links))
  WHERE h.typed_links OR cardinality(h.links)>0
 ), meta_link_file AS MATERIALIZED (

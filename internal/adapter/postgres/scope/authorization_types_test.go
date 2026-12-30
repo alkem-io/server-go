@@ -294,9 +294,9 @@ func TestPrepareConnectionPlansHotStatementsWithoutExecuting(t *testing.T) {
 		return out
 	}
 	before := plans()
-	for _, name := range []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadCardFaces", "ReadForumPage", "ReadSpaceNavigation", "ReadSpaceEventWindow",
+	for _, name := range []string{"ReadRouteResolution", "ReadKeyedFaces", "NotificationCards", "ReadForumPage", "ReadSpaceNavigation", "ReadSpaceEventWindow",
 		"ReadManualPostFeed", "ReadPlainPostFace", "ReadViewerFace", "ReadSubtreePage", "ReadLastVisibleActivity", "ReadActorAccounts",
-		"ReadActorSettingFacts", "ReadActorAdmission", "NotificationInbox", "MembershipRequestRows", "MembershipTransitions",
+		"ReadActorSettingFacts", "ReadActorAdmission", "MembershipRequestRows", "MembershipTransitions",
 		"MembershipJoiningSpaces", "ViewerOpenRequests", "GraphSpacePlans", "GraphSpaceBodies", "ReadSpaceStages",
 		"ReadUploadAuthorization", "MembershipInviteDirectory"} {
 		require.Contains(t, before, name, "prepared on connect")

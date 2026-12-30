@@ -1148,7 +1148,8 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
    AND ($54::boolean OR $58::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
-  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) THEN l.file_id END AS file_id
+  -- a selected role's link file is read unless no selected field shows one (meta_link_files false: content links without a file)
+  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) AND $62::boolean IS NOT FALSE THEN l.file_id END AS file_id
  FROM meta_target h JOIN link l ON l.owner_entity_id=h.id AND (h.typed_links OR l.role=ANY(h.links))
  WHERE h.typed_links OR cardinality(h.links)>0
 ), meta_link_file AS MATERIALIZED (
@@ -1287,7 +1288,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   (CASE WHEN w.activity AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN COALESCE(h.x_score,0) END)::bigint AS activity_score,
   (CASE WHEN h.x_entitlements IS NOT NULL AND s.id IS NOT NULL AND 'entitlements'=ANY(a.allowed_fields) THEN h.x_entitlements END)::text[] AS entitlements,
   (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN COALESCE(s.settings->>'video_call_room_id',s.id::text) END)::text AS video_call_room,
-  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $62::text END)::text AS video_call_base,
+  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $63::text END)::text AS video_call_base,
   -- the space's settings facts, typed; Space.guidelines/applicationForm; Space.audience (the
   -- parent rights policy fact, mapped by the adapter); each where the row's tier allows the field
   (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_callouts END)::boolean AS allow_callouts,
@@ -1529,6 +1530,7 @@ type ReadPollPageParams struct {
 	ActorMetaSections      []uuid.UUID
 	ActorMetaChoices       []uuid.UUID
 	ActorMetaLinks         []uuid.UUID
+	MetaLinkFiles          *bool
 	VideoCallBaseUrl       string
 }
 
@@ -1703,6 +1705,7 @@ func (q *Queries) ReadPollPage(ctx context.Context, arg ReadPollPageParams) ([]R
 		arg.ActorMetaSections,
 		arg.ActorMetaChoices,
 		arg.ActorMetaLinks,
+		arg.MetaLinkFiles,
 		arg.VideoCallBaseUrl,
 	)
 	if err != nil {
@@ -2861,7 +2864,8 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
    AND ($54::boolean OR $58::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
-  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) THEN l.file_id END AS file_id
+  -- a selected role's link file is read unless no selected field shows one (meta_link_files false: content links without a file)
+  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) AND $62::boolean IS NOT FALSE THEN l.file_id END AS file_id
  FROM meta_target h JOIN link l ON l.owner_entity_id=h.id AND (h.typed_links OR l.role=ANY(h.links))
  WHERE h.typed_links OR cardinality(h.links)>0
 ), meta_link_file AS MATERIALIZED (
@@ -2994,7 +2998,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   (CASE WHEN w.activity AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN COALESCE(h.x_score,0) END)::bigint AS activity_score,
   (CASE WHEN h.x_entitlements IS NOT NULL AND s.id IS NOT NULL AND 'entitlements'=ANY(a.allowed_fields) THEN h.x_entitlements END)::text[] AS entitlements,
   (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN COALESCE(s.settings->>'video_call_room_id',s.id::text) END)::text AS video_call_room,
-  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $62::text END)::text AS video_call_base,
+  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $63::text END)::text AS video_call_base,
   -- the space's settings facts, typed; Space.guidelines/applicationForm; Space.audience (the
   -- parent rights policy fact, mapped by the adapter); each where the row's tier allows the field
   (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_callouts END)::boolean AS allow_callouts,
@@ -3236,6 +3240,7 @@ type ReadSubtreePageParams struct {
 	ActorMetaSections      []uuid.UUID
 	ActorMetaChoices       []uuid.UUID
 	ActorMetaLinks         []uuid.UUID
+	MetaLinkFiles          *bool
 	VideoCallBaseUrl       string
 }
 
@@ -3415,6 +3420,7 @@ func (q *Queries) ReadSubtreePage(ctx context.Context, arg ReadSubtreePageParams
 		arg.ActorMetaSections,
 		arg.ActorMetaChoices,
 		arg.ActorMetaLinks,
+		arg.MetaLinkFiles,
 		arg.VideoCallBaseUrl,
 	)
 	if err != nil {

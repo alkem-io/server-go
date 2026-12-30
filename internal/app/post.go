@@ -190,6 +190,7 @@ type PostReadFields struct {
 	ParentSelected                                      []string `json:",omitempty"`
 	ReactionFields                                      []string
 	PollVotes, PollVoters, TagCounts                    bool
+	LinkFiles                                           bool               // a selected link shows its file (Link.file)
 	ContributorRefsOnly                                 bool               `json:"-"`
 	ContributorRelations                                *PlatformSelection `json:"-"`
 	ContributorTypes                                    []string           `json:"-"`

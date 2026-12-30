@@ -114,8 +114,13 @@ func TestPostContentArmsOverHTTP(t *testing.T) {
 		return id
 	}
 	cta, poll, gallery := post("content-cta", "cta"), post("content-poll", "poll"), post("content-gallery", "gallery")
-	var link, set uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO link(owner_entity_id,role,uri,title,sort_order) SELECT $1,a.id,'https://cta.example','Go',0 FROM attribute_type a WHERE a.namespace='core.link_role' AND a.name='cta' RETURNING id`, cta).Scan(&link))
+	var link, linked, set uuid.UUID
+	linkHash := sha256.Sum256([]byte("cta " + cta.String()))
+	_, err := f.pool.Exec(ctx, `INSERT INTO blob(content_hash,name,size,committed) VALUES($1,gen_random_uuid()::text,4,true)`, linkHash[:])
+	require.NoError(t, err)
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO file(bucket_id,content_hash,mime,size,name,created_by,content_metadata,owner_entity_id)
+VALUES(entity_bucket($1),$2,'application/pdf',4,'cta.pdf',$3,'{"format":"x","format_version":1}',$1) RETURNING id`, cta, linkHash[:], f.admin).Scan(&linked))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO link(owner_entity_id,role,uri,title,sort_order,file_id) SELECT $1,a.id,'https://cta.example','Go',0,$2 FROM attribute_type a WHERE a.namespace='core.link_role' AND a.name='cta' RETURNING id`, cta, linked).Scan(&link))
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice_set(attribute_type_id,owner_entity_id,name,settings)
 	 SELECT a.id,$1,'default','{"question":"Which?"}' FROM attribute_type a WHERE a.namespace='core' AND a.name='poll_option' RETURNING id`, poll).Scan(&set))
 	var yes, no uuid.UUID
@@ -144,9 +149,14 @@ func TestPostContentArmsOverHTTP(t *testing.T) {
 		map[string]any{"id": cta})
 	require.Empty(t, both.Errors)
 	require.JSONEq(t, `{"links":[{"id":"`+link.String()+`"}],"content":{"link":{"id":"`+link.String()+`"}}}`, string(both.Data["node"]))
+	withFile := f.do(t, f.member, `query($id:UUID!){node(id:$id){... on Post{content{... on LinkContent{link{id file{id}}}}}}}`,
+		map[string]any{"id": cta})
+	require.Empty(t, withFile.Errors)
+	require.JSONEq(t, `{"content":{"link":{"id":"`+link.String()+`","file":{"id":"`+linked.String()+`"}}}}`, string(withFile.Data["node"]),
+		"a selected Link.file reads the content link's file")
 	hash := sha256.Sum256([]byte("gallery " + gallery.String()))
 	var file uuid.UUID
-	_, err := f.pool.Exec(ctx, `INSERT INTO blob(content_hash,name,size,committed) VALUES($1,gen_random_uuid()::text,4,true)`, hash[:])
+	_, err = f.pool.Exec(ctx, `INSERT INTO blob(content_hash,name,size,committed) VALUES($1,gen_random_uuid()::text,4,true)`, hash[:])
 	require.NoError(t, err)
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO file(bucket_id,content_hash,mime,size,name,created_by,content_metadata)
 VALUES(entity_bucket($1),$2,'image/png',4,'gallery.png',$3,'{"format":"png","format_version":1}') RETURNING id`, gallery, hash[:], f.admin).Scan(&file))

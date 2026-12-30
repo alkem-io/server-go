@@ -109,7 +109,7 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 var hotStatements = []string{
 	sqlc.ReadRouteResolution,
 	sqlc.ReadKeyedFaces,
-	sqlc.ReadCardFaces,
+	sqlc.NotificationCards,
 	sqlc.ReadForumPage,
 	sqlc.ReadSpaceNavigation,
 	sqlc.ReadSpaceEventWindow,
@@ -121,7 +121,6 @@ var hotStatements = []string{
 	sqlc.ReadActorAccounts,
 	sqlc.ReadActorSettingFacts,
 	sqlc.ReadActorAdmission,
-	sqlc.NotificationInbox,
 	sqlc.MembershipRequestRows,
 	sqlc.MembershipTransitions,
 	sqlc.MembershipJoiningSpaces,

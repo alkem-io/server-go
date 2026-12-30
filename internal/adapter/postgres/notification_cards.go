@@ -30,7 +30,7 @@ func (r *notificationRepo) NotificationCards(ctx context.Context, recipient uuid
 			AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText, WithMessageMediaKind: query.MessageMediaKind, WithPayload: query.Payload,
 			Fields: card.Fields, Can: card.Can, ActorFields: card.ActorFields, Parents: card.Parents, CommentRooms: card.CommentRooms, ReferencePaths: card.ReferencePaths,
 			MetaTiers: card.MetaTiers, MetaChoiceTypes: card.MetaChoiceTypes, MetaLinkTiers: card.MetaLinkTiers, MetaSections: card.MetaSections, MetaChoices: card.MetaChoices,
-			MetaLinks: card.MetaLinks,
+			MetaLinks: card.MetaLinks, MetaLinkFiles: card.MetaLinkFiles,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("notification cards: %w", mapErr(err))
