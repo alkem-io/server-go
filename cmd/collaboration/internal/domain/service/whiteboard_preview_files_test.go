@@ -322,25 +322,3 @@ func TestOriginalAboveTheByteBoundIsAnUnreadableImage(t *testing.T) {
 		})
 	}
 }
-
-// TestVectorAboveTheRasterizersPixelLimitRendersInPreviewAndPDF: a 6000×4000 vector, 24 megapixels at its own size and so above
-// the rasterizer's 16,777,216-pixel limit there, is rasterised within the screen box and renders in the signing PDF and the
-// preview instead of being marked unreadable (#245).
-func TestVectorAboveTheRasterizersPixelLimitRendersInPreviewAndPDF(t *testing.T) {
-	doc, fixture, bucket, _ := savedPreviewImage(t)
-	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="6000" height="4000"><rect width="100%" height="100%" fill="#0000ff"/></svg>`)
-	for id, file := range fixture.assets {
-		file.MIME, file.Size = "image/svg+xml", int64(len(svg))
-		fixture.assets[id] = file
-	}
-	fixture.blob = svg
-	source := previewFileSource{files: fixture, bucket: bucket}
-	if _, err := whiteboardrender.RenderPDF(t.Context(), doc, source.load); err != nil {
-		t.Fatalf("signing PDF refused the vector: %v", err)
-	}
-	if _, err := whiteboardrender.RenderPreview(t.Context(), doc, nil, source.load, func(err error) {
-		t.Errorf("preview marked the vector unreadable: %v", err)
-	}); err != nil {
-		t.Fatal(err)
-	}
-}

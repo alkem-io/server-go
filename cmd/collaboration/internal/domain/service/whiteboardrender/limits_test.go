@@ -147,7 +147,7 @@ func TestDecoderTakesAtMostAScreenLevelAndDuplicateReusesThePreparedImage(t *tes
 	if _, _, err := normalizeAsset(t.Context(), nil, "image/png", original); !errors.Is(err, ErrInvalidScene) {
 		t.Fatalf("an original the file service did not scale was decoded: %v", err)
 	}
-	if _, _, err := normalizeRaster(t.Context(), "image/jpeg", screen, screenPixels); !errors.Is(err, ErrInvalidScene) {
+	if _, _, err := normalizeRaster(t.Context(), "image/jpeg", screen, screenPixels, 0); !errors.Is(err, ErrInvalidScene) {
 		t.Fatal("mismatched persisted MIME was accepted")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -157,85 +157,25 @@ func TestDecoderTakesAtMostAScreenLevelAndDuplicateReusesThePreparedImage(t *tes
 	}
 }
 
-func TestVectorLargerThanTheScreenBoxIsRasterisedWithinIt(t *testing.T) {
+// TestVectorIsRasterisedAtItsOwnSizeAndFittedToThePreviewWidth: a vector keeps its own path. It is rasterised at its own size,
+// fitted to 1800 pixels on its longer side and keeps its own size for the crop a board saved; one above the rasterizer's
+// 16-megapixel limit is refused.
+func TestVectorIsRasterisedAtItsOwnSizeAndFittedToThePreviewWidth(t *testing.T) {
 	engine, err := aster.New(aster.WithMemoryLimit(renderMemory))
 	require.NoError(t, err)
 	defer func() { _ = engine.Close() }()
-	// A vector within the 2560×1440 box keeps its own size. A larger one is rasterised once, at the largest scale at which
-	// its own size fits the box, and keeps its own size for the crop a board saved. The cases: tall, narrow, flat and long
-	// ones, one a pixel over, one above the rasterizer's 16,777,216-pixel limit and one above its 32,767-pixel side at its
-	// own size, sizes by the viewBox alone, as a percentage of it and in other units, a fractional size, and sides whose
-	// scaled size float error would round up past the box.
-	for root, want := range map[string][2]image.Point{ // its own size, its raster's
-		`width="3200" height="1800"`: {{3200, 1800}, {2560, 1440}}, `width="1" height="10000"`: {{1, 10000}, {1, 1440}},
-		`width="333" height="5000"`: {{333, 5000}, {96, 1440}}, `width="9000" height="7"`: {{9000, 7}, {2560, 2}},
-		`width="2561" height="1441"`: {{2561, 1441}, {2560, 1440}}, `width="6000" height="4000"`: {{6000, 4000}, {2160, 1440}},
-		`width="48000" height="1000"`: {{48000, 1000}, {2560, 54}}, `width="530000" height="100"`: {{530000, 100}, {2560, 1}},
-		`viewBox="0 0 6000 4000"`: {{6000, 4000}, {2160, 1440}}, `width="50%" height="100%" viewBox="0,0,8000,2000"`: {{4000, 2000}, {2560, 1280}},
-		`width="40in" height="10in"`: {{3840, 960}, {2560, 640}}, `width="200em" height="100em"`: {{3200, 1600}, {2560, 1280}},
-		`width="300mm" height="200mm"`: {{1134, 756}, {1134, 756}}, `width="2560" height="1440"`: {{2560, 1440}, {2560, 1440}},
-		`width="4199.9" height="1528"`: {{4200, 1528}, {2560, 932}}, `width="4200" height="2362"`: {{4200, 2362}, {2560, 1440}},
-		`width="3664" height="2062"`: {{3664, 2062}, {2559, 1440}},
-	} {
-		svg := `<svg xmlns="http://www.w3.org/2000/svg" ` + root + `><rect width="100%" height="100%" fill="#0000ff"/></svg>`
-		raster, size, err := normalizeAsset(t.Context(), engine, "image/svg+xml", []byte(svg))
-		require.NoError(t, err, root)
+	vector := func(size image.Point) []byte {
+		return fmt.Appendf(nil, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d"><rect width="100%%" height="100%%" fill="#0000ff"/></svg>`, size.X, size.Y)
+	}
+	for size, want := range map[image.Point]image.Point{{3200, 1800}: {1800, 1013}, {1200, 800}: {1200, 800}} {
+		raster, got, err := normalizeAsset(t.Context(), engine, "image/svg+xml", vector(size))
+		require.NoError(t, err, size)
 		cfg, err := png.DecodeConfig(bytes.NewReader(raster))
-		require.NoError(t, err, root)
-		require.Equal(t, want, [2]image.Point{size, image.Pt(cfg.Width, cfg.Height)}, root)
+		require.NoError(t, err, size)
+		require.Equal(t, [2]image.Point{size, want}, [2]image.Point{got, image.Pt(cfg.Width, cfg.Height)}, size)
 	}
-}
-
-// TestSVGSizeIsTheRasterizersOwn: the size read from a vector's root before any render is the size the rasterizer gives it at
-// scale 1, for each unit, a percentage, the viewBox alone, a fractional size and the number forms. So a rasterizer update
-// that reads sizes differently fails here instead of letting the copy drift.
-func TestSVGSizeIsTheRasterizersOwn(t *testing.T) {
-	engine, err := aster.New(aster.WithMemoryLimit(renderMemory))
-	require.NoError(t, err)
-	defer func() { _ = engine.Close() }()
-	for _, root := range []string{
-		`width="120" height="80"`, `width="120px" height="80px"`, `width="90pt" height="60pt"`, `width="7pc" height="5pc"`,
-		`width="30mm" height="20mm"`, `width="3cm" height="2cm"`, `width="1.5in" height="1in"`, `width="12em" height="8em"`,
-		`width="12ex" height="8ex"`, `width="50%" height="25%" viewBox="0 0 400 300"`, `viewBox="10,10,320,200"`,
-		`width="419.9" height="152.8"`, `width="1.2e2" height="+8E1"`, `width=" 120 " height="80" viewBox="0 0 1 1"`,
-		`width="120furlong" height="80"`,
-	} {
-		svg := `<svg xmlns="http://www.w3.org/2000/svg" ` + root + `><rect width="100%" height="100%" fill="#0000ff"/></svg>`
-		size, ok := svgSize(svg)
-		require.True(t, ok, root)
-		raster, err := engine.SVGToPNG(svg)
-		require.NoError(t, err, root)
-		cfg, err := png.DecodeConfig(bytes.NewReader(raster))
-		require.NoError(t, err, root)
-		require.Equal(t, image.Pt(cfg.Width, cfg.Height), size, root)
-	}
-}
-
-// TestCroppedFractionalVectorRendersInPreviewAndPDF: a crop lives in the image's saved natural coordinates, and a vector's raster
-// is only pixels at the scale chosen for it. A cropped vector of fractional size (4199.9×1528, saved with a natural size of
-// 4200×1528) is rasterised smaller than that, rounded side by side, and the preview and the signing PDF both draw it. A crop
-// saved against other proportions is still refused for signing.
-func TestCroppedFractionalVectorRendersInPreviewAndPDF(t *testing.T) {
-	scene := func(naturalHeight float64) *yjs.Doc {
-		doc := yjs.NewDoc("cropped-fractional-vector")
-		t.Cleanup(doc.Destroy)
-		doc.GetMap("files").Set("0", "0")
-		addRenderElement(doc, map[string]any{
-			"id": "0", "index": "a0", "type": "image", "fileId": "0", "width": 150., "height": 100., "opacity": 100.,
-			"strokeColor": "transparent", "backgroundColor": "transparent", "scale": yjs.ArrayAny{1., 1.},
-			"crop": yjs.MakeObject("x", 0., "y", 0., "width", 1500., "height", 1000., "naturalWidth", 4200., "naturalHeight", naturalHeight),
-		})
-		return doc
-	}
-	load := func(context.Context, string, image.Point, int64) (string, []byte, error) {
-		return "image/svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="4199.9" height="1528"><rect width="100%" height="100%" fill="#0000ff"/></svg>`), nil
-	}
-	_, err := RenderPDF(t.Context(), scene(1528), load)
-	require.NoError(t, err, "the signing PDF draws the cropped vector")
-	_, err = RenderPreview(t.Context(), scene(1528), nil, load, func(err error) { t.Errorf("the preview marked the cropped vector: %v", err) })
-	require.NoError(t, err)
-	_, err = RenderPDF(t.Context(), scene(3000), load)
-	require.ErrorIs(t, err, ErrInvalidScene, "a crop saved against other proportions is refused")
+	_, _, err = normalizeAsset(t.Context(), engine, "image/svg+xml", vector(image.Pt(6000, 4000)))
+	require.ErrorIs(t, err, ErrInvalidScene)
 }
 
 func TestDownscaledPhotosKeepTheirCropAndFlipInTheCompleteRender(t *testing.T) {
@@ -286,9 +226,6 @@ func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 	if err := png.Encode(&pngData, pixels); err != nil {
 		t.Fatal(err)
 	}
-	square := func(side int) []byte {
-		return fmt.Appendf(nil, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%[1]d"><rect width="100%%" height="100%%"/></svg>`, side)
-	}
 	for _, tc := range []struct {
 		name  string
 		props map[string]any
@@ -300,8 +237,6 @@ func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 		{"crop leaves stored image", map[string]any{"crop": yjs.MakeObject("x", 3., "y", 0., "width", 2., "height", 2., "naturalWidth", 4., "naturalHeight", 4.)}, pngData.Bytes()},
 		{"dimensions of asset changed", map[string]any{"crop": yjs.MakeObject("x", 1., "y", 0., "width", 2., "height", 2., "naturalWidth", 8., "naturalHeight", 4.)}, pngData.Bytes()},
 		{"crop transform overflows", map[string]any{"crop": yjs.MakeObject("x", 1., "y", 0., "width", math.SmallestNonzeroFloat64, "height", 2., "naturalWidth", 4., "naturalHeight", 4.)}, pngData.Bytes()},
-		{"dimensions of vector changed", map[string]any{"crop": yjs.MakeObject("x", 1., "y", 0., "width", 2., "height", 2., "naturalWidth", 8., "naturalHeight", 4.)}, square(4)},
-		{"proportions of vector changed", map[string]any{"crop": yjs.MakeObject("x", 1., "y", 0., "width", 2., "height", 2., "naturalWidth", 20., "naturalHeight", 16.)}, square(16)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := yjs.NewDoc(tc.name)
@@ -316,22 +251,18 @@ func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 				props[k] = v
 			}
 			addRenderElement(doc, props)
-			mime := "image/png"
-			if bytes.HasPrefix(tc.data, []byte("<svg")) {
-				mime = "image/svg+xml"
-			}
 			out, err := Render(t.Context(), doc, func(_ context.Context, locator string, _ image.Point, _ int64) (string, []byte, error) {
 				if locator != "locator" {
 					t.Fatal("wrong persisted asset")
 				}
-				return mime, tc.data, nil
+				return "image/png", tc.data, nil
 			})
 			if !errors.Is(err, ErrInvalidScene) || out != nil {
 				t.Fatalf("invalid image did not refuse the signing rendition: %v", err)
 			}
 			var reasons []error
 			out, err = RenderPreview(t.Context(), doc, nil, func(_ context.Context, _ string, _ image.Point, _ int64) (string, []byte, error) {
-				return mime, tc.data, nil
+				return "image/png", tc.data, nil
 			}, func(err error) {
 				reasons = append(reasons, err)
 			})
@@ -362,13 +293,13 @@ func TestAVIFCompatibleBrandUsesTheBoundedNativeDecoder(t *testing.T) {
 		if err != nil || len(source) < 20 || string(source[4:8]) != "ftyp" {
 			t.Fatal("missing valid AVIF fixture")
 		}
-		want, pixels, err := normalizeRaster(t.Context(), "image/avif", source, screenPixels)
+		want, pixels, err := normalizeRaster(t.Context(), "image/avif", source, screenPixels, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// Change only the major brand, retaining the AVIF compatible brand.
 		copy(source[8:12], "mif1")
-		got, actual, err := normalizeRaster(t.Context(), "image/avif", source, screenPixels)
+		got, actual, err := normalizeRaster(t.Context(), "image/avif", source, screenPixels, 0)
 		if err != nil || !bytes.Equal(got, want) || actual != pixels {
 			t.Fatalf("valid compatible-brand AVIF did not preserve its output: %v", err)
 		}

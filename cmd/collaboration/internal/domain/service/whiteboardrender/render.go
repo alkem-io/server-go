@@ -21,6 +21,7 @@ import (
 	"github.com/gen2brain/gav1d/avif"
 	"github.com/mgilbir/aster"
 	_ "golang.org/x/image/bmp"
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
 	"github.com/alkem-io/server-go/internal/app"
@@ -31,8 +32,10 @@ const (
 	// An OOM would terminate the collaboration pod, disconnecting all live editors. The loader reads each raster image as a
 	// cached size level no larger than the screen box, which the file service makes for every image type it accepts, and the
 	// decoder takes no stored image with more pixels than that: it would be an original the file service did not scale, and
-	// this service never decodes an original (#245). Allow up to 16 MiB of compressed input per decoder.
-	maxSourceBytes = 16 << 20
+	// this service never decodes an original (#245). Allow up to 16 MiB of compressed input per decoder. A vector keeps
+	// its own path: rasterised at its own size, up to 16 megapixels, and fitted to the preview's width.
+	maxSourceBytes  = 16 << 20
+	maxSourcePixels = 16 << 20
 	// The heaviest acceptance boards exceed 96 MiB of Aster allocations.
 	// At 128 MiB per render the four boards peaked at 663 MiB RSS together.
 	// Match Aster's derived limits while preparing images and constructing SVG.
@@ -393,38 +396,27 @@ func normalizeAsset(ctx context.Context, engine *aster.Converter, mime string, r
 	if err := ctx.Err(); err != nil {
 		return nil, image.Point{}, err
 	}
+	maxPixels, fit := screenPixels, 0
 	if mime == "image/svg+xml" {
 		if err := checkAssetSVG(string(raw)); err != nil {
 			return nil, image.Point{}, logging.Diagnostic("validate stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
 		}
-		// A vector's raster is only pixels at a scale chosen before any render, from the vector's own size as the
-		// rasterizer derives it: the largest at which that size fits the screen box, so no render is asked for at a size the
-		// box does not bound and no vector is refused for its size. The rasterizer rounds each side up, so the scale is
-		// shaved by far less than a pixel to keep float error from adding one.
-		scale := 1.0
-		size, known := svgSize(string(raw))
-		if fit := min(float64(screenLevel.Width)/float64(size.X), float64(screenLevel.Height)/float64(size.Y)); known && fit < 1 {
-			scale = fit * (1 - 1e-9)
-		}
-		output, err := engine.SVGToPNG(string(raw), aster.WithContext(ctx), aster.WithScale(scale))
+		output, err := engine.SVGToPNG(string(raw), aster.WithContext(ctx))
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, image.Point{}, ctx.Err()
 			}
 			return nil, image.Point{}, logging.Diagnostic("rasterize stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
 		}
-		data, raster, err := normalizeRaster(ctx, "image/png", output, math.MaxInt)
-		if !known {
-			size = raster
-		}
-		// a saved crop describes the vector at its own size, whatever its raster's
-		return data, size, err
+		raw, mime = output, "image/png"
+		maxPixels, fit = maxSourcePixels, sceneWidth
 	}
-	return normalizeRaster(ctx, mime, raw, screenPixels)
+	return normalizeRaster(ctx, mime, raw, maxPixels, fit)
 }
 
-// normalizeRaster decodes a raster of at most maxPixels pixels into the PNG the scene embeds.
-func normalizeRaster(ctx context.Context, mime string, raw []byte, maxPixels int) ([]byte, image.Point, error) {
+// normalizeRaster decodes a raster of at most maxPixels pixels into the PNG the scene embeds, fitted to fit pixels on its
+// longer side when fit is set.
+func normalizeRaster(ctx context.Context, mime string, raw []byte, maxPixels, fit int) ([]byte, image.Point, error) {
 	var cfg image.Config
 	var err error
 	if mime == "image/avif" {
@@ -440,7 +432,7 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte, maxPixels int
 		return nil, image.Point{}, logging.Diagnostic("decode stored image header").Wrap(errors.Join(ErrInvalidScene, err))
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxPixels/cfg.Height {
-		return nil, image.Point{}, logging.Diagnostic("stored image has no pixels or more than a screen-level copy").Annotate(ErrInvalidScene)
+		return nil, image.Point{}, logging.Diagnostic("stored image has no pixels or more than its decode bound").Annotate(ErrInvalidScene)
 	}
 	var decoded image.Image
 	if mime == "image/avif" {
@@ -451,12 +443,18 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte, maxPixels int
 	if err != nil {
 		return nil, image.Point{}, logging.Diagnostic("decode stored image pixels").Wrap(errors.Join(ErrInvalidScene, err))
 	}
+	size := decoded.Bounds().Size()
+	if scale := float64(fit) / float64(max(size.X, size.Y)); fit > 0 && scale < 1 {
+		scaled := image.NewRGBA(image.Rect(0, 0, max(1, int(math.Round(float64(size.X)*scale))), max(1, int(math.Round(float64(size.Y)*scale)))))
+		draw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), decoded, decoded.Bounds(), draw.Src, nil)
+		decoded = scaled
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, image.Point{}, err
 	}
 	var pngData bytes.Buffer
 	err = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pngData, decoded)
-	return pngData.Bytes(), decoded.Bounds().Size(), err
+	return pngData.Bytes(), size, err
 }
 
 // A size level's copy has at most the screen box's pixels, in either orientation.
