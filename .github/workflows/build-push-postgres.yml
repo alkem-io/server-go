@@ -1,15 +1,15 @@
-# Pushes PostgreSQL 18.6 with the native authorization extension to the Scaleway registry (REGISTRY_* secrets), only when the
-# extension sources or this workflow change on develop. Every other commit leaves the image and its tag alone,
-# so a deployment that follows the latest application tag does not restart its database.
+# Pushes PostgreSQL 18.6 with the native authorization extension to the Scaleway registry (REGISTRY_* secrets) for
+# build-push-deploy.yml. The tag is the last commit that changed the extension sources or this workflow
+# (scripts/ci/deploy.sh tag postgres), built once: every other commit leaves the image and its tag alone, so the deploy
+# does not restart the database.
 name: Build & Push PostgreSQL to registry
 
 on:
-  workflow_dispatch:
-  push:
-    branches: [develop]
-    paths:
-      - integration/authz/native/**
-      - .github/workflows/build-push-postgres.yml
+  workflow_call:
+    secrets:
+      REGISTRY_LOGIN_SERVER: { required: true }
+      REGISTRY_USERNAME: { required: true }
+      REGISTRY_PASSWORD: { required: true }
 
 permissions:
   contents: read
@@ -17,16 +17,28 @@ permissions:
 jobs:
   push:
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/develop'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ secrets.REGISTRY_LOGIN_SERVER }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
+      - name: Check whether the image is already pushed
+        id: image
+        env:
+          IMAGE: ${{ secrets.REGISTRY_LOGIN_SERVER }}/alkemio-phoenix-postgres
+        run: |
+          tag=$(scripts/ci/deploy.sh tag postgres)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "$IMAGE:$tag" > /dev/null 2>&1; then
+            echo "already pushed: alkemio-phoenix-postgres:$tag, build skipped"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        if: steps.image.outputs.exists != 'true'
         with:
           context: .
           file: integration/authz/native/Dockerfile
@@ -34,6 +46,6 @@ jobs:
           # keeps its own pin, so the named build context replaces that base here.
           build-contexts: postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6=docker-image://postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
           push: true
-          tags: ${{ secrets.REGISTRY_LOGIN_SERVER }}/alkemio-phoenix-postgres:${{ github.sha }}
+          tags: ${{ secrets.REGISTRY_LOGIN_SERVER }}/alkemio-phoenix-postgres:${{ steps.image.outputs.tag }}
           cache-from: type=gha,scope=postgres
           cache-to: type=gha,mode=max,scope=postgres

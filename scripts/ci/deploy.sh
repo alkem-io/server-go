@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # The steps of the deploy workflow (.github/workflows/build-push-deploy.yml) on the cluster kubectl points at.
 #
+#   images      prints the images this repository builds, the list the workflow builds
+#   tag <image> prints the tag the image is pushed with
 #   preempt     cancels an older dev run before waiting for the environment
 #   lock        records the run that holds the workflow's concurrency group
-#   start       moves the services to this commit and starts them
+#   start       moves every image's workload to its tag and starts the services
 #
 # The deploy-state ConfigMap holds the run and its phase. A phase update uses the resourceVersion to
 # detect a concurrent change.
 set -euo pipefail
+
+# Every image this repository builds, in rollout order. The workflow builds this list and start rolls out each image, so
+# an image cannot be built and left out of the deploy.
+images=(postgres kratos-capture migration core file collaboration)
 
 run=$GITHUB_RUN_ID
 fail() { echo "::error::$*" >&2; exit 1; }
@@ -68,11 +74,46 @@ lock() {
   output proceed=true
 }
 
+images() { jq -cn '$ARGS.positional' --args "${images[@]}"; }
+
+# The commit, except for PostgreSQL: the last commit that changed its build, so the database restarts only when its
+# image changes.
+tag() {
+  case $1 in
+    postgres)
+      [[ $(git rev-parse --is-shallow-repository) == false ]] || fail "the PostgreSQL tag needs the full history"
+      git log -1 --format=%H "$GITHUB_SHA" -- integration/authz/native .github/workflows/build-push-postgres.yml
+      ;;
+    *) echo "$GITHUB_SHA" ;;
+  esac
+}
+
 start() {
-  local name image=$REGISTRY/alkemio-phoenix
-  kubectl set image deployment/core "core=$image-core:$GITHUB_SHA" "migrate=$image-migration:$GITHUB_SHA"
-  kubectl set image deployment/file "file=$image-file:$GITHUB_SHA"
-  kubectl set image deployment/collaboration "collaboration=$image-collaboration:$GITHUB_SHA"
+  local name
+  local -A ref
+  # Every tag first, so a missing one moves nothing.
+  for name in "${images[@]}"; do
+    ref[$name]=$REGISTRY/alkemio-phoenix-$name:$(tag "$name")
+  done
+  for name in "${images[@]}"; do
+    case $name in
+      postgres)
+        # Unchanged when the tag is, so the database restarts only for a new image.
+        kubectl set image statefulset/postgres "postgres=${ref[postgres]}"
+        kubectl rollout status statefulset postgres --timeout=10m
+        ;;
+      kratos-capture)
+        # Kratos's init containers install and verify Core's capture in its database, and Core accepts only its own
+        # commit's capture.
+        kubectl set image deployment/kratos "capture-install=${ref[kratos-capture]}" \
+          "capture-verify=${ref[kratos-capture]}"
+        ;;
+      migration) ;; # Core's migrate init container, moved with Core in one rollout.
+      core) kubectl set image deployment/core "core=${ref[core]}" "migrate=${ref[migration]}" ;;
+      file | collaboration) kubectl set image "deployment/$name" "$name=${ref[$name]}" ;;
+      *) fail "deploy.sh start has no rollout for the image $name" ;;
+    esac
+  done
   # Start Kratos first so its capture is available to Core.
   kubectl scale deployment kratos --replicas=1
   kubectl rollout status deployment kratos --timeout=10m
@@ -85,9 +126,10 @@ start() {
 }
 
 case ${1:-} in
-  preempt | lock | start) "$1" ;;
+  images | preempt | lock | start) "$1" ;;
+  tag) tag "$2" ;;
   *)
-    echo "usage: deploy.sh preempt|lock|start" >&2
+    echo "usage: deploy.sh images|tag <image>|preempt|lock|start" >&2
     exit 2
     ;;
 esac
