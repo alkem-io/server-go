@@ -28,15 +28,23 @@ WITH RECURSIVE asked AS MATERIALIZED (
  SELECT COALESCE(array_agg(c.entity_type) FILTER (WHERE 'directory'=ANY(c.listing_exclusions)),'{}') AS kinds,
   COALESCE(array_agg(c.entity_type) FILTER (WHERE 'directory'=ANY(c.service_profile_listing_exclusions)),'{}') AS service_kinds
  FROM entity_type_config c WHERE c.entity_type=ANY($1::public.authz_entity_type[])
-), candidates AS MATERIALIZED (
- SELECT row_number() OVER (ORDER BY e.created_at,e.id) AS pos,e.id,e.created_at,e.parent_id,e.entity_type
+), kinded AS MATERIALIZED (
+ SELECT e.id,e.created_at,e.parent_id,e.entity_type
  FROM entity e
  WHERE (SELECT allowed FROM gate) AND e.entity_type=ANY($1::public.authz_entity_type[])
   AND e.entity_type<>ALL((SELECT kinds FROM hidden)::public.authz_entity_type[]) AND NOT (e.entity_type=ANY((SELECT service_kinds FROM hidden)::public.authz_entity_type[])
    AND EXISTS(SELECT FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id AND t.namespace='core'
     AND t.name='service_profile' WHERE a.entity_id=e.id AND a.value='true'::jsonb))
-  AND ($2::text IS NULL OR EXISTS(SELECT FROM profile p WHERE p.entity_id=e.id AND p.display_name ILIKE '%'||$2::text||'%'))
-  AND ($3::timestamptz IS NULL OR (e.created_at,e.id)>($3::timestamptz,$4::uuid))
+  AND ($2::timestamptz IS NULL OR (e.created_at,e.id)>($2::timestamptz,$3::uuid))
+), named AS MATERIALIZED (
+ -- with terms, the display-name matches among exactly those actors, read once by their keys: other entities' profiles
+ -- are never read (#62)
+ SELECT p.entity_id AS id FROM profile p
+ WHERE $4::text IS NOT NULL AND p.entity_id=ANY(ARRAY(SELECT k.id FROM kinded k))
+  AND p.display_name ILIKE '%'||$4::text||'%'
+), candidates AS MATERIALIZED (
+ SELECT row_number() OVER (ORDER BY k.created_at,k.id) AS pos,k.id,k.created_at,k.parent_id,k.entity_type
+ FROM kinded k WHERE $4::text IS NULL OR k.id IN (SELECT n.id FROM named n)
 ), chunk(k,hi,found,pos) AS (
  -- the progress row (pos NULL) carries the decided span and the readable count; the readable candidates ride beside it
  SELECT 0,0::bigint,0::bigint,NULL::bigint
@@ -66,9 +74,9 @@ ORDER BY x.created_at,x.id
 
 type DirectoryActorsParams struct {
 	Types    []AuthzEntityType
-	Terms    *string
 	AfterAt  *time.Time
 	AfterID  *uuid.UUID
+	Terms    *string
 	PageSize int32
 }
 
@@ -92,9 +100,9 @@ type DirectoryActorsRow struct {
 func (q *Queries) DirectoryActors(ctx context.Context, arg DirectoryActorsParams) ([]DirectoryActorsRow, error) {
 	rows, err := q.db.Query(ctx, DirectoryActors,
 		arg.Types,
-		arg.Terms,
 		arg.AfterAt,
 		arg.AfterID,
+		arg.Terms,
 		arg.PageSize,
 	)
 	if err != nil {

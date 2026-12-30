@@ -137,6 +137,6 @@ WITH requested AS MATERIALIZED (
 )
 SELECT p.id AS pack_id, COALESCE(r.id,p.id)::uuid AS node_id, COALESCE(r.kind::text,'')::text AS kind
 FROM pack_ids i
-CROSS JOIN LATERAL (SELECT id FROM innovation_pack WHERE id=i.pack_id AND listed OFFSET 0) p
+JOIN innovation_pack p ON p.id=i.pack_id AND p.listed
 LEFT JOIN requested r ON r.pack_id=p.id
 ORDER BY r.rank;

@@ -51,9 +51,8 @@ func (q *Queries) AbandonOutbox(ctx context.Context, arg AbandonOutboxParams) (i
 
 const CurrentOutboxAttempts = `-- name: CurrentOutboxAttempts :many
 WITH attempts AS MATERIALIZED (
- SELECT o.id, o.redelivery, o.kind
- FROM (SELECT DISTINCT id FROM unnest($1::bigint[]) i(id)) requested
- CROSS JOIN LATERAL (SELECT id, redelivery, kind FROM outbox WHERE id=requested.id OFFSET 0) o
+ -- the requested rows, read once by their keys (#62)
+ SELECT id, redelivery, kind FROM outbox WHERE id=ANY($1::bigint[])
 )
 SELECT id, redelivery FROM attempts
 WHERE kind=ANY(ARRAY(
@@ -97,15 +96,13 @@ func (q *Queries) CurrentOutboxAttempts(ctx context.Context, ids []int64) ([]Cur
 
 const ExpirePublishedOutbox = `-- name: ExpirePublishedOutbox :many
 WITH due AS MATERIALIZED (
-    SELECT o.id,o.redelivery,($1::boolean[])[k.position::int] AS notification_intake
-    FROM unnest($2::text[]) WITH ORDINALITY AS k(kind,position)
-    JOIN unnest($3::bigint[]) WITH ORDINALITY AS a(seconds,position) USING(position)
-    CROSS JOIN LATERAL (
-        SELECT o.id,o.redelivery FROM outbox o
-        WHERE o.kind=k.kind AND o.published_at<=statement_timestamp()-make_interval(secs=>a.seconds)
-        ORDER BY o.published_at LIMIT 1000
-    ) o
-    ORDER BY o.id LIMIT 1000
+    SELECT o.id,o.redelivery,
+        ($1::boolean[])[array_position($2::text[],o.kind)] AS notification_intake
+    FROM outbox o
+    WHERE o.kind=ANY($2::text[]) AND o.published_at IS NOT NULL
+      AND o.published_at<=statement_timestamp()-make_interval(secs=>(SELECT min(a) FROM unnest($3::bigint[]) a))
+      AND o.published_at<=statement_timestamp()-make_interval(secs=>($3::bigint[])[array_position($2::text[],o.kind)])
+    LIMIT 1000
 ), deleted AS (
     DELETE FROM outbox o USING due d
     WHERE o.id=ANY(ARRAY(SELECT id FROM due)) AND o.id=d.id AND o.redelivery=d.redelivery AND o.published_at IS NOT NULL
@@ -133,8 +130,10 @@ type ExpirePublishedOutboxRow struct {
 	TraceParent   *string
 }
 
-// Each kind reads at most 1000 due rows, oldest first, by (kind, published_at). A row whose notification intake never
-// completed was given up and returns for its abandonment audit; the normal expiry of a delivered event writes none (#413).
+// A sweep removes at most 1000 due rows, found by one read of the retained kinds' expired range in idx_outbox_published
+// (#62): the index bounds each kind by the latest cutoff of any kind, and each row's own kind cutoff and intake flag come
+// from its kind's position in the policy arrays. Every due row goes in some sweep, so the batch takes them in no order. A row whose notification intake never completed was given up and returns for
+// its abandonment audit; the normal expiry of a delivered event writes none (#413).
 func (q *Queries) ExpirePublishedOutbox(ctx context.Context, arg ExpirePublishedOutboxParams) ([]ExpirePublishedOutboxRow, error) {
 	rows, err := q.db.Query(ctx, ExpirePublishedOutbox, arg.NotificationIntake, arg.Kinds, arg.AgeSeconds)
 	if err != nil {

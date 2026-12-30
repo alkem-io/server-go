@@ -124,12 +124,10 @@ WITH rooms AS MATERIALIZED (
     UNION ALL SELECT unnest(ARRAY['CREATE_MESSAGE','DELETE_MESSAGE']) WHERE r.has_timeline AND NOT $4::boolean
     UNION ALL SELECT 'GRANT' WHERE r.is_conversation AND NOT $4::boolean
   ) p
-), numbered AS (
-  SELECT id,privilege,(row_number() OVER (ORDER BY id,privilege)-1)/100 AS batch FROM demands
 ), granted AS MATERIALIZED (
   SELECT v.target,array_agg(v.privilege::text) AS privileges
-  FROM (SELECT array_agg(ROW(n.id,n.privilege)::public.authz_demand) AS requests FROM numbered n GROUP BY n.batch) b
-  CROSS JOIN LATERAL public.authz_evaluate(b.requests,false) v(target,privilege,allowed,proofs)
+  FROM public.authz_evaluate(ARRAY(SELECT ROW(d.id,d.privilege)::public.authz_demand FROM demands d),false)
+   v(target,privilege,allowed,proofs)
   WHERE v.allowed GROUP BY v.target
 ), public_read AS MATERIALIZED (
   SELECT answer.target,answer.allowed

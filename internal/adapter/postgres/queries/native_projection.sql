@@ -65,12 +65,10 @@ WITH RECURSIVE root AS MATERIALIZED (
 ), demands AS (
  SELECT n.id,'READ'::public.authz_privilege AS privilege FROM nodes n
  UNION SELECT f.id,f.privilege FROM fields f
-), numbered AS (
- SELECT d.id,d.privilege,(row_number() OVER (ORDER BY d.id,d.privilege)-1)/250 AS batch FROM demands d
 ), verdict AS MATERIALIZED (
  SELECT v.target,v.privilege
- FROM (SELECT array_agg(ROW(n.id,n.privilege)::public.authz_demand) AS requests FROM numbered n GROUP BY n.batch) b
- CROSS JOIN LATERAL public.authz_evaluate(b.requests,false) v(target,privilege,allowed,proofs)
+ FROM public.authz_evaluate(ARRAY(SELECT ROW(d.id,d.privilege)::public.authz_demand FROM demands d),false)
+  v(target,privilege,allowed,proofs)
  WHERE v.allowed
 ), readable AS MATERIALIZED (
  SELECT n.*,
@@ -96,14 +94,15 @@ SELECT n.id,n.entity_type::text AS entity_type,COALESCE(n.kind::text,'')::text A
  COALESCE(CASE WHEN ('displayName'=ANY(m.fields)) IS NOT TRUE THEN p.display_name END,'')::text AS name,
  COALESCE(CASE WHEN ('tagline'=ANY(m.fields)) IS NOT TRUE THEN p.tagline END,'')::text AS topic,
  COALESCE(edge.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS projected_parent,
- COALESCE(os.id,'00000000-0000-0000-0000-000000000000'::uuid) AS owning_space,
+ -- the owning space counts when the reader has it readable and joined: one array of those spaces, built once (#62)
+ COALESCE(CASE WHEN own.id=ANY(ARRAY(SELECT r.id FROM readable r WHERE r.is_space AND r.joined)) THEN own.id END,
+  '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS owning_space,
  COALESCE(avatar.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS avatar_locator
 FROM targets t JOIN readable n ON n.id=t.id
 LEFT JOIN LATERAL (SELECT p.display_name,p.tagline,p.avatar_file_id FROM profile p WHERE p.entity_id=n.id OFFSET 0) p ON true
 LEFT JOIN masked m ON m.id=n.id
 LEFT JOIN parent edge ON edge.target=n.id AND n.joined
 LEFT JOIN owning_space own ON own.target=n.id AND NOT n.is_space
-LEFT JOIN readable os ON os.id=own.id AND os.joined
 LEFT JOIN LATERAL (
  SELECT l.id FROM link l WHERE l.owner_entity_id=n.id AND l.file_id=p.avatar_file_id
  AND l.role=public.link_protocol_role('mxc_avatar') AND ('avatar'=ANY(m.fields)) IS NOT TRUE

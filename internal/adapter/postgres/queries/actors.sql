@@ -24,9 +24,7 @@ SELECT EXISTS (
 WITH requested AS MATERIALIZED (
     SELECT r.entity_type,cfg.is_actor,cfg.admin_list_privilege,cfg.specialization_table
     FROM (SELECT DISTINCT unnest(sqlc.arg('types')::public.authz_entity_type[]) AS entity_type) r
-    LEFT JOIN LATERAL (
-        SELECT is_actor,admin_list_privilege,specialization_table FROM entity_type_config WHERE entity_type=r.entity_type OFFSET 0
-    ) cfg ON true
+    LEFT JOIN entity_type_config cfg ON cfg.entity_type=r.entity_type
 ), role_question AS MATERIALIZED (
     -- The role by its key; a name that is no role finds none, as before, instead of failing the cast.
     SELECT DISTINCT r.holders_read_privilege AS privilege FROM credential_allowed_role r
@@ -55,11 +53,10 @@ WITH requested AS MATERIALIZED (
         SELECT verification_state,status FROM organization WHERE r.specialization_table='organization' AND id=e.id
           AND (sqlc.narg('verification')::text IS NOT NULL OR sqlc.narg('status')::text IS NOT NULL) LIMIT 1
     ) o ON true
-    LEFT JOIN LATERAL (
-        SELECT kind,status,listed,discovery_scope FROM agent WHERE r.specialization_table='agent' AND id=e.id
+    -- an agent's columns by its key, joined so a small agent table is read once rather than once per candidate (#62)
+    LEFT JOIN agent ag ON r.specialization_table='agent' AND ag.id=e.id
           AND (sqlc.narg('status')::text IS NOT NULL OR sqlc.narg('listed')::boolean IS NOT NULL
-            OR sqlc.narg('discovery_scope')::text IS NOT NULL) LIMIT 1
-    ) ag ON true
+            OR sqlc.narg('discovery_scope')::text IS NOT NULL)
     WHERE (sqlc.narg('terms')::text IS NULL OR p.display_name ILIKE '%'||sqlc.narg('terms')::text||'%'
            OR u.first_name ILIKE '%'||sqlc.narg('terms')::text||'%' OR u.last_name ILIKE '%'||sqlc.narg('terms')::text||'%')
       AND (sqlc.narg('verification')::text IS NULL OR o.verification_state = sqlc.narg('verification')::text)
@@ -110,18 +107,19 @@ WITH requested AS MATERIALIZED (
 ), admission AS MATERIALIZED (
     -- Enter the checked boundary even when no kinds or candidates remain.
     SELECT (SELECT count(*) FROM answers)>=0 AND NOT EXISTS (
-        SELECT FROM requested r LEFT JOIN answers a ON a.target=platform_id() AND a.privilege=r.admin_list_privilege
+        SELECT FROM requested r
         WHERE r.is_actor IS DISTINCT FROM true OR sqlc.narg('platform_role')::text IS NULL
-          AND (r.admin_list_privilege IS NULL OR a.allowed IS DISTINCT FROM true)
+          AND (r.admin_list_privilege IS NULL OR r.admin_list_privilege<>ALL(ARRAY(
+            SELECT a.privilege FROM answers a WHERE a.target=platform_id() AND a.allowed)))
     ) AND (sqlc.narg('platform_role')::text IS NULL OR EXISTS(SELECT FROM role_question q JOIN answers a
         ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed))
       AND (sqlc.narg('email')::text IS NULL AND NULLIF(sqlc.narg(name_or_email)::text,'') IS NULL
-        OR NOT EXISTS(SELECT FROM candidates c WHERE c.email IS NOT NULL AND NOT EXISTS(
-        SELECT FROM answers a WHERE a.target=c.id AND a.privilege='READ_USER_PII' AND a.allowed))) AS admitted
+        OR NOT EXISTS(SELECT FROM candidates c WHERE c.email IS NOT NULL AND c.id NOT IN (
+        SELECT a.target FROM answers a WHERE a.privilege='READ_USER_PII' AND a.allowed))) AS admitted
 ), passing AS MATERIALIZED (
     SELECT w.* FROM windowed w WHERE sqlc.narg('can_accept_transfer')::boolean IS NULL
-        OR EXISTS(SELECT FROM accounts x JOIN answers a ON a.target=x.account AND a.privilege='TRANSFER_RESOURCE_ACCEPT' AND a.allowed
-            WHERE x.actor=w.id)=sqlc.narg('can_accept_transfer')::boolean
+        OR (w.id IN (SELECT x.actor FROM accounts x JOIN answers a ON a.target=x.account
+            AND a.privilege='TRANSFER_RESOURCE_ACCEPT' AND a.allowed))=sqlc.narg('can_accept_transfer')::boolean
 ), page_keys AS MATERIALIZED (
     SELECT w.* FROM passing w CROSS JOIN admission a
     WHERE a.admitted AND (sqlc.narg('can_accept_transfer')::boolean IS NULL OR sqlc.narg('after_handle')::text IS NULL
