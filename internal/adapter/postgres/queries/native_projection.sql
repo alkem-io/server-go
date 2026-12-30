@@ -88,25 +88,31 @@ WITH RECURSIVE root AS MATERIALIZED (
 ), masked AS (
  SELECT f.id,array_agg(f.field) AS fields FROM fields f LEFT JOIN verdict v ON v.target=f.id AND v.privilege=f.privilege
  WHERE v.target IS NULL GROUP BY f.id
+), shown AS MATERIALIZED (
+ -- each returned node's profile and the Matrix locator of its avatar when that field is not masked
+ SELECT n.*,m.fields AS masked_fields,p.display_name,p.tagline,l.id AS locator
+ FROM targets t JOIN readable n ON n.id=t.id
+ LEFT JOIN LATERAL (SELECT p.display_name,p.tagline,p.avatar_file_id FROM profile p WHERE p.entity_id=n.id OFFSET 0) p ON true
+ LEFT JOIN masked m ON m.id=n.id
+ LEFT JOIN LATERAL (SELECT l.id FROM link l WHERE l.owner_entity_id=n.id AND l.file_id=p.avatar_file_id
+  AND l.role=public.link_protocol_role('mxc_avatar') AND ('avatar'=ANY(m.fields)) IS NOT TRUE OFFSET 0) l ON true
+), avatar AS MATERIALIZED (
+ -- the file verdict of every shown avatar, one call for the statement and none without an avatar (#62)
+ SELECT a.locator FROM (SELECT ARRAY(SELECT s.locator FROM shown s WHERE s.locator IS NOT NULL)::uuid[] AS ids) x
+ CROSS JOIN LATERAL public.matrix_media_access(bound_actor(),x.ids) a(locator,file_id,can_read)
+ WHERE cardinality(x.ids)>0 AND a.can_read
 )
 SELECT n.id,n.entity_type::text AS entity_type,COALESCE(n.kind::text,'')::text AS kind,n.parent_id,n.created_at,
  n.is_space::boolean AS is_space,COALESCE(n.joined,false)::boolean AS joined,
- COALESCE(CASE WHEN ('displayName'=ANY(m.fields)) IS NOT TRUE THEN p.display_name END,'')::text AS name,
- COALESCE(CASE WHEN ('tagline'=ANY(m.fields)) IS NOT TRUE THEN p.tagline END,'')::text AS topic,
+ COALESCE(CASE WHEN ('displayName'=ANY(n.masked_fields)) IS NOT TRUE THEN n.display_name END,'')::text AS name,
+ COALESCE(CASE WHEN ('tagline'=ANY(n.masked_fields)) IS NOT TRUE THEN n.tagline END,'')::text AS topic,
  COALESCE(edge.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS projected_parent,
  -- the owning space counts when the reader has it readable and joined: one array of those spaces, built once (#62)
  COALESCE(CASE WHEN own.id=ANY(ARRAY(SELECT r.id FROM readable r WHERE r.is_space AND r.joined)) THEN own.id END,
   '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS owning_space,
- COALESCE(avatar.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS avatar_locator
-FROM targets t JOIN readable n ON n.id=t.id
-LEFT JOIN LATERAL (SELECT p.display_name,p.tagline,p.avatar_file_id FROM profile p WHERE p.entity_id=n.id OFFSET 0) p ON true
-LEFT JOIN masked m ON m.id=n.id
+ COALESCE(CASE WHEN n.locator IN (SELECT a.locator FROM avatar a) THEN n.locator END,
+  '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS avatar_locator
+FROM shown n
 LEFT JOIN parent edge ON edge.target=n.id AND n.joined
 LEFT JOIN owning_space own ON own.target=n.id AND NOT n.is_space
-LEFT JOIN LATERAL (
- SELECT l.id FROM link l WHERE l.owner_entity_id=n.id AND l.file_id=p.avatar_file_id
- AND l.role=public.link_protocol_role('mxc_avatar') AND ('avatar'=ANY(m.fields)) IS NOT TRUE
- AND EXISTS(SELECT FROM public.matrix_media_access(bound_actor(),l.uri) a WHERE a.can_read)
- OFFSET 0
-) avatar ON true
 ORDER BY n.id;

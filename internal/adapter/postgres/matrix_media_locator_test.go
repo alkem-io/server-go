@@ -39,15 +39,6 @@ func TestMatrixMediaSelectsTheExactRoomLocator(t *testing.T) {
 	roomA, roomB := createRoom(outsider), createRoom(viewer)
 
 	viewerCtx := app.WithActor(ctx, app.ActorContext{Requester: viewer, Effective: viewer})
-	readURI := func(uri string) (fileverdict.MatrixRead, error) {
-		var result fileverdict.MatrixRead
-		err := store.WithReadTransaction(viewerCtx, func(ctx context.Context, bound *BoundStore) error {
-			return bound.db.QueryRow(ctx, `SELECT file_id,can_read FROM public.matrix_media_access(bound_actor(),$1)`, uri).
-				Scan(&result.FileID, &result.CanRead)
-		})
-		return result, err
-	}
-
 	hash := sha256.Sum256([]byte("imported image"))
 	_, err := pool.Exec(ctx, `INSERT INTO blob(content_hash,name,size,committed) VALUES($1,'matrix-fixture',14,true)`, hash[:])
 	require.NoError(t, err)
@@ -93,11 +84,7 @@ func TestMatrixMediaSelectsTheExactRoomLocator(t *testing.T) {
 	plant(roomB, fileB, locatorB, "mxc", legacyURI)
 	wantA := fileverdict.MatrixRead{FileID: fileA, CanRead: true}
 	wantB := fileverdict.MatrixRead{FileID: fileB, CanRead: true}
-	found, err := readURI(legacyURI)
-	require.NoError(t, err)
-	require.Equal(t, wantB, found, "a unique legacy URI still resolves")
-
-	found, err = store.ReadMatrixMedia(viewerCtx, locatorB)
+	found, err := store.ReadMatrixMedia(viewerCtx, locatorB)
 	require.NoError(t, err)
 	require.Equal(t, wantB, found, "the canonical locator ID resolves the stored legacy URI")
 	found, err = store.ReadMatrixMedia(viewerCtx, locatorA)
@@ -118,9 +105,26 @@ func TestMatrixMediaSelectsTheExactRoomLocator(t *testing.T) {
 	found, err = store.ReadMatrixMedia(viewerCtx, avatar)
 	require.NoError(t, err)
 	require.Equal(t, wantAvatar, found, "exact avatar locators still use the actor face")
-	found, err = readURI(avatarURI)
-	require.NoError(t, err)
-	require.Equal(t, wantAvatar, found, "a unique actor avatar URI still resolves")
+	set := map[uuid.UUID]fileverdict.MatrixRead{}
+	require.NoError(t, store.WithReadTransaction(viewerCtx, func(ctx context.Context, bound *BoundStore) error {
+		rows, err := bound.db.Query(ctx, `SELECT locator,file_id,can_read FROM public.matrix_media_access(bound_actor(),$1)`,
+			[]uuid.UUID{locatorB, locatorA, avatar, uuid.New()})
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var locator uuid.UUID
+			var read fileverdict.MatrixRead
+			if err := rows.Scan(&locator, &read.FileID, &read.CanRead); err != nil {
+				return err
+			}
+			set[locator] = read
+		}
+		return rows.Err()
+	}))
+	require.Equal(t, map[uuid.UUID]fileverdict.MatrixRead{locatorB: wantB, avatar: wantAvatar, locatorA: {FileID: fileA}}, set,
+		"one call answers each locator as it answers alone, and an unknown locator returns no row")
 
 	envelopes := matrixclient.Envelopes{IDs: matrixclient.MatrixIDs{Server: "platform.test"}}
 	writer := app.NativeMessageService{Repository: store.NativeMessageWriter(envelopes)}

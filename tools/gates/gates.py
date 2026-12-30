@@ -341,7 +341,9 @@ def evaluator_calls():
     calls = []
     for path in filter(None, r.stdout.decode('utf-8', 'surrogateescape').split('\0')):
         name = path.rsplit('/', 1)[-1]
-        if name.endswith(('_test.go', '.md')) or (name.startswith('test_') and name.endswith('.py')):
+        # A numbered migration defines evaluator functions, as db/schema.sql does; it serves no request.
+        if name.endswith(('_test.go', '.md')) or (name.startswith('test_') and name.endswith('.py')) \
+                or MIGRATION_FILE.fullmatch(path):
             continue
         text = g.head_text(path)
         sql_text, code = go_blanked(text) if name.endswith(('.go', '.c', '.h')) else (text, text)

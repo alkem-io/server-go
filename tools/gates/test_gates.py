@@ -298,6 +298,12 @@ class AuthzSinglePathProbes(Fixture):
         for snapshot in ('worktree', 'index'):
             self.gates('authz-single-path', ok=True, snapshot=snapshot)
 
+    def test_a_migration_may_define_an_evaluator_function(self):
+        self.write('migrations/0002_media.up.sql', 'CREATE FUNCTION matrix_media_access(a uuid,m text[])\n'
+                   'RETURNS SETOF record AS $$ SELECT authz_evaluate(d, false) $$;\n')
+        self.git('add', '-A')
+        self.gates('authz-single-path', ok=True)
+
     def test_sql_comments_do_not_count(self):
         self.write('queries/example.sql', '-- authz_evaluate(demands, false)\n'
                    '/* authz_holders(target, privilege) */\nSELECT 1;\n')
