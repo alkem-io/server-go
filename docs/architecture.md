@@ -250,56 +250,71 @@ the owning service, and authorization in the database.
 
 #### Gateway routing
 
-This table is the one description of the gateway's routes; the other pages link here. It is read router by
-router from `deploy/dev/traefik.yml`, the development gateway, which a deployment's gateway follows; a pull
-request that changes that file updates this table. Of overlapping routers the one with the higher priority wins,
-and without a priority the longer rule wins (Traefik's default): a Matrix `OPTIONS` preflight (210) takes
-`matrix-options`, a media request (200) `matrix-media`, and discovery and login (300) `matrix-discovery`, ahead of
-`matrix` (100). "Removed" lists the request headers the gateway clears before forwarding; a header a ForwardAuth
-endpoint sets reaches the backend. Every router except `kratos`, `hydra`, `collabora` and `client` also clears a
-client-supplied `X-Correlation-ID`.
+The tables below are copied from `deploy/dev/traefik.yml`, the development gateway; a pull request that changes
+that file updates them. Read them with Traefik's rules: of the routers whose rule matches, the one with the higher
+priority wins, and without a priority the longer rule wins; middlewares run in the order listed; a custom request
+header set to `''` is removed; a ForwardAuth middleware copies the listed `authResponseHeaders` from its answer onto
+the forwarded request. The service `core` is Core's public listener (`PORT`) and `core-private` its internal
+listener (`CORE_INTERNAL_ADDRESS`).
 
-| Router | Priority | Matches | ForwardAuth | Removed before forwarding | Rewrite | Backend |
-|---|---|---|---|---|---|---|
-| `graphql` |  | `/api/private/graphql, /graphql` | `/internal/forward-auth/app` sets `X-Alkemio-Request-Context` | — | path → `/internal/app/graphql` | Core internal |
-| `core` |  | `(/api/private/…, /api/public/…, /api/auth/…, /api/oidc/…, /healthz) and not /api/private/graphql and not /api/oidc/hook and not /api/private/rest/storage/file/by-reference and not /api/private/rest/storage/document/… and not /api/private/rest/document/…` | none | — | — | Core public |
-| `oidc-end-session` |  | `GET and (/oidc/end_session, /v1/oidc/end_session)` | none | — | — | Core public |
-| `mcp` |  | `/rest/mcp` | none | — | — | Core public |
-| `matrix-discovery` | 300 | `/.well-known/matrix/client, /.well-known/matrix/server, /_matrix/client/versions, /_matrix/client/v3/register, /_matrix/client/v1/auth_metadata, /_matrix/client/unstable/org.matrix.msc2965/auth_metadata, ~^/_matrix/client/(r0\|v3)/login(/sso/(redirect\|callback))?$` | none | — | `r0` → `v3` | Core public |
-| `matrix-openid` | 300 | `/_matrix/federation/v1/openid/userinfo` | none | — | — | Core public |
-| `cleverbase-callback` |  | `GET and /oauth/cleverbase/callback` | none | `X-Alkemio-Actor-Id` | — | File |
-| `calendar-ics` |  | `GET and ~^/calendar/event/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/ics$` | none | — | — | Core public |
-| `matrix` | 100 | `/_matrix/client, /_matrix/client/…` | `/internal/forward-auth/matrix` sets `X-Alkemio-Matrix-Identity`, `X-Alkemio-Request-Context` | `Cookie` | `r0` → `v3` | Core internal |
-| `matrix-options` | 210 | `OPTIONS and (/_matrix/client/…, /_matrix/media/v3/upload, /_matrix/media/r0/upload)` | none | `Authorization`, `Cookie`, `X-Alkemio-Actor-Id`, `X-Alkemio-Matrix-Identity`, `X-Alkemio-Request-Context` | `r0` → `v3` | Core internal |
-| `matrix-media` | 200 | `/_matrix/client/v1/media/…, /_matrix/media/v3/upload, /_matrix/media/r0/upload` | `/internal/forward-auth/matrix` sets `X-Alkemio-Request-Context` | `Authorization`, `Cookie`, `X-Alkemio-Actor-Id`, `X-Alkemio-Matrix-Identity` | `r0` → `v3` | File |
-| `kratos-login` |  | `POST and /ory/kratos/public/self-service/login` | none | — | — | Core public |
-| `kratos` |  | `/ory/kratos/public/…` | none | — | strips `/ory/kratos/public` | Kratos |
-| `hydra-revocation` | 300 | `POST and /hydra/oauth2/revoke` | none | — | path → `/api/oidc/revoke` | Core public |
-| `hydra` |  | `/hydra/…` | none | — | strips `/hydra` | Hydra |
-| `collaboration` |  | `/collab/…` | `/internal/forward-auth` sets `X-Alkemio-Actor-Id` | — | — | Collaboration |
-| `collabora` |  | `/browser/…, /cool/…, /hosting/discovery, /hosting/capabilities` | none | — | — | Collabora |
-| `file` |  | `/api/files/…, /api/storage/…, /api/private/rest/storage/file/by-reference` | none | `Cookie`, `X-Alkemio-Actor-Id` | — | File |
-| `file-download` | 200 | `(GET, HEAD) and (/api/files/…, /api/private/rest/storage/file/by-reference)` | `/internal/forward-auth` sets `X-Alkemio-Actor-Id` | `Authorization`, `Cookie`, `X-Alkemio-Matrix-Identity` | — | File |
-| `document-pdf` |  | `GET and ~^/api/private/rest/document/[0-9A-Fa-f-]{36}/pdf$` | `/internal/forward-auth` sets `X-Alkemio-Actor-Id` | `Authorization`, `Cookie`, `X-Alkemio-Matrix-Identity` | — | File |
-| `wopi` |  | `/wopi/…` | none | `Cookie`, `X-Alkemio-Actor-Id` | — | File |
-| `wopi-actor` | 100 | `/wopi/token, ~^/wopi/files/[^/]+/lock-status$` | `/internal/forward-auth` sets `X-Alkemio-Actor-Id` | `Cookie` | — | File |
-| `file-legacy-document` |  | `~^/api/private/rest/storage/document/[0-9A-Fa-f-]{36}$` | none | — | `301` to `/api/files/{id}` | File |
-| `client` | 1 | `/… and not /rest/internal/… and not /internal/… and not /collab/… and not /_matrix/federation/…` | none | — | — | web client |
+| Router | Rule | Priority | Middlewares, in order | Service |
+|---|---|---|---|---|
+| `graphql` | `` Path(`/api/private/graphql`) \|\| Path(`/graphql`) `` | — | `clear-correlation`, `graphql-clear-context`, `graphql-identity`, `graphql-upstream-path` | `core-private` |
+| `core` | `` (PathPrefix(`/api/private/`) \|\| PathPrefix(`/api/public/`) \|\| PathPrefix(`/api/auth/`) \|\| PathPrefix(`/api/oidc/`) \|\| Path(`/healthz`)) && !Path(`/api/private/graphql`) && !Path(`/api/oidc/hook`) && !Path(`/api/private/rest/storage/file/by-reference`) && !PathPrefix(`/api/private/rest/storage/document/`) && !PathPrefix(`/api/private/rest/document/`) `` | — | `clear-correlation` | `core` |
+| `oidc-end-session` | `` Method(`GET`) && (Path(`/oidc/end_session`) \|\| Path(`/v1/oidc/end_session`)) `` | — | `clear-correlation` | `core` |
+| `mcp` | `` Path(`/rest/mcp`) `` | — | `clear-correlation` | `core` |
+| `matrix-discovery` | `` Path(`/.well-known/matrix/client`) \|\| Path(`/.well-known/matrix/server`) \|\| Path(`/_matrix/client/versions`) \|\| Path(`/_matrix/client/v3/register`) \|\| Path(`/_matrix/client/v1/auth_metadata`) \|\| Path(`/_matrix/client/unstable/org.matrix.msc2965/auth_metadata`) \|\| PathRegexp(`^/_matrix/client/(r0\|v3)/login(/sso/(redirect\|callback))?$`) `` | 300 | `clear-correlation`, `matrix-wire-version` | `core` |
+| `matrix-openid` | `` Path(`/_matrix/federation/v1/openid/userinfo`) `` | 300 | `clear-correlation` | `core` |
+| `cleverbase-callback` | `` Method(`GET`) && Path(`/oauth/cleverbase/callback`) `` | — | `clear-correlation`, `file-clear-actor` | `file` |
+| `calendar-ics` | `` Method(`GET`) && PathRegexp(`^/calendar/event/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/ics$`) `` | — | `clear-correlation` | `core` |
+| `matrix` | `` Path(`/_matrix/client`) \|\| PathPrefix(`/_matrix/client/`) `` | 100 | `clear-correlation`, `matrix-clear-context`, `matrix-wire-version`, `matrix-identity`, `matrix-strip-cookie` | `core-private` |
+| `matrix-options` | `` Method(`OPTIONS`) && (PathPrefix(`/_matrix/client/`) \|\| Path(`/_matrix/media/v3/upload`) \|\| Path(`/_matrix/media/r0/upload`)) `` | 210 | `clear-correlation`, `file-clear-actor`, `matrix-clear-context`, `matrix-wire-version`, `file-strip-credentials` | `core-private` |
+| `matrix-media` | `` PathPrefix(`/_matrix/client/v1/media/`) \|\| Path(`/_matrix/media/v3/upload`) \|\| Path(`/_matrix/media/r0/upload`) `` | 200 | `clear-correlation`, `file-clear-actor`, `matrix-clear-context`, `matrix-wire-version`, `matrix-identity`, `file-strip-credentials` | `file` |
+| `kratos-login` | `` Method(`POST`) && Path(`/ory/kratos/public/self-service/login`) `` | — | `clear-correlation` | `core` |
+| `kratos` | `` PathPrefix(`/ory/kratos/public/`) `` | — | `kratos-prefix` | `kratos` |
+| `hydra-revocation` | `` Method(`POST`) && Path(`/hydra/oauth2/revoke`) `` | 300 | `clear-correlation`, `hydra-revocation-path` | `core` |
+| `hydra` | `` PathPrefix(`/hydra/`) `` | — | `hydra-prefix` | `hydra` |
+| `collaboration` | `` PathPrefix(`/collab/`) `` | — | `clear-correlation`, `collaboration-clear-actor`, `collaboration-identity` | `collaboration` |
+| `collabora` | `` PathPrefix(`/browser/`) \|\| PathPrefix(`/cool/`) \|\| Path(`/hosting/discovery`) \|\| Path(`/hosting/capabilities`) `` | — | — | `collabora` |
+| `file` | `` PathPrefix(`/api/files/`) \|\| PathPrefix(`/api/storage/`) \|\| Path(`/api/private/rest/storage/file/by-reference`) `` | — | `clear-correlation`, `file-clear-actor`, `file-strip-cookie` | `file` |
+| `file-download` | `` (Method(`GET`) \|\| Method(`HEAD`)) && (PathPrefix(`/api/files/`) \|\| Path(`/api/private/rest/storage/file/by-reference`)) `` | 200 | `clear-correlation`, `file-clear-actor`, `file-identity`, `file-strip-credentials` | `file` |
+| `document-pdf` | `` Method(`GET`) && PathRegexp(`^/api/private/rest/document/[0-9A-Fa-f-]{36}/pdf$`) `` | — | `clear-correlation`, `file-clear-actor`, `file-identity`, `file-strip-credentials` | `file` |
+| `wopi` | `` PathPrefix(`/wopi/`) `` | — | `clear-correlation`, `file-clear-actor`, `file-strip-cookie` | `file` |
+| `wopi-actor` | `` Path(`/wopi/token`) \|\| PathRegexp(`^/wopi/files/[^/]+/lock-status$`) `` | 100 | `clear-correlation`, `file-clear-actor`, `file-identity`, `file-strip-cookie` | `file` |
+| `file-legacy-document` | `` PathRegexp(`^/api/private/rest/storage/document/[0-9A-Fa-f-]{36}$`) `` | — | `clear-correlation`, `file-legacy-document` | `file` |
+| `client` | `` PathPrefix(`/`) && !PathPrefix(`/rest/internal/`) && !PathPrefix(`/internal/`) && !PathPrefix(`/collab/`) && !PathPrefix(`/_matrix/federation/`) `` | 1 | — | `client` |
 
-What this means for each backend:
+| Middleware | Configuration |
+|---|---|
+| `clear-correlation` | headers: customRequestHeaders `X-Correlation-ID: ''` |
+| `matrix-wire-version` | replacePathRegex: regex `^/_matrix/(client\|media)/r0/(.*)$`, replacement `/_matrix/${1}/v3/${2}` |
+| `matrix-clear-context` | headers: customRequestHeaders `X-Alkemio-Request-Context: ''`, `X-Alkemio-Matrix-Identity: ''` |
+| `matrix-identity` | forwardAuth: address `{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}/internal/forward-auth/matrix`, trustForwardHeader `false`, preserveRequestMethod `false`, authResponseHeaders `X-Request-ID`, `X-Alkemio-Request-Context`, `X-Alkemio-Matrix-Identity`, addAuthCookiesToResponse `{{ env "OIDC_SESSION_COOKIE_NAME" }}` |
+| `file-strip-credentials` | headers: customRequestHeaders `Cookie: ''`, `Authorization: ''`, `X-Alkemio-Matrix-Identity: ''` |
+| `file-strip-cookie` | headers: customRequestHeaders `Cookie: ''` |
+| `matrix-strip-cookie` | headers: customRequestHeaders `Cookie: ''` |
+| `graphql-clear-context` | headers: customRequestHeaders `X-Alkemio-Request-Context: ''` |
+| `graphql-identity` | forwardAuth: address `{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}/internal/forward-auth/app`, trustForwardHeader `false`, preserveRequestMethod `false`, authResponseHeaders `X-Request-ID`, `X-Alkemio-Request-Context`, addAuthCookiesToResponse `{{ env "OIDC_SESSION_COOKIE_NAME" }}` |
+| `graphql-upstream-path` | replacePath: path `/internal/app/graphql` |
+| `file-legacy-document` | redirectRegex: regex `^(https?://[^/]+)/api/private/rest/storage/document/([0-9A-Fa-f-]{36})$`, replacement `${1}/api/files/${2}`, permanent `true` |
+| `kratos-prefix` | stripPrefix: prefixes `/ory/kratos/public` |
+| `hydra-revocation-path` | replacePath: path `/api/oidc/revoke` |
+| `hydra-prefix` | stripPrefix: prefixes `/hydra` |
+| `file-clear-actor` | headers: customRequestHeaders `X-Alkemio-Actor-Id: ''` |
+| `file-identity` | forwardAuth: address `{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}/internal/forward-auth`, trustForwardHeader `false`, authResponseHeaders `X-Request-ID`, `X-Alkemio-Actor-Id`, addAuthCookiesToResponse `{{ env "OIDC_SESSION_COOKIE_NAME" }}` |
+| `collaboration-clear-actor` | headers: customRequestHeaders `X-Alkemio-Actor-Id: ''` |
+| `collaboration-identity` | forwardAuth: address `{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}/internal/forward-auth`, trustForwardHeader `false`, authResponseHeaders `X-Request-ID`, `X-Alkemio-Actor-Id`, addAuthCookiesToResponse `{{ env "OIDC_SESSION_COOKIE_NAME" }}` |
 
-- **No ForwardAuth.** Core's public routes (sessions, OIDC, MCP, Matrix discovery and login, the Kratos login
-  proxy, Hydra token revocation) authenticate inside Core or need no identity. A Matrix `OPTIONS` preflight is
-  answered on Core's internal listener without admission (`cmd/core/matrix_gateway.go`). File's uploads
-  (`PUT /api/storage/…`, router `file`) carry the upload token Core signed instead of an actor header, and
-  Collabora's WOPI callbacks (router `wopi`) carry their WOPI access token.
-- **ForwardAuth.** Admission (`internal/adapter/http/middleware/`) resolves the caller as
-  [Identity and sessions](identity-and-sessions.md#admission) describes and returns the result as the headers
-  the table lists, which the gateway copies onto the forwarded request. A request is admitted once;
-  downstream handlers use the forwarded identity and do not validate the session again. The Matrix endpoint
-  applies the Matrix client API's own admission
-  ([Messaging and Matrix](messaging-and-matrix.md#how-a-request-is-admitted)). What each header carries is in
-  [Identity and sessions](identity-and-sessions.md#forwardauth-endpoints).
+| Service | URL |
+|---|---|
+| `core` | `{{ env "DEV_CORE_UPSTREAM" }}` |
+| `core-private` | `{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}` |
+| `client` | `{{ env "DEV_CLIENT_UPSTREAM" }}` |
+| `kratos` | `http://kratos:4433` |
+| `hydra` | `http://hydra:4444` |
+| `collaboration` | `http://collaboration:4006` |
+| `collabora` | `http://collabora:9980` |
+| `file` | `http://file:4003` |
 
 ### 2. The operation
 

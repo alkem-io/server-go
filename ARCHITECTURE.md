@@ -35,8 +35,8 @@ See [Data stores and brokers](docs/architecture.md#data-stores-and-brokers).
 
 ## Request flow
 
-1. **Admission.** For each identity-bearing route the gateway calls a ForwardAuth endpoint on Core's internal
-   listener once per request ([gateway routing](docs/architecture.md#gateway-routing)). Core
+1. **Admission.** On the routes that have one, the gateway's ForwardAuth middleware calls an endpoint on Core's
+   internal listener ([gateway routing](docs/architecture.md#gateway-routing)). Core
    resolves the caller and returns the identity as a header on the forwarded request. Downstream handlers use
    that identity and do not validate the session again.
 2. **Operation.** GraphQL resolvers delegate to application services in `internal/app/`, which call ports

@@ -35,7 +35,7 @@ Each provider is a JSON profile in `deploy/dev/kratos/oidc/` with a Jsonnet clai
 
 ### Login attempt limiting
 
-The gateway routes `POST /ory/kratos/public/self-service/login` to core rather than to Kratos. Core counts the attempt in Redis by login identifier and by client address, then proxies the request to Kratos (`cmd/core/identity_login_backoff.go`, `internal/app/identity_service_backoff.go`). Each counter lasts 120 seconds from its first attempt. More than 10 attempts for an identifier or more than 20 from an address are refused with the remaining wait time. A Kratos web hook after a successful password login (`deploy/dev/kratos/hooks.json`) calls core's internal listener at `/internal/kratos/login-backoff/after-login` to reset the counters; the hook carries no key or token. When the counters cannot be reached, the attempt goes to Kratos unchanged.
+A password login, `POST /ory/kratos/public/self-service/login`, reaches core rather than Kratos (router `kratos-login` in the [gateway routing tables](architecture.md#gateway-routing)). Core counts the attempt in Redis by login identifier and by client address, then proxies the request to Kratos (`cmd/core/identity_login_backoff.go`, `internal/app/identity_service_backoff.go`). Each counter lasts 120 seconds from its first attempt. More than 10 attempts for an identifier or more than 20 from an address are refused with the remaining wait time. A Kratos web hook after a successful password login (`deploy/dev/kratos/hooks.json`) calls core's internal listener at `/internal/kratos/login-backoff/after-login` to reset the counters; the hook carries no key or token. When the counters cannot be reached, the attempt goes to Kratos unchanged.
 
 The same hook file requires a verified address before a password or passkey login completes.
 
@@ -87,13 +87,13 @@ Consent for a client that receives `alkemio_actor_id` requires the Kratos identi
 
 The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On a code exchange, a grant of Core's client that carries an actor ID must name the subject's linked actor, admitted at the original sign-in instant, and a Matrix device grant becomes live (its sign-in was admitted at login, just before consent). On refresh the hook verifies the Hydra registration: Core's clients must still match their declaration and consent rule, and a grant that carries an actor ID or a Matrix device requires current actor admission at its original sign-in instant. A grant of a deployment-managed client whose subject is linked to an actor is admitted the same way at both steps. If the linked actor has changed, the hook reissues the claims with the current actor ID.
 
-The gateway does not route `/api/oidc/hook` to core. Hydra calls it on core's public listener directly, over the private network, and the call carries no key or token.
+No gateway router serves `/api/oidc/hook` (the `core` router excludes it; [gateway routing tables](architecture.md#gateway-routing)). Hydra calls it on core's public listener directly, over the private network, and the call carries no key or token.
 
 A login or consent challenge that Hydra no longer has — unknown, already handled or expired — redirects the browser to the sign-in screen (`/login?app_signin=failed`), where the person can start again (`internal/adapter/hydra/admin.go`, `internal/adapter/http/oidc_provider_handlers.go`). A logout challenge is not treated this way: an unknown one answers `400 invalid_challenge`. A provider failure answers `503`.
 
 ### Token revocation
 
-The gateway sends `POST /hydra/oauth2/revoke` to core's `/api/oidc/revoke` instead of to Hydra (`deploy/dev/traefik.yml`, `internal/adapter/http/oidc_revocation.go`). Core forwards the request to Hydra's revocation endpoint at `HYDRA_PUBLIC_INTERNAL_URL`, with one exception. When Matrix is configured and the request is a public-client form request (`client_id` and `token`, no `Authorization` header) for a live access or refresh token of a Matrix device grant, core revokes the whole device instead (`internal/app/oidc_matrix_revocation.go`):
+`POST /hydra/oauth2/revoke` reaches core's `/api/oidc/revoke` instead of Hydra (router `hydra-revocation` in the [gateway routing tables](architecture.md#gateway-routing); `internal/adapter/http/oidc_revocation.go`). Core forwards the request to Hydra's revocation endpoint at `HYDRA_PUBLIC_INTERNAL_URL`, with one exception. When Matrix is configured and the request is a public-client form request (`client_id` and `token`, no `Authorization` header) for a live access or refresh token of a Matrix device grant, core revokes the whole device instead (`internal/app/oidc_matrix_revocation.go`):
 
 1. It introspects the token and finds the device grant it belongs to.
 2. It enqueues `identity.matrix_device.revoke.v1` for the device's actor, so that the revocation is retried by the `matrix-device-revocation` consumer if the next step fails.
@@ -210,7 +210,7 @@ The deadline is the earliest covering rule's start plus 14 days. After the deadl
 
 ## Gateway admission and the forwarded identity
 
-The gateway authenticates each request once and forwards the result. Services behind it act on the forwarded identity and do not repeat the check.
+On the routes that call a ForwardAuth endpoint, the gateway authenticates the request once and forwards the result, and the service behind it acts on the forwarded identity without repeating the check. Which routes those are is in the [gateway routing tables](architecture.md#gateway-routing).
 
 ### Core's two listeners
 
@@ -239,10 +239,8 @@ A failed admission returns its `401`, `403` or `503` (Matrix errors on the Matri
 
 ### Routes
 
-Which public path goes through which ForwardAuth endpoint to which backend, and which headers the gateway
-removes on the way, is the [gateway routing table](architecture.md#gateway-routing). The gateway clears every
-forwarded identity header a client sent before it calls ForwardAuth, so the value a service receives is always
-the one core produced.
+Each router's middlewares, the ForwardAuth endpoint it calls if any, the headers it removes and its backend are
+in the [gateway routing tables](architecture.md#gateway-routing).
 
 ### What the services do with it
 
@@ -255,7 +253,7 @@ the one core produced.
 The forwarded headers are assertions, not credentials: they are not signed, and the internal listeners do not authenticate their callers. The services are built to run behind the gateway on a private network. A deployment must therefore ensure that:
 
 - only the gateway and the platform's own services can reach core's internal listener, `cmd/file` and `cmd/collaboration`;
-- every public route to those services clears the forwarded identity headers a client sent, and every identity-bearing one then calls ForwardAuth, as the [gateway routing table](architecture.md#gateway-routing) shows;
+- a public route to those services removes any forwarded identity header a client sent, and sets a trusted value only through a ForwardAuth middleware (the [gateway routing tables](architecture.md#gateway-routing) list the development gateway's routers);
 - Kratos and Hydra reach core's hook endpoints over the same private network: Kratos's login hook on the internal listener, Hydra's token hook on the public listener without passing the gateway.
 
 Client addresses follow the same rule. Core believes `X-Forwarded-For` only when the TCP peer is inside `TRUSTED_PROXY_CIDRS`, and examines at most `TRUSTED_PROXY_MAX_HOPS` entries from the right. With no trusted proxy configured the forwarded address is ignored and the client is the TCP peer.

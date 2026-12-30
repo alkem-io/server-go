@@ -31,8 +31,9 @@ metadata, stream content, save, and lock the file.
 ```
 
 1. **Token issuance** (`POST /wopi/token`) — the only actor-facing endpoint.
-   Identity arrives as the `X-Alkemio-Actor-Id` header (set by Traefik's
-   `alkemio-resolve` forwardAuth). The service looks up the document in
+   Identity arrives as the `X-Alkemio-Actor-Id` header, set by the gateway's
+   `file-identity` forwardAuth on the `wopi-actor` router, which also serves the
+   lock-status route ([gateway routing tables](../../../docs/architecture.md#gateway-routing)). The service looks up the document in
    file-service, checks `read` (required) and `update-content` (optional →
    determines read-only vs. read/write) against the authorization service,
    then returns an opaque `access_token`, the `WOPISrc`, and a fully-built

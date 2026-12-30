@@ -26,10 +26,10 @@ tests.
 
 - Core serves a public router and an internal router on a separate address. File and Collaboration follow
   the same public/internal split.
-- GraphQL has one endpoint under two public paths, `/api/private/graphql` and `/graphql`. The gateway admits
-  both, attaches the caller's identity and forwards to `/internal/app/graphql` on Core's internal listener
-  ([gateway routing](../../../docs/architecture.md#gateway-routing)). Core's public router mounts both too (`cmd/core/main.go`) and refuses `/graphql`
-  when it arrives with `X-Forwarded-Prefix: /api/public`.
+- GraphQL has one endpoint under two public paths, `/api/private/graphql` and `/graphql`; how the gateway
+  routes them is in the [gateway routing tables](../../../docs/architecture.md#gateway-routing) (router
+  `graphql`). Core's public router mounts both too (`cmd/core/main.go`) and refuses `/graphql` when it arrives
+  with `X-Forwarded-Prefix: /api/public`.
 - Core calls File at `FILE_INTERNAL_URL` and Collaboration at `COLLAB_EDIT_URL`.
 - File calls Core at `CORE_INTERNAL_URL`; Collaboration calls Core at `AUTH_SERVICE_URL`. Both ask Core's
   internal listener for verdicts: `POST /internal/authz/file`, `POST /internal/authz/entity` and, for live sessions,

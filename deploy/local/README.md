@@ -184,7 +184,7 @@ every command.
 | Service | Role |
 |---|---|
 | `traefik` | gateway on :3400; routes from `deploy/dev/traefik.yml` |
-| `core` | the server: GraphQL, identity and OIDC, the Matrix client API, the seed, the outbox relay. The gateway admits each GraphQL, Matrix, file and collaboration request once through Core's private listener, and handlers use the forwarded identity |
+| `core` | the server: GraphQL, identity and OIDC, the Matrix client API, the seed, the outbox relay. Which routes the gateway admits through Core's internal listener is in the [gateway routing tables](../../docs/architecture.md#gateway-routing) |
 | `file` | file storage, previews and WOPI |
 | `client` | client-web, branch `develop` |
 | `kratos`, `hydra` | identities and passwords; OAuth/OIDC tokens |
