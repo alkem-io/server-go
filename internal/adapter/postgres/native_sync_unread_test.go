@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -402,16 +404,31 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	require.Contains(t, string(request(http.MethodPut, long, `{"pattern":"`+strings.Repeat("é", 256)+`","actions":["notify"]}`,
 		http.StatusRequestEntityTooLarge)), "M_TOO_LARGE")
 	request(http.MethodPut, long, `{"pattern":"`+strings.Repeat("é", 255)+`","actions":["notify"]}`, http.StatusOK)
-	for i := range 98 {
-		request(http.MethodPut, fmt.Sprintf("/v3/pushrules/global/content/filler-%d", i), `{"pattern":"zzfiller","actions":[]}`, http.StatusOK)
+	// The 98 other rules are stored in one write and removed in one. As 98 requests each way, they churned the row enough
+	// that PostgreSQL planned the test's later keyed reads of entity_actor_attribute as scans.
+	fillers := func(rules []kind.PushRule) {
+		const key = `k.id=a.attribute_type_id AND k.namespace='native' AND k.kind='actor_state' AND k.name='push_rules'
+		 AND a.entity_id=$1 AND a.actor_id=$1 AND a.state_key=$1::text`
+		var value []byte
+		require.NoError(t, pool.QueryRow(ctx, `SELECT a.value FROM entity_actor_attribute a JOIN attribute_type k ON `+key, viewer).Scan(&value))
+		var stored kind.PushSettings
+		require.NoError(t, json.Unmarshal(value, &stored))
+		stored.Content = append(slices.DeleteFunc(stored.Content, func(rule kind.PushRule) bool { return strings.HasPrefix(rule.ID, "filler-") }), rules...)
+		value, err := json.Marshal(stored)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `UPDATE entity_actor_attribute a SET value=$2::jsonb,updated_at=now() FROM attribute_type k WHERE `+key, viewer, value)
+		require.NoError(t, err)
 	}
+	var others []kind.PushRule
+	for i := range 98 {
+		others = append(others, kind.PushRule{ID: fmt.Sprintf("filler-%d", i), Enabled: true, Actions: []any{}, Pattern: "zzfiller"})
+	}
+	fillers(others)
 	require.Contains(t, string(request(http.MethodPut, "/v3/pushrules/global/content/one-too-many", `{"pattern":"zz","actions":[]}`,
 		http.StatusRequestEntityTooLarge)), "M_TOO_LARGE")
 	request(http.MethodPut, long, `{"pattern":"longword","actions":["notify"]}`, http.StatusOK)
 	request(http.MethodDelete, long, "", http.StatusOK)
-	for i := range 98 {
-		request(http.MethodDelete, fmt.Sprintf("/v3/pushrules/global/content/filler-%d", i), "", http.StatusOK)
-	}
+	fillers(nil)
 	var listed struct {
 		Global map[string][]struct {
 			RuleID string `json:"rule_id"`
