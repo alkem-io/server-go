@@ -183,7 +183,7 @@ With `ENABLE_NON_INTERACTIVE_LOGIN=true`, `POST /api/auth/non-interactive-login`
 
 ## Admission
 
-One chain (`middleware.Auth` in `internal/adapter/http/middleware/auth.go`) resolves the actor for GraphQL on Core's public listener and for the ForwardAuth endpoints `/internal/forward-auth/app` and `/internal/forward-auth` (`forwardAuth` in `forward_auth.go`); the forwarded GraphQL mount takes the actor from the header those endpoints set, and the Matrix endpoint has its own chain, which shares the session resolution. The chain tries, in order:
+One chain (`middleware.Auth` in `internal/adapter/http/middleware/auth.go`) resolves the actor for GraphQL on Core's public listener and for the ForwardAuth endpoints `/internal/forward-auth/app` and `/internal/forward-auth` (`forwardAuth` in `forward_auth.go`); the forwarded GraphQL mount takes the actor from the `X-Alkemio-Request-Context` header `/internal/forward-auth/app` sets, and the Matrix endpoint has its own chain, which shares the session resolution. The chain tries, in order:
 
 1. The session cookie. A valid session yields its actor.
 2. A bearer token, when an `Authorization` header is present: a Hydra token, or a development token when those are enabled.
