@@ -2214,16 +2214,20 @@ WITH RECURSIVE gate AS MATERIALIZED (
 ), scope AS (
  SELECT e.id FROM gate g JOIN entity e ON g.readable AND e.id=$2::uuid
  UNION ALL
- SELECT c.id FROM scope s JOIN entity c ON c.parent_id=s.id AND c.id<>c.parent_id
+ SELECT c.id FROM scope s CROSS JOIN LATERAL (SELECT id,entity_type FROM entity WHERE parent_id=s.id AND id<>parent_id OFFSET 0) c
  WHERE $3::boolean OR c.entity_type<>'space'
 ), buckets AS MATERIALIZED (
- SELECT s.id FROM scope s JOIN storage_bucket b ON b.entity_id=s.id
+ SELECT b.entity_id AS id FROM storage_bucket b WHERE b.entity_id=ANY(ARRAY(SELECT s.id FROM scope s))
+), stored AS MATERIALIZED (
+ SELECT f.id FROM file f WHERE $1::boolean AND f.bucket_id=ANY(ARRAY(SELECT b.id FROM buckets b))
+), carried AS MATERIALIZED (
+ -- a file a document carries as its content or an attestation as its payload is not user-facing
+ SELECT d.content_file_id AS id FROM document d WHERE d.content_file_id=ANY(ARRAY(SELECT x.id FROM stored x))
+ UNION ALL SELECT t.payload_file_id FROM attestation t WHERE t.payload_file_id=ANY(ARRAY(SELECT x.id FROM stored x))
 )
 SELECT g.readable::boolean AS readable,ARRAY(SELECT b.id FROM buckets b)::uuid[] AS buckets,
- CASE WHEN $1::boolean THEN (SELECT count(*) FROM public.file_access_set(bound_actor(),ARRAY(
-  SELECT f.id FROM buckets b JOIN file f ON f.bucket_id=b.id
-  WHERE NOT EXISTS(SELECT FROM document d WHERE d.content_file_id=f.id)
-   AND NOT EXISTS(SELECT FROM attestation t WHERE t.payload_file_id=f.id))) AS a(id,can_read,can_read_upload_metadata,can_admin)
+ CASE WHEN $1::boolean THEN (SELECT count(*) FROM public.file_access_set(bound_actor(),
+  ARRAY(SELECT x.id FROM stored x WHERE x.id<>ALL(ARRAY(SELECT c.id FROM carried c)))) AS a(id,can_read,can_read_upload_metadata,can_admin)
   WHERE a.can_read OR a.can_admin) ELSE 0 END::bigint AS total
 FROM gate g
 `

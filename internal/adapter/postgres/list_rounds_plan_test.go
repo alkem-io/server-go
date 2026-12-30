@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"context"
 	"testing"
 
 	"github.com/google/uuid"
@@ -9,17 +8,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
-	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// The list round statements this change rewrote run here once each against a space of three members, three open requests
-// and three files, so the package-wide plan guard audits their actual and their forced generic plans: the HTTP list tests
-// that reach them run in another package, where the guard does not. Not run: NotificationRecipientDecisions (the
-// notification preview round) and StorageScope (the Storage tab's gate), whose scans of every audience actor and of the
-// scope's subtree are unchanged from develop and were never audited before. The library, template, calendar, task and
-// inbox rounds run on empty tables.
+// The list round statements this change rewrote run here once each, through the store methods that run them, against a
+// space with a subspace, three members, three open requests and six files, so the package-wide plan guard audits their
+// actual and their forced generic plans: the HTTP list tests that reach them run in another package, where the guard
+// does not. Not run: NotificationRecipientDecisions (the notification preview round). Its audience seek and its entity
+// probes are keyed and bounded by the span (idx_entity_type_id), but its per-candidate source check and the CTEs it joins
+// are the structure develop had, which the guard rejects: authz_native_check, readable, readers, push_counts and
+// push_limit scanned once for each candidate, and one scan of the entity_type_config catalogue. The library, template,
+// calendar, task and inbox rounds run on empty tables.
 func TestListRoundStatementsRunUnderThePlanAudit(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -31,11 +31,19 @@ func TestListRoundStatementsRunUnderThePlanAudit(t *testing.T) {
  (create_user_graph(NULL,'audit-'||n||'@fixture.invalid','Audit','Candidate','Audit candidate '||n)->>'user_id')::uuid,
  NULL,ARRAY['member']::authz_credential_role[],'m',NULL,NULL,$2,now(),NULL,false)) FROM generate_series(1,3) n`, space, member)
 	require.NoError(t, err)
-	_, err = pool.Exec(t.Context(), `INSERT INTO blob(content_hash,name,size,committed) SELECT sha256(n::text::bytea),'audit-'||n,1,true FROM generate_series(1,3) n`)
+	var subspace uuid.UUID
+	require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `SELECT set_write_actor($1)`, member)
+		require.NoError(t, err)
+		return tx.QueryRow(t.Context(), `SELECT create_space_graph($1,'audit-'||left(gen_random_uuid()::text,8),'Audit subspace',
+ '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":true,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
+ p_created_by=>$2)`, space, member).Scan(&subspace)
+	}))
+	_, err = pool.Exec(t.Context(), `INSERT INTO blob(content_hash,name,size,committed) SELECT sha256(n::text::bytea),'audit-'||n,1,true FROM generate_series(1,6) n`)
 	require.NoError(t, err)
 	_, err = pool.Exec(t.Context(), `INSERT INTO file(id,bucket_id,content_hash,mime,size,name,content_metadata,created_by,attachment_state)
- SELECT uuidv7(),$1,sha256(n::text::bytea),'application/pdf',1,'audit-'||n||'.pdf','{"format":"application/pdf","format_version":1}',$2,'attached'
- FROM generate_series(1,3) n`, space, member)
+ SELECT uuidv7(),CASE WHEN n<4 THEN $1::uuid ELSE $3::uuid END,sha256(n::text::bytea),'application/pdf',1,'audit-'||n||'.pdf','{"format":"application/pdf","format_version":1}',$2::uuid,'attached'
+ FROM generate_series(1,6) n`, space, member, subspace)
 	require.NoError(t, err)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: member, Effective: member})
 	role, page := "member", int32(500)
@@ -52,12 +60,10 @@ func TestListRoundStatementsRunUnderThePlanAudit(t *testing.T) {
 			_, _, _, err := store.RoomMentionCandidates(ctx, room, "", nil, 500)
 			return err
 		},
-		"StorageFilesRound": func() error {
-			return store.WithReadTransactionOptions(ctx, pgx.TxOptions{}, func(ctx context.Context, b *BoundStore) error {
-				rows, err := b.q.StorageFilesRound(ctx, sqlc.StorageFilesRoundParams{Buckets: []uuid.UUID{space}, Span: 501})
-				require.Len(t, rows, 3)
-				return err
-			})
+		"StorageScope and StorageFilesRound": func() error {
+			files, err := store.StorageFiles(ctx, app.StorageQuery{Resource: space, IncludeSubspaces: true, Total: true, Limit: 500})
+			require.Len(t, files.Rows, 6)
+			return err
 		},
 		"ReadLibraryCatalogue": func() error {
 			_, _, _, err := store.ReadLibraryCatalogue(ctx, app.LibraryCatalogueQuery{EntityType: "innovation_pack", Page: page})

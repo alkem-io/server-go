@@ -37,28 +37,37 @@ WITH selectors AS MATERIALIZED (
     WHERE (s.resource_type IS NULL OR c.resource_type::text=s.resource_type)
       AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp())
     UNION
-    SELECT s.purpose_id,e.id FROM selectors s JOIN entity_type_config et ON et.authz_audiences && s.audiences
-    JOIN entity e ON e.entity_type=et.entity_type
+    -- an audience is every actor of its kinds: each kind is read in id order after the cursor, stopped at the span (a
+    -- preview's, none for intake), under the filters the candidates below apply, so the span below is still found
+    SELECT s.purpose_id,a.id FROM selectors s
+    JOIN entity_type_config et ON et.is_actor AND et.authz_audiences && s.audiences
+    CROSS JOIN LATERAL (
+        SELECT e.id FROM entity e WHERE e.entity_type=et.entity_type
+          AND e.id>COALESCE(sqlc.narg(after)::uuid,'00000000-0000-0000-0000-000000000000')
+          AND e.id IS DISTINCT FROM s.excluded AND NOT e.id=ANY(s.excluded_others)
+          AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text)
+          AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
+        ORDER BY e.id LIMIT sqlc.narg(span)::int) a
 ), candidates AS MATERIALIZED (
     -- A purpose addressed to actors outside the source (an invitee, an applicant) names the privilege they hold
     -- on it in source_privilege; every other recipient must READ the source.
     SELECT e.id AS recipient_id,e.entity_type,c.purpose_id,
            COALESCE((t.options->>'source_privilege')::authz_privilege,sqlc.arg(privilege)::authz_privilege) AS privilege
-    FROM recipients c JOIN entity e ON e.id=c.id JOIN selectors s ON s.purpose_id=c.purpose_id
+    FROM recipients c CROSS JOIN LATERAL (SELECT id,entity_type FROM entity WHERE id=c.id OFFSET 0) e
+    JOIN selectors s ON s.purpose_id=c.purpose_id
     JOIN attribute_type t ON t.id=c.purpose_id
     JOIN entity_type_config et ON et.entity_type=e.entity_type
     WHERE et.is_actor AND c.id IS DISTINCT FROM s.excluded AND NOT c.id=ANY(s.excluded_others)
       AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text) AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
       AND (sqlc.narg(after)::uuid IS NULL OR e.id>sqlc.narg(after)::uuid)
+), taken AS MATERIALIZED (
+    -- a preview's span is the first span candidates after its cursor, whoever may read the source; intake passes no span
+    SELECT DISTINCT recipient_id FROM candidates ORDER BY recipient_id LIMIT sqlc.narg(span)::int
 ), readable AS MATERIALIZED (
-    -- a preview's span is the first span readers after its cursor: candidates are decided in recipient order only until
-    -- the span's readers are found (the run condition on n stops the window); intake passes no span and decides them all
-    SELECT r.recipient_id,r.privilege FROM (
-    SELECT a.recipient_id,a.privilege,dense_rank() OVER (ORDER BY a.recipient_id) AS n
-    FROM (SELECT DISTINCT recipient_id,privilege FROM candidates ORDER BY recipient_id OFFSET 0) a
+    SELECT a.recipient_id,a.privilege
+    FROM (SELECT DISTINCT recipient_id,privilege FROM candidates WHERE recipient_id=ANY(ARRAY(SELECT w.recipient_id FROM taken w))) a
     WHERE (SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
            ARRAY[ROW(sqlc.arg(source_id)::uuid,a.privilege)::authz_demand],false) verdict)
-    ) r WHERE r.n<=COALESCE(sqlc.narg(span)::int,2147483647)
 ), readers AS MATERIALIZED (
     SELECT DISTINCT recipient_id FROM readable
 ), push_counts AS MATERIALIZED (
@@ -77,12 +86,17 @@ WITH selectors AS MATERIALIZED (
     FROM readers a CROSS JOIN push_limit p
     LEFT JOIN push_counts c ON c.recipient_id=a.recipient_id
 )
+-- The span's candidates all return, with whether the source may be read for each, so a preview knows where its span
+-- ended even when none of them may read it; intake keeps only the readers.
 SELECT c.recipient_id,c.entity_type,t.id AS purpose_id,t.name AS purpose,u.email AS address,
-       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,s.remaining
-FROM candidates c JOIN readable USING(recipient_id,privilege) JOIN push_slots s USING(recipient_id)
+       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,COALESCE(s.remaining,0)::int AS remaining,
+       (r.recipient_id IS NOT NULL)::boolean AS reader
+FROM candidates c LEFT JOIN readable r ON r.recipient_id=c.recipient_id AND r.privilege=c.privilege
+LEFT JOIN push_slots s ON s.recipient_id=c.recipient_id
 JOIN attribute_type t ON t.id=c.purpose_id
 LEFT JOIN notification_preference p ON p.purpose_id=t.id AND p.user_id=c.recipient_id
 LEFT JOIN "user" u ON u.id=c.recipient_id
+WHERE c.recipient_id=ANY(ARRAY(SELECT w.recipient_id FROM taken w)) AND (r.recipient_id IS NOT NULL OR sqlc.narg(span)::int IS NOT NULL)
 ORDER BY c.recipient_id,t.name;
 
 -- name: NotificationFaceValues :many

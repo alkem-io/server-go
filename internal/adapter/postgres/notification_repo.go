@@ -162,6 +162,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	if err != nil {
 		return nil, nil, err
 	}
+	rows = slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool { return !row.Reader })
 	var actors, rooms []uuid.UUID
 	for _, row := range rows {
 		if room := plans[row.PurposeID].muteRoom; room != uuid.Nil {

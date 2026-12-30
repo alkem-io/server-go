@@ -19,3 +19,5 @@ CREATE INDEX idx_entity_actor_handle ON public.entity(entity_type, handle, id) W
 -- cursor behind the kind and the resource and only this index can start there.
 CREATE INDEX idx_entity_request_created ON public.entity(entity_type, parent_id, created_at, id)
   WHERE entity_type = 'membership_request';
+-- A notification preview reads an audience's actors one kind at a time in id order after its cursor, stopped at the span.
+CREATE INDEX idx_entity_type_id ON public.entity(entity_type, id);

@@ -139,39 +139,34 @@ func (s *NativeHierarchyService) round(ctx context.Context, t *hierarchyTree, q 
 	if err != nil || len(page) == 0 {
 		return RoundRead[HierarchyRoom]{Done: true}, err
 	}
-	fresh, err := s.memberships(ctx, t, q, append([]uuid.UUID{q.RootID}, page...))
-	if err != nil {
+	if err := s.verdicts(ctx, t, q, append([]uuid.UUID{q.RootID}, page...)); err != nil {
 		return RoundRead[HierarchyRoom]{}, err
 	}
 	read := RoundRead[HierarchyRoom]{Read: len(page), Done: cur.done}
 	// The membership verdict is fresher than the projection read and only narrows it: a root no longer readable
-	// denies the whole page, a root left since is served alone, and a node is served only while it is readable and
-	// joined.
-	if m := fresh[q.RootID]; !m.Readable {
+	// denies the whole page, a root left since is served alone, and a node is served only while it is admitted.
+	if m := t.fresh[q.RootID]; !m.Readable {
 		return RoundRead[HierarchyRoom]{}, fmt.Errorf("hierarchy %s: %w", q.RootID, domain.ErrNotFound)
 	} else if !m.Joined {
 		if q.After != nil {
 			return RoundRead[HierarchyRoom]{}, ErrHierarchyAnchorGone
 		}
 		read.Done = true
-		if cur.alone = page[0] == q.RootID; cur.alone {
-			read.Rows, err = s.summarize(ctx, q, []HierarchyRoom{{JoinedCount: m.JoinedCount}}, []uuid.UUID{q.RootID})
+		if cur.alone = page[0] == q.RootID; cur.alone && t.shown[q.RootID].Readable {
+			read.Rows = []HierarchyRoom{t.row(q.RootID)}
 		}
-		return read, err
+		return read, nil
 	}
-	var rooms []HierarchyRoom
-	var ids []uuid.UUID
 	for _, id := range page {
-		if m := fresh[id]; m.Readable && m.Joined {
-			rooms, ids = append(rooms, HierarchyRoom{JoinedCount: m.JoinedCount}), append(ids, id)
+		if t.admitted(id) {
+			read.Rows = append(read.Rows, t.row(id))
 		}
 	}
-	read.Rows, err = s.summarize(ctx, q, rooms, ids)
-	return read, err
+	return read, nil
 }
 
 // edges completes the children_state of the served spaces, once per page: each one's full visible child list, read in
-// one statement for the spaces not read yet, kept to the children the fresh verdict still shows readable and joined.
+// one statement for the spaces not read yet, kept to the children admitted as a served node would be.
 func (s *NativeHierarchyService) edges(ctx context.Context, t *hierarchyTree, q HierarchyQuery, rooms []HierarchyRoom) error {
 	var spaces, kids []uuid.UUID
 	for _, room := range rooms {
@@ -185,40 +180,58 @@ func (s *NativeHierarchyService) edges(ctx context.Context, t *hierarchyTree, q 
 	for _, id := range spaces {
 		kids = append(kids, t.full[id]...)
 	}
-	fresh, err := s.memberships(ctx, t, q, kids)
-	if err != nil {
+	if err := s.verdicts(ctx, t, q, kids); err != nil {
 		return err
 	}
 	for i := range rooms {
-		rooms[i].Children = slices.DeleteFunc(slices.Clone(t.full[rooms[i].Node.ID]), func(c uuid.UUID) bool {
-			return !fresh[c].Readable || !fresh[c].Joined
-		})
+		rooms[i].Children = slices.DeleteFunc(slices.Clone(t.full[rooms[i].Node.ID]), func(c uuid.UUID) bool { return !t.admitted(c) })
 	}
 	return nil
 }
 
-// summarize completes the admitted rows from the canonical projection (name, topic, avatar, creation); a row the
-// projection no longer returns readable is dropped.
-func (s *NativeHierarchyService) summarize(ctx context.Context, q HierarchyQuery, rooms []HierarchyRoom, ids []uuid.UUID) ([]HierarchyRoom, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	nodes, err := s.Projection.ProjectedNodes(ctx, ProjectionQuery{ActorID: q.ActorID, IDs: ids})
-	if err != nil {
-		return nil, fmt.Errorf("hierarchy %s: %w", q.RootID, err)
-	}
-	byID := make(map[uuid.UUID]ProjectedNode, len(nodes))
-	for _, n := range nodes {
-		byID[n.ID] = n
-	}
-	served := make([]HierarchyRoom, 0, len(rooms))
-	for i, id := range ids {
-		if n, ok := byID[id]; ok && n.Readable {
-			rooms[i].Node, rooms[i].IsSpace = n, n.IsSpace
-			served = append(served, rooms[i])
+// verdicts reads, once per request, the fresh membership verdict of the ids not asked yet and then the canonical
+// projection (name, topic, avatar, creation) of those the membership verdict shows readable.
+func (s *NativeHierarchyService) verdicts(ctx context.Context, t *hierarchyTree, q HierarchyQuery, ids []uuid.UUID) error {
+	var ask, show []uuid.UUID
+	for _, id := range ids {
+		if _, asked := t.fresh[id]; !asked {
+			t.fresh[id], ask = RoomMembership{RoomID: id}, append(ask, id)
 		}
 	}
-	return served, nil
+	if len(ask) == 0 {
+		return nil
+	}
+	memberships, err := s.Membership.Memberships(ctx, RoomMembershipQuery{ActorID: q.ActorID, RoomIDs: ask})
+	if err != nil {
+		return fmt.Errorf("hierarchy %s: memberships: %w", q.RootID, err)
+	}
+	for _, m := range memberships {
+		if t.fresh[m.RoomID] = m; m.Readable {
+			show = append(show, m.RoomID)
+		}
+	}
+	if len(show) == 0 {
+		return nil
+	}
+	nodes, err := s.Projection.ProjectedNodes(ctx, ProjectionQuery{ActorID: q.ActorID, IDs: show})
+	if err != nil {
+		return fmt.Errorf("hierarchy %s: %w", q.RootID, err)
+	}
+	for _, n := range nodes {
+		t.shown[n.ID] = n
+	}
+	return nil
+}
+
+// admitted is the one test of a node served as a row or named as a child: the fresh membership verdict shows it
+// readable and joined and the projection returns it readable; a node either read does not return is not admitted.
+func (t *hierarchyTree) admitted(id uuid.UUID) bool {
+	m, n := t.fresh[id], t.shown[id]
+	return m.Readable && m.Joined && n.Readable
+}
+
+func (t *hierarchyTree) row(id uuid.UUID) HierarchyRoom {
+	return HierarchyRoom{Node: t.shown[id], IsSpace: t.shown[id].IsSpace, JoinedCount: t.fresh[id].JoinedCount}
 }
 
 func (s *NativeHierarchyService) annotateWorldReadable(ctx context.Context, page *HierarchyPage) error {
@@ -241,28 +254,6 @@ func hierarchyLimit(limit int) int {
 		return hierarchyPageLimit
 	}
 	return limit
-}
-
-// memberships asks membership once for the ids not asked yet in this request and returns every verdict read so far; an
-// id the read does not return is neither readable nor joined.
-func (s *NativeHierarchyService) memberships(ctx context.Context, t *hierarchyTree, q HierarchyQuery, ids []uuid.UUID) (map[uuid.UUID]RoomMembership, error) {
-	var ask []uuid.UUID
-	for _, id := range ids {
-		if _, asked := t.fresh[id]; !asked {
-			t.fresh[id], ask = RoomMembership{RoomID: id}, append(ask, id)
-		}
-	}
-	if len(ask) == 0 {
-		return t.fresh, nil
-	}
-	memberships, err := s.Membership.Memberships(ctx, RoomMembershipQuery{ActorID: q.ActorID, RoomIDs: ask})
-	if err != nil {
-		return nil, fmt.Errorf("hierarchy %s: memberships: %w", q.RootID, err)
-	}
-	for _, m := range memberships {
-		t.fresh[m.RoomID] = m
-	}
-	return t.fresh, nil
 }
 
 // hierarchyCursor is the request's own position in the breadth-first order, after the last node a round took, served
@@ -482,11 +473,13 @@ type hierarchyTree struct {
 	level  map[uuid.UUID]int             // a visible space on a level read: its depth
 	full   map[uuid.UUID][]uuid.UUID     // a space whose children were read in full: its visible children
 	fresh  map[uuid.UUID]RoomMembership  // the membership verdicts read in this request
+	shown  map[uuid.UUID]ProjectedNode   // the projection of the nodes the membership verdict shows readable
 }
 
 func newHierarchyTree(frame []HierarchyNode, root uuid.UUID, below HierarchyBelow) *hierarchyTree {
 	t := &hierarchyTree{below: below, nodes: map[uuid.UUID]HierarchyNode{}, kids: map[uuid.UUID][]HierarchyNode{},
-		level: map[uuid.UUID]int{}, full: map[uuid.UUID][]uuid.UUID{}, fresh: map[uuid.UUID]RoomMembership{}}
+		level: map[uuid.UUID]int{}, full: map[uuid.UUID][]uuid.UUID{}, fresh: map[uuid.UUID]RoomMembership{},
+		shown: map[uuid.UUID]ProjectedNode{}}
 	for _, n := range frame {
 		if n.ID == root {
 			t.root = n

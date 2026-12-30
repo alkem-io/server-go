@@ -38,14 +38,15 @@ func (r *notificationRepo) NotificationPreview(ctx context.Context, event kind.O
 		if !allowed {
 			return nil, domain.ErrNotFound
 		}
-		// app.CollectPage decides the recipients in spans of those after the cursor that read the source; each round starts
-		// after the last reader the round before read, muted or not, and that position never leaves the round.
+		// app.CollectPage decides the recipients in spans of the candidates after the cursor, whoever may read the source; each
+		// round starts after the last candidate the round before read, a reader or not, muted or not, and that position never
+		// leaves the round.
 		position, now := &after, time.Now()
 		page, next, err := app.CollectPage(ctx, first, func(ctx context.Context, span int) (app.RoundRead[app.NotificationPreviewRecipient], error) {
-			read := &recipientSpan{After: position, Limit: new(int32(span))} // #nosec G115 -- a span is at most twice the readers.
+			read := &recipientSpan{After: position, Limit: new(int32(span))} // #nosec G115 -- a span is the page size plus one, doubled after each full round.
 			rows, plans, err := bound.notificationDecisions(ctx, event, origin, now, false, purpose, read)
 			position = read.After
-			return app.RoundRead[app.NotificationPreviewRecipient]{Rows: previewRecipients(rows, plans, purpose), Read: read.readers}, err
+			return app.RoundRead[app.NotificationPreviewRecipient]{Rows: previewRecipients(rows, plans, purpose), Read: read.candidates}, err
 		})
 		switch {
 		case errors.Is(err, domain.ErrKindUnbound):
@@ -59,13 +60,13 @@ func (r *notificationRepo) NotificationPreview(ctx context.Context, event kind.O
 	return recipients, hasNext, err
 }
 
-// recipientSpan narrows a decision read to the first Limit recipients after After that read the source, in UUID order.
-// read moves After to the last recipient the read returned, before muting drops any, and counts them. The zero span is
-// every recipient (intake).
+// recipientSpan narrows a decision read to the first Limit candidates after After, in UUID order; the read returns every
+// candidate, with whether it may read the source. read moves After to the last candidate the read returned, before muting
+// drops any, and counts the candidates. The zero span is every recipient (intake).
 type recipientSpan struct {
-	After   *uuid.UUID
-	Limit   *int32
-	readers int
+	After      *uuid.UUID
+	Limit      *int32
+	candidates int
 }
 
 func (s *recipientSpan) read(rows []sqlc.NotificationRecipientDecisionsRow) {
@@ -74,7 +75,7 @@ func (s *recipientSpan) read(rows []sqlc.NotificationRecipientDecisionsRow) {
 	}
 	for i, row := range rows {
 		if i == 0 || row.RecipientID != rows[i-1].RecipientID {
-			s.readers++
+			s.candidates++
 		}
 	}
 	last := rows[len(rows)-1].RecipientID // muting deletes rows in place

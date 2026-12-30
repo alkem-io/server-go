@@ -845,6 +845,8 @@ CREATE TABLE entity (
 );
 CREATE INDEX idx_entity_parent ON entity(parent_id,id);
 CREATE INDEX idx_entity_type_parent ON entity(entity_type,parent_id,id);
+-- A notification preview reads an audience's actors one kind at a time in id order after its cursor, stopped at the span (#237).
+CREATE INDEX idx_entity_type_id ON entity(entity_type,id);
 -- The library and the platform admin list read packs or hubs newest first from the cursor (#237).
 CREATE INDEX idx_entity_catalogue_created ON entity(entity_type,created_at,id) WHERE entity_type IN ('innovation_pack','innovation_hub');
 -- An account's packs and each pack's or scope's templates, newest first from the cursor (#237).

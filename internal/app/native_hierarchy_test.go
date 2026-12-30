@@ -425,21 +425,27 @@ func TestHierarchyRoomChangedBetweenReadsGivesUpItsPlace(t *testing.T) {
 }
 
 // Everything that decides whether a node is served is decided inside the round, so a node the membership verdict admits
-// and the projection no longer shows readable gives up its slot to the next one: limit 1 after the root, rooms A, B and
-// C; A loses READ between the membership verdict and the projection. B is served and next_batch is B, never an empty
-// page.
+// and the projection no longer shows readable gives up its slot to the next one, and its parent's children_state does
+// not name it either: limit 1, rooms A, B and C below the root; A loses READ between the membership verdict and the
+// projection. The root names B and C alone; after the root, B is served and next_batch is B, never an empty page.
 func TestHierarchyNodeTheProjectionDropsGivesUpItsSlot(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
-	root, a, b, c := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	root, a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	s := newStructureTree(root, at)
-	for i, id := range []uuid.UUID{a, b, c} {
+	for i, id := range []uuid.UUID{a, b, c, d} { // the projection returns no row for D
 		s.add(id, root, false, at.Add(time.Duration(i+1)*time.Second))
 	}
 	nodes := []app.ProjectedNode{{ID: root, Readable: true, Joined: true}, {ID: a, Joined: true}, {ID: b, Readable: true, Joined: true},
 		{ID: c, Readable: true, Joined: true}}
 	service := &app.NativeHierarchyService{Tree: s, Projection: snapshotProjection{nodes}, Membership: freshMembership{}}
-	page, err := service.Hierarchy(ctx, app.HierarchyQuery{ActorID: uuid.New(), RootID: root, MaxDepth: -1, Limit: 1, After: &root})
+	page, err := service.Hierarchy(ctx, app.HierarchyQuery{ActorID: uuid.New(), RootID: root, MaxDepth: -1, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, page.Rooms, 1)
+	require.Equal(t, root, page.Rooms[0].Node.ID)
+	require.Equal(t, []uuid.UUID{b, c}, page.Rooms[0].Children, "a child the projection drops or does not return is not named")
+	require.Equal(t, root, *page.Next)
+	page, err = service.Hierarchy(ctx, app.HierarchyQuery{ActorID: uuid.New(), RootID: root, MaxDepth: -1, Limit: 1, After: page.Next})
 	require.NoError(t, err)
 	require.Len(t, page.Rooms, 1)
 	require.Equal(t, b, page.Rooms[0].Node.ID)
