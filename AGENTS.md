@@ -111,6 +111,18 @@ Most of these are enforced by a gate or the linter. Follow them from the start i
     complexity stays at or below 15.
 12. **Tests prove behaviour through real services.** Integration tests use a real PostgreSQL, NATS and Redis.
     Do not pad coverage, do not skip a suite, and do not weaken an assertion to make a change pass.
+13. **Lists page, and the database reads only the page.** Every paginated list has its own named maximum of 500 per
+    request (one constant per list, never shared). A larger request is served as a full page of 500 with
+    `hasNextPage` and a cursor (Matrix lists: the continuation token), never refused; a size below one is invalid.
+    Clamp the size before any `int32` conversion or `+1`. A request for 50 reads about 50 rows: put the keyset in the
+    first read and decide access for a span of `first+1` candidates, then twice as many, until the page is full
+    (`DirectoryActors` is the model); compute a total only when the request selects it.
+14. **A limit needs a named harm and a measured number.** Do not add a limit, timeout, deadline, budget, cap or
+    allowlist unless it names the concrete harm it prevents under real behaviour and its number comes from a
+    measurement (the pod's memory limit, the caller's own timeout, a measured cost or a protocol maximum); prefer
+    the caller's own context or deadline over a private one. A limit that stays says which limit fired, its
+    configured value and the measured value, and one message never covers several causes. A limit that can stop
+    a flow from completing needs the maintainer's consent first.
 
 GraphQL naming: mutations are imperative (`createSpace`), queries descriptive (`spaceById`), input types end
 in `Input` and are unique per mutation, result types end in `Result` or carry the entity name.
