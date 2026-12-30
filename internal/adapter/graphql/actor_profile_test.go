@@ -892,8 +892,17 @@ func TestDirectoryOrganizationSearchFields(t *testing.T) {
 	require.Equal(t, []uuid.UUID{byName, byHandle, byEmail, byDomain, byWebsite}, search(&f.outsider), "registered: every field")
 	require.Equal(t, named, search(&guest), "guest: display name and URL name")
 	require.Equal(t, named, search(nil), "signed out: display name and URL name")
+	// each field matches under its own declared read privilege: re-declared to one a registered user lacks, website stops
+	tag, err := f.pool.Exec(ctx, `UPDATE entity_type_config SET read_field_privileges=ARRAY(SELECT CASE WHEN p.field::text='website'
+ THEN ROW(p.field,'PLATFORM_SETTINGS_ADMIN')::public.authz_read_field_privilege ELSE p END FROM unnest(read_field_privileges) p)
+ WHERE entity_type='organization'`)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	f.pool.Reset()
+	f.traced.Reset()
+	require.Equal(t, []uuid.UUID{byName, byHandle, byEmail, byDomain}, search(&f.outsider), "website under a privilege the registered user lacks")
 	// the match follows the privilege, not the audience: without its grant a registered user meets the names only
-	tag, err := f.pool.Exec(ctx, `DELETE FROM grant_rule WHERE target_type='organization' AND privilege='READ_ORGANIZATION_DETAILS'`)
+	tag, err = f.pool.Exec(ctx, `DELETE FROM grant_rule WHERE target_type='organization' AND privilege='READ_ORGANIZATION_DETAILS'`)
 	require.NoError(t, err)
 	require.Positive(t, tag.RowsAffected(), "the seeded registered READ_ORGANIZATION_DETAILS")
 	f.pool.Reset() // type-level rules are built once per backend: ask on fresh ones

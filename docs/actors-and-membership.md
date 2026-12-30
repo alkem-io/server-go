@@ -372,7 +372,7 @@ Administrative operations and the privilege each one checks:
 | Operation | Privilege |
 |---|---|
 | `actors(filter)` admin listing | The listed type's `admin_list_privilege` (`PLATFORM_LIST_USERS`, `PLATFORM_LIST_ORGANIZATIONS`, `PLATFORM_LIST_VIRTUAL_CONTRIBUTORS`), or, with a `platformRole` filter, only the role's holders-read privilege (`PLATFORM_ROLE_HOLDERS_READ`, `FEATURE_ROLE_HOLDERS_READ` for a feature role); email needs `READ_USER_PII` on the user |
-| `actors(filter)` ordinary directory | `READ_USERS` on the platform; a virtual contributor under a discovery scope other than public is listed only to a viewer who may update it (a direct link, or the host's own organization for anyone outside that account) |
+| `actors(filter)` ordinary directory | `READ_USERS` on the platform; a virtual contributor under a discovery scope other than public is listed only to a viewer who may update it (a direct link, or the host's own organization for anyone outside that account); an organization that `terms` meets only in its contact email, domain or website is listed only to a viewer who holds that field's declared read privilege on it (`READ_ORGANIZATION_DETAILS`) |
 | `identities(...)`, `adminChangeEmail`, `ops("delete-identity")` | `PLATFORM_USERS_ADMIN` |
 | `adminResetUserSecondFactor` | `PLATFORM_SECOND_FACTOR_RESET` |
 | `setAttribute` on the platform, `setPlatformWellKnownVirtualContributor` | `PLATFORM_SETTINGS_ADMIN` |

@@ -3,8 +3,8 @@
 -- rowId order), minus the declared directory listing exclusions (the kind's listing_exclusions, and a service
 -- profile's service_profile_listing_exclusions), and when terms is given those it meets as a substring, ignoring capitals: an
 -- actor's display name, an organization's URL name, contact email, domain or website (rule PAG-09). A match on one of the last
--- three alone discloses it, so it stands only under that organization's READ_ORGANIZATION_DETAILS, the field's declared
--- privilege, asked once for the set of such organizations (none when the set is empty). Each asked kind's gate is its
+-- three alone discloses it, so it stands only under the matched field's declared read privilege on that organization
+-- (read_field_privileges; READ_ORGANIZATION_DETAILS for all three), asked once for the set (none when the set is empty). Each asked kind's gate is its
 -- declared `actors` field privilege at the platform (users READ_USERS, legacy usersPaginated, user.resolver.queries.ts:45-63);
 -- a kind declaring none has no gate. Each candidate's own READ_META decides it before the page boundary, in
 -- chunks of page_size doubling until the page is full or the candidates end (subtree.sql's list chunks), so a face the
@@ -42,13 +42,16 @@ WITH RECURSIVE asked AS MATERIALIZED (
  WHERE p.entity_id=ANY(ARRAY(SELECT l.id FROM listed l)) AND p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%'
  UNION SELECT l.id FROM listed l WHERE l.entity_type='organization' AND l.handle ILIKE '%'||sqlc.narg(terms)::text||'%'
 ), hits AS MATERIALIZED (
- -- the listed organizations it meets only in their contact email, domain or website, read once by their ids
- SELECT o.id FROM organization o
+ -- the listed organizations it meets only in their contact email, domain or website, read once by their ids, each with the
+ -- matched field's declared read privilege: a field without a declared privilege never matches
+ SELECT DISTINCT o.id,p.privilege FROM organization o
+ CROSS JOIN LATERAL (VALUES ('contactEmail',o.contact_email),('domain',o.domain),('website',o.website)) d(field,value)
+ JOIN (SELECT f.field::text AS field,f.privilege FROM entity_type_config c CROSS JOIN LATERAL unnest(c.read_field_privileges) f(field,privilege)
+  WHERE c.entity_type='organization') p ON p.field=d.field
  WHERE o.id=ANY(ARRAY(SELECT l.id FROM listed l WHERE l.entity_type='organization' AND l.id NOT IN (SELECT m.id FROM met m)))
-  AND (o.contact_email ILIKE '%'||sqlc.narg(terms)::text||'%' OR o.domain ILIKE '%'||sqlc.narg(terms)::text||'%'
-   OR o.website ILIKE '%'||sqlc.narg(terms)::text||'%')
+  AND d.value ILIKE '%'||sqlc.narg(terms)::text||'%'
 ), detailed AS MATERIALIZED (
- SELECT v.target FROM authz_evaluate(ARRAY(SELECT ROW(h.id,'READ_ORGANIZATION_DETAILS')::public.authz_demand FROM hits h),false)
+ SELECT DISTINCT v.target FROM authz_evaluate(ARRAY(SELECT ROW(h.id,h.privilege)::public.authz_demand FROM hits h),false)
   v(target,privilege,allowed,proofs)
  WHERE EXISTS(SELECT FROM hits) AND v.allowed
 ), candidates AS MATERIALIZED (
