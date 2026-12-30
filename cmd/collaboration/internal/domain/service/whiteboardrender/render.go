@@ -373,11 +373,14 @@ func (a *assetImages) get(ctx context.Context, id string) (preparedAsset, error)
 		return cached, cached.err
 	}
 	mime, raw, err := a.load(ctx, locator, a.needs[locator], maxSourceBytes)
-	if err != nil {
-		return preparedAsset{}, err
+	if err == nil && (len(raw) == 0 || len(raw) > maxSourceBytes) {
+		err = logging.Diagnostic("whiteboard asset is empty or exceeds the stored byte limit").Annotate(ErrInvalidScene)
 	}
-	if len(raw) == 0 || len(raw) > maxSourceBytes {
-		return preparedAsset{}, logging.Diagnostic("whiteboard asset is empty or exceeds the stored byte limit").Annotate(ErrInvalidScene)
+	if err != nil {
+		if errors.Is(err, ErrInvalidScene) { // unreadable for every placement of the locator; cancellation and transport errors are not kept
+			a.images[locator] = preparedAsset{err: err}
+		}
+		return preparedAsset{}, err
 	}
 	data, size, err := normalizeAsset(ctx, a.engine, mime, raw)
 	if err == nil && len(data) > maxPreparedBytes-a.bytes {

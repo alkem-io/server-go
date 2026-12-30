@@ -3,6 +3,8 @@ package whiteboardrender
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"math"
@@ -80,4 +82,46 @@ func TestLoaderIsAskedTheSizeEachImageIsDrawnAt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUnreadableImageIsLoadedOnceForAllItsPlacements: a loader answer the renderer cannot use (ErrInvalidScene, or a body above
+// the stored byte bound) is kept for its locator like a prepared image, so the image's other placements read nothing again;
+// each placement is still reported and drawn as the placeholder. A transport error is not kept.
+func TestUnreadableImageIsLoadedOnceForAllItsPlacements(t *testing.T) {
+	doc := yjs.NewDoc("unreadable")
+	defer doc.Destroy()
+	doc.GetMap("files").Set("photo", "stored")
+	doc.GetMap("files").Set("again", "stored")
+	for i, file := range []string{"photo", "again", "photo"} {
+		addRenderElement(doc, map[string]any{
+			"id": fmt.Sprint(i), "index": fmt.Sprintf("a%d", i), "type": "image", "fileId": file, "x": float64(100 * i), "y": 0.,
+			"width": 80., "height": 60., "opacity": 100., "strokeColor": "transparent", "backgroundColor": "transparent",
+			"scale": yjs.ArrayAny{1., 1.},
+		})
+	}
+	for name, answer := range map[string]func() (string, []byte, error){
+		"refused by the loader": func() (string, []byte, error) { return "", nil, fmt.Errorf("original too large: %w", ErrInvalidScene) },
+		"above the byte bound":  func() (string, []byte, error) { return "image/png", make([]byte, maxSourceBytes+1), nil },
+	} {
+		loads, reports := 0, 0
+		_, err := RenderPreview(t.Context(), doc, nil, func(context.Context, string, image.Point, int64) (string, []byte, error) {
+			loads++
+			return answer()
+		}, func(err error) {
+			require.ErrorIs(t, err, ErrInvalidScene)
+			reports++
+		})
+		require.NoError(t, err, name)
+		require.Equal(t, []int{1, 3}, []int{loads, reports}, "%s: one read, every placement reported", name)
+	}
+	transport, loads := errors.New("connection reset"), 0
+	load := func(context.Context, string, image.Point, int64) (string, []byte, error) {
+		loads++
+		return "", nil, transport
+	}
+	_, err := Render(t.Context(), doc, load)
+	require.ErrorIs(t, err, transport)
+	_, err = Render(t.Context(), doc, load)
+	require.ErrorIs(t, err, transport)
+	require.Equal(t, 2, loads, "a transport error is read again by the next render")
 }
