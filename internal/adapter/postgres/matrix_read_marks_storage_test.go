@@ -175,7 +175,8 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 		{"receipt", "unthreaded", &viewer, nil, 3, 1},
 		{"receipt", "unthreaded", &viewer, nil, 2, 17}, // newer row (37) than the target-3 row (31), older target
 		{"receipt", "", &viewer, nil, 2, 18},           // no category: unthreaded, the newest row (38), older target
-		{"receipt", "", &author, nil, 4, 5},            // a reader whose only receipt has no category
+		{"receipt", "unthreaded", &author, nil, 2, 3},  // two old keys, one new key: the newer receipt below wins
+		{"receipt", "", &author, nil, 4, 5},            // no category, newer target and newer row
 		{"receipt", "main", &viewer, nil, 4, 2},
 		{"private_receipt", "unthreaded", &viewer, &viewer, 2, 2},
 		{"private_receipt", "unthreaded", &viewer, &viewer, 4, 3},
