@@ -401,8 +401,10 @@ func normalizeAsset(ctx context.Context, engine *aster.Converter, mime string, r
 		// at most a screen level's pixels.
 		output, err := engine.SVGToPNG(string(raw), aster.WithContext(ctx))
 		if cfg, cfgErr := png.DecodeConfig(bytes.NewReader(output)); err == nil && cfgErr == nil {
-			if width, _, scaled := screenLevel.Fit(cfg.Width, cfg.Height); scaled {
-				output, err = engine.SVGToPNG(string(raw), aster.WithContext(ctx), aster.WithScale(float64(width)/float64(cfg.Width)))
+			if width, height, scaled := screenLevel.Fit(cfg.Width, cfg.Height); scaled {
+				// the side that binds sets the scale: a tall, narrow vector's width can round to the pixel it already has
+				scale := min(float64(width)/float64(cfg.Width), float64(height)/float64(cfg.Height))
+				output, err = engine.SVGToPNG(string(raw), aster.WithContext(ctx), aster.WithScale(scale))
 			}
 		}
 		if err != nil {

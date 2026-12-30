@@ -161,12 +161,19 @@ func TestVectorLargerThanTheScreenBoxIsRasterisedWithinIt(t *testing.T) {
 	engine, err := aster.New(aster.WithMemoryLimit(renderMemory))
 	require.NoError(t, err)
 	defer func() { _ = engine.Close() }()
-	vector, size, err := normalizeAsset(t.Context(), engine, "image/svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="3200" height="1800"><rect width="3200" height="1800" fill="#0000ff"/></svg>`))
-	require.NoError(t, err)
-	cfg, err := png.DecodeConfig(bytes.NewReader(vector))
-	require.NoError(t, err)
-	require.Equal(t, image.Pt(2560, 1440), size)
-	require.Equal(t, image.Pt(2560, 1440), image.Pt(cfg.Width, cfg.Height))
+	// each vector's raster fits the 2560×1440 box by the side that binds, including a tall, narrow one whose width rounds to
+	// the one pixel it has
+	for vector, want := range map[image.Point]image.Point{
+		{3200, 1800}: {2560, 1440}, {1, 10000}: {1, 1440}, {333, 5000}: {96, 1440}, {9000, 7}: {2560, 2}, {2561, 1441}: {2559, 1440},
+	} {
+		svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d"><rect width="%[1]d" height="%[2]d" fill="#0000ff"/></svg>`, vector.X, vector.Y)
+		raster, size, err := normalizeAsset(t.Context(), engine, "image/svg+xml", []byte(svg))
+		require.NoError(t, err, vector)
+		cfg, err := png.DecodeConfig(bytes.NewReader(raster))
+		require.NoError(t, err, vector)
+		require.Equal(t, want, size, vector)
+		require.Equal(t, want, image.Pt(cfg.Width, cfg.Height), vector)
+	}
 }
 
 func TestDownscaledPhotosKeepTheirCropAndFlipInTheCompleteRender(t *testing.T) {
