@@ -5,15 +5,17 @@ import (
 	"context"
 	"image"
 	"image/png"
+	"math"
 	"testing"
 
 	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/stretchr/testify/require"
 )
 
-// TestLoaderIsAskedTheSizeEachImageIsDrawnAt: the renderer hands the loader the pixel size each image is drawn at on the
-// 1800×720 output, the largest over the elements showing it and the whole image where a crop shows part of it, for the loader
-// to read the smallest cached size level that covers it (#245). A board padded to 620×420 scene units is drawn at 720/420.
+// TestLoaderIsAskedTheSizeEachImageIsDrawnAt: the renderer hands the loader the pixel size each image is drawn at on its output,
+// the 1800×720 preview or the board-shaped PDF page at 150 DPI, the largest over the elements showing it and the whole image where
+// a crop shows part of it, for the loader to read the smallest cached size level that covers it (#245). The board is padded by
+// 10 scene units on each side.
 func TestLoaderIsAskedTheSizeEachImageIsDrawnAt(t *testing.T) {
 	var stored bytes.Buffer
 	require.NoError(t, png.Encode(&stored, image.NewRGBA(image.Rect(0, 0, 30, 20))))
@@ -32,15 +34,21 @@ func TestLoaderIsAskedTheSizeEachImageIsDrawnAt(t *testing.T) {
 		"strokeWidth": 1., "strokeStyle": "solid", "fillStyle": "solid", "strokeColor": "#ff0000", "backgroundColor": "#ff0000", "seed": 1.,
 	}
 	crop := map[string]any{"crop": yjs.MakeObject("x", 0., "y", 0., "width", 1500., "height", 1000., "naturalWidth", 3000., "naturalHeight", 2000.)}
+	drawn := func(output func(float64, float64) (int, int), view, size [2]float64) image.Point {
+		width, height := output(view[0], view[1])
+		scale := min(float64(width)/view[0], float64(height)/view[1])
+		return image.Pt(int(math.Ceil(size[0]*scale)), int(math.Ceil(size[1]*scale)))
+	}
+	require.Equal(t, image.Pt(1029, 686), drawn(previewSize, [2]float64{620, 420}, [2]float64{600, 400}), "720/420 output pixels per unit")
 	for _, tc := range []struct {
-		name     string
-		elements []map[string]any
-		need     image.Point
+		name       string
+		elements   []map[string]any
+		view, size [2]float64
 	}{
-		{"photo alone: its box across the output", []map[string]any{photo("a", "photo", 0, 600, 400, nil)}, image.Pt(1029, 686)},
-		{"the same image twice: the larger box", []map[string]any{photo("a", "photo", 0, 300, 200, nil), photo("b", "again", 0, 600, 400, nil)}, image.Pt(1029, 686)},
-		{"a crop of half its width: the whole image twice the box", []map[string]any{photo("a", "photo", 0, 600, 400, crop)}, image.Pt(2058, 1372)},
-		{"photo in a wide board: a small box", []map[string]any{photo("a", "photo", 0, 600, 400, nil), far}, image.Pt(180, 120)},
+		{"photo alone: its box across the output", []map[string]any{photo("a", "photo", 0, 600, 400, nil)}, [2]float64{620, 420}, [2]float64{600, 400}},
+		{"the same image twice: the larger box", []map[string]any{photo("a", "photo", 0, 300, 200, nil), photo("b", "again", 0, 600, 400, nil)}, [2]float64{620, 420}, [2]float64{600, 400}},
+		{"a crop of half its width: the whole image twice the box", []map[string]any{photo("a", "photo", 0, 600, 400, crop)}, [2]float64{620, 420}, [2]float64{1200, 800}},
+		{"photo in a wide board: a small box", []map[string]any{photo("a", "photo", 0, 600, 400, nil), far}, [2]float64{6020, 420}, [2]float64{600, 400}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := yjs.NewDoc(tc.name)
@@ -56,14 +64,19 @@ func TestLoaderIsAskedTheSizeEachImageIsDrawnAt(t *testing.T) {
 					_, err := RenderPreview(t.Context(), doc, nil, load, func(err error) { t.Errorf("preview omitted content: %v", err) })
 					return err
 				},
+				"pdf": func(load AssetLoader) error { _, err := RenderPDF(t.Context(), doc, load); return err },
 			} {
+				output := previewSize
+				if name == "pdf" {
+					output = pdfSize
+				}
 				var asked []image.Point
 				require.NoError(t, render(func(_ context.Context, locator string, need image.Point, limit int64) (string, []byte, error) {
 					require.Equal(t, []any{"stored", int64(maxSourceBytes)}, []any{locator, limit})
 					asked = append(asked, need)
 					return "image/png", stored.Bytes(), nil
 				}), name)
-				require.Equal(t, []image.Point{tc.need}, asked, "%s: one read at the drawn size", name)
+				require.Equal(t, []image.Point{drawn(output, tc.view, tc.size)}, asked, "%s: one read at the drawn size", name)
 			}
 		})
 	}

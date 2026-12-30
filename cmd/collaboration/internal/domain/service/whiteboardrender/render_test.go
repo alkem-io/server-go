@@ -144,7 +144,7 @@ func TestUnreadableImagePlaceholderKeepsFrameClipTransformAndOpacity(t *testing.
 	failures := 0
 	out, err := render(t.Context(), doc, nil, func(context.Context, string, image.Point, int64) (string, []byte, error) {
 		return "image/png", []byte("unreadable"), nil
-	}, 190, 140, func(error) { failures++ })
+	}, func(float64, float64) (int, int) { return 190, 140 }, func(error) { failures++ })
 	if err != nil || failures != 1 {
 		t.Fatalf("expected a preview with one placeholder, got %d diagnostics and %v", failures, err)
 	}
@@ -371,7 +371,7 @@ func TestFrameOnlyCJKTitlesRenderDifferentGlyphs(t *testing.T) {
 		// this checks glyph selection, not the production request deadline.
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 		defer cancel()
-		out, err := render(ctx, doc, nil, nil, 500, 200, nil)
+		out, err := render(ctx, doc, nil, nil, func(float64, float64) (int, int) { return 500, 200 }, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

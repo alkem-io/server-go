@@ -63,17 +63,21 @@ type Crop struct{ X, Y, Width, Height float64 }
 
 // RenderCrop applies a valid manual crop or fits the whole board when it is outside the saved export.
 func RenderCrop(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader) ([]byte, error) {
-	return render(ctx, doc, crop, load, sceneWidth, sceneHeight, nil)
+	return render(ctx, doc, crop, load, previewSize, nil)
 }
 
 // RenderPreview keeps valid elements and reports the reason for each degradation.
 func RenderPreview(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, report func(error)) ([]byte, error) {
-	return render(ctx, doc, crop, load, sceneWidth, sceneHeight, report)
+	return render(ctx, doc, crop, load, previewSize, report)
 }
 
+// The preview is the card's 1800×720 banner, whatever the board's shape.
 const sceneWidth, sceneHeight = 1800, 720
 
-func render(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, width, height int, report func(error)) (out []byte, err error) {
+func previewSize(float64, float64) (int, int) { return sceneWidth, sceneHeight }
+
+// render draws the scene at the pixel size output gives for the shown view's width and height in scene units.
+func render(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, output func(float64, float64) (int, int), report func(error)) (out []byte, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			out, err = nil, renderPanic(recovered)
@@ -92,10 +96,10 @@ func render(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, wid
 	}
 	defer func() { _ = engine.Close() }()
 	assets.engine = engine
-	return rasterizeScene(ctx, doc, items, engine, crop, assets, width, height, report)
+	return rasterizeScene(ctx, doc, items, engine, crop, assets, output, report)
 }
 
-func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, engine *aster.Converter, crop *Crop, assets assetImages, width, height int, report func(error)) ([]byte, error) {
+func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, engine *aster.Converter, crop *Crop, assets assetImages, output func(float64, float64) (int, int), report func(error)) ([]byte, error) {
 	frames, labels := structuralElements(items)
 	ids, err := sceneElementIDs(items, labels, report)
 	if err != nil {
@@ -127,6 +131,7 @@ func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, eng
 		p.svg.writef(`<rect x="%g" y="%g" width="%g" height="%g" fill="#ffffff"/>`, x, y, viewportWidth, viewportHeight)
 		p.svg.writef(`<clipPath id="export"><rect x="%g" y="%g" width="%d" height="%d"/></clipPath><g clip-path="url(#export)">`, left, top, w, h)
 	}
+	width, height := output(viewportWidth, viewportHeight)
 	// The viewBox meets the output: one scene unit is drawn at this many output pixels.
 	p.assets.needs = imageNeeds(items, assets.locations, min(float64(width)/viewportWidth, float64(height)/viewportHeight))
 	p.svg.writef(`<rect x="%g" y="%g" width="%d" height="%d" fill="%s"/>`, left, top, w, h, background)

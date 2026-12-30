@@ -254,18 +254,19 @@ func TestPreviewAssetMetadataControlsContentRead(t *testing.T) {
 }
 
 // TestLargePhotoRendersFromTheSizeLevelItIsDrawnAt: a 50-megapixel photo stored above the 16 MiB byte bound renders in the
-// preview and the signing PDF, read as the smallest cached size level covering the 720×576 pixels its box is drawn at, never as
-// its original; a small image in that box is read at the screen level, which the file service serves as the stored bytes (#245).
+// signing PDF and the preview, read as the smallest cached size level covering the pixels its box is drawn at, never as its
+// original: about 1346×1077 on the board-shaped PDF page at 150 DPI, 720×576 on the 1800×720 preview. A small or unmeasured image
+// is read at the screen level, which the file service serves as the stored bytes or fits to it (#245).
 func TestLargePhotoRendersFromTheSizeLevelItIsDrawnAt(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		width, height int
 		size          int64
-		level         string
+		levels        []string
 	}{
-		{"large photo in a small box", 8660, 5773, 22 << 20, "card"},
-		{"small image in a large box", 30, 24, 96, "screen"},
-		{"unmeasured image", 0, 0, 96, "screen"},
+		{"large photo in a small box", 8660, 5773, 22 << 20, []string{"screen", "card"}},
+		{"small image in a large box", 30, 24, 96, []string{"screen", "screen"}},
+		{"unmeasured image", 0, 0, 96, []string{"screen", "screen"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc, fixture, bucket, _ := savedPreviewImage(t)
@@ -274,16 +275,16 @@ func TestLargePhotoRendersFromTheSizeLevelItIsDrawnAt(t *testing.T) {
 				fixture.assets[id] = file
 			}
 			source := previewFileSource{files: fixture, bucket: bucket}
-			if _, err := whiteboardrender.Render(t.Context(), doc, source.load); err != nil {
-				t.Fatalf("signing rendition refused: %v", err)
+			if _, err := whiteboardrender.RenderPDF(t.Context(), doc, source.load); err != nil {
+				t.Fatalf("signing PDF refused: %v", err)
 			}
 			if _, err := whiteboardrender.RenderPreview(t.Context(), doc, nil, source.load, func(err error) {
 				t.Errorf("preview omitted the photo: %v", err)
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(fixture.levels, []string{tc.level, tc.level}) {
-				t.Fatalf("read at levels %v, want %s", fixture.levels, tc.level)
+			if !slices.Equal(fixture.levels, tc.levels) {
+				t.Fatalf("read at levels %v, want %v", fixture.levels, tc.levels)
 			}
 		})
 	}

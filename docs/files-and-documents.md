@@ -269,7 +269,7 @@ Variants are made on read, never on upload. `?size=` selects a level (`internal/
 
 An image already within the level is served as stored. A variant keeps the format of its source, except BMP, which is served as JPEG. SVG is never scaled. Variants are derived from the verified original, kept only in the local cache, and regenerated when evicted; they have no row in the database. Every raster type an upload accepts gets its levels: JPEG, PNG, WebP, GIF and AVIF in their own format (AVIF through the image's AV1 encoder, `libheif-aom`), HEIC and HEIF as the JPEG they are stored as, BMP as JPEG.
 
-The whiteboard and memo renderers read each embedded image at the smallest level whose copy has the pixels the image is drawn at, else as the original (`app.CoveringImageLevel`). An image of unknown size is read at the largest level. The drawn size comes from the output and the image's box: for a whiteboard, the element's box on the 1800 x 720 render, widened to the whole image where a crop shows part of it; for a memo PDF, the image fitted into the A4 text column at 150 DPI. A whiteboard reads at most the `screen` level, since the collaboration service decodes in pure Go; a memo PDF reads the original through libvips when no level covers its box. Neither refuses an image for its size.
+The whiteboard and memo renderers read each embedded image at the smallest level whose copy has the pixels the image is drawn at, else as the original (`app.CoveringImageLevel`). An image of unknown size is read at the largest level. The drawn size comes from the output and the image's box: for a whiteboard, the element's box on the 1800 x 720 preview or on the PDF page at 150 DPI, widened to the whole image where a crop shows part of it; for a memo PDF, the image fitted into the A4 text column at 150 DPI. A whiteboard reads at most the `screen` level, since the collaboration service decodes in pure Go; a memo PDF reads the original through libvips when no level covers its box. Neither refuses an image for its size.
 
 ## Documents
 
@@ -314,7 +314,7 @@ After each save, and after a `REPLACE_CONTENT` upload, the file container queues
 |---|---|
 | `pdf` | The stored bytes, unchanged. |
 | Office types | Converted by Collabora. |
-| Whiteboard | The saved scene rendered by the collaboration service and wrapped as a one-page PDF. |
+| Whiteboard | The saved scene rendered by the collaboration service on its own one-page PDF, shaped like the board, with the area of an A4 page at 150 DPI (about 2.2 megapixels). |
 | Memo | The collaboration service's HTML of the saved memo, laid out as A4 pages by the file container (`cmd/file/memo_pdf.go`), each image read at the size level its box needs at 150 DPI. |
 
 Whiteboard and memo PDFs need `COLLAB_INTERNAL_URL`; office PDFs need WOPI. Without the service a type answers 503.
