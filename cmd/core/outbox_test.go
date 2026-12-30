@@ -324,7 +324,7 @@ func (h recordingHandler) Handle(ctx context.Context, message app.OutboxMessage)
 	return h(ctx, message)
 }
 
-// A security command reaches its consumer however long the consumer is down (outbox-contract, user 2026-10-23): it
+// A security command reaches its consumer however long the consumer is down (the outbox contract): it
 // retries until published, its broker message carries no TTL, and its row stays for the consumer's source check
 // (missing, the consumer would dead-letter it).
 func TestSecurityCommandWaitsForItsConsumer(t *testing.T) {

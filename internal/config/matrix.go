@@ -46,7 +46,7 @@ type MatrixSync struct {
 	TypingHorizon time.Duration
 	// DBSlots (MATRIX_SYNC_DB_SLOTS) is how many requests reading the conversation snapshot, syncs first, may work at
 	// once, each holding at most one database connection: from half of DATABASE_POOL_MAX, rounded up, to one less than
-	// it, or 1 for a pool of 1 (user, 2026-12-29). With a pool of more than one, a wake burst never takes the last
+	// it, or 1 for a pool of 1. With a pool of more than one, a wake burst never takes the last
 	// connection from the rest of Core; with a pool of 1, the one slot can hold the only connection.
 	// The upper bound by default.
 	DBSlots int

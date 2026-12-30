@@ -168,7 +168,7 @@ func prepareSpaceRoot(root *sourceNode, parent, author uuid.UUID, input NewSpace
 	if input.Tags != nil {
 		root.Body.Tags = input.Tags
 	}
-	// The user, 2026-12-24 (#273): the creator may start a top-level space inactive; it still takes a hosted-space slot.
+	// The creator may start a top-level space inactive; it still takes a hosted-space slot (#273).
 	if input.Status != "" && (input.Account == nil || input.Status != "active" && input.Status != "inactive") {
 		return &ValidationError{Message: "input.status: ACTIVE or INACTIVE, for a top-level space", Cause: ErrValidation}
 	}

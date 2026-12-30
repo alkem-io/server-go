@@ -42,7 +42,7 @@ type RegisteredClient struct {
 // lifespans, the matrix-device consent rule and no claims. It is never a provider client itself.
 const MatrixClientTemplate = "matrix-client"
 
-// Register is open dynamic client registration (RFC 7591, MSC2966) for Matrix clients, user 2026-12-15: any public
+// Register is open dynamic client registration (RFC 7591, MSC2966) for Matrix clients: any public
 // client, on any platform and version. Identical metadata names one provider client (its id is the metadata's
 // digest), so retries and every install of the same app share it. Only the client's own metadata reaches the
 // provider; scope, audience, lifespans and consent come from the template. Without the template row registration is
