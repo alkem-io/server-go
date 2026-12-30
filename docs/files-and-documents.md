@@ -230,7 +230,7 @@ The query `files(resource, includeSubspaces)` is a resource's Storage tab (`inte
 
 ### How the read is decided
 
-The file container keeps no authorization state. For every download it reads the actor from `X-Alkemio-Actor-Id` (exactly one value; the nil UUID means anonymous) and asks core at `POST /internal/authz/file`. Core answers from one SQL function, `authz_file_access` in `db/schema.sql`, which runs inside the same evaluator as every other permission check.
+The file container keeps no authorization state. For every download under `/api/files/` it reads the actor from `X-Alkemio-Actor-Id` (exactly one value; the nil UUID means anonymous) and asks core at `POST /internal/authz/file`. Core answers from one SQL function, `authz_file_access` in `db/schema.sql`, which runs inside the same evaluator as every other permission check.
 
 Who may read a file, and what an `owner` and `slot` add, is decided as [Authorization](authorization.md#reading-a-file) describes. An occurrence that does not match denies; more than one match is an ambiguity error.
 

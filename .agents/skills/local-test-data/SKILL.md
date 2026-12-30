@@ -14,9 +14,10 @@ deploy/local/update.sh                                                    # firs
 deploy/local/seed-test-data.sh                                            # then the test data
 ```
 
-`update.sh` migrates the existing database forward and keeps its data. `update.sh --reset` replaces the
-database only when the migrator refuses it (a fingerprint mismatch, for example after a branch's migration
-changed); seed again if it did replace the database.
+`update.sh` migrates the existing database forward and keeps its data. `update.sh --reset` acts only when the
+migrator refuses the database (a fingerprint mismatch, for example after a branch's migration changed), and then
+removes **every** volume of the stack (the databases, stored files, NATS and the search index) and starts fresh;
+seed again after that.
 
 Run the seed command after every fresh database. It is safe to run again: accounts, roles and members that
 exist are kept.

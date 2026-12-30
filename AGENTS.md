@@ -142,9 +142,10 @@ first.
   change-capture triggers that `cmd/kratos-capture` installs in the Kratos database are outside this rule.
 - **Product behaviour runs in Go.** Read queries return rows as stored; Go groups, filters, sorts and builds
   the response. Building JSON in a statement is judged per site, by its measured cost on the shared database
-  and by where the logic belongs: it stays in SQL when moving it to Go would be slower, add a statement, ship
-  more rows or need a read-modify-write (a write-side edit of a stored `jsonb` value, or a filter operand a
-  `jsonb` index answers), and moves to Go otherwise ([Data model](docs/data-model.md#structural-guards)).
+  and by where the logic belongs. It stays in SQL when moving it to Go would be slower, add a statement or ship
+  more rows; when it edits a stored `jsonb` value, which in Go would need a read-modify-write; and when it builds
+  the operand of a filter that a `jsonb` index answers. It moves to Go otherwise
+  ([Data model](docs/data-model.md#structural-guards)).
 - **A read fetches its keys as a set, once.** A product statement reads the requested keys or range in one
   set read and reuses the result: no per-row lookup, no whole-table read, no repeated scan. With the request
   held fixed, unrelated data must not make it read more rows. Check each changed read with `EXPLAIN`.

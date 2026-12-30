@@ -87,7 +87,7 @@ migration was later renumbered or changed: the script then reports a fingerprint
 deleting anything. Replace such a database with:
 
 ```sh
-deploy/local/update.sh --reset   # fresh seeded database; deletes the local databases, files and search index
+deploy/local/update.sh --reset   # fresh seeded stack; deletes every volume: databases, files, NATS, search index
 ```
 
 `--reset` can be combined with `--host`. Without the script, `down --volumes` followed by a first start gives
@@ -115,7 +115,7 @@ docker compose -f deploy/local/compose.yml -f deploy/local/compose.host.yml up -
 ## Test data on a fresh database
 
 A fresh database has no space `admin@alkem.io` can manage and no other users. After a first start, or after
-`update.sh --reset` replaced the database, fill it with:
+`update.sh --reset` started the stack afresh, fill it with:
 
 ```sh
 deploy/local/seed-test-data.sh                          # a space, 2 members, 1 invitation left to accept by hand

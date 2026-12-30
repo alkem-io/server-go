@@ -33,7 +33,7 @@ tests.
 - Core calls File at `FILE_INTERNAL_URL` and Collaboration at `COLLAB_EDIT_URL`.
 - File calls Core at `CORE_INTERNAL_URL`; Collaboration calls Core at `AUTH_SERVICE_URL`. Both ask Core's
   internal listener for verdicts: `POST /internal/authz/file`, `POST /internal/authz/entity` and, for live sessions,
-  `POST /internal/authz/live-access`.
+  `POST /internal/authz/live-access`; File's Matrix media routes ask `/internal/matrix/media/*`.
 - Browsers read file bytes at `/api/files/{file}`.
 
 ## Data stores

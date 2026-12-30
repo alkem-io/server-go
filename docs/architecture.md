@@ -55,7 +55,7 @@ Core listens on two ports:
 - an **internal listener** (`CORE_INTERNAL_ADDRESS`, default `:8443`) that speaks HTTP/1.1
   and cleartext HTTP/2. It carries the gateway admission endpoints, the forwarded GraphQL
   and Matrix routes, the internal Matrix media routes File calls (`/internal/matrix/media/read`, `admit`,
-  `complete`), the verdict endpoints the other services call
+  `complete` and `config`), the verdict endpoints the other services call
   (`/internal/authz/file`, `/internal/authz/entity`, `/internal/authz/live-access`), the
   Kratos login hook, the other services' calls and `/metrics`. The public router answers `404`
   for every `/internal/*` path. [Identity and sessions](identity-and-sessions.md#cores-two-listeners)
@@ -85,13 +85,15 @@ File listens on a public port (`FILE_PORT`, default `4003`) and an internal addr
 - Internal: routes used by Core and Collaboration to store, copy, delete and read files and
   blobs, issue WOPI tokens, and sign and verify documents.
 
-File serves the public Matrix media routes (`/_matrix/client/v1/media/…` and the media upload paths). For each
-request it asks Core's internal Matrix media routes to read, admit or complete the file, and serves the bytes
-itself.
+File serves the public Matrix media routes (`/_matrix/client/v1/media/…` and the media upload paths). It asks
+Core's internal Matrix media routes for each one: `read` gives a download or thumbnail its verdict, `admit` and
+`complete` bracket an upload, and `config` answers the upload size limit, which moves no bytes. File serves the
+bytes itself.
 
-File holds no authorization state. For every download it asks Core's internal listener for
-a verdict on the file id (`POST /internal/authz/file`). An upload carries a token that Core
-signed and File verifies locally with Core's public keys.
+File holds no authorization state. A download under `/api/files/` gets its verdict from Core's
+internal listener on the file id (`POST /internal/authz/file`); a Matrix media download gets it
+from `/internal/matrix/media/read`. An upload carries a token that Core signed and File verifies
+locally with Core's public keys.
 
 File reads the `storage_target` rows from the database, opens one adapter per enabled
 target (`fs` or `s3`) and proves each one writable before serving. Uploads are staged on a
@@ -309,7 +311,8 @@ rules, the evaluator and how a verdict is reached. The parts that shape the arch
   guard, the schema and its checks) call the evaluator; a source gate refuses any other
   caller.
 - **Other services ask Core.** File and Collaboration call `POST /internal/authz/file` and
-  `POST /internal/authz/entity` on Core's internal listener, naming the actor.
+  `POST /internal/authz/entity` on Core's internal listener, naming the actor; File's Matrix
+  media routes ask `/internal/matrix/media/*` instead.
 
 ## Code layout
 

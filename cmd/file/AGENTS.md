@@ -30,7 +30,8 @@ Read the root [AGENTS.md](../../AGENTS.md) first; its rules apply here. This pag
 - **Own configuration packages.** The sub-services keep their own `config` packages (root rule 9 names the
   exception). Do not read environment variables anywhere else.
 - **Authorization is asked of Core.** File takes the gateway actor's file verdict from Core at
-  `POST /internal/authz/file`. The trusted internal WOPI token route (`/internal/wopi/token`)
+  `POST /internal/authz/file`, and a Matrix media request's from `/internal/matrix/media/read`, `admit`,
+  `complete` or `config`. The trusted internal WOPI token route (`/internal/wopi/token`)
   issues a token with the actor and editor mode supplied by Core at open. Saves require a valid write
   token. Access-change events recheck live tokens through Core's batch verdict
   (`POST /internal/authz/live-access`). Renames require `UPDATE` on the document, checked via

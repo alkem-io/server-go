@@ -46,7 +46,7 @@ and nothing under `db/`, skips the heavy steps of the CI jobs (`tools/gates/docs
 | `check-timestamps` | An `UPDATE` leaves `updated_at` unset. | Set it in the query. |
 | `check-search-facts` | A write of an indexed column has no row in `tools/gates/search-facts.tsv`. | Add the fact and the test that proves it. |
 | `check-file-references` | A write of a column that can hold a file reference skips file admission, or code outside `internal/fileref` parses file locators. | Admit the files through the existing path, or add a reasoned row to `tools/gates/file-reference-exempt.tsv`. |
-| `released-migrations` | A merged migration changed, one was removed, or a new one has the wrong name or number. | Leave merged files alone; name the new file `NNNN_name.up.sql`, one above develop's latest version. |
+| `released-migrations` | A migration in a stable release changed, an up migration was removed, or a new one has the wrong name or number. | Leave released files alone (an unreleased one may be fixed in place, see `change-schema`); name the new file `NNNN_name.up.sql`, one above develop's latest version. |
 | `sql-objects` | SQL functions, triggers or function body lines grew against the merge base. | Change an existing object instead. |
 | `schema-check` | A seeded table differs from its row file, or a guard assertion failed. | Fix the source and run `make generate`. |
 

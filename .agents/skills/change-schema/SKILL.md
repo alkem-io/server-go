@@ -55,5 +55,6 @@ docker compose --env-file deploy/dev/dev.env -f deploy/dev/compose.yml --profile
 make dev-up
 ```
 
-For the `deploy/local` stack, `deploy/local/update.sh --reset` replaces only the refused database with a fresh
-seeded one; that database's data is lost.
+For the `deploy/local` stack, `deploy/local/update.sh --reset` acts only when the migrator refuses the database,
+and then removes **every** volume of the stack (the databases, stored files, NATS and the search index) before
+starting a fresh, seeded one.
