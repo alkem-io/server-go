@@ -405,22 +405,14 @@ func (s *Store) MembershipRequestsPage(ctx context.Context, in app.RequestPageIn
 		params := sqlc.MembershipRequestsPageParams{State: in.State, Resource: in.Resource, Actor: in.Actor,
 			AfterCreated: in.AfterCreated, AfterID: in.AfterID}
 		page, hasNext, err = app.CollectPage(ctx, in.First, func(ctx context.Context, span int) (read app.RoundRead[uuid.UUID], err error) {
-			params.Span = int32(span) //nolint:gosec // spans start at the clamped page size
+			params.Span = int32(span) // #nosec G115 -- a span is the page size plus one, doubled after each full round.
 			rows, err := bound.q.MembershipRequestsPage(ctx, params)
 			if admitted = err == nil && len(rows) != 0 && rows[0].Admitted; !admitted {
 				return read, err
 			}
-			for _, row := range rows {
-				if row.ID == nil {
-					continue
-				}
-				read.Read++
-				params.AfterCreated, params.AfterID = row.CreatedAt, row.ID
-				if row.Readable {
-					read.Rows = append(read.Rows, *row.ID)
-				}
-			}
-			return read, nil
+			return app.SpanRead(rows, func(r sqlc.MembershipRequestsPageRow) bool { return r.Readable },
+				func(r sqlc.MembershipRequestsPageRow) uuid.UUID { return *r.ID },
+				func(r sqlc.MembershipRequestsPageRow) { params.AfterCreated, params.AfterID = r.CreatedAt, r.ID }), nil
 		})
 		if err != nil || !admitted || !in.Total {
 			return page, err

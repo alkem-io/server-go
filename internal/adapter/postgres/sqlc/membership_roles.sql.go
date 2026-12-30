@@ -33,9 +33,9 @@ WITH resource AS MATERIALIZED (
  ORDER BY a.unpromoted,a.display_name COLLATE "C",a.id
  LIMIT $7::int
 ), rules AS MATERIALIZED (
- SELECT ((k.demand).actor_type).entity_type AS entity_type,(k.policy).grant_privilege AS grant_privilege,
-  (k.policy).direct_grant_new_holder AS direct_grant_new_holder,(k.policy).requires_entry_role AS requires_entry_role,
-  (k.policy).requires_same_role_in_parent AS requires_same_role_in_parent,(k.policy).role AS role
+ -- the rule of each kind in the span, as parallel arrays: a candidate finds its kind's rule by position, as a join of the
+ -- rules and the span would read the rules again for each candidate
+ SELECT array_agg(((k.demand).actor_type).entity_type) AS kinds,array_agg(k.policy) AS policies
  FROM authz_credential_role_selection(ARRAY(
   SELECT DISTINCT ROW($1::uuid,$8::text::public.authz_credential_role,
    ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
@@ -44,17 +44,18 @@ WITH resource AS MATERIALIZED (
  WHERE k.admits AND (k.policy).grant_privilege::text=ANY($9::text[])
 )
 SELECT o.id,o.display_name,o.unpromoted::boolean AS unpromoted,
- (k.entity_type IS NOT NULL AND public.actor_active(o.id)
-  AND (public.membership_direct_grant_placement_allowed(r.id,o.id,k.direct_grant_new_holder)
-   OR EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=r.id
-    AND c.role::public.authz_relation=r.direct_grant_existing_role::public.authz_relation))
-  AND (k.requires_entry_role IS NULL OR EXISTS(SELECT FROM credential c
-    WHERE c.actor_id=o.id AND c.resource_id=r.id AND c.role::public.authz_relation=k.requires_entry_role))
-  AND (NOT k.requires_same_role_in_parent OR EXISTS(SELECT FROM credential c
-    WHERE c.actor_id=o.id AND c.resource_id=r.parent_id AND c.role::public.authz_relation=k.role::public.authz_relation))
-  AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=r.id
-   AND c.role::public.authz_relation=k.role::public.authz_relation))::boolean AS eligible
-FROM span o CROSS JOIN resource r LEFT JOIN rules k ON k.entity_type=o.entity_type
+ (q.pos IS NOT NULL AND public.actor_active(o.id)
+  AND (public.membership_direct_grant_placement_allowed($1::uuid,o.id,(q.k).direct_grant_new_holder)
+   OR EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=$1::uuid
+    AND c.role::public.authz_relation=(SELECT direct_grant_existing_role FROM resource)::public.authz_relation))
+  AND ((q.k).requires_entry_role IS NULL OR EXISTS(SELECT FROM credential c
+    WHERE c.actor_id=o.id AND c.resource_id=$1::uuid AND c.role::public.authz_relation=(q.k).requires_entry_role))
+  AND (NOT (q.k).requires_same_role_in_parent OR EXISTS(SELECT FROM credential c
+    WHERE c.actor_id=o.id AND c.resource_id=(SELECT parent_id FROM resource) AND c.role::public.authz_relation=(q.k).role::public.authz_relation))
+  AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=o.id AND c.resource_id=$1::uuid
+   AND c.role::public.authz_relation=(q.k).role::public.authz_relation))::boolean AS eligible
+FROM span o CROSS JOIN LATERAL (SELECT array_position((SELECT kinds FROM rules),o.entity_type) AS pos,
+ (SELECT policies FROM rules)[array_position((SELECT kinds FROM rules),o.entity_type)] AS k) q
 ORDER BY o.unpromoted,o.display_name COLLATE "C",o.id
 `
 

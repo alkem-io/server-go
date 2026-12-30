@@ -165,18 +165,18 @@ func (s *Store) DirectScan(input app.MembershipListInput) func(context.Context, 
 					}
 				}
 			}
-			params.PageLimit = int32(span) //nolint:gosec // spans start at the clamped page size
+			params.PageLimit = int32(span) // #nosec G115 -- a span is the page size plus one, doubled after each full round.
 			rows, err := bound.q.DirectCandidates(ctx, params)
 			if err != nil {
 				return mapErr(err)
 			}
-			for _, row := range rows {
-				params.AfterID, params.AfterName, params.AfterUnpromoted = &row.ID, &row.DisplayName, &row.Unpromoted
-				if row.Eligible {
-					read.Rows = append(read.Rows, app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, Unpromoted: row.Unpromoted})
-				}
-			}
-			read.Read = len(rows)
+			read = app.SpanRead(rows, func(r sqlc.DirectCandidatesRow) bool { return r.Eligible },
+				func(r sqlc.DirectCandidatesRow) app.DirectCandidate {
+					return app.DirectCandidate{ID: r.ID, DisplayName: r.DisplayName, Unpromoted: r.Unpromoted}
+				},
+				func(r sqlc.DirectCandidatesRow) {
+					params.AfterID, params.AfterName, params.AfterUnpromoted = &r.ID, &r.DisplayName, &r.Unpromoted
+				})
 			return nil
 		})
 		return read, allowed, err

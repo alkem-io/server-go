@@ -78,8 +78,8 @@ SELECT EXISTS (
 )::boolean AS duplicate;
 
 -- name: InsertNativeMessage :one
--- The sender is the transaction's actor, except the VC whose notice a conversation reset posts. A reaction or edit
--- names the root of its chain: its target's root, else the target's thread root, else the target.
+-- The sender is the transaction's actor, except the VC whose notice a conversation reset posts.
+-- A reaction or edit names the root of its chain: its target's root, else the target's thread root, else the target.
 WITH candidate AS MATERIALIZED (
  SELECT t.id, (sqlc.narg(invocation)::uuid IS NULL OR EXISTS (
   SELECT FROM (
@@ -111,9 +111,8 @@ UNION ALL
 SELECT '00000000-0000-0000-0000-000000000000'::uuid,0::bigint,true FROM candidate WHERE NOT invocation_allowed;
 
 -- name: DeleteNativeRelationsBelow :execrows
--- A redacted or scrubbed reply, reaction or edit hides everything below it, so its transaction removes those rows: the
--- reactions and edits below it at every level, their redactions and whatever relates to those. The message itself and
--- its own redactions stay, the stub clients show; a chain root keeps its relations, which stay readable as before.
+-- A redacted or scrubbed reply, reaction or edit hides what hangs below it, so its transaction removes that, at every level.
+-- The stub and its own redactions stay, and a chain root keeps its relations.
 WITH RECURSIVE below(id) AS (
   SELECT child.id FROM unnest(sqlc.arg(targets)::uuid[]) AS requested(id)
   CROSS JOIN LATERAL (

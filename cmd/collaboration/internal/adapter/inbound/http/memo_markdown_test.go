@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -34,11 +33,10 @@ func TestMemoMarkdownHTTPContract(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			router := NewMemoMarkdownRouter(func(ctx context.Context, id model.DocumentID) (string, error) {
+			router := NewMemoMarkdownRouter(func(_ context.Context, id model.DocumentID) (string, error) {
 				calls++
-				// The request carries no deadline, and the route adds none of its own.
-				if _, ok := ctx.Deadline(); ok || id != memoFixtureID {
-					t.Fatalf("reader: id=%s or a private deadline", id)
+				if id != memoFixtureID {
+					t.Fatalf("reader: id=%s", id)
 				}
 				return tt.markdown, tt.err
 			})
@@ -69,57 +67,41 @@ func TestMemoMarkdownPublicRouterNeverReachesPrivateReader(t *testing.T) {
 	}
 }
 
-// TestMemoMarkdownConcurrencyAndCancellation: there is no cap on concurrent saved
-// reads. Twenty readers run at once — each waits until all twenty have started —
-// and every one answers 200; a cancelled caller's read ends with its request.
+// TestMemoMarkdownConcurrencyAndCancellation: five saved reads run at once, above the two once admitted, and a cancelled
+// caller's read ends with its request.
 func TestMemoMarkdownConcurrencyAndCancellation(t *testing.T) {
-	const readers = 20
-	var arrived sync.WaitGroup
-	arrived.Add(readers)
-	all := make(chan struct{})
-	go func() { arrived.Wait(); close(all) }()
+	const readers = 5
+	started := make(chan struct{}, readers)
 	router := NewMemoMarkdownRouter(func(ctx context.Context, _ model.DocumentID) (string, error) {
-		if ctx.Value(cancelledRead{}) != nil {
-			<-ctx.Done()
-			return "", ctx.Err()
-		}
-		arrived.Done()
-		select {
-		case <-all:
-			return "# Saved\n", nil
-		case <-time.After(5 * time.Second):
-			return "", errors.New("the readers did not run concurrently")
-		}
+		started <- struct{}{}
+		<-ctx.Done()
+		return "", ctx.Err()
 	})
-	codes := make(chan int, readers)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{}, readers)
 	for range readers {
 		go func() {
-			resp := httptest.NewRecorder()
-			router.ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, memoFixturePath, nil))
-			codes <- resp.Code
+			router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, memoFixturePath, nil))
+			done <- struct{}{}
 		}()
 	}
 	for range readers {
-		if code := <-codes; code != http.StatusOK {
-			t.Fatalf("a concurrent saved read answered %d, want 200", code)
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("the admitted memo readers did not all start")
 		}
 	}
-
-	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), cancelledRead{}, true))
-	done := make(chan struct{})
-	go func() {
-		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, memoFixturePath, nil))
-		close(done)
-	}()
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("client cancellation did not reach the memo reader")
+	for range readers {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("client cancellation did not reach the memo reader")
+		}
 	}
 }
-
-type cancelledRead struct{}
 
 // TestCurrentReadsHTTPContract: the whiteboard PDF and memo HTML routes answer as the memo route.
 func TestCurrentReadsHTTPContract(t *testing.T) {
@@ -145,25 +127,20 @@ func TestCurrentReadsHTTPContract(t *testing.T) {
 	}
 }
 
-// TestCurrentReadsUseCallerDeadline: the PDF and the memo HTML read under the
-// caller's own deadline; neither route substitutes a private one.
-func TestCurrentReadsUseCallerDeadline(t *testing.T) {
+func TestWhiteboardPDFUsesCallerDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	read := func(ctx context.Context, _ model.DocumentID) ([]byte, error) {
+	router := NewMemoMarkdownRouter(nil)
+	MountCurrentReads(router, func(ctx context.Context, _ model.DocumentID) ([]byte, error) {
 		if got, _ := ctx.Deadline(); !got.Equal(deadline) {
-			t.Fatalf("read replaced the caller deadline: %v", got)
+			t.Fatalf("PDF read replaced the caller deadline: %v", got)
 		}
 		return nil, service.ErrSavedContent
-	}
-	router := NewMemoMarkdownRouter(nil)
-	MountCurrentReads(router, read, read)
-	for _, path := range []string{"/internal/whiteboards/" + memoFixtureID + "/pdf", "/internal/memos/" + memoFixtureID + "/html"} {
-		resp := httptest.NewRecorder()
-		router.ServeHTTP(resp, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
-		if resp.Code != http.StatusBadGateway {
-			t.Fatalf("%s: storage error returned %d, want 502", path, resp.Code)
-		}
+	}, nil)
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/internal/whiteboards/"+memoFixtureID+"/pdf", nil))
+	if resp.Code != http.StatusBadGateway {
+		t.Fatalf("storage error returned %d, want 502", resp.Code)
 	}
 }

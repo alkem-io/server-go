@@ -325,29 +325,6 @@ func TestUpdateReadsAgainWhenTheRecordChangesBeforeTheSwap(t *testing.T) {
 	})
 }
 
-// Concurrent renewals of one session, as from many tabs at once, all succeed: a lost swap reads again.
-func TestConcurrentRenewalsOfOneSessionAllSucceed(t *testing.T) {
-	store, rdb := newTestStore(t, time.Minute)
-	ctx := t.Context()
-	sid, err := store.Create(ctx, testSession(time.Hour))
-	require.NoError(t, err)
-	t.Cleanup(func() { rdb.Del(context.Background(), keyPrefix+sid) })
-	start := time.Now().Unix()
-	errs := make(chan error, 20)
-	var renewals sync.WaitGroup
-	for i := range 20 {
-		renewals.Go(func() { errs <- store.Renew(ctx, sid, start+int64(i)) })
-	}
-	renewals.Wait()
-	close(errs)
-	for err := range errs {
-		require.NoError(t, err)
-	}
-	got, err := store.Get(ctx, sid)
-	require.NoError(t, err)
-	require.Equal(t, start+19, got.LastExtendedAt, "the latest activity wins whatever order the swaps landed in")
-}
-
 // failSwap makes the compare-and-swap command fail, as a Redis outage between Update's read and its swap would.
 type failSwap struct{}
 

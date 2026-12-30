@@ -1078,7 +1078,7 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	t.Run("room history honors requested page sizes within the history cap", func(t *testing.T) {
 		testMatrixRoomHistoryPageSizes(t, pool, member, peer, memberCookie, request)
 	})
-	t.Run("thread and relation lists read only their page", func(t *testing.T) {
+	t.Run("thread and relation lists equal the reads they replaced", func(t *testing.T) {
 		testMatrixThreadAndRelationPages(t, pool, router, member, peer, func(path string) *http.Request {
 			return newRequest(http.MethodGet, path, "", memberCookie)
 		})
@@ -1850,7 +1850,6 @@ type convRequestSample struct {
 	bytes, sends, presenceReads int
 	deliveryWrites              int
 	snapshotReads               int
-	queries                     []pgx.TraceQueryStartData
 }
 
 func (f *convStorageFaults) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -1861,7 +1860,6 @@ func (f *convStorageFaults) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 	}
 	if sample, ok := ctx.Value(convRequestSampleKey{}).(*convRequestSample); ok {
 		sample.sends++
-		sample.queries = append(sample.queries, data)
 		switch {
 		case strings.HasPrefix(data.SQL, "-- name: NativeSyncConversationSnapshot "):
 			sample.snapshotReads++

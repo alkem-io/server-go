@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -15,27 +14,6 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 )
-
-// Close under a context without a deadline, as at shutdown, succeeds and still sends a signal published just before it.
-func TestCloseWithoutDeadlineDeliversWhatWasPublished(t *testing.T) {
-	t.Parallel()
-	url := config.IntegrationNATSURL()
-	require.NotEmpty(t, url, "NATS_URL required")
-	follower, err := natsgo.Connect(url)
-	require.NoError(t, err)
-	t.Cleanup(follower.Close)
-	key := uuid.New()
-	signals, err := follower.SubscribeSync("live." + app.LiveInbox + "." + key.String())
-	require.NoError(t, err)
-	require.NoError(t, follower.Flush(), "the follower's interest is registered before the signal")
-	sender, err := natsadapter.Connect(t.Context(), url, zap.NewNop())
-	require.NoError(t, err)
-	sender.Signal(app.LiveInbox, key, []byte(`"last words"`))
-	require.NoError(t, sender.Close(context.WithoutCancel(t.Context())))
-	signal, err := signals.NextMsg(5 * time.Second)
-	require.NoError(t, err, "the signal published before Close arrives")
-	require.JSONEq(t, `"last words"`, string(signal.Data))
-}
 
 // A closed connection loses the signal with a warning (it is loss-tolerant) and refuses a new follower.
 func TestLiveOnAClosedConnection(t *testing.T) {

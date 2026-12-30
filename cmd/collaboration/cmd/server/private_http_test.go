@@ -139,15 +139,6 @@ func waitsForHTTPStatus(t *testing.T, addr, path string, status int) {
 	t.Fatalf("%s failed to start", addr)
 }
 
-// The callers bound each request; the private listener adds no limit of its own.
-func requireNoListenerLimits(t *testing.T, srv *http.Server) {
-	t.Helper()
-	if srv.ReadTimeout != 0 || srv.WriteTimeout != 0 || srv.ReadHeaderTimeout != 0 || srv.IdleTimeout != 0 || srv.MaxHeaderBytes != 0 {
-		t.Fatalf("private listener sets its own limits: read=%s write=%s header=%s idle=%s maxHeader=%d",
-			srv.ReadTimeout, srv.WriteTimeout, srv.ReadHeaderTimeout, srv.IdleTimeout, srv.MaxHeaderBytes)
-	}
-}
-
 func TestPrivateMemoUsesSeparateListener(t *testing.T) {
 	private := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "private-only") })
 	public := newHTTPServer(0, http.NotFoundHandler())
@@ -155,7 +146,6 @@ func TestPrivateMemoUsesSeparateListener(t *testing.T) {
 	if internal == nil || internal.Addr != "127.0.0.1:0" {
 		t.Fatal("private service did not get its own listener")
 	}
-	requireNoListenerLimits(t, internal)
 	for _, tc := range []struct {
 		srv  *http.Server
 		code int

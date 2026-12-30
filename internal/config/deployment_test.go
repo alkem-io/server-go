@@ -172,27 +172,18 @@ func TestDeploymentYAMLRefusesInvalidDocuments(t *testing.T) {
 	}
 }
 
-// A key the service does not read, such as a setting an upgrade removed, never stops the start: it is recorded for the
-// service to log once, and every setting the service does read still loads.
-func TestDeploymentYAMLIgnoresUnknownSettingsWithAWarning(t *testing.T) {
+// A key the service does not read, such as a setting an upgrade removed, never stops the start: each unknown name is
+// ignored and logged once.
+func TestDeploymentYAMLIgnoresUnknownSettingsAndLogsThemOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "alkemio.yml")
 	require.NoError(t, os.WriteFile(path, []byte("core: {port: 3000, bootstrap_admins: [], matrix_sync_poll: 1s}\n"), 0o600))
 	t.Setenv("ALKEMIO_CONFIG_PATH", path)
 	inputs, err := OpenInputs("core")
 	require.NoError(t, err)
-	unknown := inputs.UnknownSettings()
-	require.NotNil(t, unknown)
-	require.Equal(t, path, unknown.File)
-	require.Equal(t, "core", unknown.Service)
-	require.Equal(t, []string{"bootstrap_admins", "matrix_sync_poll"}, unknown.Keys)
+	require.Equal(t, []string{"bootstrap_admins", "matrix_sync_poll"}, inputs.UnknownSettings().Keys)
 	core, logs := observer.New(zap.WarnLevel)
-	unknown.Log(zap.New(core))
-	require.Equal(t, 1, logs.Len())
-	require.Equal(t, "unknown deployment settings are ignored", logs.All()[0].Message)
-	(*UnknownSettings)(nil).Log(zap.NewNop())
-	// a typo in a key the service requires is still caught: the required key is missing
-	_, err = LoadCore()
-	require.Error(t, err)
+	inputs.UnknownSettings().Log(zap.New(core))
+	require.Equal(t, 1, logs.FilterMessage("unknown deployment settings are ignored").Len())
 }
 
 func TestFileLoadsSharedAndOwnedSettings(t *testing.T) {

@@ -56,7 +56,7 @@ func (s *Store) HierarchyRoot(ctx context.Context, actor, root uuid.UUID, anchor
 
 // HierarchyBelow opens the reader of one hierarchy request's tree below the root, for the actor.
 func (s *Store) HierarchyBelow(actor uuid.UUID) app.HierarchyBelow {
-	return &hierarchyBelow{s: s, actor: actor, groups: map[uuid.UUID][]uuid.UUID{}, kids: map[uuid.UUID][]app.HierarchyNode{}}
+	return &hierarchyBelow{s: s, actor: actor, groups: map[uuid.UUID][]uuid.UUID{}}
 }
 
 // hierarchyBelow keeps the collapse to itself: the spaces the reader cannot see are walked through and recorded with the
@@ -64,25 +64,25 @@ func (s *Store) HierarchyBelow(actor uuid.UUID) app.HierarchyBelow {
 type hierarchyBelow struct {
 	s      *Store
 	actor  uuid.UUID
-	groups map[uuid.UUID][]uuid.UUID         // a visible space walked: itself and the hidden spaces that collapse into it
-	kids   map[uuid.UUID][]app.HierarchyNode // a visible space walked: the visible spaces that hang under it
+	groups map[uuid.UUID][]uuid.UUID // a visible space walked: itself and the hidden spaces that collapse into it
 }
 
-// Spaces reads the visible Matrix spaces that hang under each of parents in the collapsed projection: the spaces
-// directly below each parent, then below each hidden one found, a statement per level, until no hidden space is left.
+// Spaces reads the visible Matrix spaces that hang under each of parents not walked before, in the collapsed
+// projection: the spaces directly below each parent, then below each hidden one found, a statement per level, until no
+// hidden space is left.
 func (h *hierarchyBelow) Spaces(ctx context.Context, parents []uuid.UUID) ([]app.HierarchyNode, error) {
 	if bound := app.VerdictActor(ctx); bound == uuid.Nil || bound != h.actor {
 		return nil, domain.ErrForbidden
 	}
-	groups, owner := map[uuid.UUID][]uuid.UUID{}, map[uuid.UUID]uuid.UUID{}
+	owner := map[uuid.UUID]uuid.UUID{}
 	var frontier []uuid.UUID
 	for _, p := range parents {
-		if _, walked := h.groups[p]; !walked && groups[p] == nil {
-			groups[p], owner[p] = []uuid.UUID{p}, p
+		if _, walked := h.groups[p]; !walked {
+			h.groups[p], owner[p] = []uuid.UUID{p}, p
 			frontier = append(frontier, p)
 		}
 	}
-	kids := map[uuid.UUID][]app.HierarchyNode{}
+	var kids []app.HierarchyNode
 	for len(frontier) > 0 {
 		rows, err := h.spaces(ctx, frontier)
 		if err != nil {
@@ -92,22 +92,15 @@ func (h *hierarchyBelow) Spaces(ctx context.Context, parents []uuid.UUID) ([]app
 		for _, row := range rows {
 			o := owner[row.Parent]
 			if row.Readable && h.actor != entity.AnonymousActorID {
-				kids[o] = append(kids[o], app.HierarchyNode{ID: row.ID, SpaceParent: o, CreatedAt: row.CreatedAt, IsSpace: true,
+				kids = append(kids, app.HierarchyNode{ID: row.ID, SpaceParent: o, CreatedAt: row.CreatedAt, IsSpace: true,
 					Projected: true, Readable: true, Joined: true})
 				continue
 			}
-			owner[row.ID], groups[o] = o, append(groups[o], row.ID)
+			owner[row.ID], h.groups[o] = o, append(h.groups[o], row.ID)
 			frontier = append(frontier, row.ID)
 		}
 	}
-	for p, group := range groups {
-		h.groups[p], h.kids[p] = group, kids[p]
-	}
-	var out []app.HierarchyNode
-	for _, p := range parents {
-		out = append(out, h.kids[p]...)
-	}
-	return out, nil
+	return kids, nil
 }
 
 // spaces reads the Matrix spaces whose nearest space above is one of parents, with their READ verdict.
@@ -128,16 +121,20 @@ func (h *hierarchyBelow) spaces(ctx context.Context, parents []uuid.UUID) ([]sql
 	})
 }
 
-// Rooms reads the visible rooms that hang under parents, in hierarchy order after the keyset: at most query.Limit of
-// them in app.CollectPage rounds (all of them in one read when 0). The scan position stays in the round, so a room the
-// reader cannot see never leaves the store.
+// Rooms reads the visible rooms that hang under parents, which Spaces walked, in hierarchy order after the keyset: at
+// most query.Limit of them in app.CollectPage rounds (all of them in one read when 0). The scan position stays in the
+// round, so a room the reader cannot see never leaves the store.
 func (h *hierarchyBelow) Rooms(ctx context.Context, query app.HierarchyRoomsQuery) ([]app.HierarchyNode, error) {
-	if _, err := h.Spaces(ctx, query.Parents); err != nil {
-		return nil, err
+	if bound := app.VerdictActor(ctx); bound == uuid.Nil || bound != h.actor {
+		return nil, domain.ErrForbidden
 	}
 	var params sqlc.NativeHierarchyRoomsParams
 	for i, parent := range query.Parents {
-		for _, group := range h.groups[parent] {
+		groups, walked := h.groups[parent]
+		if !walked { // its hidden spaces are unknown, so its rooms below them would be missed
+			return nil, fmt.Errorf("hierarchy rooms of %s before its spaces: %w", parent, domain.ErrInvalid)
+		}
+		for _, group := range groups {
 			params.Groups, params.Owners = append(params.Groups, group), append(params.Owners, int64(query.First+i))
 		}
 	}
@@ -153,18 +150,13 @@ func (h *hierarchyBelow) Rooms(ctx context.Context, query app.HierarchyRoomsQuer
 		if err != nil {
 			return app.RoundRead[app.HierarchyNode]{}, fmt.Errorf("read hierarchy rooms: %w", mapErr(err))
 		}
-		out := app.RoundRead[app.HierarchyNode]{Read: len(rows)}
-		for _, row := range rows {
-			if row.Visible {
-				out.Rows = append(out.Rows, app.HierarchyNode{ID: row.ID, CreatedAt: row.CreatedAt, Owner: int(row.Owner), Projected: true,
-					Readable: true, Joined: true})
-			}
-		}
-		if len(rows) > 0 { // the scan position, the last room read whether seen or not, moves the next round only
-			last := rows[len(rows)-1]
-			params.AfterOwner, params.AfterCreated, params.AfterID = &last.Owner, &last.CreatedAt, &last.ID
-		}
-		return out, nil
+		return app.SpanRead(rows, func(r sqlc.NativeHierarchyRoomsRow) bool { return r.Visible },
+			func(r sqlc.NativeHierarchyRoomsRow) app.HierarchyNode {
+				return app.HierarchyNode{ID: r.ID, CreatedAt: r.CreatedAt, Owner: int(r.Owner), Projected: true, Readable: true, Joined: true}
+			},
+			func(r sqlc.NativeHierarchyRoomsRow) {
+				params.AfterOwner, params.AfterCreated, params.AfterID = &r.Owner, &r.CreatedAt, &r.ID
+			}), nil
 	}
 	if query.Limit == 0 {
 		all, err := read(ctx)

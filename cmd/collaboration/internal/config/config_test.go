@@ -228,51 +228,21 @@ func TestFileServiceLoadsSettings(t *testing.T) {
 	}
 }
 
-// TestRemovedCollaborationLimitsAreNotRead: the collaboration service reads no
-// MAX_UPLOAD_SIZE (MAX_DOC_BYTES is its one stored-size limit), no connection
-// cap, no update rate, no flush-failure threshold and no circuit breaker. Values
-// that the old parsers refused now leave startup untouched.
-func TestRemovedCollaborationLimitsAreNotRead(t *testing.T) {
-	pinKnownGood(t)
-	t.Setenv("CHECKPOINT_STORE", "file-service")
-	nativeBackend(t)
-	t.Setenv("FILE_SERVICE_URL", "http://fs:4003")
-	for _, key := range []string{
-		"MAX_UPLOAD_SIZE", "MAX_CONNS_PER_ROOM", "UPDATE_RATE_PER_SEC", "UPDATE_BURST", "FLUSH_FAILURE_THRESHOLD",
-		"AUTH_BREAKER_FAILURE_THRESHOLD", "AUTH_BREAKER_TIMEOUT_SECONDS", "AUTH_BREAKER_HALF_OPEN_MAX_REQUESTS",
-	} {
-		t.Setenv(key, "-1")
-	}
-	if _, err := Load(); err != nil {
-		t.Fatalf("a removed limit is still read: %v", err)
-	}
-}
-
 // TestDeploymentIgnoresRemovedCollaborationLimitKeys: a deployment file still naming a removed limit starts the
-// service, and the key is recorded for it to warn about once (a leftover setting never stops a start).
+// service, and the key is recorded for it to warn about once.
 func TestDeploymentIgnoresRemovedCollaborationLimitKeys(t *testing.T) {
 	pinKnownGood(t)
 	t.Setenv("CHECKPOINT_STORE", "file-service")
 	nativeBackend(t)
 	t.Setenv("FILE_SERVICE_URL", "http://fs:4003")
-	for _, key := range []string{
-		"max_upload_size", "max_conns_per_room", "update_rate_per_sec", "update_burst", "flush_failure_threshold",
-		"auth_breaker_failure_threshold", "auth_breaker_timeout_seconds", "auth_breaker_half_open_max_requests",
-	} {
-		t.Run(key, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "alkemio.yml")
-			if err := os.WriteFile(path, []byte("collaboration:\n  "+key+": 1\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("ALKEMIO_CONFIG_PATH", path)
-			cfg, err := Load()
-			if err != nil {
-				t.Fatalf("Load = %v, want a start with the key ignored", err)
-			}
-			if cfg.Unknown == nil || len(cfg.Unknown.Keys) != 1 || cfg.Unknown.Keys[0] != key {
-				t.Fatalf("Unknown = %+v, want the key %s", cfg.Unknown, key)
-			}
-		})
+	path := filepath.Join(t.TempDir(), "alkemio.yml")
+	if err := os.WriteFile(path, []byte("collaboration:\n  max_upload_size: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ALKEMIO_CONFIG_PATH", path)
+	cfg, err := Load()
+	if err != nil || cfg.Unknown == nil || len(cfg.Unknown.Keys) != 1 || cfg.Unknown.Keys[0] != "max_upload_size" {
+		t.Fatalf("Load = %v, Unknown = %+v, want a start with max_upload_size ignored", err, cfg.Unknown)
 	}
 }
 

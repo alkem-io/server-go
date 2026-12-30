@@ -78,16 +78,6 @@ func Budget(t testing.TB, document string) QueryBudget {
 
 func budgetForOperation(t testing.TB, document string) (QueryBudget, []string) {
 	t.Helper()
-	loadDeclaredBudgets(t)
-	limit, roots, err := operationBudget(document, budgets, servedSchema)
-	if err != nil {
-		t.Fatalf("operation budget: %v", err)
-	}
-	return limit, roots
-}
-
-func loadDeclaredBudgets(t testing.TB) {
-	t.Helper()
 	budgetsOnce.Do(func() {
 		root, err := repoRoot()
 		if err != nil {
@@ -102,6 +92,11 @@ func loadDeclaredBudgets(t testing.TB) {
 	if budgetsErr != nil {
 		t.Fatalf("budgets: %v", budgetsErr)
 	}
+	limit, roots, err := operationBudget(document, budgets, servedSchema)
+	if err != nil {
+		t.Fatalf("operation budget: %v", err)
+	}
+	return limit, roots
 }
 
 func operationBudget(document string, declared map[string]QueryBudget, schema *ast.Schema) (QueryBudget, []string, error) {
@@ -181,24 +176,6 @@ func AssertBudget(t testing.TB, document string, label string, samples []BudgetS
 	}
 	if status != "" {
 		t.Logf("%s (%s): %s", strings.Join(queries, "+"), label, status)
-	}
-}
-
-// AssertNamedBudget is AssertBudget for a request that is no GraphQL operation, such as an MCP tool call: its row in
-// db/budgets.tsv is the request's name.
-func AssertNamedBudget(t testing.TB, name string, label string, samples []BudgetSample) {
-	t.Helper()
-	loadDeclaredBudgets(t)
-	limit, ok := budgets[name]
-	if !ok {
-		t.Fatalf("no budget declared for %q in %s", name, budgetFile)
-	}
-	status, err := evaluateBudget(limit, samples, nil, config.IntegrationLatencyReportOnly() || raceEnabled)
-	if err != nil {
-		t.Errorf("%s (%s): %v", name, label, err)
-	}
-	if status != "" {
-		t.Logf("%s (%s): %s", name, label, status)
 	}
 }
 

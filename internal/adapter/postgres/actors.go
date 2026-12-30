@@ -36,18 +36,19 @@ func (s *Store) ListActorsAdmin(ctx context.Context, filter app.ActorAdminFilter
 		kept := 0
 		p.rows, p.hasNext, err = app.CollectPage(ctx, first, func(ctx context.Context, span int) (read app.RoundRead[app.ActorAdminRow], err error) {
 			// the window faces only the rows the page and its next-page row still need
-			params.Span, params.Need = int32(span), int32(first+1-kept) //nolint:gosec // spans start at the clamped page size
+			params.Span, params.Need = int32(span), int32(first+1-kept) // #nosec G115 -- a span is the page size plus one, doubled after each full round; need is at most the page size plus one.
 			rows, err := bound.q.ListActorsAdmin(ctx, params)
 			if err != nil {
 				return read, mapErr(err)
 			}
-			if read.Rows, read.Read, err = actorAdminRows(rows); err != nil || len(rows) == 0 {
-				return read, err
+			if len(rows) != 0 && !*rows[0].Admitted {
+				return read, domain.ErrForbidden
 			}
+			read = app.SpanRead(rows, func(r sqlc.ListActorsAdminRow) bool { return r.Passes }, actorAdminRow,
+				func(r sqlc.ListActorsAdminRow) {
+					params.AfterHandle, params.AfterCreated, params.AfterID = r.Handle, r.CreatedAt, r.ID
+				})
 			kept += len(read.Rows)
-			if last := rows[len(rows)-1]; last.ID != nil {
-				params.AfterHandle, params.AfterCreated, params.AfterID = last.Handle, last.CreatedAt, last.ID
-			}
 			return read, nil
 		})
 		if err != nil || !filter.Total {
@@ -75,36 +76,22 @@ func (s *Store) ListableActorKinds(context.Context) (map[app.AuthorizationEntity
 	return maps.Clone(s.registry.adminActorKinds), nil
 }
 
-// actorAdminRows reads a round's windowed rows and how many candidates the round read; the control row of an empty round
-// still carries the admission.
-func actorAdminRows(rows []sqlc.ListActorsAdminRow) (result []app.ActorAdminRow, scanned int, err error) {
-	for _, r := range rows {
-		if !*r.Admitted {
-			return nil, 0, domain.ErrForbidden
-		}
-		if r.ID == nil {
-			continue
-		}
-		scanned++
-		if !r.Passes {
-			continue
-		}
-		var agentKind *string
-		if r.AgentKind.Valid {
-			kind := string(r.AgentKind.AuthzEntityKind)
-			agentKind = &kind
-		}
-		handle := ""
-		if r.Handle != nil {
-			handle = *r.Handle
-		}
-		displayName := ""
-		if r.DisplayName != nil {
-			displayName = *r.DisplayName
-		}
-		result = append(result, app.ActorAdminRow{ID: *r.ID, EntityType: string(r.EntityType.AuthzEntityType), Handle: handle,
-			CreatedAt: *r.CreatedAt, DisplayName: displayName, Tagline: r.Tagline, Description: r.Description,
-			Email: r.Email, VerificationState: r.VerificationState, AgentKind: agentKind})
+// actorAdminRow is one windowed row of a round.
+func actorAdminRow(r sqlc.ListActorsAdminRow) app.ActorAdminRow {
+	var agentKind *string
+	if r.AgentKind.Valid {
+		kind := string(r.AgentKind.AuthzEntityKind)
+		agentKind = &kind
 	}
-	return result, scanned, nil
+	handle := ""
+	if r.Handle != nil {
+		handle = *r.Handle
+	}
+	displayName := ""
+	if r.DisplayName != nil {
+		displayName = *r.DisplayName
+	}
+	return app.ActorAdminRow{ID: *r.ID, EntityType: string(r.EntityType.AuthzEntityType), Handle: handle,
+		CreatedAt: *r.CreatedAt, DisplayName: displayName, Tagline: r.Tagline, Description: r.Description,
+		Email: r.Email, VerificationState: r.VerificationState, AgentKind: agentKind}
 }

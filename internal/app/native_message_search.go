@@ -142,7 +142,7 @@ func (s MessageSearch) admit(ctx context.Context, req MessageSearchQuery, ranked
 		return nil
 	}
 	// Each window's hits take their context and faces from the snapshot that admitted them.
-	contexts, err := s.Repo.SearchMessageContexts(ctx, selected, req.Before, req.After)
+	contexts, err := s.Repo.SearchMessageContexts(ctx, selected, min(req.Before, contextLimit), min(req.After, contextLimit))
 	if err != nil {
 		return err
 	}

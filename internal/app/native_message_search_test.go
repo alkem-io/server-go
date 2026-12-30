@@ -9,27 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/app"
-	"github.com/alkem-io/server-go/internal/domain"
 )
-
-type slowMessageIndex struct{ deadline bool }
-
-func (i *slowMessageIndex) ServesCurrent(ctx context.Context) (bool, error) {
-	_, i.deadline = ctx.Deadline()
-	return false, nil
-}
-
-func (i *slowMessageIndex) RankMessages(context.Context, app.MessageSearchQuery, []uuid.UUID) ([]app.MessageSearchHit, error) {
-	return nil, nil
-}
-
-// A slow index is waited for as long as the caller waits: Matrix search sets no deadline of its own.
-func TestMatrixMessageSearchUsesTheCallersContext(t *testing.T) {
-	index := &slowMessageIndex{}
-	_, err := app.MessageSearch{Index: index}.Search(context.Background(), app.MessageSearchQuery{Term: "x"})
-	require.ErrorIs(t, err, domain.ErrUnavailable)
-	require.False(t, index.deadline, "the index sees the caller's context, with no deadline added")
-}
 
 // windowIndex ranks its candidates newest first and answers SearchRankLimit of them after the cursor, as the index
 // adapter does with search_after.
@@ -51,8 +31,9 @@ func (i *windowIndex) RankMessages(_ context.Context, req app.MessageSearchQuery
 
 // liveRepo stores only the live candidates; every other ranked candidate is stale.
 type liveRepo struct {
-	room uuid.UUID
-	live map[uuid.UUID]app.SearchMessage
+	room          uuid.UUID
+	live          map[uuid.UUID]app.SearchMessage
+	before, after int // the context sizes the last read asked for
 }
 
 func (*liveRepo) WithReadScope(ctx context.Context, read func(context.Context) error) error {
@@ -73,7 +54,8 @@ func (r *liveRepo) SearchMessages(_ context.Context, ids []uuid.UUID) ([]app.Sea
 	return rows, nil
 }
 
-func (*liveRepo) SearchMessageContexts(_ context.Context, hits []app.SearchMessage, _, _ int) (map[uuid.UUID]app.RoomContextPage, error) {
+func (r *liveRepo) SearchMessageContexts(_ context.Context, hits []app.SearchMessage, before, after int) (map[uuid.UUID]app.RoomContextPage, error) {
+	r.before, r.after = before, after
 	contexts := map[uuid.UUID]app.RoomContextPage{}
 	for _, hit := range hits {
 		contexts[hit.ID] = app.RoomContextPage{}
@@ -140,4 +122,16 @@ func TestMessageSearchLiveHitInALaterWindowFillsThePageOrProvesTheNext(t *testin
 	require.NoError(t, err)
 	require.Equal(t, hitIDs(index.ranked[later:later+1]), hitIDs(page.Hits))
 	require.False(t, page.More)
+}
+
+// The events around a hit follow the /context page rule: each side is served at most 500, whatever the client asks.
+func TestMessageSearchContextIsServedAtMostFiveHundredPerSide(t *testing.T) {
+	index, search := rankedSearch(1, 0)
+	repo := search.Repo.(*liveRepo)
+	for _, tc := range []struct{ asked, served int }{{5, 5}, {500, 500}, {501, 500}, {1 << 40, 500}} {
+		page, err := search.Search(context.Background(), app.MessageSearchQuery{Term: "x", Limit: 10, WithContext: true, Before: tc.asked, After: tc.asked})
+		require.NoError(t, err)
+		require.Equal(t, hitIDs(index.ranked), hitIDs(page.Hits))
+		require.Equal(t, [2]int{tc.served, tc.served}, [2]int{repo.before, repo.after}, "asked %d", tc.asked)
+	}
 }

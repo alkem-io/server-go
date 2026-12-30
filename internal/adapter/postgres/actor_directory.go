@@ -25,22 +25,16 @@ func (s *Store) DirectoryActors(ctx context.Context, query app.DirectoryQuery) (
 			params.AfterAt, params.AfterID = &query.After.At, &query.After.ID
 		}
 		page, hasNext, err = app.CollectPage(ctx, query.First, func(ctx context.Context, span int) (read app.RoundRead[app.DirectoryCursor], err error) {
-			params.Span = int32(span) //nolint:gosec // spans start at the clamped page size
+			params.Span = int32(span) // #nosec G115 -- a span is the page size plus one, doubled after each full round.
 			rows, err := bound.q.DirectoryActors(ctx, params)
 			if allowed = err == nil && len(rows) != 0 && rows[0].Allowed; !allowed {
 				return read, err
 			}
-			for _, row := range rows {
-				if row.ID == nil {
-					continue
-				}
-				read.Read++
-				params.AfterAt, params.AfterID = row.CreatedAt, row.ID
-				if row.Readable {
-					read.Rows = append(read.Rows, app.DirectoryCursor{At: *row.CreatedAt, ID: *row.ID})
-				}
-			}
-			return read, nil
+			return app.SpanRead(rows, func(r sqlc.DirectoryActorsRow) bool { return r.Readable },
+				func(r sqlc.DirectoryActorsRow) app.DirectoryCursor {
+					return app.DirectoryCursor{At: *r.CreatedAt, ID: *r.ID}
+				},
+				func(r sqlc.DirectoryActorsRow) { params.AfterAt, params.AfterID = r.CreatedAt, r.ID }), nil
 		})
 		return page, err
 	})
@@ -74,24 +68,16 @@ func (s *Store) RoomMentionCandidates(ctx context.Context, room uuid.UUID, prefi
 			params.AfterAt, params.AfterID = &after.At, &after.ID
 		}
 		page, hasNext, err = app.CollectPage(ctx, first, func(ctx context.Context, span int) (read app.RoundRead[app.RoomMentionCandidate], err error) {
-			params.Span = int32(span) //nolint:gosec // spans start at the clamped page size
+			params.Span = int32(span) // #nosec G115 -- a span is the page size plus one, doubled after each full round.
 			rows, err := bound.q.RoomMentionCandidates(ctx, params)
 			if allowed = err == nil && len(rows) != 0 && rows[0].Allowed; !allowed {
 				return read, err
 			}
-			for _, row := range rows {
-				if row.ID == nil {
-					continue
-				}
-				read.Read++
-				params.AfterAt, params.AfterID = row.CreatedAt, row.ID
-				if row.Readable {
-					read.Rows = append(read.Rows, app.RoomMentionCandidate{
-						DirectoryCursor: app.DirectoryCursor{At: *row.CreatedAt, ID: *row.ID}, GuestName: row.GuestName,
-					})
-				}
-			}
-			return read, nil
+			return app.SpanRead(rows, func(r sqlc.RoomMentionCandidatesRow) bool { return r.Readable },
+				func(r sqlc.RoomMentionCandidatesRow) app.RoomMentionCandidate {
+					return app.RoomMentionCandidate{DirectoryCursor: app.DirectoryCursor{At: *r.CreatedAt, ID: *r.ID}, GuestName: r.GuestName}
+				},
+				func(r sqlc.RoomMentionCandidatesRow) { params.AfterAt, params.AfterID = r.CreatedAt, r.ID }), nil
 		})
 		return page, err
 	})

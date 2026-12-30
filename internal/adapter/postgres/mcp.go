@@ -33,27 +33,20 @@ func (s *Store) ReadMCPBoardMetadata(ctx context.Context, id uuid.UUID) (uuid.UU
 // read never leaves the store (#237).
 func (s *Store) ListMCPWhiteboards(ctx context.Context, sortBy string, ownOnly bool, after *uuid.UUID, first int) ([]app.MCPBoardCandidate, bool, error) {
 	return app.CollectPage(ctx, first, func(ctx context.Context, span int) (app.RoundRead[app.MCPBoardCandidate], error) {
-		var read app.RoundRead[app.MCPBoardCandidate]
 		rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ListMCPWhiteboardCandidatesRow, error) {
 			return bound.q.ListMCPWhiteboardCandidates(ctx, sqlc.ListMCPWhiteboardCandidatesParams{SortBy: sortBy, OwnOnly: ownOnly, AfterID: after,
-				Sample: int32(min(span, math.MaxInt32-1) + 1)}) // #nosec G115 -- held below math.MaxInt32; the statement decides the first span rows.
+				Sample: int32(min(span, math.MaxInt32))}) // #nosec G115 -- clamped to int32 here.
 		})
 		if err != nil {
-			return read, mapErr(err)
+			return app.RoundRead[app.MCPBoardCandidate]{}, mapErr(err)
 		}
 		if slices.ContainsFunc(rows, func(row sqlc.ListMCPWhiteboardCandidatesRow) bool { return row.ID == uuid.Nil }) {
-			return read, domain.ErrInvalid // the anchor names no board of this list
+			return app.RoundRead[app.MCPBoardCandidate]{}, domain.ErrInvalid // the anchor names no board of this list
 		}
-		read.Read, read.Done = min(span, len(rows)), len(rows) <= span
-		for _, row := range rows[:read.Read] {
-			if row.Readable {
-				read.Rows = append(read.Rows, app.MCPBoardCandidate{ID: row.ID, CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt})
-			}
-		}
-		if read.Read > 0 {
-			after = &rows[read.Read-1].ID
-		}
-		return read, nil
+		return app.SpanRead(rows, func(row sqlc.ListMCPWhiteboardCandidatesRow) bool { return row.Readable },
+			func(row sqlc.ListMCPWhiteboardCandidatesRow) app.MCPBoardCandidate {
+				return app.MCPBoardCandidate{ID: row.ID, CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+			}, func(row sqlc.ListMCPWhiteboardCandidatesRow) { after = &row.ID }), nil
 	})
 }
 
@@ -67,25 +60,20 @@ func (s *Store) ListMCPContributions(ctx context.Context, query app.MCPContribut
 		params.AfterAt, params.AfterID = &query.After.UpdatedAt, &query.After.ID
 	}
 	return app.CollectPage(ctx, first, func(ctx context.Context, span int) (app.RoundRead[app.MCPContributionCandidate], error) {
-		var read app.RoundRead[app.MCPContributionCandidate]
-		params.Sample = int32(min(span, math.MaxInt32-1) + 1) // #nosec G115 -- held below math.MaxInt32; the statement decides the first span rows.
+		params.Sample = int32(min(span, math.MaxInt32)) // #nosec G115 -- clamped to int32 here.
 		rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ListMCPContributionCandidatesRow, error) {
 			return bound.q.ListMCPContributionCandidates(ctx, params)
 		})
 		if err != nil {
-			return read, mapErr(err)
+			return app.RoundRead[app.MCPContributionCandidate]{}, mapErr(err)
 		}
-		read.Read, read.Done = min(span, len(rows)), len(rows) <= span
-		for _, row := range rows[:read.Read] {
-			if row.Readable {
-				read.Rows = append(read.Rows, app.MCPContributionCandidate{ID: row.ID, CalloutID: row.CalloutID, CreatedBy: row.CreatedBy,
-					CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Kind: row.Kind, HasComments: row.HasComments})
-			}
-		}
-		if read.Read > 0 {
-			params.AfterAt, params.AfterID = &rows[read.Read-1].UpdatedAt, &rows[read.Read-1].ID
-		}
-		return read, nil
+		return app.SpanRead(rows, func(row sqlc.ListMCPContributionCandidatesRow) bool { return row.Readable },
+			func(row sqlc.ListMCPContributionCandidatesRow) app.MCPContributionCandidate {
+				return app.MCPContributionCandidate{ID: row.ID, CalloutID: row.CalloutID, CreatedBy: row.CreatedBy,
+					CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Kind: row.Kind, HasComments: row.HasComments}
+			}, func(row sqlc.ListMCPContributionCandidatesRow) {
+				params.AfterAt, params.AfterID = &row.UpdatedAt, &row.ID
+			}), nil
 	})
 }
 
@@ -129,7 +117,7 @@ func (s *Store) ListMCPCommunityActivity(ctx context.Context, query app.MCPCommu
 	pages, err := app.CollectPages(ctx, int(query.PerRoot), query.Roots, func(ctx context.Context, span int, reading []uuid.UUID) (map[uuid.UUID]app.RoundRead[app.MCPCommunityActivity], error) {
 		round := query
 		round.Roots, round.After, round.Scopes = reading, nil, nil
-		round.PerRoot = int32(min(span, math.MaxInt32-1) + 1) // #nosec G115 -- held below math.MaxInt32; the statement decides the first span rows.
+		round.PerRoot = int32(min(span, math.MaxInt32)) // #nosec G115 -- clamped to int32 here.
 		for _, root := range reading {
 			round.Scopes = append(round.Scopes, scopes[root]...)
 			if anchor, ok := after[root]; ok {
@@ -146,13 +134,10 @@ func (s *Store) ListMCPCommunityActivity(ctx context.Context, query app.MCPCommu
 		}
 		reads := make(map[uuid.UUID]app.RoundRead[app.MCPCommunityActivity], len(byRoot))
 		for root, rows := range byRoot {
-			read := app.RoundRead[app.MCPCommunityActivity]{Read: min(span, len(rows)), Done: len(rows) <= span}
-			for _, row := range rows[:read.Read] {
-				if row.Readable {
-					read.Rows = append(read.Rows, mcpActivity(row))
-				}
-			}
-			after[root], reads[root] = mcpActivity(rows[read.Read-1]), read
+			reads[root] = app.SpanRead(rows, func(row sqlc.ListMCPCommunityActivityRow) bool { return row.Readable }, mcpActivity,
+				func(row sqlc.ListMCPCommunityActivityRow) {
+					after[root] = app.MCPCommunityActivity{CreatedAt: row.CreatedAt, RowID: row.RowID}
+				})
 		}
 		return reads, nil
 	})
@@ -200,14 +185,14 @@ func (s *Store) ListMCPTemplates(ctx context.Context, pack *uuid.UUID, kinds, ma
 	var listed []app.MCPTemplateCandidate
 	page, _, err := app.CollectPage(ctx, first, func(ctx context.Context, span int) (app.RoundRead[app.MCPTemplateCandidate], error) {
 		var read app.RoundRead[app.MCPTemplateCandidate]
-		params.Span = int32(min(span, math.MaxInt32)) // #nosec G115 -- held at math.MaxInt32.
+		params.Span = int32(min(span, math.MaxInt32)) // #nosec G115 -- clamped to int32 here.
 		rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ListMCPTemplateCandidatesRow, error) {
 			return bound.q.ListMCPTemplateCandidates(ctx, params)
 		})
 		if err != nil {
 			return read, mapErr(err)
 		}
-		read.Read, read.Done = len(rows), len(rows) < span // whole packs: fewer rows than the span only when the packs end
+		read.Read = len(rows) // whole packs: fewer rows than the span only when the packs end
 		for i, row := range rows {
 			if !row.PackReadable {
 				continue

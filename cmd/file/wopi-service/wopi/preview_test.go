@@ -14,8 +14,20 @@ import (
 	"go.uber.org/zap"
 )
 
+// dispatching starts a dispatcher on a service and returns the channel renderers read and the dispatcher's stop.
+func dispatching(t *testing.T, service *Service) (chan previewRequest, context.CancelFunc) {
+	t.Helper()
+	service.previews, service.stopped = make(chan previewRequest), make(chan struct{})
+	work := make(chan previewRequest)
+	ctx, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	go dispatchPreviews(ctx, service.previews, work, service.stopped)
+	return work, stop
+}
+
 func TestPreviewAdmissionRefusesOnlyInvalidIDs(t *testing.T) {
-	service := &Service{logger: zap.NewNop(), previews: newPreviewQueue()}
+	service := &Service{logger: zap.NewNop()}
+	work, _ := dispatching(t, service)
 	router := chi.NewRouter()
 	const route = "/internal/wopi/documents/"
 	router.Post(route+"{id}/refresh-preview", service.SchedulePreviewRequest)
@@ -29,16 +41,14 @@ func TestPreviewAdmissionRefusesOnlyInvalidIDs(t *testing.T) {
 		router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, route+test.id+"/refresh-preview", nil))
 		require.Equal(t, test.want, response.Code)
 	}
-	request, ok := service.previews.pop()
-	require.True(t, ok)
-	require.Equal(t, previewRequest{document: first}, request)
+	require.Equal(t, previewRequest{document: first}, <-work)
 }
 
 // TestPreviewQueueKeepsEveryRefreshWhileRenderingIsBlocked: far more refreshes than the removed 8-slot queue held are
 // accepted while both renderers are busy, and every one renders once they are free.
 func TestPreviewQueueKeepsEveryRefreshWhileRenderingIsBlocked(t *testing.T) {
-	queue := newPreviewQueue()
-	service := &Service{logger: zap.NewNop(), previews: queue}
+	service := &Service{logger: zap.NewNop()}
+	work, stop := dispatching(t, service)
 	release := make(chan struct{})
 	var mu sync.Mutex
 	rendered := map[uuid.UUID]int{}
@@ -56,7 +66,7 @@ func TestPreviewQueueKeepsEveryRefreshWhileRenderingIsBlocked(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	for range 2 {
-		go renderPreviews(ctx, queue, refresh, zap.NewNop())
+		go renderPreviews(ctx, work, refresh, zap.NewNop())
 	}
 	documents := make([]uuid.UUID, 100)
 	for i := range documents {
@@ -74,4 +84,9 @@ func TestPreviewQueueKeepsEveryRefreshWhileRenderingIsBlocked(t *testing.T) {
 	for _, document := range documents {
 		require.Equal(t, 1, rendered[document], "each refresh renders exactly once")
 	}
+
+	// once the dispatcher has ended a caller is not held: the refresh is dropped with the process
+	stop()
+	<-service.stopped
+	service.SchedulePreview(uuid.New(), uuid.Nil)
 }

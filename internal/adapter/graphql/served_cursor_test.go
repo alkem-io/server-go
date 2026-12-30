@@ -7,6 +7,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type chunkEdge struct {
+	Cursor string
+	Node   struct{ ID uuid.UUID }
+}
+
+type chunkPage struct {
+	TotalCount *int
+	Edges      []chunkEdge
+	PageInfo   struct {
+		HasNextPage bool
+		EndCursor   *string
+	}
+}
+
+func (p chunkPage) ids() []uuid.UUID {
+	ids := make([]uuid.UUID, 0, len(p.Edges))
+	for _, edge := range p.Edges {
+		ids = append(ids, edge.Node.ID)
+	}
+	return ids
+}
+
+// servedSizes are the page sizes the paging rule is checked at: one smaller than a round, one at the usual page, one at
+// a large page.
+var servedSizes = []int{7, 50, 333}
+
 // assertServedCursors is the one test of the paging rule every round-based list follows (alkem-io/server-go#237,
 // app.CollectPage): the public cursor is the last row actually served, scan progress stays internal. expected is the
 // list the viewer may see, in order, read straight from the tables; the fixture must hide rows the viewer may not see

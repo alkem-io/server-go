@@ -20,26 +20,24 @@ func (s *Store) ActivityPage(ctx context.Context, q app.ActivityQuery) ([]app.Ac
 		kept := 0
 		page, hasNext, err = app.CollectPage(ctx, q.First, func(ctx context.Context, span int) (read app.RoundRead[app.ActivityRow], err error) {
 			// message texts are read for the visible rows the page still serves, not for its next-page row
-			params.PageLimit, params.Need = int32(span), int32(q.First+1-kept) //nolint:gosec // spans start at the clamped page size
+			params.PageLimit, params.Need = int32(span), int32(q.First+1-kept) // #nosec G115 -- a span is the page size plus one, doubled after each full round; need is at most the page size plus one.
 			rows, err := bound.q.ReadActivityPage(ctx, params)
 			if err != nil {
 				return read, mapErr(err)
 			}
-			for _, row := range rows {
-				if params.WithTotal { // every row, and the one row of an empty page, carries the total
-					total = int(row.Total)
-				}
-				if row.RowID == nil { // the total row of an empty page
-					continue
-				}
-				read.Read++
-				params.AfterCreated, params.AfterRow = row.CreatedAt, row.RowID
-				if row.Visible {
-					read.Rows = append(read.Rows, app.ActivityRow{RowID: *row.RowID, ID: *row.ID, Type: *row.Type, ActorID: *row.ActorID,
-						SubjectID: *row.SubjectID, ScopeID: *row.ScopeID, Payload: row.Payload, CreatedAt: *row.CreatedAt,
-						MessageText: cardText(row.HasMessageText, row.MessageText, row.MessageMediaType, row.MessageFilename)})
-				}
-			}
+			// the one row of an empty page has no key and carries the total
+			read = app.SpanRead(rows, func(r sqlc.ReadActivityPageRow) bool { return r.Visible },
+				func(r sqlc.ReadActivityPageRow) app.ActivityRow {
+					return app.ActivityRow{RowID: *r.RowID, ID: *r.ID, Type: *r.Type, ActorID: *r.ActorID, SubjectID: *r.SubjectID,
+						ScopeID: *r.ScopeID, Payload: r.Payload, CreatedAt: *r.CreatedAt,
+						MessageText: cardText(r.HasMessageText, r.MessageText, r.MessageMediaType, r.MessageFilename)}
+				},
+				func(r sqlc.ReadActivityPageRow) {
+					if params.WithTotal { // every row, and the one row of an empty page, carries the total
+						total = int(r.Total)
+					}
+					params.AfterCreated, params.AfterRow = r.CreatedAt, r.RowID
+				})
 			kept += len(read.Rows)
 			params.WithTotal = false // the total is cursor-free: the first round reads it
 			return read, nil

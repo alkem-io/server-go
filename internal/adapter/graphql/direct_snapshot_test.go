@@ -12,6 +12,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
@@ -57,7 +58,7 @@ func TestDirectCandidatesRoundsShareOneSnapshotOverHTTP(t *testing.T) {
 		f.subspace, f.admin, early[:3])
 	require.NoError(t, err)
 
-	store, _ := tracedStore(t, f.pool, "DirectCandidates")
+	store := registeredStore(t, pgscope.New(f.pool))
 	var late uuid.UUID
 	var mu sync.Mutex
 	var rounds int

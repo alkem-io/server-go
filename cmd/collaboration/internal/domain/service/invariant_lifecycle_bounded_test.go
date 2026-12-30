@@ -39,32 +39,9 @@ func TestInvLifecycleBounded(t *testing.T) {
 }
 
 // TestForwardWaitsForASlotUntilTheConnectionEnds: a frame that meets a
-// full command buffer waits for a slot with no private deadline: a buffer that
-// drains later still admits it, unannounced. When the connection's context ends
-// first, Forward returns.
+// full command buffer waits for a slot with no private deadline; when the
+// connection's context ends first, Forward returns.
 func TestForwardWaitsForASlotUntilTheConnectionEnds(t *testing.T) {
-	t.Run("a draining buffer admits the frame", func(t *testing.T) {
-		room := newBareRoom(t)
-		room.lc.state.Store(int32(stateActive))
-		room.commands = make(chan command, 1)
-		room.commands <- command{kind: cmdLeave} // full until the drain below
-		conn := &recordingConn{}
-		session := &Session{room: room, id: 1, conn: conn}
-
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			<-room.commands
-		}()
-		session.Forward(context.Background(), []byte("waits for the backlog"))
-
-		if got := <-room.commands; string(got.data) != "waits for the backlog" {
-			t.Fatalf("admitted command carries %q", got.data)
-		}
-		if session.dropped.Load() || conn.end() != nil {
-			t.Fatal("a frame admitted after a backlog was refused")
-		}
-	})
-
 	t.Run("a cancelled connection stops waiting", func(t *testing.T) {
 		room := newBareRoom(t)
 		room.lc.state.Store(int32(stateActive))

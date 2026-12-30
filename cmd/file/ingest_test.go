@@ -248,7 +248,7 @@ func TestTrustedFileServiceCreateCopyAndReplace(t *testing.T) {
 	require.Equal(t, ticketFile.String(), replay.body["id"])
 	_, err = pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=NULL WHERE entity_id=$1`, owner)
 	require.NoError(t, err)
-	status, _, raw = call(internal, http.MethodPut, ticketPath, "application/octet-stream", strings.NewReader(grown+"% unlimited growth\n"))
+	status, _, raw = call(internal, http.MethodPut, ticketPath, "application/octet-stream", strings.NewReader(grown+"% "+strings.Repeat("g", 33<<20)+"\n")) // unlimited growth, above the removed 32 MiB body limit
 	require.Equal(t, http.StatusOK, status, string(raw))
 
 	file := "/internal/file/" + one.ID.String()
@@ -390,6 +390,7 @@ func TestTrustedCreateRejectsMalformedMultipart(t *testing.T) {
 		{name: "invalid field name", files: 1, data: content, fields: [][2]string{{"café", "x"}}, code: 400, message: "caf_"},
 		{name: "invalid raw flag", files: 1, data: content, fields: [][2]string{{"skipImageProcessing", "maybe"}}, code: 400, message: "skipImageProcessing"},
 		{name: "contradictory raw flag", files: 1, data: content, fields: [][2]string{{"skipImageProcessing", "true"}}, contradictRawFlag: true, code: 400, message: "contradicts"},
+		{name: "a body above the removed 32 MiB limit", files: 1, data: strings.Repeat("a", 33<<20), code: 201, message: `"id"`},
 		{name: "the caller's maximum", files: 1, data: content, fields: [][2]string{{"maxFileSize", "4"}}, code: 413, message: "file too large"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -413,47 +414,4 @@ func TestTrustedCreateRejectsMalformedMultipart(t *testing.T) {
 			witness(t, form.FormDataContentType(), &body, tc.code, tc.message)
 		})
 	}
-}
-
-// TestTrustedCreateAndReplaceHaveNoBodyLimit: an internal create and a content replace above the removed 32 MiB
-// MAX_UPLOAD_SIZE default both store all of their bytes.
-func TestTrustedCreateAndReplaceHaveNoBodyLimit(t *testing.T) {
-	pool := testkitPool(t)
-	bucket := uploadingUser(t, pool)
-	startFileContainer(t, pool, t.TempDir())
-	internal := "http://" + os.Getenv("FILE_INTERNAL_ADDRESS")
-	client := h2cClient()
-	send := func(method, path, contentType string, body io.Reader) (int, []byte) {
-		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), method, internal+path, body) //nolint:gosec // mounted test listener
-		require.NoError(t, err)
-		req.Header.Set("Content-Type", contentType)
-		resp, err := client.Do(req) //nolint:gosec // mounted test listener
-		require.NoError(t, err)
-		defer func() { require.NoError(t, resp.Body.Close()) }()
-		data, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		return resp.StatusCode, data
-	}
-	const size = 33 << 20
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	require.NoError(t, form.WriteField("storageBucketId", bucket.String()))
-	require.NoError(t, form.WriteField("displayName", "large.txt"))
-	part, err := form.CreateFormFile("file", "large.txt")
-	require.NoError(t, err)
-	_, err = io.WriteString(part, strings.Repeat("a", size))
-	require.NoError(t, err)
-	require.NoError(t, form.Close())
-	status, data := send(http.MethodPost, "/internal/file", form.FormDataContentType(), &body)
-	require.Equal(t, http.StatusCreated, status, string(data))
-	var created struct {
-		ID uuid.UUID `json:"id"`
-	}
-	require.NoError(t, json.Unmarshal(data, &created))
-	status, data = send(http.MethodPut, "/internal/file/"+created.ID.String()+"/content", "text/plain", strings.NewReader(strings.Repeat("b", size)))
-	require.Equal(t, http.StatusOK, status, string(data))
-	var stored int64
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT size FROM file WHERE id=$1`, created.ID).Scan(&stored))
-	require.EqualValues(t, size, stored, "the replaced content is stored whole")
 }

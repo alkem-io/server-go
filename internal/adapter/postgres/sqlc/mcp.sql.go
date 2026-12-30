@@ -54,8 +54,7 @@ WITH roots AS (
  SELECT s.root_id,($5::uuid[])[s.ord] AS id
  FROM unnest($6::uuid[]) WITH ORDINALITY s(root_id,ord)
 ), picked AS MATERIALIZED (
- SELECT r.id AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload,
-  row_number() OVER (PARTITION BY r.id ORDER BY a.created_at DESC,a.row_id DESC) AS pos
+ SELECT r.id AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
  FROM roots r
  CROSS JOIN LATERAL (
   SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
@@ -67,7 +66,7 @@ WITH roots AS (
  ) a
 ), readable AS MATERIALIZED (
  SELECT v.target FROM public.authz_evaluate(ARRAY(
-  SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM picked p WHERE p.pos<$9::integer
+  SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM picked p
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 )
 SELECT p.root_id::uuid AS root_id,p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.created_at,
@@ -103,8 +102,8 @@ type ListMCPCommunityActivityRow struct {
 	Readable      bool
 }
 
-// The admitted scope pairs apply to every community's equally sized window. READ is decided on the subjects of each
-// window's rows but the last, which only says the community's events go on.
+// The admitted scope pairs apply to every community's equally sized window. READ is decided on the subjects of the
+// windows' rows.
 func (q *Queries) ListMCPCommunityActivity(ctx context.Context, arg ListMCPCommunityActivityParams) ([]ListMCPCommunityActivityRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPCommunityActivity,
 		arg.WithExcerpts,
@@ -177,11 +176,9 @@ WITH scoped AS (
  ORDER BY e.updated_at DESC,e.id DESC
  LIMIT $7::integer
 ), demand AS MATERIALIZED (
- -- READ on every row of the span but the last, which only says the scope goes on. Explicit IDs enter the shared page
- -- through the declared face carrier, as the face read the page is hydrated with.
- SELECT array_agg(ROW(d.id,'READ')::public.authz_demand) AS asks FROM (
-  SELECT s.id FROM span s ORDER BY s.updated_at DESC,s.id DESC LIMIT $7::integer-1
- ) d
+ -- READ on every row of the span. Explicit IDs enter the shared page through the declared face carrier, as the face read
+ -- the page is hydrated with.
+ SELECT array_agg(ROW(d.id,'READ')::public.authz_demand) AS asks FROM span d
  WHERE EXISTS(SELECT FROM entity_type_config WHERE entity_type='post' AND read_meta_fields IS NOT NULL)
  HAVING count(*)>0
 ), readable AS MATERIALIZED (
@@ -483,7 +480,7 @@ WITH anchor AS MATERIALIZED (
  ) c
 ), demand AS MATERIALIZED (
  SELECT array_agg(ROW(id,'READ')::public.authz_demand) AS asks FROM ordered
- WHERE pos<$4::integer AND id<>'00000000-0000-0000-0000-000000000000'::uuid
+ WHERE id<>'00000000-0000-0000-0000-000000000000'::uuid
  -- Explicit IDs enter the shared page through its declared face carrier.
  AND EXISTS(SELECT FROM entity_type_config WHERE entity_type='document' AND read_meta_fields IS NOT NULL)
  HAVING count(*)>0

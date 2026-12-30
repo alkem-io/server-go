@@ -770,9 +770,8 @@ func TestSaveCreatesTheFirstCheckpointForANewDocument(t *testing.T) {
 	}
 }
 
-// TestAnUncappedStoreSavesAndLoadsAnyCheckpoint: with no stored-size limit
-// (MAX_DOC_BYTES=0) the store adds no cap of its own. A checkpoint above 32 MiB
-// saves and loads whole.
+// TestAnUncappedStoreSavesAndLoadsAnyCheckpoint: with no stored-size limit (MAX_DOC_BYTES=0) the store adds no cap of its
+// own. A checkpoint above 32 MiB saves and loads whole.
 func TestAnUncappedStoreSavesAndLoadsAnyCheckpoint(t *testing.T) {
 	store, _ := newStoreForTest(t)
 	doc := crdt.NewDoc("large", crdt.WithClientID(1))
@@ -781,16 +780,8 @@ func TestAnUncappedStoreSavesAndLoadsAnyCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	if _, err := store.SaveCheckpoint(context.Background(), persistence.SaveCheckpointRequest{
-		DocumentID: "large", Encoding: persistence.EncodingV2, Update: update, StateVector: []byte("sv"),
-	}); err != nil {
-		t.Fatalf("a %d-byte checkpoint was refused: %v", len(update), err)
-	}
-	loaded, err := store.LoadCheckpoint(context.Background(), "large")
-	if err != nil {
-		t.Fatalf("a %d-byte checkpoint did not load: %v", len(update), err)
-	}
-	if !bytes.Equal(loaded.Update, update) {
-		t.Fatalf("loaded %d bytes, want the whole %d-byte checkpoint", len(loaded.Update), len(update))
+	save(t, store, "large", update)
+	if loaded, err := store.LoadCheckpoint(context.Background(), "large"); err != nil || !bytes.Equal(loaded.Update, update) {
+		t.Fatalf("a %d-byte checkpoint did not load whole: %v", len(update), err)
 	}
 }

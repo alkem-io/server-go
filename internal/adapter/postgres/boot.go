@@ -64,7 +64,7 @@ func (s *BoundStore) templateRounds(ctx context.Context, query app.TemplateQuery
 				set.Slots = append(set.Slots, app.TemplateDefault{Slot: *row.Slot, StageID: row.StageID, StageName: row.StageName, TemplateID: row.TemplateID})
 			}
 		}
-		read := app.RoundRead[template]{Read: len(page.Ids), Done: query.Page == nil}
+		read := app.RoundRead[template]{Read: len(page.Ids)}
 		for i, id := range page.Ids {
 			if page.Listed[i] {
 				read.Rows = append(read.Rows, template{id: id, created: page.Created[i]})

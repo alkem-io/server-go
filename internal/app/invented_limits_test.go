@@ -44,25 +44,6 @@ func TestNotificationPreviewAnswersEveryNamedActor(t *testing.T) {
 	require.Len(t, payload.Affected, 800)
 }
 
-// identityPages is a provider listing in fixed pages, counting the pages read.
-type identityPages struct {
-	pages [][]identity.ProviderIdentity
-	reads int
-}
-
-func (p *identityPages) ListIdentities(_ context.Context, token string, _ int) ([]identity.ProviderIdentity, string, error) {
-	p.reads++
-	page := 0
-	if token != "" {
-		page = int(token[0] - '0')
-	}
-	next := ""
-	if page+1 < len(p.pages) {
-		next = string(rune('0' + page + 1))
-	}
-	return p.pages[page], next, nil
-}
-
 type allowAll struct{}
 
 func (allowAll) HasPrivilege(context.Context, uuid.UUID, uuid.UUID, string) (bool, error) {
@@ -72,18 +53,15 @@ func (allowAll) HasPrivilege(context.Context, uuid.UUID, uuid.UUID, string) (boo
 // A filter matching 1 in 400 identities with first 3 returns its 3 rows in one request, however many provider pages lie
 // between them: no window of pages ends the page short (#237).
 func TestIdentitiesReadUntilTheirPageIsFull(t *testing.T) {
-	provider := &identityPages{}
+	provider := &keysetIdentities{}
 	var matches []uuid.UUID
-	for page := range 6 {
-		rows := make([]identity.ProviderIdentity, 250)
-		for i := range rows {
-			rows[i] = identity.ProviderIdentity{ID: uuid.New(), VerificationStatus: "completed", IsVerified: true}
-			if (page*250+i)%400 == 399 {
-				rows[i].IsVerified, rows[i].VerificationStatus = false, "pending"
-				matches = append(matches, rows[i].ID)
-			}
+	for i := range 1500 {
+		row := identity.ProviderIdentity{ID: uuid.New(), VerificationStatus: "completed", IsVerified: true}
+		if i%400 == 399 {
+			row.IsVerified, row.VerificationStatus = false, "pending"
+			matches = append(matches, row.ID)
 		}
-		provider.pages = append(provider.pages, rows)
+		provider.rows = append(provider.rows, row)
 	}
 	require.Len(t, matches, 3)
 	service := &IdentityReadService{Access: allowAll{}, Provider: provider}
@@ -96,13 +74,13 @@ func TestIdentitiesReadUntilTheirPageIsFull(t *testing.T) {
 	}
 	require.Equal(t, matches, got, "all three in one request")
 	require.False(t, page.HasNext, "the listing was read to its end for the lookahead")
-	require.Equal(t, 6, provider.reads, "each provider page once")
-	provider.reads = 0
+	require.Len(t, provider.read, 6, "each provider page once")
+	provider.read = nil
 	page, err = service.Identities(ctx, "UNVERIFIED", 1, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Edges, 1, "the first match, on the second provider page")
 	require.True(t, page.HasNext)
-	require.Equal(t, 4, provider.reads, "read up to the lookahead's page, no further")
+	require.Len(t, provider.read, 4, "read up to the lookahead's page, no further")
 }
 
 // An admin e-mail change takes a reason and an approver of any length: the stored audit payload is text (#237).

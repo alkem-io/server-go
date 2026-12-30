@@ -28,26 +28,19 @@ func TestUnexpectedAdminStatusCarriesTheStatus(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, status.HTTPStatus())
 }
 
-// A subject's consent sessions are walked to the last page however many pages there are: no page count stops the walk
-// short of the end and refuses the revocation.
-func TestConsentSessionsWalksEveryPage(t *testing.T) {
-	const pages = 1200
+// A subject's consent sessions are walked to the last page past the 1000 pages once allowed.
+func TestConsentSessionsWalkPastTheOldPageCount(t *testing.T) {
 	subject := uuid.New()
-	ids := make([]uuid.UUID, pages)
-	for i := range ids {
-		ids[i] = uuid.New()
-	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		page, _ := strconv.Atoi(r.URL.Query().Get("page_token"))
-		if page+1 < pages {
+		if page, _ := strconv.Atoi(r.URL.Query().Get("page_token")); page < 1000 {
 			w.Header().Set("Link", fmt.Sprintf(`</admin/oauth2/auth/sessions/consent?page_token=%d&subject=%s>; rel="next"`, page+1, subject))
 		}
-		_ = json.NewEncoder(w).Encode([]map[string]any{{"consent_request": map[string]any{"consent_request_id": ids[page]}}})
+		_ = json.NewEncoder(w).Encode([]map[string]any{{"consent_request": map[string]any{"consent_request_id": uuid.New()}}})
 	}))
 	t.Cleanup(server.Close)
 	got, err := NewClient(server.URL, server.URL).ConsentSessions(t.Context(), subject)
 	require.NoError(t, err)
-	require.Equal(t, ids, got)
+	require.Len(t, got, 1001)
 }
 
 // A 404 still reads as not found to its callers and carries its status for the failure audit.

@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -128,4 +129,14 @@ func TestCollectPagesReadsTheKeysStillReadingInOneRound(t *testing.T) {
 	require.Equal(t, []int{3, 6}, sources["sparse"].rounds)
 	require.Equal(t, app.PageResult[int]{Page: []int{0, 1}, HasNext: true}, pages["full"])
 	require.Equal(t, app.PageResult[int]{Page: []int{3, 4}}, pages["sparse"], "rows 5 to 8 are rejected: no next page")
+}
+
+// SpanRead counts every row of the round as read, moves the position past each, keeps the visible ones and never sets
+// Done.
+func TestSpanReadKeepsVisibleRowsAndMovesPastEveryRow(t *testing.T) {
+	var moved []int
+	read := app.SpanRead([]int{1, 2, 3, 4},
+		func(n int) bool { return n%2 == 1 }, strconv.Itoa, func(n int) { moved = append(moved, n) })
+	require.Equal(t, app.RoundRead[string]{Rows: []string{"1", "3"}, Read: 4}, read)
+	require.Equal(t, []int{1, 2, 3, 4}, moved)
 }

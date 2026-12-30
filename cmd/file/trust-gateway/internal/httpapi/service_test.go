@@ -347,7 +347,11 @@ func TestFullFlowOverHTTP(t *testing.T) {
 	svc := newService(happySteps(), true)
 	h := svc.Handler()
 
-	rec := do(t, h, "POST", "/v1/sign/start", `{"conformanceLevel":"B-B"}`, "test-key")
+	// A clientState above the removed 1024-byte cap and a document 3 bytes above the removed 20 MiB cap (a repeated 'A' is
+	// base64 for 0x00 triples) start the same flow.
+	start := `{"conformanceLevel":"B-B","clientState":"` + strings.Repeat("x", 2048) +
+		`","document":"` + strings.Repeat("A", base64.StdEncoding.EncodedLen(20<<20+3)) + `"}`
+	rec := do(t, h, "POST", "/v1/sign/start", start, "test-key")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("start: %d %s", rec.Code, rec.Body)
 	}
@@ -645,14 +649,6 @@ func TestTerminalCompleteResultUsesEntireTerminalStatusSet(t *testing.T) {
 	}
 }
 
-func TestClientStateHasNoSizeCap(t *testing.T) {
-	h := newService(happySteps(), false).Handler()
-	body := `{"clientState":"` + strings.Repeat("x", 2048) + `"}` // above the removed 1024-byte cap
-	if rec := do(t, h, http.MethodPost, "/v1/sign/start", body, ""); rec.Code != http.StatusOK {
-		t.Fatalf("a 2 KiB clientState should be accepted, got %d", rec.Code)
-	}
-}
-
 func TestClientStateNeverLogged(t *testing.T) {
 	const opaque = "DO-NOT-LOG-client-state"
 	svc := newService(happySteps(), false)
@@ -682,15 +678,6 @@ func TestStartErrors(t *testing.T) {
 	svc.Sample = nil
 	if rec := do(t, svc.Handler(), "POST", "/v1/sign/start", `{}`, ""); rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty doc+sample should 400, got %d", rec.Code)
-	}
-}
-
-func TestStartAcceptsADocumentAboveTheRemovedCap(t *testing.T) {
-	h := newService(happySteps(), false).Handler()
-	// valid base64 (a repeated 'A' is base64 for 0x00 triples) of 3 bytes over the removed 20 MiB document cap
-	document := `{"document":"` + strings.Repeat("A", base64.StdEncoding.EncodedLen(20<<20+3)) + `"}`
-	if rec := do(t, h, "POST", "/v1/sign/start", document, ""); rec.Code != http.StatusOK {
-		t.Fatalf("a document above 20 MiB should start, got %d %s", rec.Code, rec.Body)
 	}
 }
 

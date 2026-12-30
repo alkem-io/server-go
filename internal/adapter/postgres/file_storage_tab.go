@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"math"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
@@ -23,24 +22,14 @@ func (s *Store) StorageFiles(ctx context.Context, query app.StorageQuery) (app.S
 			params.AfterAt, params.AfterID = &query.After.At, &query.After.ID
 		}
 		listed.Rows, listed.HasNext, err = app.CollectPage(ctx, int(query.Limit), func(ctx context.Context, span int) (app.RoundRead[app.StorageRow], error) {
-			params.Span = int32(min(span, math.MaxInt32)) // #nosec G115 -- clamped to int32 here.
+			params.Span = int32(span) // #nosec G115 -- a span is the page size plus one, doubled after each full round.
 			rows, err := bound.q.StorageFilesRound(ctx, params)
-			if err != nil {
-				return app.RoundRead[app.StorageRow]{}, err
-			}
-			read := app.RoundRead[app.StorageRow]{Read: len(rows)}
-			for _, row := range rows {
-				if row.Listed {
-					read.Rows = append(read.Rows, app.StorageRow{ID: row.ID, Bucket: row.BucketID, Mime: row.Mime, Name: row.Name,
-						Size: row.Size, CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, CanName: row.CanName, CanAdmin: row.CanAdmin,
-						OwnerManaged: row.OwnerManaged})
-				}
-			}
-			if len(rows) > 0 {
-				last := rows[len(rows)-1]
-				params.AfterAt, params.AfterID = &last.CreatedAt, &last.ID
-			}
-			return read, nil
+			return app.SpanRead(rows, func(r sqlc.StorageFilesRoundRow) bool { return r.Listed },
+				func(r sqlc.StorageFilesRoundRow) app.StorageRow {
+					return app.StorageRow{ID: r.ID, Bucket: r.BucketID, Mime: r.Mime, Name: r.Name, Size: r.Size, CreatedBy: r.CreatedBy,
+						CreatedAt: r.CreatedAt, CanName: r.CanName, CanAdmin: r.CanAdmin, OwnerManaged: r.OwnerManaged}
+				},
+				func(r sqlc.StorageFilesRoundRow) { params.AfterAt, params.AfterID = &r.CreatedAt, &r.ID }), err
 		})
 		return listed, err
 	})

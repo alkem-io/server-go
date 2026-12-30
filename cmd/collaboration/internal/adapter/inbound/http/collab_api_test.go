@@ -41,7 +41,8 @@ func TestCreateDocumentPreRegisters(t *testing.T) {
 	h := &CollabAPIHandler{Lifecycle: lc}
 	r := newCollabRouter(h)
 
-	body := strings.NewReader(`{"contentType":"whiteboard"}`)
+	// 6 KiB of JSON whitespace, above the 4 KiB the handler once truncated the body to: the body is not cut at a byte count.
+	body := strings.NewReader(`{"contentType":` + strings.Repeat(" ", 6<<10) + `"whiteboard"}`)
 	req := httptest.NewRequest(http.MethodPost, "/collab/doc-1", body)
 	rr := httptest.NewRecorder()
 	r.ServeHTTP(rr, req)
@@ -62,20 +63,6 @@ func TestCreateDocumentPreRegisters(t *testing.T) {
 	if len(lc.registered) != 1 || lc.registered[0].ID != "doc-1" ||
 		lc.registered[0].ContentType != model.ContentTypeWhiteboard {
 		t.Fatalf("pre-register mismatch: %+v", lc.registered)
-	}
-}
-
-// TestCreateDocumentAcceptsALargeBody: the create body is not cut at a byte
-// count. 6 KiB of JSON whitespace, above the 4 KiB the handler once truncated
-// the body to, still creates the document.
-func TestCreateDocumentAcceptsALargeBody(t *testing.T) {
-	lc := &fakeLifecycle{}
-	r := newCollabRouter(&CollabAPIHandler{Lifecycle: lc})
-	body := `{"contentType":` + strings.Repeat(" ", 6<<10) + `"memo"}`
-	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/collab/doc-large", strings.NewReader(body)))
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201; body=%s", rr.Code, rr.Body.String())
 	}
 }
 

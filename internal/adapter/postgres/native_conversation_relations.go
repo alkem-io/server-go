@@ -56,7 +56,7 @@ func (s *Store) ReadConversationRelations(ctx context.Context, req app.Conversat
 		// A thread root is a top-level message, so below the first level there are only annotations and edits. Those of a
 		// chain root are read by the chain's key; an event inside a chain walks its own few levels.
 		recursive := depth > 1 && slices.ContainsFunc(req.Kinds, func(kind string) bool { return kind != "thread" })
-		if recursive && event.ChainRoot && depth == app.MaxRelationDepth {
+		if recursive && event.ChainRoot {
 			rows, err := b.q.NativeSyncEventRelationChain(ctx, sqlc.NativeSyncEventRelationChainParams{
 				EventID: req.Event, Forward: req.Forward, FromTs: req.From, Kinds: req.Kinds, PageSize: size,
 			})

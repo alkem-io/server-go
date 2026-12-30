@@ -27,31 +27,23 @@ func (s *Store) MembershipMembers(ctx context.Context, input app.MembershipListI
 		page := &app.MembershipList{}
 		var err error
 		page.Members, page.HasNext, err = app.CollectPage(ctx, input.First, func(ctx context.Context, span int) (read app.RoundRead[app.MembershipMember], err error) {
-			params.Span = int32(span) //nolint:gosec // spans start at the clamped page size
+			params.Span = int32(span) // #nosec G115 -- a span is the page size plus one, doubled after each full round.
 			rows, err := bound.q.GetMembershipActors(ctx, params)
 			if err != nil {
 				return read, mapErr(err)
 			}
-			for _, row := range rows {
-				if !row.Allowed {
-					return read, domain.ErrForbidden
-				}
-				if row.ActorID == nil {
-					continue
-				}
-				read.Read++
-				params.AfterID, params.AfterName = row.ActorID, row.DisplayName
-				if *row.Readable {
-					roles := make([]string, len(row.Roles))
-					for i, role := range row.Roles {
+			if len(rows) != 0 && !rows[0].Allowed {
+				return read, domain.ErrForbidden
+			}
+			return app.SpanRead(rows, func(r sqlc.GetMembershipActorsRow) bool { return r.Readable != nil && *r.Readable },
+				func(r sqlc.GetMembershipActorsRow) app.MembershipMember {
+					roles := make([]string, len(r.Roles))
+					for i, role := range r.Roles {
 						roles[i] = string(role)
 					}
-					read.Rows = append(read.Rows, app.MembershipMember{
-						ActorID: *row.ActorID, DisplayName: *row.DisplayName, Roles: roles, JoinedAt: row.JoinedAt,
-					})
-				}
-			}
-			return read, nil
+					return app.MembershipMember{ActorID: *r.ActorID, DisplayName: *r.DisplayName, Roles: roles, JoinedAt: r.JoinedAt}
+				},
+				func(r sqlc.GetMembershipActorsRow) { params.AfterID, params.AfterName = r.ActorID, r.DisplayName }), nil
 		})
 		if err != nil || !input.Total {
 			return page, err

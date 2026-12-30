@@ -62,48 +62,16 @@ func TestJoinDoesNotHangWhenRoomTearsDownAfterEnqueue(t *testing.T) {
 		joinErr <- err
 	}()
 
-	// Wait until Join has enqueued cmdJoin into the wedged (un-drained) room: at that
-	// point Join is committed to waiting for either the result or the teardown.
-	waitFor(t, "cmdJoin buffered in the wedged room", func() bool { return len(room.commands) == 1 })
-
 	// Tear the room down with its cmdJoin still unprocessed (mirrors a concurrent
 	// cmdClose / idle release): closes room.done and drops it from the registry.
-	// Without the fix, Join is parked on <-res forever.
-	room.teardown(model.NewSessionEnd(model.CodeServerShutdown), nil)
-
-	select {
-	case err := <-joinErr:
-		if err != nil {
-			t.Fatalf("Join should retry into a fresh room and succeed, got: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Join hung after the room tore down with its cmdJoin still unprocessed")
-	}
-}
-
-// TestJoinSurvivesThreeConsecutiveTeardowns: a join has no retry count. Each
-// acquired room tears down with the join still queued, three times in a row, and
-// the join is admitted by the fourth room.
-func TestJoinSurvivesThreeConsecutiveTeardowns(t *testing.T) {
-	m, deps := testManager(t, RoomConfig{SendBuffer: 16, SaveDebounce: time.Hour, IdleTimeout: time.Hour, BackendTimeout: 5 * time.Second})
-	id := model.DocumentID("doc-join-three-teardowns")
-	room := wedgeRoom(t, m, deps, id)
-	if err := m.PreRegister(context.Background(), model.Metadata{ID: id, ContentType: model.ContentTypeMemo}); err != nil {
-		t.Fatalf("pre-register: %v", err)
-	}
-	c := newFakeClient(t)
-	joinErr := make(chan error, 1)
-	go func() {
-		_, _, err := m.Join(context.Background(), JoinRequest{ID: id, Content: model.ContentTypeMemo, Identity: c.identity, Conn: c})
-		joinErr <- err
-	}()
-
+	// Without the fix, Join is parked on <-res forever. A join has no retry count:
+	// three rooms in a row tear down under it, and the fourth admits it.
 	for i := range 3 {
+		// Join has enqueued cmdJoin into the wedged (un-drained) room: it is committed to
+		// waiting for either the result or the teardown.
 		waitFor(t, "cmdJoin buffered in the wedged room", func() bool { return len(room.commands) == 1 })
 		dead := room
-		// The next wedged room is registered before this one tears down, so the
-		// join's retry acquires it; the last teardown leaves the registry empty.
-		if i < 2 {
+		if i < 2 { // the join's retry acquires the next wedged room; the last teardown leaves the registry empty
 			room = wedgeRoom(t, m, deps, id)
 		}
 		dead.teardown(model.NewSessionEnd(model.CodeServerShutdown), nil)
@@ -112,10 +80,10 @@ func TestJoinSurvivesThreeConsecutiveTeardowns(t *testing.T) {
 	select {
 	case err := <-joinErr:
 		if err != nil {
-			t.Fatalf("Join after three teardowns = %v, want admitted", err)
+			t.Fatalf("Join should retry into a fresh room and succeed, got: %v", err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("Join did not finish after the third teardown")
+		t.Fatal("Join hung after the room tore down with its cmdJoin still unprocessed")
 	}
 }
 

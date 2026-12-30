@@ -46,8 +46,8 @@ WITH span AS MATERIALIZED (
  SELECT c.actor_id,
  array_agg(DISTINCT c.role::public.authz_relation ORDER BY c.role::public.authz_relation) AS roles,
  min(c.created_at)::timestamptz AS joined_at
- FROM held c CROSS JOIN gate
- WHERE gate.allowed
+ FROM held c
+ WHERE (SELECT allowed FROM gate)
  AND (c.holders_read_privilege IS NULL OR c.holders_read_privilege IN (SELECT d.privilege FROM decisions d WHERE d.allowed))
  GROUP BY c.actor_id
  HAVING sqlc.narg(role)::public.authz_relation IS NULL
@@ -56,8 +56,12 @@ WITH span AS MATERIALIZED (
  SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT ROW(e.actor_id,'READ_META')::public.authz_demand FROM eligible e),false)
   v(target,privilege,allowed,proofs) WHERE v.allowed
 ), page AS MATERIALIZED (
- SELECT s.actor_id,s.display_name,e.roles,e.joined_at,(s.actor_id IN (SELECT f.target FROM faced f))::boolean AS readable
- FROM span s LEFT JOIN eligible e ON e.actor_id=s.actor_id
+ -- the span's holders with the roles of the eligible ones: each set is read once here, a join would read the roles again for each holder
+ SELECT u.actor_id,max(u.display_name)::text AS display_name,max(u.roles)::public.authz_relation[] AS roles,max(u.joined_at)::timestamptz AS joined_at,
+  bool_or(u.readable) AS readable
+ FROM (SELECT s.actor_id,s.display_name,NULL::public.authz_relation[] AS roles,NULL::timestamptz AS joined_at,false AS readable FROM span s
+  UNION ALL SELECT e.actor_id,NULL,e.roles,e.joined_at,e.actor_id IN (SELECT f.target FROM faced f) FROM eligible e) u
+ GROUP BY u.actor_id HAVING count(u.display_name)>0
 )
 SELECT gate.allowed,page.actor_id,page.display_name,page.roles::public.authz_relation[] AS roles,page.joined_at,page.readable
 FROM gate LEFT JOIN page ON gate.allowed

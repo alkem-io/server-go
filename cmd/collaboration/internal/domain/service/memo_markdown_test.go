@@ -90,43 +90,23 @@ func TestMemoMarkdownNestingDepthLimit(t *testing.T) {
 	}
 }
 
-// TestMemoMarkdownHasNoOutputSizeLimit: a memo whose Markdown is larger than the 2 MiB once refused renders whole.
-func TestMemoMarkdownHasNoOutputSizeLimit(t *testing.T) {
-	doc := ycrdt.NewDoc("memo-large-output")
-	defer doc.Destroy()
-	p, text := ycrdt.NewYXmlElement("paragraph"), ycrdt.NewYXmlText()
-	doc.GetXMLFragment(memoRoot).Push(ycrdt.ArrayAny{p})
-	p.Push(ycrdt.ArrayAny{text})
-	body := strings.Repeat("x", 3<<20)
-	text.Insert(0, body, ycrdt.Object{})
-	got, err := renderSavedMemo(t.Context(), doc)
-	if err != nil || got != body {
-		t.Fatalf("a %d-byte memo rendered %d bytes, %v", len(body), len(got), err)
-	}
-}
-
-// TestMemoMarkdownHasNoNodeCount: a memo is not refused for how many nodes it
-// has. Twenty thousand paragraphs, above the 16,384 nodes once refused, render,
-// and the same count of Markdown paragraphs seeds a memo.
-func TestMemoMarkdownHasNoNodeCount(t *testing.T) {
+// TestMemoMarkdownHasNoSizeOrNodeLimit: a memo of 20,000 paragraphs, above the 16,384 nodes once refused, and whose
+// Markdown is 4 MB, above the 2 MiB once refused, renders whole, and the same paragraphs as Markdown seed a memo.
+func TestMemoMarkdownHasNoSizeOrNodeLimit(t *testing.T) {
 	const paragraphs = 20_000
-	doc := ycrdt.NewDoc("memo-many-nodes")
+	doc := ycrdt.NewDoc("memo-large")
 	defer doc.Destroy()
-	root := doc.GetXMLFragment(memoRoot)
+	root, line := doc.GetXMLFragment(memoRoot), strings.Repeat("x", 200)
 	for range paragraphs {
 		p, run := ycrdt.NewYXmlElement("paragraph"), ycrdt.NewYXmlText()
 		root.Push(ycrdt.ArrayAny{p})
 		p.Push(ycrdt.ArrayAny{run})
-		run.Insert(0, "p", ycrdt.Object{})
+		run.Insert(0, line, ycrdt.Object{})
 	}
 	got, err := renderSavedMemo(t.Context(), doc)
-	if err != nil {
-		t.Fatalf("a %d-paragraph memo was refused: %v", paragraphs, err)
+	if err != nil || strings.Count(got, line) != paragraphs || len(got) < 4_000_000 {
+		t.Fatalf("a %d-paragraph memo rendered %d bytes, %v", paragraphs, len(got), err)
 	}
-	if n := strings.Count(got, "p"); n != paragraphs {
-		t.Fatalf("rendered %d paragraphs, want %d", n, paragraphs)
-	}
-
 	if _, err := EncodeMemoMarkdown(t.Context(), strings.TrimSuffix(strings.Repeat("p\n\n", paragraphs), "\n\n"), 0); err != nil {
 		t.Fatalf("a %d-paragraph Markdown seed was refused: %v", paragraphs, err)
 	}

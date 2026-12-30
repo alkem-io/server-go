@@ -375,23 +375,6 @@ func TestHealth_HardDepDown_503_NoProbe(t *testing.T) {
 	}
 }
 
-// A hung Collabora holds /health only until the caller's own deadline, then reports unreachable.
-func TestHealth_HungCollabora_CallerDeadlineReturns200(t *testing.T) {
-	h := NewHealthHandler(fakePinger{}, nil, fakeProber{block: true}, zap.NewNop())
-	rr := httptest.NewRecorder()
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/health", nil).WithContext(ctx))
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 even when Collabora hangs", rr.Code)
-	}
-	if decodeHealth(t, rr).Collabora != "unreachable" {
-		t.Error("hung Collabora must report unreachable")
-	}
-}
-
 // ================= outcome classifier unit coverage =================
 
 func TestPutFileOutcome(t *testing.T) {

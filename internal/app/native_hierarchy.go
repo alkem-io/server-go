@@ -117,68 +117,91 @@ func (s *NativeHierarchyService) Hierarchy(ctx context.Context, q HierarchyQuery
 		return nil, err
 	}
 	page := &HierarchyPage{Rooms: rooms}
+	if len(rooms) == 0 {
+		return page, nil
+	}
+	if !cur.alone {
+		if err := s.edges(ctx, t, q, rooms); err != nil {
+			return nil, err
+		}
+	}
 	if more {
 		next := rooms[len(rooms)-1].Node.ID
 		page.Next = &next
 	}
-	return page, nil
+	return page, s.annotateWorldReadable(ctx, page)
 }
 
-// round serves, of the next span nodes of the order, those the fresh verdict and the projection still show.
+// round admits, of the next span nodes of the order, those the fresh verdict and the projection still show: everything
+// that decides whether a node is served is decided here, so CollectPage's own refill takes the next node after a drop.
 func (s *NativeHierarchyService) round(ctx context.Context, t *hierarchyTree, q HierarchyQuery, cur *hierarchyCursor, span int) (RoundRead[HierarchyRoom], error) {
 	page, err := s.order(ctx, t, q, cur, span)
 	if err != nil || len(page) == 0 {
 		return RoundRead[HierarchyRoom]{Done: true}, err
 	}
-	if err := s.children(ctx, t, page); err != nil {
-		return RoundRead[HierarchyRoom]{}, err
-	}
-	fresh, err := s.freshVerdicts(ctx, q, page, t.full)
+	fresh, err := s.memberships(ctx, t, q, append([]uuid.UUID{q.RootID}, page...))
 	if err != nil {
 		return RoundRead[HierarchyRoom]{}, err
 	}
 	read := RoundRead[HierarchyRoom]{Read: len(page), Done: cur.done}
 	// The membership verdict is fresher than the projection read and only narrows it: a root no longer readable
-	// denies the whole page, a root left since is summarized alone, and rows and edges keep only rooms still
-	// readable and joined.
-	if m, ok := fresh[q.RootID]; !ok || !m.Readable {
+	// denies the whole page, a root left since is served alone, and a node is served only while it is readable and
+	// joined.
+	if m := fresh[q.RootID]; !m.Readable {
 		return RoundRead[HierarchyRoom]{}, fmt.Errorf("hierarchy %s: %w", q.RootID, domain.ErrNotFound)
 	} else if !m.Joined {
 		if q.After != nil {
 			return RoundRead[HierarchyRoom]{}, ErrHierarchyAnchorGone
 		}
 		read.Done = true
-		if page[0] == q.RootID {
+		if cur.alone = page[0] == q.RootID; cur.alone {
 			read.Rows, err = s.summarize(ctx, q, []HierarchyRoom{{JoinedCount: m.JoinedCount}}, []uuid.UUID{q.RootID})
 		}
 		return read, err
 	}
-	rooms, ids := servedHierarchyRows(page, t.full, fresh)
+	var rooms []HierarchyRoom
+	var ids []uuid.UUID
+	for _, id := range page {
+		if m := fresh[id]; m.Readable && m.Joined {
+			rooms, ids = append(rooms, HierarchyRoom{JoinedCount: m.JoinedCount}), append(ids, id)
+		}
+	}
 	read.Rows, err = s.summarize(ctx, q, rooms, ids)
 	return read, err
 }
 
-// servedHierarchyRows keeps the page's rooms and edges the fresh verdict still shows readable and joined.
-func servedHierarchyRows(page []uuid.UUID, childIDs map[uuid.UUID][]uuid.UUID, fresh map[uuid.UUID]RoomMembership) ([]HierarchyRoom, []uuid.UUID) {
-	visible := func(id uuid.UUID) bool { m, ok := fresh[id]; return ok && m.Readable && m.Joined }
-	rooms, ids := make([]HierarchyRoom, 0, len(page)), make([]uuid.UUID, 0, len(page))
-	for _, id := range page {
-		if !visible(id) {
-			continue
+// edges completes the children_state of the served spaces, once per page: each one's full visible child list, read in
+// one statement for the spaces not read yet, kept to the children the fresh verdict still shows readable and joined.
+func (s *NativeHierarchyService) edges(ctx context.Context, t *hierarchyTree, q HierarchyQuery, rooms []HierarchyRoom) error {
+	var spaces, kids []uuid.UUID
+	for _, room := range rooms {
+		if t.nodes[room.Node.ID].IsSpace {
+			spaces = append(spaces, room.Node.ID)
 		}
-		children := slices.DeleteFunc(slices.Clone(childIDs[id]), func(c uuid.UUID) bool { return !visible(c) })
-		rooms = append(rooms, HierarchyRoom{JoinedCount: fresh[id].JoinedCount, Children: children})
-		ids = append(ids, id)
 	}
-	return rooms, ids
+	if err := s.readChildren(ctx, t, spaces); err != nil {
+		return err
+	}
+	for _, id := range spaces {
+		kids = append(kids, t.full[id]...)
+	}
+	fresh, err := s.memberships(ctx, t, q, kids)
+	if err != nil {
+		return err
+	}
+	for i := range rooms {
+		rooms[i].Children = slices.DeleteFunc(slices.Clone(t.full[rooms[i].Node.ID]), func(c uuid.UUID) bool {
+			return !fresh[c].Readable || !fresh[c].Joined
+		})
+	}
+	return nil
 }
 
-// summarize completes the served rows from the canonical projection (name, topic, avatar, creation) and the public
-// verdict; a row the projection no longer returns is dropped.
+// summarize completes the admitted rows from the canonical projection (name, topic, avatar, creation); a row the
+// projection no longer returns readable is dropped.
 func (s *NativeHierarchyService) summarize(ctx context.Context, q HierarchyQuery, rooms []HierarchyRoom, ids []uuid.UUID) ([]HierarchyRoom, error) {
-	page := &HierarchyPage{Rooms: make([]HierarchyRoom, 0, len(rooms))}
 	if len(ids) == 0 {
-		return page.Rooms, nil
+		return nil, nil
 	}
 	nodes, err := s.Projection.ProjectedNodes(ctx, ProjectionQuery{ActorID: q.ActorID, IDs: ids})
 	if err != nil {
@@ -188,13 +211,14 @@ func (s *NativeHierarchyService) summarize(ctx context.Context, q HierarchyQuery
 	for _, n := range nodes {
 		byID[n.ID] = n
 	}
+	served := make([]HierarchyRoom, 0, len(rooms))
 	for i, id := range ids {
 		if n, ok := byID[id]; ok && n.Readable {
 			rooms[i].Node, rooms[i].IsSpace = n, n.IsSpace
-			page.Rooms = append(page.Rooms, rooms[i])
+			served = append(served, rooms[i])
 		}
 	}
-	return page.Rooms, s.annotateWorldReadable(ctx, page)
+	return served, nil
 }
 
 func (s *NativeHierarchyService) annotateWorldReadable(ctx context.Context, page *HierarchyPage) error {
@@ -219,27 +243,26 @@ func hierarchyLimit(limit int) int {
 	return limit
 }
 
-// freshVerdicts asks membership once for the root, the page's rooms and every child its rows name as an edge.
-func (s *NativeHierarchyService) freshVerdicts(ctx context.Context, q HierarchyQuery, page []uuid.UUID, childIDs map[uuid.UUID][]uuid.UUID) (map[uuid.UUID]RoomMembership, error) {
-	ids := []uuid.UUID{q.RootID}
-	seen := map[uuid.UUID]bool{q.RootID: true}
-	for _, id := range page {
-		for _, c := range append([]uuid.UUID{id}, childIDs[id]...) {
-			if !seen[c] {
-				seen[c] = true
-				ids = append(ids, c)
-			}
+// memberships asks membership once for the ids not asked yet in this request and returns every verdict read so far; an
+// id the read does not return is neither readable nor joined.
+func (s *NativeHierarchyService) memberships(ctx context.Context, t *hierarchyTree, q HierarchyQuery, ids []uuid.UUID) (map[uuid.UUID]RoomMembership, error) {
+	var ask []uuid.UUID
+	for _, id := range ids {
+		if _, asked := t.fresh[id]; !asked {
+			t.fresh[id], ask = RoomMembership{RoomID: id}, append(ask, id)
 		}
 	}
-	memberships, err := s.Membership.Memberships(ctx, RoomMembershipQuery{ActorID: q.ActorID, RoomIDs: ids})
+	if len(ask) == 0 {
+		return t.fresh, nil
+	}
+	memberships, err := s.Membership.Memberships(ctx, RoomMembershipQuery{ActorID: q.ActorID, RoomIDs: ask})
 	if err != nil {
 		return nil, fmt.Errorf("hierarchy %s: memberships: %w", q.RootID, err)
 	}
-	fresh := make(map[uuid.UUID]RoomMembership, len(memberships))
 	for _, m := range memberships {
-		fresh[m.RoomID] = m
+		t.fresh[m.RoomID] = m
 	}
-	return fresh, nil
+	return t.fresh, nil
 }
 
 // hierarchyCursor is the request's own position in the breadth-first order, after the last node a round took, served
@@ -251,6 +274,7 @@ type hierarchyCursor struct {
 	from  int            // the position, on the level above, of the parent read
 	after *HierarchyNode // the key within that parent after which the next child comes; Owner is from
 	done  bool           // the order has ended
+	alone bool           // the root was left since and is served alone, without children
 }
 
 // order takes the next limit nodes of the breadth-first order below the root from the cursor and moves it past them,
@@ -320,34 +344,25 @@ func (s *NativeHierarchyService) levelChildren(ctx context.Context, t *hierarchy
 func (s *NativeHierarchyService) levelPage(ctx context.Context, t *hierarchyTree, parents []uuid.UUID, from int, after *HierarchyNode,
 	need int,
 ) ([]uuid.UUID, *HierarchyNode, error) {
-	if err := s.expand(ctx, t, parents[from:from+1]); err != nil {
-		return nil, nil, err
-	}
-	m := newChildMerge(t, parents, from, after, need)
-	for lo, hi := from, from+1; lo < len(parents); lo, hi = hi, min(len(parents), hi+2*(hi-lo)) {
+	var out []HierarchyNode
+	for lo, hi := from, from+1; lo < len(parents) && len(out) < need; lo, hi = hi, min(len(parents), hi+2*(hi-lo)) {
 		if err := s.expand(ctx, t, parents[lo:hi]); err != nil {
 			return nil, nil, err
 		}
-		rooms, err := t.below.Rooms(ctx, HierarchyRoomsQuery{Parents: parents[lo:hi], First: lo, After: after, Limit: need - len(m.out)})
+		rooms, err := t.below.Rooms(ctx, HierarchyRoomsQuery{Parents: parents[lo:hi], First: lo, After: after, Limit: need - len(out)})
 		if err != nil {
 			return nil, nil, fmt.Errorf("hierarchy rooms: %w", err)
 		}
-		for _, room := range rooms {
-			if m.room(room) {
-				return m.out, &m.last, nil
-			}
-		}
-		if m.finish(hi) {
-			return m.out, &m.last, nil
-		}
+		out = append(out, t.merge(parents[lo:hi], lo, rooms, after, need-len(out))...)
 	}
-	return m.out, &m.last, nil
-}
-
-// children completes t.full with every visible child of each space on the page, for its children_state.
-func (s *NativeHierarchyService) children(ctx context.Context, t *hierarchyTree, page []uuid.UUID) error {
-	spaces := slices.DeleteFunc(slices.Clone(page), func(id uuid.UUID) bool { return !t.nodes[id].IsSpace })
-	return s.readChildren(ctx, t, spaces)
+	if len(out) == 0 {
+		return nil, nil, nil
+	}
+	ids := make([]uuid.UUID, len(out))
+	for i, n := range out {
+		ids[i] = n.ID
+	}
+	return ids, &out[len(out)-1], nil
 }
 
 // readChildren reads, in one statement, the complete visible child lists of the spaces not read yet.
@@ -363,16 +378,11 @@ func (s *NativeHierarchyService) readChildren(ctx context.Context, t *hierarchyT
 	if err != nil {
 		return fmt.Errorf("hierarchy children: %w", err)
 	}
-	m := newChildMerge(t, spaces, 0, nil, math.MaxInt)
-	for _, room := range rooms {
-		m.room(room)
-	}
-	m.finish(len(spaces))
 	for _, id := range spaces {
 		t.full[id] = nil
 	}
-	for i, id := range m.out {
-		t.full[spaces[m.owners[i]]] = append(t.full[spaces[m.owners[i]]], id)
+	for _, n := range t.merge(spaces, 0, rooms, nil, math.MaxInt) {
+		t.full[spaces[n.Owner]] = append(t.full[spaces[n.Owner]], n.ID)
 	}
 	return nil
 }
@@ -471,11 +481,12 @@ type hierarchyTree struct {
 	levels [][]uuid.UUID                 // the visible spaces by depth as far as read; nil when nothing hangs below
 	level  map[uuid.UUID]int             // a visible space on a level read: its depth
 	full   map[uuid.UUID][]uuid.UUID     // a space whose children were read in full: its visible children
+	fresh  map[uuid.UUID]RoomMembership  // the membership verdicts read in this request
 }
 
 func newHierarchyTree(frame []HierarchyNode, root uuid.UUID, below HierarchyBelow) *hierarchyTree {
 	t := &hierarchyTree{below: below, nodes: map[uuid.UUID]HierarchyNode{}, kids: map[uuid.UUID][]HierarchyNode{},
-		level: map[uuid.UUID]int{}, full: map[uuid.UUID][]uuid.UUID{}}
+		level: map[uuid.UUID]int{}, full: map[uuid.UUID][]uuid.UUID{}, fresh: map[uuid.UUID]RoomMembership{}}
 	for _, n := range frame {
 		if n.ID == root {
 			t.root = n
@@ -494,77 +505,27 @@ func compareHierarchyKey(a, b HierarchyNode) int {
 	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), bytes.Compare(a.ID[:], b.ID[:]))
 }
 
-// childMerge interleaves, per parent, its visible child spaces with its visible rooms as they are read, in collapsed
-// order (created_at, id), from the key on, until need children are taken.
-type childMerge struct {
-	t       *hierarchyTree
-	parents []uuid.UUID
-	parent  int // the parent being served
-	space   int // its next child space
-	need    int
-	out     []uuid.UUID
-	owners  []int         // the parent position of each child taken
-	last    HierarchyNode // the key of the last child taken; Owner is its parent's position
-}
-
-func newChildMerge(t *hierarchyTree, parents []uuid.UUID, from int, after *HierarchyNode, need int) *childMerge {
-	m := &childMerge{t: t, parents: parents, parent: from, need: need}
-	if after != nil {
-		kids := t.kids[parents[from]]
-		m.space = len(kids)
-		for i, kid := range kids {
-			if compareHierarchyKey(kid, *after) > 0 {
-				m.space = i
-				break
+// merge orders the rooms read under parents (parents[i] at position first+i) with the parents' known child spaces, by
+// parent position and then (created_at, id), after the key, and cuts the list to limit. The cut is exact because the
+// store returns the first limit rooms after the key: a child space beyond the last of them is beyond limit children.
+func (t *hierarchyTree) merge(parents []uuid.UUID, first int, rooms []HierarchyNode, after *HierarchyNode, limit int) []HierarchyNode {
+	out := slices.Clone(rooms)
+	for _, room := range rooms {
+		t.nodes[room.ID] = room
+	}
+	for i, parent := range parents {
+		for _, kid := range t.kids[parent] {
+			if kid.Owner = first + i; after == nil || compareHierarchyOrder(kid, *after) > 0 {
+				out = append(out, kid)
 			}
 		}
 	}
-	return m
+	slices.SortFunc(out, compareHierarchyOrder)
+	return out[:min(limit, len(out))]
 }
 
-// room takes the child spaces before the room and then the room; it reports a full page.
-func (m *childMerge) room(room HierarchyNode) bool {
-	for m.parent < room.Owner {
-		if m.spaces(nil) {
-			return true
-		}
-		m.parent, m.space = m.parent+1, 0
-	}
-	if m.spaces(&room) {
-		return true
-	}
-	m.t.nodes[room.ID] = room
-	m.take(room)
-	return len(m.out) >= m.need
-}
-
-// finish takes the child spaces left after the last room, for this parent and every later one before end; it reports
-// a full page.
-func (m *childMerge) finish(end int) bool {
-	for ; m.parent < end; m.parent, m.space = m.parent+1, 0 {
-		if m.spaces(nil) {
-			return true
-		}
-	}
-	return false
-}
-
-// spaces takes the current parent's child spaces ordered before bound (all of them when bound is nil).
-func (m *childMerge) spaces(bound *HierarchyNode) bool {
-	kids := m.t.kids[m.parents[m.parent]]
-	for ; m.space < len(kids) && (bound == nil || compareHierarchyKey(kids[m.space], *bound) < 0); m.space++ {
-		if len(m.out) >= m.need {
-			return true
-		}
-		m.take(kids[m.space])
-	}
-	return len(m.out) >= m.need
-}
-
-func (m *childMerge) take(n HierarchyNode) {
-	m.last = n
-	m.last.Owner = m.parent
-	m.out, m.owners = append(m.out, n.ID), append(m.owners, m.parent)
+func compareHierarchyOrder(a, b HierarchyNode) int {
+	return cmp.Or(cmp.Compare(a.Owner, b.Owner), compareHierarchyKey(a, b))
 }
 
 // Visible is the projection's test for a hierarchy node: readable and joined.

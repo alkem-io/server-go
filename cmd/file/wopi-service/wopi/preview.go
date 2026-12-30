@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -22,47 +21,34 @@ type previewRequest struct {
 	onlyMissing    bool
 }
 
-// previewQueue holds every pending refresh until a renderer takes it; ready wakes one idle renderer.
-type previewQueue struct {
-	mu      sync.Mutex
-	pending []previewRequest
-	ready   chan struct{}
-}
-
-func newPreviewQueue() *previewQueue { return &previewQueue{ready: make(chan struct{}, 1)} }
-
-func (q *previewQueue) push(request previewRequest) {
-	q.mu.Lock()
-	q.pending = append(q.pending, request)
-	q.mu.Unlock()
-	q.wake()
-}
-
-// pop takes the oldest pending refresh and wakes another renderer while more remain.
-func (q *previewQueue) pop() (previewRequest, bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(q.pending) == 0 {
-		return previewRequest{}, false
-	}
-	request := q.pending[0]
-	q.pending = q.pending[1:]
-	if len(q.pending) > 0 {
-		q.wake()
-	}
-	return request, true
-}
-
-func (q *previewQueue) wake() {
-	select {
-	case q.ready <- struct{}{}:
-	default:
+// dispatchPreviews holds every refresh until a renderer takes it, oldest first: none is refused or dropped, and no lock is
+// needed because this goroutine alone owns the pending ids. It closes stopped when ctx ends.
+func dispatchPreviews(ctx context.Context, in <-chan previewRequest, out chan<- previewRequest, stopped chan<- struct{}) {
+	defer close(stopped)
+	var pending []previewRequest
+	for {
+		var send chan<- previewRequest // nil, never ready, while nothing is pending
+		var next previewRequest
+		if len(pending) > 0 {
+			send, next = out, pending[0]
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case request := <-in:
+			pending = append(pending, request)
+		case send <- next:
+			pending = pending[1:]
+		}
 	}
 }
 
 // SchedulePreview accepts work IDs from trusted callers. Preview reads use the ordinary file route.
 func (s *Service) SchedulePreview(document, file uuid.UUID) {
-	s.previews.push(previewRequest{document: document, file: file})
+	select {
+	case s.previews <- previewRequest{document: document, file: file}:
+	case <-s.stopped:
+	}
 }
 
 func (s *Service) SchedulePreviewRequest(w http.ResponseWriter, r *http.Request) {
@@ -104,24 +90,21 @@ func previewRefresher(previews *app.OfficePreviewService, renderer *collabora.Th
 }
 
 // renderPreviews reads only committed saves. A failed render leaves the previous preview intact.
-func renderPreviews(ctx context.Context, pending *previewQueue, refresh func(context.Context, previewRequest) error, logger *zap.Logger) {
-	for ctx.Err() == nil {
-		request, ok := pending.pop()
-		if !ok {
-			select {
-			case <-ctx.Done():
-			case <-pending.ready:
+func renderPreviews(ctx context.Context, pending <-chan previewRequest, refresh func(context.Context, previewRequest) error, logger *zap.Logger) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case request := <-pending:
+			err := refresh(ctx, request)
+			switch {
+			case err == nil || ctx.Err() != nil:
+			case errors.Is(err, domain.ErrConflict):
+				logger.Info("Office preview render discarded: the content, preview or preview settings changed during the render",
+					zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file))
+			default:
+				logger.Warn("Office preview refresh failed", zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file), zap.Error(err))
 			}
-			continue
-		}
-		err := refresh(ctx, request)
-		switch {
-		case err == nil || ctx.Err() != nil:
-		case errors.Is(err, domain.ErrConflict):
-			logger.Info("Office preview render discarded: the content, preview or preview settings changed during the render",
-				zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file))
-		default:
-			logger.Warn("Office preview refresh failed", zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file), zap.Error(err))
 		}
 	}
 }

@@ -175,7 +175,8 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	go func(ctx context.Context) {
 		defer close(replicationDone)
 		app.TickLoop(ctx, cfg.ReplicaInterval, 0, func(ctx context.Context) error {
-			return replicateDue(ctx, replication, replicaPage)
+			_, err := replication.Replicate(ctx, replicaBatch)
+			return err
 		}, func(cause any, panicked bool) {
 			logger.Error("replication pass failed", zap.Any("cause", cause), zap.Bool("panic", panicked))
 		})
@@ -440,24 +441,8 @@ func ready(ctx context.Context, pool pinger, targets map[string]app.BlobStorage)
 	return nil
 }
 
-// replicaPage is the ledger rows one claim reads, the ledger's page size elsewhere (file.sql, file_staging.sql). A pass
-// claims pages until one makes no replica present, so the page bounds no work.
-const replicaPage = 1000
-
-// replicateDue is one replication pass: it claims page after page of due rows, each row's failure kept, until a page makes
-// no replica present or the pass's context ends. A row that fails again is claimed after the rows not yet tried, so a page
-// of only failing rows makes nothing present and ends the pass.
-func replicateDue(ctx context.Context, replication *app.FileReplicationService, page int32) error {
-	var failures []error
-	for ctx.Err() == nil {
-		copied, err := replication.Replicate(ctx, page)
-		failures = append(failures, err)
-		if copied == 0 {
-			break
-		}
-	}
-	return errors.Join(failures...)
-}
+// replicaBatch is the ledger rows one replication pass claims, the ledger's batch size elsewhere (file.sql, file_staging.sql).
+const replicaBatch = 1000
 
 // stageCleanupAfterGrace is the platform.options.file_processing.stage_cleanup value that runs the crash-stage reaper (the
 // seeded value); "disabled" runs none, and any other value stops the container.

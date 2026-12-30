@@ -39,29 +39,11 @@ WITH readable_room AS MATERIALIZED (
    -- each mentionable kind is read from its creation-order index (idx_entity_actor_created) from the cursor and stopped at
    -- span: a walk compares the cursor behind its kind, so only an index led by the kind can start there (the
    -- creation-order index of every entity would read the other kinds in between); created_at>'-infinity' is that
-   -- index's predicate, which no other statement states; the first four kinds are named one by one
-   (SELECT e.id, e.created_at, e.entity_type FROM (
-     (SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=($2::public.authz_entity_type[])[1]
-      AND (e.entity_type,e.created_at,e.id)>(($2::public.authz_entity_type[])[1],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-      AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $5::integer)
-     UNION ALL
-     (SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=($2::public.authz_entity_type[])[2]
-      AND (e.entity_type,e.created_at,e.id)>(($2::public.authz_entity_type[])[2],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-      AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $5::integer)
-     UNION ALL
-     (SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=($2::public.authz_entity_type[])[3]
-      AND (e.entity_type,e.created_at,e.id)>(($2::public.authz_entity_type[])[3],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-      AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $5::integer)
-     UNION ALL
-     (SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=($2::public.authz_entity_type[])[4]
-      AND (e.entity_type,e.created_at,e.id)>(($2::public.authz_entity_type[])[4],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-      AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $5::integer)
-     UNION ALL
-     (SELECT e.id, e.created_at, e.entity_type FROM unnest(($2::public.authz_entity_type[])[5:]) k(kind) CROSS JOIN LATERAL (
-       SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=k.kind
-        AND (e.entity_type,e.created_at,e.id)>(k.kind,(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-        AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $5::integer) e)
-    ) e
+   -- index's predicate, which no other statement states
+   (SELECT e.id, e.created_at, e.entity_type FROM unnest($2::public.authz_entity_type[]) t(kind) CROSS JOIN LATERAL (
+     SELECT e.id,e.created_at,e.entity_type FROM entity e WHERE e.entity_type=t.kind
+      AND (e.entity_type,e.created_at,e.id)>(t.kind,(SELECT p.at FROM place p),(SELECT p.id FROM place p))
+      AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $5::integer) e
     WHERE $6::text='' AND NOT EXISTS(SELECT FROM private_community) AND e.entity_type IN (SELECT k.entity_type FROM kinds k))
    UNION ALL
    (SELECT e.id, e.created_at, e.entity_type FROM private_community pc
@@ -80,25 +62,26 @@ WITH readable_room AS MATERIALIZED (
  ) c WHERE (SELECT allowed FROM gate)
  ORDER BY c.created_at,c.id LIMIT $5::integer
 ), listed AS MATERIALIZED (
- -- the span's rows mentions list: a profile, no excluded service profile, no expired guest
- SELECT s.id,CASE WHEN s.entity_type='guest' THEN p.display_name END AS guest_name FROM span s
- JOIN LATERAL (SELECT display_name FROM profile WHERE entity_id=s.id OFFSET 0) p ON true
+ -- every row of the span, and whether mentions list it: a profile, no excluded service profile, no expired guest
+ SELECT s.id,s.created_at,CASE WHEN s.entity_type='guest' THEN p.display_name END AS guest_name,
+  (p.entity_id IS NOT NULL AND x.service IS NULL AND COALESCE(s.entity_type<>'guest' OR g.expires_at>now(),false)) AS listed
+ FROM span s
+ LEFT JOIN LATERAL (SELECT entity_id,display_name FROM profile WHERE entity_id=s.id OFFSET 0) p ON true
  LEFT JOIN LATERAL (SELECT true AS service FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
       AND t.namespace='core' AND t.name='service_profile'
      WHERE a.entity_id=s.id AND a.value='true'::jsonb AND s.entity_type=ANY(ARRAY(SELECT cfg.entity_type FROM entity_type_config cfg
-      WHERE 'mentions'=ANY(cfg.service_profile_listing_exclusions))) LIMIT 1) x ON true
+      WHERE cfg.entity_type=ANY($2::public.authz_entity_type[]) AND 'mentions'=ANY(cfg.service_profile_listing_exclusions))) LIMIT 1) x ON true
  LEFT JOIN LATERAL (SELECT g.expires_at FROM guest g WHERE g.id=s.id AND s.entity_type='guest' OFFSET 0) g ON true
- WHERE x.service IS NULL AND (s.entity_type<>'guest' OR g.expires_at>now())
 ), visible AS MATERIALIZED (
  SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT ROW(s.id,'READ_META'::public.authz_privilege)::public.authz_demand
-      FROM listed s WHERE s.guest_name IS NULL),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+      FROM listed s WHERE s.listed AND s.guest_name IS NULL),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 ), holders AS MATERIALIZED (
  SELECT h.actor::uuid AS actor FROM public.authz_holders(ARRAY[$1::uuid],ARRAY['READ']::public.authz_privilege[],
-      ARRAY['held','identity','audience']::public.authz_subject_match[],ARRAY(SELECT s.id FROM listed s)) h(target,actor,privilege)
+      ARRAY['held','identity','audience']::public.authz_subject_match[],ARRAY(SELECT s.id FROM listed s WHERE s.listed)) h(target,actor,privilege)
 ), page AS MATERIALIZED (
- SELECT s.id,s.created_at,l.guest_name,(l.id IS NOT NULL AND s.id IN (SELECT h.actor FROM holders h)
-     AND (l.guest_name IS NOT NULL OR s.id=bound_actor() OR s.id IN (SELECT v.target FROM visible v)))::boolean AS readable
- FROM span s LEFT JOIN listed l ON l.id=s.id
+ SELECT l.id,l.created_at,CASE WHEN l.listed THEN l.guest_name END AS guest_name,(l.listed AND l.id IN (SELECT h.actor FROM holders h)
+     AND (l.guest_name IS NOT NULL OR l.id=bound_actor() OR l.id IN (SELECT v.target FROM visible v)))::boolean AS readable
+ FROM listed l
 )
 SELECT g.allowed,p.id,p.created_at,coalesce(p.guest_name,'')::text AS guest_name,coalesce(p.readable,false)::boolean AS readable
 FROM gate g LEFT JOIN page p ON g.allowed

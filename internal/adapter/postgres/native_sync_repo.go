@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -551,7 +550,7 @@ func readDeltaRooms(ctx context.Context, bound *BoundStore, req app.Conversation
 	}
 	rooms := make([]app.ConversationSyncRoom, 0, len(read)+len(kept))
 	if len(read) > 0 {
-		fresh, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: viewer, IDs: read}, false)
+		fresh, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: viewer, IDs: read})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -594,11 +593,11 @@ func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.C
 	if req.SelectRooms != nil {
 		return readSlidingListRooms(ctx, bound, req)
 	}
-	return readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms}, false)
+	return readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms})
 }
 
 // readSyncRooms reads the joined rooms the query projects, with their summaries.
-func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQuery, sliding bool) ([]app.ConversationSyncRoom, error) {
+func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQuery) ([]app.ConversationSyncRoom, error) {
 	nodes, err := bound.ProjectedNodes(ctx, query)
 	if err != nil {
 		return nil, err
@@ -613,7 +612,7 @@ func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQ
 		return nil, nil
 	}
 	states := app.ProjectedRoomStates(nodes, ids)
-	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids, Sliding: sliding})
+	summaries, err := bound.q.NativeSyncConversationRooms(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read conversation summaries: %w", err)
 	}
@@ -622,7 +621,7 @@ func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQ
 		if len(out) == 0 || out[len(out)-1].ID != summary.ID {
 			out = append(out, app.ConversationSyncRoom{
 				ID: summary.ID, DirectPeer: directPeer(summary.PairKey, query.ActorID), IsConversation: summary.IsConversation, State: states[summary.ID],
-				ViewerName: summary.ViewerName, Others: summary.Others, Activity: summary.Activity,
+				ViewerName: summary.ViewerName, Others: summary.Others,
 			})
 		}
 		if summary.HeroActor != uuid.Nil {
@@ -656,58 +655,33 @@ func readSlidingListRooms(ctx context.Context, bound *BoundStore, req app.Conver
 	return rooms, nil
 }
 
-// readSlidingRoomDetails reads the selected rooms' computed state and summary. A room's own projection gives its
-// m.space.parent; a selected space's m.space.child edges name the eligible rooms it is the collapsed parent of, which
-// are below it. So the graph is the selected rooms and, when a space is among them, the other eligible (named,
-// subscribed or held) rooms below one; a conversation sits under the messaging umbrella below no Matrix space.
+// readSlidingRoomDetails gives the selected rooms their computed state and summary, as readSyncRooms reads them. A room's
+// own projection gives its m.space.parent; a selected space's m.space.child edges name the eligible rooms it is the
+// collapsed parent of, so when a space is selected the other eligible rooms that are not conversations (named,
+// subscribed or held) are projected with it; a conversation sits under the messaging umbrella below no Matrix space.
 func readSlidingRoomDetails(ctx context.Context, bound *BoundStore, selected, eligible []app.ConversationSyncRoom) error {
-	if len(selected) == 0 {
-		return nil
-	}
-	ids := make([]uuid.UUID, len(selected))
 	index := make(map[uuid.UUID]int, len(selected))
-	var spaces, others []uuid.UUID
+	graph := make([]uuid.UUID, len(selected))
+	space := false
 	for i, room := range selected {
-		ids[i], index[room.ID] = room.ID, i
-		if room.State.IsSpace {
-			spaces = append(spaces, room.ID)
-		}
+		index[room.ID], graph[i], space = i, room.ID, space || room.State.IsSpace
 	}
 	for _, room := range eligible {
-		if _, chosen := index[room.ID]; !chosen && !room.IsConversation && len(spaces) != 0 {
-			others = append(others, room.ID)
+		if _, chosen := index[room.ID]; space && !chosen && !room.IsConversation {
+			graph = append(graph, room.ID)
 		}
 	}
-	graph := slices.Clone(ids)
-	if len(others) != 0 {
-		below, err := bound.q.NativeSyncRoomsBelow(ctx, sqlc.NativeSyncRoomsBelowParams{Rooms: others, Spaces: spaces})
-		if err != nil {
-			return fmt.Errorf("read rooms below the selected spaces: %w", err)
-		}
-		graph = append(graph, below...)
+	if len(graph) == 0 {
+		return nil
 	}
-	slices.SortFunc(graph, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-	nodes, err := bound.ProjectedNodes(ctx, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), IDs: slices.Compact(graph)})
-	if err != nil {
-		return err
-	}
-	states := app.ProjectedRoomStates(nodes, ids)
-	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids, Sliding: true})
-	if err != nil {
-		return fmt.Errorf("read conversation summaries: %w", err)
-	}
-	read := make(map[uuid.UUID]bool, len(selected))
-	for _, summary := range summaries {
-		room := &selected[index[summary.ID]]
-		if !read[summary.ID] {
-			read[summary.ID] = true
-			room.State, room.ViewerName, room.Others = states[summary.ID], summary.ViewerName, summary.Others
-		}
-		if summary.HeroActor != uuid.Nil {
-			room.Heroes = append(room.Heroes, app.ConversationHero{ActorID: summary.HeroActor, DisplayName: summary.HeroName})
+	rooms, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), IDs: graph})
+	for _, room := range rooms {
+		if i, ok := index[room.ID]; ok {
+			s := &selected[i]
+			s.State, s.ViewerName, s.Others, s.Heroes = room.State, room.ViewerName, room.Others, room.Heroes
 		}
 	}
-	return nil
+	return err
 }
 
 func readConversationTimelines(ctx context.Context, bound *BoundStore, params sqlc.NativeSyncConversationTimelineParams,

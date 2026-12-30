@@ -653,7 +653,7 @@ func TestLock_Conflict(t *testing.T) {
 	lockRepo.locks[docID] = &model.Lock{
 		FileID:    docID,
 		LockID:    "lock-A",
-		CreatedAt: time.Now().Add(-5 * time.Minute),
+		CreatedAt: time.Now().Add(-5 * time.Hour), // refreshed for hours, past the removed 4 h takeover age: still its editor's
 		ExpiresAt: time.Now().Add(30 * time.Minute),
 	}
 
@@ -666,30 +666,6 @@ func TestLock_Conflict(t *testing.T) {
 	}
 	if conflictErr.ExistingLockID != "lock-A" {
 		t.Errorf("expected existing lock-A, got %s", conflictErr.ExistingLockID)
-	}
-}
-
-// TestLock_RefreshedLockKeepsConflicting: a lock its editor has refreshed for 5 hours (past the removed 4 h takeover
-// age) still belongs to that editor; another lockID meets a conflict and the lock is not replaced.
-func TestLock_RefreshedLockKeepsConflicting(t *testing.T) {
-	docID := uuid.New().String()
-	lockRepo := newMockLockRepo()
-	lockRepo.locks[docID] = &model.Lock{
-		FileID:    docID,
-		LockID:    "active-lock",
-		CreatedAt: time.Now().Add(-5 * time.Hour),
-		ExpiresAt: time.Now().Add(30 * time.Minute), // its editor keeps refreshing
-	}
-
-	svc := NewWOPIService(newMockFileService(), lockRepo, "https://wopi.example.com", "https://wopi.example.com", zap.NewNop())
-	err := svc.Lock(context.Background(), docID, "newcomer-lock")
-
-	var conflictErr *LockConflictError
-	if !errors.As(err, &conflictErr) || conflictErr.ExistingLockID != "active-lock" {
-		t.Fatalf("expected LockConflictError naming active-lock, got %v", err)
-	}
-	if lockRepo.locks[docID].LockID != "active-lock" {
-		t.Error("the refreshed lock must not have been overwritten")
 	}
 }
 

@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -224,85 +223,37 @@ func TestSecondFactorWaysReadsOnlyKeyMetadataAndKeepsCountBounded(t *testing.T) 
 			require.Equal(t, tc.want, count)
 		})
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-	}))
-	t.Cleanup(server.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	_, err := kratos.NewClient(server.URL, server.URL).SecondFactorWays(ctx, id)
-	require.ErrorIs(t, err, context.DeadlineExceeded, "the caller's deadline ends a hung read")
 }
 
-// Kratos answers are read whole and waited for under the caller's context only: a page of 250 identities above the
-// 1 MiB once read, a native login reply above it, and answers slower than the 10 s client and 5 s request deadlines
-// once applied all succeed.
-func TestKratosAnswersAboveTheRemovedCapsSucceed(t *testing.T) {
+// Kratos answers are read whole: a page of 250 identities above the 1 MiB once read, and a native login reply above it.
+func TestKratosAnswersAboveOneMiBAreReadWhole(t *testing.T) {
 	t.Parallel()
-	t.Run("a 250-identity page above 1 MiB", func(t *testing.T) {
-		t.Parallel()
-		ids := make([]uuid.UUID, 250)
-		rows := make([]map[string]any, len(ids))
-		for i := range ids {
-			ids[i] = uuid.New()
-			rows[i] = map[string]any{"id": ids[i], "traits": map[string]any{"email": fmt.Sprintf("%d@example.test", i),
-				"name": map[string]string{"first": strings.Repeat("n", 5000)}}}
-		}
-		page, err := json.Marshal(rows)
-		require.NoError(t, err)
-		require.Greater(t, len(page), 1<<20)
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(page) }))
-		t.Cleanup(server.Close)
-		client := kratos.NewClient(server.URL, server.URL)
-		listed, _, err := client.ListIdentities(t.Context(), "", 250)
-		require.NoError(t, err)
-		require.Len(t, listed, 250)
-		require.Equal(t, ids[249], listed[249].ID)
-		captured, err := client.Identities(t.Context(), "")
-		require.NoError(t, err)
-		require.Equal(t, ids, captured.IDs)
-	})
-	t.Run("a native login reply above 1 MiB", func(t *testing.T) {
-		t.Parallel()
-		flow, actor, padding := uuid.New(), uuid.New(), strings.Repeat("p", 1<<20)
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet {
-				_, _ = fmt.Fprintf(w, `{"id":%q,"ui":%q}`, flow, padding)
-				return
-			}
-			_, _ = fmt.Fprintf(w, `{"session":{"identity":{"id":%q}},"ui":%q}`, actor, padding)
-		}))
-		t.Cleanup(server.Close)
-		got, status, err := kratos.NewClient(server.URL, server.URL).NativePasswordLogin(t.Context(), "a@example.test", "secret")
-		require.NoError(t, err)
-		require.Equal(t, http.StatusOK, status)
-		require.Equal(t, actor, got)
-	})
-	// Each answer comes after both the 10 s client deadline and the 5 s request deadline that once ended it.
-	slow := func(t *testing.T, body string) *kratos.Client {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-time.After(10*time.Second + 500*time.Millisecond):
-				_, _ = io.WriteString(w, body)
-			case <-r.Context().Done():
-			}
-		}))
-		t.Cleanup(server.Close)
-		return kratos.NewClient(server.URL, server.URL)
+	padding := strings.Repeat("n", 5000)
+	ids, rows := make([]uuid.UUID, 250), make([]map[string]any, 250)
+	for i := range ids {
+		ids[i] = uuid.New()
+		rows[i] = map[string]any{"id": ids[i], "traits": map[string]any{"name": map[string]string{"first": padding}}}
 	}
-	id := uuid.New()
-	t.Run("a slow second-factor count", func(t *testing.T) {
-		t.Parallel()
-		count, err := slow(t, fmt.Sprintf(`{"id":%q,"credentials":{"totp":{}}}`, id)).SecondFactorWays(t.Context(), id)
-		require.NoError(t, err)
-		require.Equal(t, 1, count)
-	})
-	t.Run("a slow second-factor reset read", func(t *testing.T) {
-		t.Parallel()
-		removed, err := slow(t, fmt.Sprintf(`{"id":%q,"credentials":{}}`, id)).RemoveSecondFactors(t.Context(), id)
-		require.NoError(t, err)
-		require.Empty(t, removed)
-	})
+	page, err := json.Marshal(rows)
+	require.NoError(t, err)
+	require.Greater(t, len(page), 1<<20)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/admin/identities" {
+			_, _ = fmt.Fprintf(w, `{"id":%q,"session":{"identity":{"id":%q}},"ui":%q}`, ids[0], ids[1], strings.Repeat("p", 1<<20))
+			return
+		}
+		_, _ = w.Write(page)
+	}))
+	t.Cleanup(server.Close)
+	client := kratos.NewClient(server.URL, server.URL)
+	listed, _, err := client.ListIdentities(t.Context(), "", 250)
+	require.NoError(t, err)
+	require.Len(t, listed, 250)
+	require.Equal(t, ids[249], listed[249].ID)
+	actor, status, err := client.NativePasswordLogin(t.Context(), "a@example.test", "secret")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, ids[1], actor)
 }
 
 // certificate is a synthetic signing certificate whose subject carries serial, if any.

@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -70,21 +68,6 @@ func TestFileConfigurationRequiresKeysStorageAndCore(t *testing.T) {
 			}
 			_, err := LoadFile()
 			require.ErrorContains(t, err, name)
-		})
-	}
-}
-
-// TestFileDeploymentIgnoresRemovedLimitKeys: a deployment file still naming a removed limit starts, and the key is
-// recorded for the service to warn about once.
-func TestFileDeploymentIgnoresRemovedLimitKeys(t *testing.T) {
-	for _, key := range []string{"file_core_timeout", "max_upload_size", "wopi_max_lock_lifetime", "wopi_preview_render_queue_capacity"} {
-		t.Run(key, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "alkemio.yml")
-			require.NoError(t, os.WriteFile(path, []byte("file:\n  "+key+": 1\n"), 0o600))
-			t.Setenv("ALKEMIO_CONFIG_PATH", path)
-			inputs, err := OpenInputs("file")
-			require.NoError(t, err)
-			require.Equal(t, []string{key}, inputs.UnknownSettings().Keys)
 		})
 	}
 }

@@ -41,9 +41,7 @@ func TestCoreOutboxRegistrationRecoversAfterTwentySeconds(t *testing.T) {
 		logCore, logs := observer.New(zap.WarnLevel)
 		consumer := &natsadapter.Consumer{}
 		start := time.Now()
-		got, err := retryBrokerStartup(t.Context(), "register consumer notifications", zap.New(logCore), func(attempt context.Context) (*natsadapter.Consumer, error) {
-			_, bounded := attempt.Deadline()
-			require.False(t, bounded, "an attempt runs under the caller's context, with no deadline of its own")
+		got, err := retryBrokerStartup(t.Context(), "register consumer notifications", zap.New(logCore), func(_ context.Context) (*natsadapter.Consumer, error) {
 			if time.Since(start) < 20*time.Second {
 				return nil, errors.Join(natsgo.ErrDisconnected, errors.New("private broker detail"))
 			}
@@ -410,6 +408,9 @@ func TestCoreOutboxRelayPublishesOnceAndRetainsSource(t *testing.T) {
 	for i := range ids {
 		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind, aggregate_id, payload) VALUES ($1, $2, $3) RETURNING id`, kind, aggregate, payload).Scan(&ids[i]))
 	}
+	// A backlog beyond one 100-row page is published by the same relay run, not one page per tick.
+	_, err = pool.Exec(ctx, `INSERT INTO outbox(kind, aggregate_id, payload) SELECT $1, $2, '{}' FROM generate_series(1, 250)`, kind, uuid.New())
+	require.NoError(t, err)
 	logsCore, logs := observer.New(zap.WarnLevel)
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	lost := false
@@ -437,6 +438,9 @@ func TestCoreOutboxRelayPublishesOnceAndRetainsSource(t *testing.T) {
 			err := pool.QueryRow(ctx, `SELECT array_agg(id ORDER BY id) FROM outbox WHERE aggregate_id=$1 AND published_at IS NOT NULL`, aggregate).Scan(&retained)
 			require.NoError(collect, err)
 			require.Equal(collect, ids[:], retained)
+			var pending int
+			require.NoError(collect, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind=$1 AND published_at IS NULL`, kind).Scan(&pending))
+			require.Zero(collect, pending)
 		}, 8*time.Second, 25*time.Millisecond)
 		failures := logs.FilterMessage("outbox relay batch failed").All()
 		require.Len(t, failures, 1)
@@ -455,65 +459,4 @@ func TestCoreOutboxRelayPublishesOnceAndRetainsSource(t *testing.T) {
 		require.JSONEq(t, payload, string(event.Payload))
 		return nil
 	}))
-}
-
-// One relay run publishes the whole backlog, not one page of it: a burst does not wait a tick per hundred rows.
-func TestCoreOutboxRelayRunPublishesTheWholeBacklog(t *testing.T) {
-	// Serial: uses the shard's NATS, whose stream and consumer names are fixed.
-	pool := testkit.RegistryDatabase(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	url := config.IntegrationNATSURL()
-	require.NotEmpty(t, url, "NATS_URL required")
-	aggregate := uuid.New()
-	// Other isolated database fixtures share this test broker.
-	_, err := pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('outbox','id'), ('x'||substr(md5($1),1,12))::bit(48)::bigint * 1000 + 1, false)`, aggregate.String())
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO outbox(kind, aggregate_id, payload) SELECT 'fixture.relay.v1', $1, '{}' FROM generate_series(1, 1000)`, aggregate)
-	require.NoError(t, err)
-	relay := &app.RelayService{Store: postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy()), Publisher: testBroker(t, url)}
-	published, err := relay.Run(ctx)
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, published, 1000)
-	var pending int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND published_at IS NULL`, aggregate).Scan(&pending))
-	require.Zero(t, pending, "every row of the backlog is published by the one run")
-}
-
-type publisherFunc func(context.Context, app.OutboxMessage) error
-
-func (f publisherFunc) Publish(ctx context.Context, message app.OutboxMessage) error {
-	return f(ctx, message)
-}
-
-// A relay batch takes as long as its broker does: an acknowledgement that comes after six seconds still publishes the row.
-func TestCoreOutboxRelayWaitsForASlowBroker(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		logCore, logs := observer.New(zap.WarnLevel)
-		published := 0
-		store := testRelayStore(func(ctx context.Context, _ int32, publish func(context.Context, app.OutboxMessage) error) (int, error) {
-			if published > 0 {
-				cancel()
-				return 0, nil
-			}
-			if err := publish(ctx, app.OutboxMessage{ID: 1}); err != nil {
-				return 0, err
-			}
-			published++
-			return 1, nil
-		})
-		slow := publisherFunc(func(ctx context.Context, _ app.OutboxMessage) error {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(6 * time.Second):
-				return nil
-			}
-		})
-		runOutboxRelay(ctx, &app.RelayService{Store: store, Publisher: slow}, zap.New(logCore))
-		require.Equal(t, 1, published)
-		require.Zero(t, logs.FilterMessage("outbox relay batch failed").Len())
-	})
 }

@@ -68,3 +68,19 @@ func CollectPages[K comparable, R any](ctx context.Context, first int, keys []K,
 	}
 	return pages, nil
 }
+
+// SpanRead is the round half of the same rule for a list whose statement returns one row per candidate with a verdict:
+// the rows of one round, in the list's order after the scan position. It counts what the round read, moves the scan
+// position past every row (last is called for each, rejected ones included) and keeps the rows visible reports; it sets
+// no Done, CollectPage stops on a round that read fewer rows than its span. A statement that answers a gate it denied
+// with one admission-only row returns that row alone, so it counts one row, fewer than any span, and ends the list.
+func SpanRead[Row, R any](rows []Row, visible func(Row) bool, row func(Row) R, last func(Row)) RoundRead[R] {
+	read := RoundRead[R]{Read: len(rows)}
+	for _, r := range rows {
+		last(r)
+		if visible(r) {
+			read.Rows = append(read.Rows, row(r))
+		}
+	}
+	return read
+}

@@ -127,53 +127,21 @@ WITH requested AS MATERIALIZED (
     -- each listed kind is read from its index (idx_entity_actor_created oldest first, else idx_entity_actor_handle) from the
     -- cursor and stopped at span: a walk compares the cursor behind its kind, so only an index led by the kind can start
     -- there; a handle walk skips the handleless rows as the order always did; created_at>'-infinity' and handle>'' are
-    -- the two indexes' predicates, which no other statement states; the first four kinds are named one by one
+    -- the two indexes' predicates, which no other statement states
     SELECT c.id, c.entity_type, c.handle, c.created_at, c.sort_created, c.sort_handle FROM (
-        (SELECT e.id, e.entity_type, e.handle, e.created_at,e.created_at AS sort_created,''::text AS sort_handle FROM (
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=($1::public.authz_entity_type[])[1]
-                AND (e.entity_type,e.created_at,e.id)>(($1::public.authz_entity_type[])[1],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-                AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $6::int)
-            UNION ALL
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=($1::public.authz_entity_type[])[2]
-                AND (e.entity_type,e.created_at,e.id)>(($1::public.authz_entity_type[])[2],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-                AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $6::int)
-            UNION ALL
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=($1::public.authz_entity_type[])[3]
-                AND (e.entity_type,e.created_at,e.id)>(($1::public.authz_entity_type[])[3],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-                AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $6::int)
-            UNION ALL
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=($1::public.authz_entity_type[])[4]
-                AND (e.entity_type,e.created_at,e.id)>(($1::public.authz_entity_type[])[4],(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-                AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $6::int)
-            UNION ALL
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM unnest(($1::public.authz_entity_type[])[5:]) k(kind) CROSS JOIN LATERAL (
-                SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=k.kind
-                 AND (e.entity_type,e.created_at,e.id)>(k.kind,(SELECT p.at FROM place p),(SELECT p.id FROM place p))
-                 AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $6::int) e)
-        ) e WHERE $7::boolean)
+        (SELECT e.id, e.entity_type, e.handle, e.created_at,e.created_at AS sort_created,''::text AS sort_handle
+         FROM unnest($1::public.authz_entity_type[]) k(kind) CROSS JOIN LATERAL (
+            SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=k.kind
+             AND (e.entity_type,e.created_at,e.id)>(k.kind,(SELECT p.at FROM place p),(SELECT p.id FROM place p))
+             AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $6::int) e
+         WHERE $7::boolean)
         UNION ALL
-        (SELECT e.id, e.entity_type, e.handle, e.created_at,'epoch'::timestamptz,e.handle FROM (
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=($1::public.authz_entity_type[])[1]
-                AND (e.entity_type,e.handle,e.id)>(($1::public.authz_entity_type[])[1],(SELECT p.handle FROM place p),(SELECT p.id FROM place p))
-                AND e.handle>'' ORDER BY e.handle,e.id LIMIT $6::int)
-            UNION ALL
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=($1::public.authz_entity_type[])[2]
-                AND (e.entity_type,e.handle,e.id)>(($1::public.authz_entity_type[])[2],(SELECT p.handle FROM place p),(SELECT p.id FROM place p))
-                AND e.handle>'' ORDER BY e.handle,e.id LIMIT $6::int)
-            UNION ALL
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=($1::public.authz_entity_type[])[3]
-                AND (e.entity_type,e.handle,e.id)>(($1::public.authz_entity_type[])[3],(SELECT p.handle FROM place p),(SELECT p.id FROM place p))
-                AND e.handle>'' ORDER BY e.handle,e.id LIMIT $6::int)
-            UNION ALL
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=($1::public.authz_entity_type[])[4]
-                AND (e.entity_type,e.handle,e.id)>(($1::public.authz_entity_type[])[4],(SELECT p.handle FROM place p),(SELECT p.id FROM place p))
-                AND e.handle>'' ORDER BY e.handle,e.id LIMIT $6::int)
-            UNION ALL
-            (SELECT e.id, e.entity_type, e.handle, e.created_at FROM unnest(($1::public.authz_entity_type[])[5:]) k(kind) CROSS JOIN LATERAL (
-                SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=k.kind
-                 AND (e.entity_type,e.handle,e.id)>(k.kind,(SELECT p.handle FROM place p),(SELECT p.id FROM place p))
-                 AND e.handle>'' ORDER BY e.handle,e.id LIMIT $6::int) e)
-        ) e WHERE NOT $7::boolean)
+        (SELECT e.id, e.entity_type, e.handle, e.created_at,'epoch'::timestamptz,e.handle
+         FROM unnest($1::public.authz_entity_type[]) k(kind) CROSS JOIN LATERAL (
+            SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=k.kind
+             AND (e.entity_type,e.handle,e.id)>(k.kind,(SELECT p.handle FROM place p),(SELECT p.id FROM place p))
+             AND e.handle>'' ORDER BY e.handle,e.id LIMIT $6::int) e
+         WHERE NOT $7::boolean)
     ) c ORDER BY c.sort_created,c.sort_handle,c.id LIMIT $6::int
 ), candidates AS MATERIALIZED (
     -- the round's rows the row filters keep, each detail read only when an active filter needs it

@@ -44,7 +44,8 @@ type Service struct {
 	// Health is the imported readiness answer core's saveServiceAvailable asks (GET /internal/wopi/health), as legacy's
 	// server asked wopi-service's /health.
 	Health         http.Handler
-	previews       *previewQueue
+	previews       chan previewRequest // to the dispatcher
+	stopped        chan struct{}       // closed when the dispatcher ends, or at once when no renderer exists
 	refreshPreview func(context.Context, previewRequest) error
 	logger         *zap.Logger
 	start          func(context.Context)
@@ -61,7 +62,7 @@ func New(d Deps) *Service {
 	stored.FreshReads = true
 	tokenRepo := postgres.NewTokenRepository(d.Pool)
 	lockRepo := postgres.NewDocumentLockRepository(d.Pool)
-	svc := &Service{previews: newPreviewQueue(), logger: logger, collabora: collabora.NewThumbnailClient(cfg.CollaboraURL)}
+	svc := &Service{previews: make(chan previewRequest), stopped: make(chan struct{}), logger: logger, collabora: collabora.NewThumbnailClient(cfg.CollaboraURL)}
 	fileSvc := canonical.New(d.Pool, d.Download, d.Ingest, d.System)
 	fileSvc.OnSave = func(id uuid.UUID) { svc.SchedulePreview(uuid.Nil, id) }
 	publisher := canonical.NewPublisher(fileSvc, d.Renames, d.Events)
@@ -93,13 +94,17 @@ func New(d Deps) *Service {
 	if d.Previews != nil {
 		previews := &app.OfficePreviewService{Repository: d.Previews, Files: d.Download, Ingest: d.Ingest, System: d.System}
 		svc.refreshPreview = previewRefresher(previews, svc.collabora)
+	} else {
+		close(svc.stopped) // no renderer: SchedulePreview returns at once
 	}
 	svc.start = func(ctx context.Context) {
 		go cleanup.Start(ctx)
 		go contribution.Start(ctx)
 		if svc.refreshPreview != nil {
+			work := make(chan previewRequest)
+			go dispatchPreviews(ctx, svc.previews, work, svc.stopped)
 			for range 2 { // The moved WOPI renderer admits at most two active renders.
-				go renderPreviews(ctx, svc.previews, svc.refreshPreview, logger)
+				go renderPreviews(ctx, work, svc.refreshPreview, logger)
 			}
 		}
 		if _, err := discovery.GetDiscovery(ctx); err != nil {

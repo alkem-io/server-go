@@ -227,6 +227,7 @@ func TestNativeConversationThreadPagesAndBundlesUseExplicitRoots(t *testing.T) {
 			return ids
 		}
 		require.Equal(t, []uuid.UUID{onErasedReaction, reaction, onEdit, replyEdit, onReaction, onReply, reply}, recursive(root))
+		require.Equal(t, []uuid.UUID{onEdit, replyEdit, onReaction, onReply}, recursive(reply), "an event inside a chain walks its own levels")
 
 		require.NoError(t, store.inTx(ctx, store.source, func(ctx context.Context, tx *pgscope.View) error {
 			return (&transaction{store.BindView(tx)}).scrubActorMessageBodies(ctx, []uuid.UUID{erased})

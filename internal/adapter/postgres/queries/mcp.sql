@@ -109,7 +109,7 @@ WITH anchor AS MATERIALIZED (
  ) c
 ), demand AS MATERIALIZED (
  SELECT array_agg(ROW(id,'READ')::public.authz_demand) AS asks FROM ordered
- WHERE pos<sqlc.arg(sample)::integer AND id<>'00000000-0000-0000-0000-000000000000'::uuid
+ WHERE id<>'00000000-0000-0000-0000-000000000000'::uuid
  -- Explicit IDs enter the shared page through its declared face carrier.
  AND EXISTS(SELECT FROM entity_type_config WHERE entity_type='document' AND read_meta_fields IS NOT NULL)
  HAVING count(*)>0
@@ -152,11 +152,9 @@ WITH scoped AS (
  ORDER BY e.updated_at DESC,e.id DESC
  LIMIT sqlc.arg(sample)::integer
 ), demand AS MATERIALIZED (
- -- READ on every row of the span but the last, which only says the scope goes on. Explicit IDs enter the shared page
- -- through the declared face carrier, as the face read the page is hydrated with.
- SELECT array_agg(ROW(d.id,'READ')::public.authz_demand) AS asks FROM (
-  SELECT s.id FROM span s ORDER BY s.updated_at DESC,s.id DESC LIMIT sqlc.arg(sample)::integer-1
- ) d
+ -- READ on every row of the span. Explicit IDs enter the shared page through the declared face carrier, as the face read
+ -- the page is hydrated with.
+ SELECT array_agg(ROW(d.id,'READ')::public.authz_demand) AS asks FROM span d
  WHERE EXISTS(SELECT FROM entity_type_config WHERE entity_type='post' AND read_meta_fields IS NOT NULL)
  HAVING count(*)>0
 ), readable AS MATERIALIZED (
@@ -195,8 +193,8 @@ SELECT s.root_id::uuid AS root_id,s.id::uuid AS scope_id FROM scopes s
 WHERE EXISTS(SELECT FROM roots r WHERE r.id=s.id) OR EXISTS(SELECT FROM readable v WHERE v.target=s.id);
 
 -- name: ListMCPCommunityActivity :many
--- The admitted scope pairs apply to every community's equally sized window. READ is decided on the subjects of each
--- window's rows but the last, which only says the community's events go on.
+-- The admitted scope pairs apply to every community's equally sized window. READ is decided on the subjects of the
+-- windows' rows.
 WITH roots AS (
  SELECT id,(sqlc.arg(after_at)::timestamptz[])[ord] AS after_at,(sqlc.arg(after_row)::bigint[])[ord] AS after_row
  FROM unnest(sqlc.arg(roots)::uuid[]) WITH ORDINALITY r(id,ord)
@@ -204,8 +202,7 @@ WITH roots AS (
  SELECT s.root_id,(sqlc.arg(scope_ids)::uuid[])[s.ord] AS id
  FROM unnest(sqlc.arg(scope_roots)::uuid[]) WITH ORDINALITY s(root_id,ord)
 ), picked AS MATERIALIZED (
- SELECT r.id AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload,
-  row_number() OVER (PARTITION BY r.id ORDER BY a.created_at DESC,a.row_id DESC) AS pos
+ SELECT r.id AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
  FROM roots r
  CROSS JOIN LATERAL (
   SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
@@ -217,7 +214,7 @@ WITH roots AS (
  ) a
 ), readable AS MATERIALIZED (
  SELECT v.target FROM public.authz_evaluate(ARRAY(
-  SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM picked p WHERE p.pos<sqlc.arg(per_root)::integer
+  SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM picked p
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 )
 SELECT p.root_id::uuid AS root_id,p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.created_at,

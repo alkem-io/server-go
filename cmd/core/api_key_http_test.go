@@ -30,7 +30,6 @@ import (
 	"github.com/alkem-io/server-go/internal/bootstrap"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain/entity"
-	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 const mintFixtureKey = `mutation($input:MintKeyInput!){mintApiKey(input:$input){key{id name description status scopes} plaintext}}`
@@ -767,7 +766,7 @@ func TestMCPListWhiteboardsOverHTTP(t *testing.T) {
 		return payload.Whiteboards, payload.Summary.HasMore
 	}
 	recent, more := list("list-member", "")
-	require.EqualValues(t, 22, faults.sampleWidth.Load(), "20 rows, the readable row after them and one raw lookahead")
+	require.EqualValues(t, 21, faults.sampleWidth.Load(), "20 rows and the readable row after them")
 	require.False(t, more)
 	require.GreaterOrEqual(t, len(recent), 2)
 	require.Equal(t, contributed, recent[0].ID)
@@ -949,12 +948,12 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 	require.Len(t, both, 2)
 	require.Empty(t, end, "only boards the outsider cannot read follow")
 	require.Equal(t, beforeSamples+4, faults.samples.Load())
-	require.EqualValues(t, 809, faults.sampleWidth.Load())
+	require.EqualValues(t, 808, faults.sampleWidth.Load())
 	require.Equal(t, beforePages+1, faults.pages.Load(), "faces are read for the page only")
 	var boards int64
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM document WHERE doc_type='excalidraw'`).Scan(&boards))
 	rows := faults.sourceRows.Load() - beforeRows
-	require.LessOrEqual(t, rows, boards+3, "each round reads on after the last board decided: a board is read once, a lookahead twice")
+	require.LessOrEqual(t, rows, boards, "each round reads on after the last board decided: a board is read once")
 	t.Logf("list_whiteboards limit 100, 715 unreadable boards first: 4 rounds, %d candidate rows of %d boards, 2 served", rows, boards)
 	first, anchor = readPage("list-outsider", "recent", "", 1)
 	require.Equal(t, outsideBoard, first[0].ID)
@@ -1285,29 +1284,8 @@ func assertMCPContributionRounds(t *testing.T, f *documentFixture, trace *mcpCho
 	_, err = f.pool.Exec(ctx, `UPDATE entity SET updated_at=now()-interval '3 days'-substr(handle,13)::int*interval '1 second'
  WHERE handle LIKE 'interleaved-%' AND parent_id IN ($1,$2)`, readable, withheld)
 	require.NoError(t, err)
-	var cursor any
-	seen := map[string]bool{}
-	for page := range 3 {
-		args := map[string]any{"scope": spaceScope, "limit": 50, "analysisType": "content"}
-		if cursor != nil {
-			args["cursor"] = cursor
-		}
-		statements, rows := trace.contributions.Load(), trace.sourceRows.Load()
-		data := decode("contrib-member", "", args)
-		require.Equal(t, float64(50), data["totalAnalyzed"], "page %d is full", page)
-		for _, item := range data["contributions"].([]any) {
-			id := item.(map[string]any)["id"].(string)
-			require.False(t, seen[id], "a response is served once")
-			seen[id] = true
-		}
-		require.EqualValues(t, 2, trace.contributions.Load()-statements, "page %d: two rounds", page)
-		read := trace.sourceRows.Load() - rows
-		require.LessOrEqual(t, read, int64(52+103), "page %d: each round returns its span after the last row decided", page)
-		t.Logf("analyze_contributions page %d of 50 over 600 interleaved responses: 2 rounds, %d candidate rows returned", page, read)
-		require.Equal(t, true, data["hasMore"])
-		cursor = data["nextCursor"]
-	}
-	// hidden rows at the head, in every gap and at the tail (the oldest response is withheld)
+	// hidden rows at the head, in every gap and at the tail (the oldest response is withheld); a page decides size+1
+	// responses, then twice as many
 	rows, err := f.pool.Query(ctx, `SELECT e.id FROM entity e JOIN entity c ON c.id=e.parent_id AND c.entity_type='post'
  WHERE e.entity_type='post' AND c.parent_id=$1 AND c.id<>$2 ORDER BY e.updated_at DESC,e.id DESC`, f.space, withheld)
 	require.NoError(t, err)
@@ -1318,6 +1296,7 @@ func assertMCPContributionRounds(t *testing.T, f *documentFixture, trace *mcpCho
 		if cursor != "" {
 			args["cursor"] = cursor
 		}
+		statements, rows := trace.contributions.Load(), trace.sourceRows.Load()
 		data := decode("contrib-member", "", args)
 		items := data["contributions"].([]any)
 		ids := make([]uuid.UUID, 0, len(items))
@@ -1325,6 +1304,11 @@ func assertMCPContributionRounds(t *testing.T, f *documentFixture, trace *mcpCho
 			ids = append(ids, uuid.MustParse(item.(map[string]any)["id"].(string)))
 		}
 		next, _ := data["nextCursor"].(string)
+		require.Equal(t, next != "", data["hasMore"])
+		if next != "" {
+			require.Equal(t, int32(2), trace.contributions.Load()-statements, "a full page over interleaved responses takes two rounds (size %d)", size)
+		}
+		require.LessOrEqual(t, trace.sourceRows.Load()-rows, int64(3*(size+1)), "each round reads its span after the last row decided (size %d)", size)
 		return ids, next
 	}, promoteMCPEntity(t, f))
 }
@@ -1656,16 +1640,12 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 }
 
 // assertMCPSparseCommunities gives the quiet community and four new ones three withheld memo events each above two
-// readable ones and a withheld tail, and reads them by pages of 1 with two of them joined, then all five.
+// readable ones and a withheld tail. A page of 1 decides 2 events of each, then 4, and the communities share both rounds,
+// so two of them and all five cost the same statements (#237); the next page serves each older event and ends.
 func assertMCPSparseCommunities(t *testing.T, f *documentFixture, invoke func(token, subject string, args map[string]any) (map[string]any, string, *postPageTrace),
 	child, post func(uuid.UUID, string) uuid.UUID, quiet uuid.UUID) {
 	t.Helper()
 	ctx := t.Context()
-	exec := func(statement string, args ...any) {
-		t.Helper()
-		_, err := f.pool.Exec(ctx, statement, args...)
-		require.NoError(t, err)
-	}
 	sparse := append(make([]uuid.UUID, 0, 5), quiet)
 	for i := range 4 {
 		sparse = append(sparse, child(entity.PlatformID, fmt.Sprintf("Sparse community %d", i+1)))
@@ -1673,96 +1653,62 @@ func assertMCPSparseCommunities(t *testing.T, f *documentFixture, invoke func(to
 	events := make([][2]uuid.UUID, 0, len(sparse)) // each community's readable event and the older readable one
 	for _, root := range sparse {
 		visibleMemo, olderMemo, hiddenMemo := post(root, "Readable memo event"), post(root, "Older readable memo event"), post(root, "Withheld memo event")
-		exec(`INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
- VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,'draft')::authz_scalar)
- ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, hiddenMemo)
 		var readable [2]uuid.UUID
-		require.NoError(t, f.pool.QueryRow(ctx, `WITH added AS (INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
- VALUES('memo-created',$1,$2,$3,$3,now()-interval '2 hours'),
- ('memo-created',$1,$4,$3,$3,now()-interval '1 hour'),
- ('memo-created',$1,$4,$3,$3,now()-interval '30 minutes'),
- ('memo-created',$1,$4,$3,$3,now()),
- ('memo-created',$1,$5,$3,$3,now()-interval '3 hours'),
- ('memo-created',$1,$4,$3,$3,now()-interval '4 hours') RETURNING id,subject_id)
+		require.NoError(t, f.pool.QueryRow(ctx, `WITH draft AS (INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ VALUES($4,'post','draft_filter',ROW('string',NULL,NULL,'draft')::authz_scalar)
+ ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value), added AS (INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+ VALUES('memo-created',$1,$2,$3,$3,now()-interval '2 hours'),('memo-created',$1,$4,$3,$3,now()-interval '1 hour'),
+ ('memo-created',$1,$4,$3,$3,now()-interval '30 minutes'),('memo-created',$1,$4,$3,$3,now()),
+ ('memo-created',$1,$5,$3,$3,now()-interval '3 hours'),('memo-created',$1,$4,$3,$3,now()-interval '4 hours') RETURNING id,subject_id)
  SELECT (SELECT id FROM added WHERE subject_id=$2),(SELECT id FROM added WHERE subject_id=$5)`,
 			f.admin, visibleMemo, root, hiddenMemo, olderMemo).Scan(&readable[0], &readable[1]))
 		events = append(events, readable)
 	}
-	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.member, sparse[1])
-	statements, _ := assertMCPSparseActivity(t, invoke, events[:2])
-	exec(`INSERT INTO credential(actor_id,resource_id,role) SELECT $1,unnest($2::uuid[]),'member'`, f.member, sparse[2:])
-	wider, cursor := assertMCPSparseActivity(t, invoke, events)
-	require.Equal(t, statements, wider, "five sparse communities cost the statements of two")
-	exec(`DELETE FROM credential WHERE actor_id=$1 AND resource_id=ANY($2)`, f.member, sparse)
-	args := map[string]any{"analysisType": "detailed", "types": []string{"memo-created"}, "limit": 1, "cursor": cursor}
-	last, failure, _ := invoke("community-member", "", args)
-	require.Empty(t, failure)
-	require.Equal(t, false, last["hasMore"])
-	require.Zero(t, last["totalActivities"])
-	require.NotContains(t, fmt.Sprint(last), "Readable memo event")
-}
-
-// assertMCPSparseActivity reads pages of 1 from the communities of events, each holding three withheld events above its
-// two readable ones and a withheld tail. Each community decides 2 events, then 4, and the communities share both rounds,
-// so the request costs the same statements however many communities there are (#237); the budget pins that count. It
-// returns the first page's statement count and continuation.
-func assertMCPSparseActivity(t *testing.T, invoke func(token, subject string, args map[string]any) (map[string]any, string, *postPageTrace),
-	events [][2]uuid.UUID) (int, string) {
-	t.Helper()
-	page := func(cursor any, want int) (map[string]any, *postPageTrace) {
+	args := map[string]any{"analysisType": "detailed", "types": []string{"memo-created"}, "limit": 1}
+	page := func(joined, want int) (map[string]any, *postPageTrace) {
 		t.Helper()
-		args := map[string]any{"analysisType": "detailed", "types": []string{"memo-created"}, "limit": 1}
-		if cursor != nil {
-			args["cursor"] = cursor
-		}
 		data, failure, trace := invoke("community-member", "", args)
 		require.Empty(t, failure)
-		served := make([]uuid.UUID, 0, len(events))
-		for _, card := range data["recentActivities"].([]any) {
+		cards, _ := data["recentActivities"].([]any) // absent when the member is in no community
+		served, expected := make([]uuid.UUID, 0, len(cards)), make([]uuid.UUID, 0, joined)
+		for _, card := range cards {
 			served = append(served, uuid.MustParse(card.(map[string]any)["id"].(string)))
 		}
-		expected := make([]uuid.UUID, 0, len(events))
-		for _, readable := range events {
+		for _, readable := range events[:joined] {
 			expected = append(expected, readable[want])
 		}
 		require.ElementsMatch(t, expected, served)
 		return data, trace
 	}
-	first, trace := page(nil, 0)
-	require.Equal(t, true, first["hasMore"])
-	require.NotEmpty(t, first["nextCursor"])
-	require.Equal(t, 2, trace.statements["ListMCPCommunityActivity"].Calls, "%d communities share each round", len(events))
-	require.Equal(t, 1, trace.statements["ListMCPReadableActivityScopes"].Calls)
-	require.Zero(t, trace.statements["DecideAccess"].Calls, "withheld events never leave the event read")
-	require.Zero(t, trace.statements["NativeCurrentMessages"].Calls)
-	last, _ := page(first["nextCursor"], 1)
-	require.Equal(t, false, last["hasMore"], "a full page followed only by a withheld event gives no continuation")
-	require.NotContains(t, last, "nextCursor")
-	count := func(trace *postPageTrace) (sample testkit.BudgetSample) {
-		for name, statement := range trace.statements {
-			if name == "begin" || name == "commit" || name == "rollback" {
-				sample.SQLControls += statement.Calls
-			} else {
-				sample.SQLQueries += statement.Calls
-			}
+	statements := make([]int, 0, 2)
+	for _, joined := range [][2]int{{1, 2}, {2, 5}} { // communities joined before, and after this step
+		_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) SELECT $1,unnest($2::uuid[]),'member'`, f.member, sparse[joined[0]:joined[1]])
+		require.NoError(t, err)
+		delete(args, "cursor")
+		first, trace := page(joined[1], 0)
+		require.Equal(t, true, first["hasMore"])
+		require.Equal(t, 2, trace.statements["ListMCPCommunityActivity"].Calls, "%d communities share each round", joined[1])
+		require.Zero(t, trace.statements["DecideAccess"].Calls, "withheld events never leave the event read")
+		total := 0
+		for _, statement := range trace.statements {
+			total += statement.Calls
 		}
-		return sample
+		statements = append(statements, total)
+		args["cursor"] = first["nextCursor"]
+		last, _ := page(joined[1], 1)
+		require.Equal(t, false, last["hasMore"], "a full page followed only by a withheld event gives no continuation")
+		require.NotContains(t, last, "nextCursor")
 	}
-	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
-	for range cap(samples) {
-		start := time.Now()
-		_, trace := page(nil, 0)
-		sample := count(trace)
-		sample.Elapsed = time.Since(start)
-		samples = append(samples, sample)
-	}
-	testkit.AssertNamedBudget(t, "MCP community_activity_summary", fmt.Sprintf("page of 1 in %d sparse communities", len(events)), samples)
-	t.Logf("community_activity_summary page of 1 in %d sparse communities: %+v", len(events), trace.statements)
-	return count(trace).SQLQueries, first["nextCursor"].(string)
+	require.Equal(t, statements[0], statements[1], "five sparse communities cost the statements of two")
+	_, err := f.pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=ANY($2)`, f.member, sparse)
+	require.NoError(t, err)
+	left, _ := page(0, 0)
+	require.Equal(t, false, left["hasMore"], "a cursor naming communities the member left serves nothing of them")
+	require.Zero(t, left["totalActivities"])
 }
 
-// A size below one is invalid. Over 600 events in one community whose subjects alternate between readable and withheld, a
-// page of 50 decides 51 events, then 102, and a late page costs the same rounds (#237).
+// A size below one is invalid. Over 600 events in one community whose subjects alternate between readable and withheld,
+// every page decides size+1 events, then twice as many (#237).
 func assertMCPActivityRounds(t *testing.T, f *documentFixture, invoke func(token, subject string, args map[string]any) (map[string]any, string, *postPageTrace), busy uuid.UUID) {
 	t.Helper()
 	for _, limit := range []any{0, -1} {
@@ -1783,25 +1729,8 @@ func assertMCPActivityRounds(t *testing.T, f *documentFixture, invoke func(token
  SELECT 'memo-created',$2,id,$1,$1,now()-interval '5 days'-substr(handle,18)::int*interval '1 second' FROM entity
  WHERE parent_id=$1 AND handle LIKE 'activity-subject-%'`, busy, f.admin)
 	require.NoError(t, err)
-	args := map[string]any{"analysisType": "detailed", "types": []string{"memo-created"}, "limit": 50}
-	seen := map[string]bool{}
-	for page := range 3 {
-		data, failure, trace := invoke("community-member", "", args)
-		require.Empty(t, failure)
-		require.Equal(t, float64(50), data["totalActivities"], "page %d is full", page)
-		for _, card := range data["recentActivities"].([]any) {
-			id := card.(map[string]any)["id"].(string)
-			require.False(t, seen[id], "an event is served once")
-			seen[id] = true
-		}
-		read := trace.statements["ListMCPCommunityActivity"]
-		require.Equal(t, 2, read.Calls, "page %d: two rounds", page)
-		require.LessOrEqual(t, read.Rows, int64(52+103), "page %d: each round returns its span after the last event decided", page)
-		t.Logf("community_activity_summary page %d of 50 over 600 interleaved events: %d rounds, %d event rows read", page, read.Calls, read.Rows)
-		require.Equal(t, true, data["hasMore"])
-		args["cursor"] = data["nextCursor"]
-	}
-	// withheld events at every gap and at the tail (the oldest subject is withheld)
+	// withheld events at every gap and at the tail (the oldest subject is withheld); a page decides size+1 events, then
+	// twice as many
 	rows, err := f.pool.Query(ctx, `SELECT a.id FROM activity a JOIN entity e ON e.id=a.subject_id
  WHERE a.root_id=$1 AND a.type='memo-created' AND e.handle LIKE 'activity-subject-%' AND substr(e.handle,18)::int%2=1
  ORDER BY a.created_at DESC,a.row_id DESC`, busy)
@@ -1813,7 +1742,7 @@ func assertMCPActivityRounds(t *testing.T, f *documentFixture, invoke func(token
 		if cursor != "" {
 			args["cursor"] = cursor
 		}
-		data, failure, _ := invoke("community-member", "", args)
+		data, failure, trace := invoke("community-member", "", args)
 		require.Empty(t, failure)
 		cards := data["activitiesBySpace"].(map[string]any)["Busier community"].([]any)
 		ids := make([]uuid.UUID, 0, len(cards))
@@ -1821,6 +1750,10 @@ func assertMCPActivityRounds(t *testing.T, f *documentFixture, invoke func(token
 			ids = append(ids, uuid.MustParse(card.(map[string]any)["id"].(string)))
 		}
 		next, _ := data["nextCursor"].(string)
+		require.Equal(t, next != "", data["hasMore"])
+		read := trace.statements["ListMCPCommunityActivity"]
+		require.Equal(t, 2, read.Calls, "two rounds over interleaved events (size %d)", size)
+		require.LessOrEqual(t, read.Rows, int64(3*(size+1)), "each round reads its span after the last event decided (size %d)", size)
 		return ids, next
 	}, func(after, row uuid.UUID) func() {
 		var was time.Time

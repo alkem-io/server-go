@@ -30,9 +30,8 @@ WITH RECURSIVE below(id) AS (
 DELETE FROM message WHERE id = ANY(ARRAY(SELECT id FROM below))
 `
 
-// A redacted or scrubbed reply, reaction or edit hides everything below it, so its transaction removes those rows: the
-// reactions and edits below it at every level, their redactions and whatever relates to those. The message itself and
-// its own redactions stay, the stub clients show; a chain root keeps its relations, which stay readable as before.
+// A redacted or scrubbed reply, reaction or edit hides what hangs below it, so its transaction removes that, at every level.
+// The stub and its own redactions stay, and a chain root keeps its relations.
 func (q *Queries) DeleteNativeRelationsBelow(ctx context.Context, targets []uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, DeleteNativeRelationsBelow, targets)
 	if err != nil {
@@ -96,8 +95,8 @@ type InsertNativeMessageRow struct {
 	InvocationStale bool
 }
 
-// The sender is the transaction's actor, except the VC whose notice a conversation reset posts. A reaction or edit
-// names the root of its chain: its target's root, else the target's thread root, else the target.
+// The sender is the transaction's actor, except the VC whose notice a conversation reset posts.
+// A reaction or edit names the root of its chain: its target's root, else the target's thread root, else the target.
 func (q *Queries) InsertNativeMessage(ctx context.Context, arg InsertNativeMessageParams) (InsertNativeMessageRow, error) {
 	row := q.db.QueryRow(ctx, InsertNativeMessage,
 		arg.Invocation,

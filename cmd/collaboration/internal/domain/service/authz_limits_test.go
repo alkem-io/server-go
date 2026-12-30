@@ -127,38 +127,11 @@ func TestAuthZErrorFailsClosed(t *testing.T) {
 	}
 }
 
-// TestManyConnectionsJoinOneRoom: a room has no connection cap. Two hundred
-// connections to one document are all admitted, and an earlier member keeps
-// converging its own edits.
-func TestManyConnectionsJoinOneRoom(t *testing.T) {
-	cfg := fastConfig()
+// TestManyConnectionsAndFramesAreNotCapped: a room has no connection cap and a connection no frame rate. Two hundred
+// further connections are all admitted, and two thousand edits sent as fast as one connection can send them all land.
+func TestManyConnectionsAndFramesAreNotCapped(t *testing.T) {
 	deps := newTestDeps()
-	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
-	t.Cleanup(mgr.Close)
-
-	a := newFakeClient(t)
-	a.join(mgr, "crowded", model.ContentTypeMemo)
-	a.observeUpdates()
-
-	for i := range 200 {
-		if _, _, err := mgr.Join(context.Background(), JoinRequest{
-			ID: "crowded", Content: model.ContentTypeMemo, Conn: &captureConn{},
-		}); err != nil {
-			t.Fatalf("join %d refused: %v", i+1, err)
-		}
-	}
-
-	a.insertText("still-here ")
-	waitFor(t, "first member unaffected", func() bool { return contains(a.text(), "still-here") })
-}
-
-// TestManyFramesFromOneConnectionAreAllAccepted: there is no per-connection
-// frame rate. Two thousand edits sent as fast as one connection can send them
-// all land, and nobody is disconnected.
-func TestManyFramesFromOneConnectionAreAllAccepted(t *testing.T) {
-	cfg := fastConfig()
-	deps := newTestDeps()
-	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
+	mgr := NewManager(context.Background(), deps.Deps, fastConfig(), nil, nil)
 	t.Cleanup(mgr.Close)
 
 	a := newFakeClient(t)
@@ -166,10 +139,13 @@ func TestManyFramesFromOneConnectionAreAllAccepted(t *testing.T) {
 	b := newFakeClient(t)
 	b.join(mgr, "fast-typist", model.ContentTypeMemo)
 	b.observeUpdates()
+	for i := range 200 {
+		if _, _, err := mgr.Join(context.Background(), JoinRequest{ID: "fast-typist", Content: model.ContentTypeMemo, Conn: &captureConn{}}); err != nil {
+			t.Fatalf("join %d refused: %v", i+1, err)
+		}
+	}
 
-	// The edits come from a document only this goroutine touches and are
-	// forwarded outside every client lock, as a socket reader does: observeUpdates
-	// forwards under a.mu, which the room's Send to a needs while the queue is full.
+	// Forwarded outside every client lock, as a socket reader does.
 	src := ycrdt.NewDoc("guid")
 	var frames [][]byte
 	src.On("update", ycrdt.NewObserverHandler(func(v ...interface{}) {

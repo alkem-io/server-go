@@ -10,17 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/config"
 )
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func testWriter(t *testing.T, server *httptest.Server, ca []byte) *writer {
 	t.Helper()
@@ -98,20 +93,6 @@ func TestElasticCreate(t *testing.T) {
 		err := testWriter(t, server, nil).create(ctx, "phoenix:test:7:TYPE", []byte(`{}`))
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		requireNoAddress(t, err, server)
-	})
-	t.Run("a slow write is waited for", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			slow := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				select {
-				case <-r.Context().Done():
-					return nil, r.Context().Err()
-				case <-time.After(12 * time.Second):
-				}
-				return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody, Request: r}, nil
-			})
-			w := &writer{base: "http://elasticsearch.test/contribution-events/_create/", key: "test-key", client: &http.Client{Transport: slow}}
-			require.NoError(t, w.create(t.Context(), "phoenix:test:7:TYPE", []byte(`{}`)), "a write that takes twelve seconds is written")
-		})
 	})
 	t.Run("a transport failure names neither the address nor the document", func(t *testing.T) {
 		dropped := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

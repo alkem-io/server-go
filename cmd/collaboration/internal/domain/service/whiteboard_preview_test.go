@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -125,20 +124,15 @@ func TestPreviewWorkerCoalescesAndInvalidates(t *testing.T) {
 	}
 }
 
-// TestPreviewWorkerQueuesEveryDocument: the pending queue has no capacity. Fifty
-// documents offered while the worker is blocked on its first render are all
-// rendered once it is free.
+// TestPreviewWorkerQueuesEveryDocument: the pending queue has no capacity. Fifty documents offered while the worker is
+// blocked on its first render are all rendered once it is free.
 func TestPreviewWorkerQueuesEveryDocument(t *testing.T) {
-	release := make(chan struct{})
-	var mu sync.Mutex
-	rendered := map[model.DocumentID]bool{}
+	release, rendered := make(chan struct{}), make(chan model.DocumentID, 51)
 	worker := newPreviewWorker(context.Background(), func(_ context.Context, candidate previewCandidate) {
 		if candidate.id == "blocking" {
 			<-release
 		}
-		mu.Lock()
-		rendered[candidate.id] = true
-		mu.Unlock()
+		rendered <- candidate.id
 	})
 	t.Cleanup(worker.close)
 	if !worker.offer(previewTestCandidate("blocking", "first")) {
@@ -150,11 +144,13 @@ func TestPreviewWorkerQueuesEveryDocument(t *testing.T) {
 		}
 	}
 	close(release)
-	waitFor(t, "every queued document rendered", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(rendered) == 51
-	})
+	for i := range 51 {
+		select {
+		case <-rendered:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d of 51 documents rendered", i)
+		}
+	}
 }
 
 func TestPreviewDrawsFixedOnlyWithoutAPreview(t *testing.T) {
