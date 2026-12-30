@@ -110,6 +110,8 @@ var hotStatements = []string{
 	sqlc.ReadRouteResolution,
 	sqlc.ReadKeyedFaces,
 	sqlc.NotificationCards,
+	sqlc.ReadPostFace,
+	sqlc.ReadDocumentFaces,
 	sqlc.ReadForumPage,
 	sqlc.ReadSpaceNavigation,
 	sqlc.ReadSpaceEventWindow,
