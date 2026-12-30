@@ -156,23 +156,20 @@ WITH RECURSIVE requested AS MATERIALIZED (
            AND c.resource_id=platform_id() AND c.role::text=$4::text AND (c.expires_at IS NULL OR c.expires_at>now())))
       AND ($11::boolean IS NULL OR ag.listed = $11::boolean)
       AND ($12::text IS NULL OR ag.discovery_scope::text = $12::text)
-), matched AS MATERIALIZED (
-    SELECT c.id, c.entity_type, c.handle, c.created_at, c.display_name, c.tagline, c.description, c.email, c.verification_state, c.agent_kind, c.first_name, c.last_name, c.specialization_table, c.sort_created, c.sort_handle FROM candidates c
+), hits AS MATERIALIZED (
+    SELECT c.id, c.entity_type, c.handle, c.created_at, c.display_name, c.tagline, c.description, c.email, c.verification_state, c.agent_kind, c.first_name, c.last_name, c.specialization_table, c.sort_created, c.sort_handle,$8::text IS NOT NULL OR s.q IS NOT NULL
+        AND NOT COALESCE(c.display_name ILIKE s.q OR c.first_name ILIKE s.q OR c.last_name ILIKE s.q,false) AS by_address
+    FROM candidates c CROSS JOIN (SELECT '%'||NULLIF($7::text,'')||'%' AS q) s
     WHERE ($8::text IS NULL OR c.email ILIKE '%'||$8::text||'%')
-      AND (NULLIF($7::text,'') IS NULL
-        OR c.display_name ILIKE '%'||$7::text||'%'
-        OR c.first_name ILIKE '%'||$7::text||'%'
-        OR c.last_name ILIKE '%'||$7::text||'%'
-        OR c.email ILIKE '%'||$7::text||'%')
+      AND (s.q IS NULL OR c.display_name ILIKE s.q OR c.first_name ILIKE s.q OR c.last_name ILIKE s.q OR c.email ILIKE s.q)
 ), answers AS MATERIALIZED (
     SELECT result.target, result.privilege, result.allowed, result.proofs FROM public.authz_evaluate(ARRAY(
         SELECT ROW(d.target,d.privilege)::public.authz_demand FROM (
             SELECT platform_id() AS target,r.admin_list_privilege AS privilege
-            FROM requested r WHERE r.is_actor AND r.admin_list_privilege IS NOT NULL AND $4::text IS NULL
+            FROM requested r WHERE r.is_actor AND r.admin_list_privilege IS NOT NULL
+              AND $4::text IS NULL
             UNION SELECT platform_id(),q.privilege FROM role_question q
-            UNION SELECT c.id,'READ_USER_PII'::public.authz_privilege FROM candidates c
-            WHERE ($8::text IS NOT NULL OR NULLIF($7::text,'') IS NOT NULL)
-              AND c.email IS NOT NULL
+            UNION SELECT h.id,'READ_USER_PII'::public.authz_privilege FROM hits h WHERE h.by_address
         ) d ORDER BY d.target,d.privilege
     ),false) AS result(target,privilege,allowed,proofs)
 ), admission AS MATERIALIZED (
@@ -182,10 +179,10 @@ WITH RECURSIVE requested AS MATERIALIZED (
         WHERE r.is_actor IS DISTINCT FROM true OR $4::text IS NULL
           AND (r.admin_list_privilege IS NULL OR a.allowed IS DISTINCT FROM true)
     ) AND ($4::text IS NULL OR EXISTS(SELECT FROM role_question q JOIN answers a
-        ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed))
-      AND ($8::text IS NULL AND NULLIF($7::text,'') IS NULL
-        OR NOT EXISTS(SELECT FROM candidates c WHERE c.email IS NOT NULL AND NOT EXISTS(
-        SELECT FROM answers a WHERE a.target=c.id AND a.privilege='READ_USER_PII' AND a.allowed))) AS admitted
+        ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed)) AS admitted
+), matched AS MATERIALIZED (
+    SELECT h.id, h.entity_type, h.handle, h.created_at, h.display_name, h.tagline, h.description, h.email, h.verification_state, h.agent_kind, h.first_name, h.last_name, h.specialization_table, h.sort_created, h.sort_handle, h.by_address FROM hits h
+    WHERE NOT h.by_address OR h.id IN (SELECT a.target FROM answers a WHERE a.privilege='READ_USER_PII' AND a.allowed)
 ), ordered AS MATERIALIZED (
     -- the transfer filter's admitted matches after the cursor, in page order
     SELECT row_number() OVER (ORDER BY c.sort_created,c.sort_handle,c.id) AS pos,c.id FROM matched c CROSS JOIN admission a
@@ -211,16 +208,16 @@ WITH RECURSIVE requested AS MATERIALIZED (
     ) d
     WHERE w.pos IS NULL AND w.found<$17::int AND w.hi<(SELECT count(*) FROM ordered)
 ), key_window AS MATERIALIZED (
-    (SELECT c.id, c.entity_type, c.handle, c.created_at, c.display_name, c.tagline, c.description, c.email, c.verification_state, c.agent_kind, c.first_name, c.last_name, c.specialization_table, c.sort_created, c.sort_handle FROM matched c
+    (SELECT c.id, c.entity_type, c.handle, c.created_at, c.display_name, c.tagline, c.description, c.email, c.verification_state, c.agent_kind, c.first_name, c.last_name, c.specialization_table, c.sort_created, c.sort_handle, c.by_address FROM matched c
     WHERE $2::boolean IS NULL AND ($14::text IS NULL
            OR $15::uuid IS NULL OR (c.sort_created,c.sort_handle,c.id) >
               (COALESCE($16::timestamptz,'epoch'), $14::text, $15::uuid))
     ORDER BY c.sort_created,c.sort_handle,c.id LIMIT $17::int)
     UNION ALL
-    (SELECT c.id, c.entity_type, c.handle, c.created_at, c.display_name, c.tagline, c.description, c.email, c.verification_state, c.agent_kind, c.first_name, c.last_name, c.specialization_table, c.sort_created, c.sort_handle FROM chunk w JOIN ordered o ON o.pos=w.pos JOIN matched c ON c.id=o.id
+    (SELECT c.id, c.entity_type, c.handle, c.created_at, c.display_name, c.tagline, c.description, c.email, c.verification_state, c.agent_kind, c.first_name, c.last_name, c.specialization_table, c.sort_created, c.sort_handle, c.by_address FROM chunk w JOIN ordered o ON o.pos=w.pos JOIN matched c ON c.id=o.id
     WHERE $2::boolean IS NOT NULL ORDER BY o.pos LIMIT $17::int)
 ), windowed AS MATERIALIZED (
-    SELECT w.id, w.entity_type, w.handle, w.created_at, w.display_name, w.tagline, w.description, w.email, w.verification_state, w.agent_kind, w.first_name, w.last_name, w.specialization_table, w.sort_created, w.sort_handle,COALESCE(w.email,u.email) AS window_email
+    SELECT w.id, w.entity_type, w.handle, w.created_at, w.display_name, w.tagline, w.description, w.email, w.verification_state, w.agent_kind, w.first_name, w.last_name, w.specialization_table, w.sort_created, w.sort_handle, w.by_address,COALESCE(w.email,u.email) AS window_email
     FROM key_window w
     LEFT JOIN LATERAL (
         SELECT email FROM "user" WHERE w.specialization_table='user' AND id=w.id AND w.email IS NULL LIMIT 1
@@ -230,7 +227,7 @@ WITH RECURSIVE requested AS MATERIALIZED (
         SELECT ROW(w.id,'READ_USER_PII')::public.authz_demand FROM windowed w WHERE w.window_email IS NOT NULL ORDER BY w.id
     ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 ), page_keys AS MATERIALIZED (
-    SELECT w.id, w.entity_type, w.handle, w.created_at, w.display_name, w.tagline, w.description, w.email, w.verification_state, w.agent_kind, w.first_name, w.last_name, w.specialization_table, w.sort_created, w.sort_handle, w.window_email FROM windowed w CROSS JOIN admission a WHERE a.admitted
+    SELECT w.id, w.entity_type, w.handle, w.created_at, w.display_name, w.tagline, w.description, w.email, w.verification_state, w.agent_kind, w.first_name, w.last_name, w.specialization_table, w.sort_created, w.sort_handle, w.by_address, w.window_email FROM windowed w CROSS JOIN admission a WHERE a.admitted
     ORDER BY sort_created,sort_handle,id LIMIT $17::int
 ), page AS MATERIALIZED (
     SELECT c.id,c.entity_type,c.handle,c.created_at,
@@ -303,12 +300,12 @@ type ListActorsAdminRow struct {
 // The admin listing, each listed kind admitted by its declared
 // admin_list_privilege. terms matches the display, first and last name; platform_role joins that role's live platform
 // credentials, admitted by its declared holders_read_privilege alone, in place of the kinds' admin list privileges;
-// listed and search visibility select agents. One evaluator call answers admission, another READ_USER_PII on each
-// windowed user. The transfer filter decides each candidate by TRANSFER_RESOURCE_ACCEPT on its account before paging, in
+// listed and search visibility select agents. email and nameOrEmail filter under that admission; a match only through
+// the address (every email match, a nameOrEmail match on no name) stays only under READ_USER_PII on that user. One
+// evaluator call answers admission and those matches before counting and paging, another READ_USER_PII on each windowed
+// user. The transfer filter decides each candidate by TRANSFER_RESOURCE_ACCEPT on its account before paging, in
 // chunks of limit doubling until the page is full or the candidates end (actor_directory.sql's chunks), so a page of 20
-// stays 20 and only the span the page needs is decided. An email filter is
-// admitted by READ_USER_PII on every user the other filters cover, decided before the email match, so neither the
-// refusal nor the total depends on which addresses match. with_total (totalCount selected) counts the cursor-free matches,
+// stays 20 and only the span the page needs is decided. with_total (totalCount selected) counts the cursor-free matches,
 // under the transfer filter by every match's account verdict.
 // The control row distinguishes denied admission from an admitted empty page and carries the total, cursor-independent.
 func (q *Queries) ListActorsAdmin(ctx context.Context, arg ListActorsAdminParams) ([]ListActorsAdminRow, error) {

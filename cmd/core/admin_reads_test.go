@@ -119,8 +119,15 @@ func TestAdminUsersConsoleOverHTTP(t *testing.T) {
 	require.Len(t, result.Actors.Edges, 2)
 	require.Equal(t, consoleUsers[0], result.Actors.Edges[0].Node.ID)
 	require.Equal(t, consoleUsers[1], result.Actors.Edges[1].Node.ID)
+	// The licensing console matches names, and an address only where it reads it (none here).
+	require.Empty(t, f.call(t, manager, query, map[string]any{"filter": filter}, &result))
+	require.Len(t, result.Actors.Edges, 1)
+	require.Equal(t, consoleUsers[0], result.Actors.Edges[0].Node.ID, "matched by its first name")
+	require.Equal(t, 1, result.Actors.TotalCount)
+	require.Nil(t, result.Actors.Edges[0].Node.Email)
 	filter["nameOrEmail"] = "No matching address"
-	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, manager, query, map[string]any{"filter": filter}, &result))
+	require.Empty(t, f.call(t, manager, query, map[string]any{"filter": filter}, &result))
+	require.Empty(t, result.Actors.Edges)
 }
 
 func TestAdminVirtualContributorsOverHTTP(t *testing.T) {
@@ -244,6 +251,8 @@ func TestAdminReadsMountedInCore(t *testing.T) {
 	platform(ops, "operations-admin")
 	supporter := user("Support holder")
 	platform(supporter, "support")
+	licensing := user("Licence lists reader")
+	platform(licensing, "license-manager")
 	type actorsPage struct {
 		Actors struct {
 			TotalCount *int
@@ -281,17 +290,61 @@ func TestAdminReadsMountedInCore(t *testing.T) {
 		return out
 	}
 
-	t.Run("email needs READ_USER_PII", func(t *testing.T) {
-		page, codes := list(t, operator, `{types:["user"], email:"@example.test"}`)
+	expect := func(t *testing.T, caller uuid.UUID, filter string, want []uuid.UUID, shown ...uuid.UUID) {
+		t.Helper()
+		got, codes := list(t, caller, filter)
+		require.Empty(t, codes, filter)
+		require.ElementsMatch(t, want, ids(got), filter)
+		require.Equal(t, len(want), *got.Actors.TotalCount, filter)
+		addressed := make([]uuid.UUID, 0, len(shown))
+		for _, edge := range got.Actors.Edges {
+			if edge.Node.Email != nil {
+				addressed = append(addressed, edge.Node.ID)
+			}
+		}
+		require.ElementsMatch(t, shown, addressed, filter)
+	}
+	address := func(id uuid.UUID) (email string) {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT email FROM "user" WHERE id=$1`, id).Scan(&email))
+		return email
+	}
+	miss := "no-such-address-" + uuid.NewString()
+
+	t.Run("an address matches only under READ_USER_PII", func(t *testing.T) {
+		all, codes := list(t, operator, `{types:["user"], email:"@example.test"}`)
 		require.Empty(t, codes)
-		require.NotEmpty(t, page.Actors.Edges)
-		for _, edge := range page.Actors.Edges {
-			require.NotNil(t, edge.Node.Email)
+		require.NotEmpty(t, all.Actors.Edges)
+		for _, edge := range all.Actors.Edges {
+			require.NotNil(t, edge.Node.Email, "users-admin reads every address")
 		}
-		for _, email := range []string{"@example.test", "no-such-address-" + uuid.NewString()} {
-			_, codes = list(t, supporter, `{types:["user"], email:"`+email+`"}`)
-			require.Equal(t, []string{"FORBIDDEN"}, codes, "support holds no READ_USER_PII: refused whatever the filter matches")
+		// The licence lists reader holds PLATFORM_LIST_USERS, and READ_USER_PII on itself alone.
+		for _, term := range []string{"email", "nameOrEmail"} {
+			expect(t, licensing, `{types:["user"], `+term+`:"`+address(operator)+`"}`, nil)
+			expect(t, licensing, `{types:["user"], `+term+`:"`+address(licensing)+`"}`, []uuid.UUID{licensing}, licensing)
+			expect(t, licensing, `{types:["user"], `+term+`:"`+miss+`"}`, nil)
+			expect(t, operator, `{types:["user"], `+term+`:"`+address(licensing)+`"}`, []uuid.UUID{licensing}, licensing)
+			_, hit := list(t, supporter, `{types:["user"], `+term+`:"@example.test"}`)
+			_, none := list(t, supporter, `{types:["user"], `+term+`:"`+miss+`"}`)
+			require.Equal(t, [][]string{{"FORBIDDEN"}, {"FORBIDDEN"}}, [][]string{hit, none}, "support holds no users list privilege")
 		}
+		expect(t, licensing, `{types:["user"], nameOrEmail:"Users operator"}`, []uuid.UUID{operator})
+	})
+
+	t.Run("a role roster matches names for its readers and addresses under READ_USER_PII", func(t *testing.T) {
+		for _, reader := range []string{"roles-admin", "audit-reader"} {
+			holder := user("Only " + reader + " searching")
+			platform(holder, reader)
+			expect(t, holder, `{types:["user"], platformRole:"support", nameOrEmail:"Support holder"}`, []uuid.UUID{supporter})
+			for _, term := range []string{"email", "nameOrEmail"} {
+				expect(t, holder, `{types:["user"], platformRole:"support", `+term+`:"`+address(supporter)+`"}`, nil)
+				expect(t, holder, `{types:["user"], platformRole:"support", `+term+`:"`+miss+`"}`, nil)
+			}
+		}
+		both := user("Roles and users admin")
+		platform(both, "roles-admin", "users-admin")
+		expect(t, both, `{types:["user"], platformRole:"support", email:"`+address(supporter)+`"}`, []uuid.UUID{supporter}, supporter)
+		_, codes := list(t, licensing, `{types:["user"], platformRole:"support", email:"`+address(supporter)+`"}`)
+		require.Equal(t, []string{"FORBIDDEN"}, codes, "the users list privilege does not admit a role roster")
 	})
 
 	t.Run("a filtered page carries each face without admin", func(t *testing.T) {

@@ -16,12 +16,12 @@ SELECT EXISTS (
 -- The admin listing, each listed kind admitted by its declared
 -- admin_list_privilege. terms matches the display, first and last name; platform_role joins that role's live platform
 -- credentials, admitted by its declared holders_read_privilege alone, in place of the kinds' admin list privileges;
--- listed and search visibility select agents. One evaluator call answers admission, another READ_USER_PII on each
--- windowed user. The transfer filter decides each candidate by TRANSFER_RESOURCE_ACCEPT on its account before paging, in
+-- listed and search visibility select agents. email and nameOrEmail filter under that admission; a match only through
+-- the address (every email match, a nameOrEmail match on no name) stays only under READ_USER_PII on that user. One
+-- evaluator call answers admission and those matches before counting and paging, another READ_USER_PII on each windowed
+-- user. The transfer filter decides each candidate by TRANSFER_RESOURCE_ACCEPT on its account before paging, in
 -- chunks of limit doubling until the page is full or the candidates end (actor_directory.sql's chunks), so a page of 20
--- stays 20 and only the span the page needs is decided. An email filter is
--- admitted by READ_USER_PII on every user the other filters cover, decided before the email match, so neither the
--- refusal nor the total depends on which addresses match. with_total (totalCount selected) counts the cursor-free matches,
+-- stays 20 and only the span the page needs is decided. with_total (totalCount selected) counts the cursor-free matches,
 -- under the transfer filter by every match's account verdict.
 WITH RECURSIVE requested AS MATERIALIZED (
     SELECT r.entity_type,cfg.is_actor,cfg.admin_list_privilege,cfg.specialization_table
@@ -70,23 +70,20 @@ WITH RECURSIVE requested AS MATERIALIZED (
            AND c.resource_id=platform_id() AND c.role::text=sqlc.narg('platform_role')::text AND (c.expires_at IS NULL OR c.expires_at>now())))
       AND (sqlc.narg('listed')::boolean IS NULL OR ag.listed = sqlc.narg('listed')::boolean)
       AND (sqlc.narg('discovery_scope')::text IS NULL OR ag.discovery_scope::text = sqlc.narg('discovery_scope')::text)
-), matched AS MATERIALIZED (
-    SELECT c.* FROM candidates c
+), hits AS MATERIALIZED (
+    SELECT c.*,sqlc.narg('email')::text IS NOT NULL OR s.q IS NOT NULL
+        AND NOT COALESCE(c.display_name ILIKE s.q OR c.first_name ILIKE s.q OR c.last_name ILIKE s.q,false) AS by_address
+    FROM candidates c CROSS JOIN (SELECT '%'||NULLIF(sqlc.narg(name_or_email)::text,'')||'%' AS q) s
     WHERE (sqlc.narg('email')::text IS NULL OR c.email ILIKE '%'||sqlc.narg('email')::text||'%')
-      AND (NULLIF(sqlc.narg(name_or_email)::text,'') IS NULL
-        OR c.display_name ILIKE '%'||sqlc.narg(name_or_email)::text||'%'
-        OR c.first_name ILIKE '%'||sqlc.narg(name_or_email)::text||'%'
-        OR c.last_name ILIKE '%'||sqlc.narg(name_or_email)::text||'%'
-        OR c.email ILIKE '%'||sqlc.narg(name_or_email)::text||'%')
+      AND (s.q IS NULL OR c.display_name ILIKE s.q OR c.first_name ILIKE s.q OR c.last_name ILIKE s.q OR c.email ILIKE s.q)
 ), answers AS MATERIALIZED (
     SELECT result.* FROM public.authz_evaluate(ARRAY(
         SELECT ROW(d.target,d.privilege)::public.authz_demand FROM (
             SELECT platform_id() AS target,r.admin_list_privilege AS privilege
-            FROM requested r WHERE r.is_actor AND r.admin_list_privilege IS NOT NULL AND sqlc.narg('platform_role')::text IS NULL
+            FROM requested r WHERE r.is_actor AND r.admin_list_privilege IS NOT NULL
+              AND sqlc.narg('platform_role')::text IS NULL
             UNION SELECT platform_id(),q.privilege FROM role_question q
-            UNION SELECT c.id,'READ_USER_PII'::public.authz_privilege FROM candidates c
-            WHERE (sqlc.narg('email')::text IS NOT NULL OR NULLIF(sqlc.narg(name_or_email)::text,'') IS NOT NULL)
-              AND c.email IS NOT NULL
+            UNION SELECT h.id,'READ_USER_PII'::public.authz_privilege FROM hits h WHERE h.by_address
         ) d ORDER BY d.target,d.privilege
     ),false) AS result(target,privilege,allowed,proofs)
 ), admission AS MATERIALIZED (
@@ -96,10 +93,10 @@ WITH RECURSIVE requested AS MATERIALIZED (
         WHERE r.is_actor IS DISTINCT FROM true OR sqlc.narg('platform_role')::text IS NULL
           AND (r.admin_list_privilege IS NULL OR a.allowed IS DISTINCT FROM true)
     ) AND (sqlc.narg('platform_role')::text IS NULL OR EXISTS(SELECT FROM role_question q JOIN answers a
-        ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed))
-      AND (sqlc.narg('email')::text IS NULL AND NULLIF(sqlc.narg(name_or_email)::text,'') IS NULL
-        OR NOT EXISTS(SELECT FROM candidates c WHERE c.email IS NOT NULL AND NOT EXISTS(
-        SELECT FROM answers a WHERE a.target=c.id AND a.privilege='READ_USER_PII' AND a.allowed))) AS admitted
+        ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed)) AS admitted
+), matched AS MATERIALIZED (
+    SELECT h.* FROM hits h
+    WHERE NOT h.by_address OR h.id IN (SELECT a.target FROM answers a WHERE a.privilege='READ_USER_PII' AND a.allowed)
 ), ordered AS MATERIALIZED (
     -- the transfer filter's admitted matches after the cursor, in page order
     SELECT row_number() OVER (ORDER BY c.sort_created,c.sort_handle,c.id) AS pos,c.id FROM matched c CROSS JOIN admission a
