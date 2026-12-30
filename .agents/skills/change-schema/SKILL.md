@@ -25,8 +25,9 @@ and keep the resulting state in `db/schema.sql` and `db/seed/`.
    up migration, `migrations/NNNN_name.up.sql`, one above the latest version on `origin/develop` and with no
    gap. Introduce a new enum label in one version and first use it in a later version. The
    `released-migrations` gate refuses any change to a migration up to the newest release tag. A merged but
-   unreleased one is not frozen by the gate, but every database already migrated past it would then be refused,
-   so correct it with a new migration. If another pull request takes your number first, the gate names the
+   unreleased one may be fixed in place when it is wrong (for example, when it fails on real data): every
+   database already past it is then refused until it is re-stamped once or recreated, so the pull request gives
+   the re-stamp statement. If another pull request takes your number first, the gate names the
    number to rename yours to.
 2. **A new table** also needs:
    - a `## <table>` section in `db/proofs.md` (`check-types` fails without it);

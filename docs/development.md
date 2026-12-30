@@ -209,6 +209,10 @@ history:
   (`GATE_BASE`, default `origin/develop`), consecutively and without duplicates. When another pull request
   merged the same number first, the gate names the number to renumber to.
 
+A migration that is merged but not yet in a stable release may still be fixed in place. That changes the
+fingerprint of its version and of every later one, so a database already past it is refused until it is
+re-stamped once, with the statement the fixing pull request gives, or recreated.
+
 ### Seed tables in `db/seed`
 
 The row files are tab-separated, one file per table or vocabulary:
