@@ -28,26 +28,33 @@ WITH RECURSIVE asked AS MATERIALIZED (
  SELECT COALESCE(array_agg(c.entity_type) FILTER (WHERE 'directory'=ANY(c.listing_exclusions)),'{}') AS kinds,
   COALESCE(array_agg(c.entity_type) FILTER (WHERE 'directory'=ANY(c.service_profile_listing_exclusions)),'{}') AS service_kinds
  FROM entity_type_config c WHERE c.entity_type=ANY(sqlc.arg(types)::public.authz_entity_type[])
-), matched AS MATERIALIZED (
- -- named: no terms, or met in the display name or an organization's URL name; otherwise met in the detail fields alone
- SELECT e.id,e.created_at,e.parent_id,e.entity_type,m.named
- FROM entity e CROSS JOIN LATERAL (SELECT '%'||sqlc.narg(terms)::text||'%' AS pattern) s
- CROSS JOIN LATERAL (SELECT s.pattern IS NULL OR EXISTS(SELECT FROM profile p WHERE p.entity_id=e.id AND p.display_name ILIKE s.pattern)
-  OR e.entity_type='organization' AND e.handle ILIKE s.pattern AS named) m
+), listed AS MATERIALIZED (
+ SELECT e.id,e.created_at,e.parent_id,e.entity_type,e.handle
+ FROM entity e
  WHERE (SELECT allowed FROM gate) AND e.entity_type=ANY(sqlc.arg(types)::public.authz_entity_type[])
   AND e.entity_type<>ALL((SELECT kinds FROM hidden)::public.authz_entity_type[]) AND NOT (e.entity_type=ANY((SELECT service_kinds FROM hidden)::public.authz_entity_type[])
    AND EXISTS(SELECT FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id AND t.namespace='core'
     AND t.name='service_profile' WHERE a.entity_id=e.id AND a.value='true'::jsonb))
-  AND (m.named OR e.entity_type='organization' AND EXISTS(SELECT FROM organization o WHERE o.id=e.id
-   AND (o.contact_email ILIKE s.pattern OR o.domain ILIKE s.pattern OR o.website ILIKE s.pattern) OFFSET 0))
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR (e.created_at,e.id)>(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid))
+), met AS MATERIALIZED (
+ -- the listed actors terms meets by display name, or by an organization's URL name; the profiles read once by the listed ids
+ SELECT p.entity_id AS id FROM profile p
+ WHERE p.entity_id=ANY(ARRAY(SELECT l.id FROM listed l)) AND p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%'
+ UNION SELECT l.id FROM listed l WHERE l.entity_type='organization' AND l.handle ILIKE '%'||sqlc.narg(terms)::text||'%'
+), hits AS MATERIALIZED (
+ -- the listed organizations it meets only in their contact email, domain or website, read once by their ids
+ SELECT o.id FROM organization o
+ WHERE o.id=ANY(ARRAY(SELECT l.id FROM listed l WHERE l.entity_type='organization' AND l.id NOT IN (SELECT m.id FROM met m)))
+  AND (o.contact_email ILIKE '%'||sqlc.narg(terms)::text||'%' OR o.domain ILIKE '%'||sqlc.narg(terms)::text||'%'
+   OR o.website ILIKE '%'||sqlc.narg(terms)::text||'%')
 ), detailed AS MATERIALIZED (
- SELECT v.target FROM authz_evaluate(ARRAY(SELECT ROW(m.id,'READ_ORGANIZATION_DETAILS')::public.authz_demand FROM matched m
-  WHERE NOT m.named),false) v(target,privilege,allowed,proofs)
- WHERE EXISTS(SELECT FROM matched m WHERE NOT m.named) AND v.allowed
+ SELECT v.target FROM authz_evaluate(ARRAY(SELECT ROW(h.id,'READ_ORGANIZATION_DETAILS')::public.authz_demand FROM hits h),false)
+  v(target,privilege,allowed,proofs)
+ WHERE EXISTS(SELECT FROM hits) AND v.allowed
 ), candidates AS MATERIALIZED (
- SELECT row_number() OVER (ORDER BY m.created_at,m.id) AS pos,m.id,m.created_at,m.parent_id,m.entity_type
- FROM matched m WHERE m.named OR m.id IN (SELECT target FROM detailed)
+ SELECT row_number() OVER (ORDER BY l.created_at,l.id) AS pos,l.id,l.created_at,l.parent_id,l.entity_type
+ FROM listed l
+ WHERE sqlc.narg(terms)::text IS NULL OR l.id IN (SELECT m.id FROM met m) OR l.id IN (SELECT d.target FROM detailed d)
 ), chunk(k,hi,found,pos) AS (
  -- the progress row (pos NULL) carries the decided span and the readable count; the readable candidates ride beside it
  SELECT 0,0::bigint,0::bigint,NULL::bigint
