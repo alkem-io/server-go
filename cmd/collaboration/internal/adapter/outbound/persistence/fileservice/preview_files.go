@@ -145,7 +145,7 @@ func (f *previewFiles) exchange(ctx context.Context, method, path, contentType s
 		return nil, "", err
 	}
 	if int64(len(raw)) > limit {
-		return nil, "", errors.New("preview response exceeded byte bound")
+		return nil, "", logging.Diagnostic("preview response exceeded byte bound").Annotate(port.ErrPreviewFileTooLarge)
 	}
 	return raw, res.Header.Get("Content-Type"), nil
 }

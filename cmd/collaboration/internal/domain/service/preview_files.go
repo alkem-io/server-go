@@ -89,6 +89,11 @@ func (s previewFileSource) read(ctx context.Context, file port.PreviewFile, mime
 		return previewAsset{}, logging.Diagnostic("stored whiteboard image exceeds the 16 MiB byte limit").Annotate(whiteboardrender.ErrInvalidScene)
 	}
 	served, raw, err := s.files.ReadPreviewAsset(ctx, file.ContentHash, mime, level, maxBytes)
+	if errors.Is(err, port.ErrPreviewFileTooLarge) {
+		// a level the file service could not write is answered with the original, which can exceed the bound: an unreadable
+		// image, which a card preview marks and signing refuses, never a failed render that is retried
+		return previewAsset{}, logging.Diagnostic("served whiteboard image exceeds the 16 MiB byte limit").Wrap(whiteboardrender.ErrInvalidScene)
+	}
 	if err != nil {
 		return previewAsset{}, logging.Diagnostic("read stored whiteboard image bytes").Wrap(err)
 	}

@@ -397,16 +397,16 @@ func normalizeAsset(ctx context.Context, engine *aster.Converter, mime string, r
 		if err := checkAssetSVG(string(raw)); err != nil {
 			return nil, image.Point{}, logging.Diagnostic("validate stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
 		}
-		// A vector is rasterised at its own size, and again within the screen box when it is larger, so that its raster too has
-		// at most a screen level's pixels.
-		output, err := engine.SVGToPNG(string(raw), aster.WithContext(ctx))
-		if cfg, cfgErr := png.DecodeConfig(bytes.NewReader(output)); err == nil && cfgErr == nil {
-			if width, height, scaled := screenLevel.Fit(cfg.Width, cfg.Height); scaled {
-				// the side that binds sets the scale: a tall, narrow vector's width can round to the pixel it already has
-				scale := min(float64(width)/float64(cfg.Width), float64(height)/float64(cfg.Height))
-				output, err = engine.SVGToPNG(string(raw), aster.WithContext(ctx), aster.WithScale(scale))
+		// A vector larger than the screen box is rasterised within it, at the scale its own size gives before any render, so
+		// that its raster too has at most a screen level's pixels and no vector is refused for its size. The side that binds
+		// sets the scale: a tall, narrow vector's width can round to the pixel it already has.
+		scale := 1.0
+		if size, ok := svgSize(string(raw)); ok {
+			if width, height, scaled := screenLevel.Fit(size.X, size.Y); scaled {
+				scale = min(float64(width)/float64(size.X), float64(height)/float64(size.Y))
 			}
 		}
+		output, err := engine.SVGToPNG(string(raw), aster.WithContext(ctx), aster.WithScale(scale))
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, image.Point{}, ctx.Err()

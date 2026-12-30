@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
 )
 
 func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
@@ -77,4 +79,6 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 	served, raw, err = files.ReadPreviewAsset(t.Context(), row.ContentHash, "image/bmp", "card", 16<<20)
 	require.NoError(t, err)
 	require.Equal(t, []string{"image/jpeg", "scaled"}, []string{served, string(raw)}, "the size level's bytes as the file service serves them")
+	_, _, err = files.ReadPreviewAsset(t.Context(), row.ContentHash, "image/bmp", "card", 3)
+	require.ErrorIs(t, err, port.ErrPreviewFileTooLarge, "an answer above the read bound is told apart from a transport failure")
 }

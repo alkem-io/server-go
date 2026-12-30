@@ -161,18 +161,22 @@ func TestVectorLargerThanTheScreenBoxIsRasterisedWithinIt(t *testing.T) {
 	engine, err := aster.New(aster.WithMemoryLimit(renderMemory))
 	require.NoError(t, err)
 	defer func() { _ = engine.Close() }()
-	// each vector's raster fits the 2560×1440 box by the side that binds, including a tall, narrow one whose width rounds to
-	// the one pixel it has
-	for vector, want := range map[image.Point]image.Point{
-		{3200, 1800}: {2560, 1440}, {1, 10000}: {1, 1440}, {333, 5000}: {96, 1440}, {9000, 7}: {2560, 2}, {2561, 1441}: {2559, 1440},
+	// each vector is rasterised once, within the 2560×1440 box by the side that binds: a tall, narrow one whose width rounds
+	// to the one pixel it has, one above the rasterizer's 16,777,216-pixel limit at its own size, and sizes given in other
+	// units, by the viewBox alone or as a percentage of it, read as the rasterizer reads them
+	for root, want := range map[string]image.Point{
+		`width="3200" height="1800"`: {2560, 1440}, `width="1" height="10000"`: {1, 1440}, `width="333" height="5000"`: {96, 1440},
+		`width="9000" height="7"`: {2560, 2}, `width="2561" height="1441"`: {2559, 1440}, `width="6000" height="4000"`: {2160, 1440},
+		`viewBox="0 0 6000 4000"`: {2160, 1440}, `width="50%" height="100%" viewBox="0,0,8000,2000"`: {2560, 1280},
+		`width="40in" height="10in"`: {2560, 640}, `width="200em" height="100em"`: {2560, 1280}, `width="300mm" height="200mm"`: {1134, 756},
 	} {
-		svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d"><rect width="%[1]d" height="%[2]d" fill="#0000ff"/></svg>`, vector.X, vector.Y)
+		svg := `<svg xmlns="http://www.w3.org/2000/svg" ` + root + `><rect width="100%" height="100%" fill="#0000ff"/></svg>`
 		raster, size, err := normalizeAsset(t.Context(), engine, "image/svg+xml", []byte(svg))
-		require.NoError(t, err, vector)
+		require.NoError(t, err, root)
 		cfg, err := png.DecodeConfig(bytes.NewReader(raster))
-		require.NoError(t, err, vector)
-		require.Equal(t, want, size, vector)
-		require.Equal(t, want, image.Pt(cfg.Width, cfg.Height), vector)
+		require.NoError(t, err, root)
+		require.Equal(t, want, size, root)
+		require.Equal(t, want, image.Pt(cfg.Width, cfg.Height), root)
 	}
 }
 

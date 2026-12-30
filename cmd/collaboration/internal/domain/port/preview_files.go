@@ -15,6 +15,8 @@ var (
 	ErrPreviewFileMissing = errors.New("preview file is missing")
 	// ErrPreviewFileConflict means a mutation was rejected due to a storage conflict.
 	ErrPreviewFileConflict = errors.New("preview file mutation conflicts")
+	// ErrPreviewFileTooLarge means a read answered more bytes than its bound, unlike a transport failure.
+	ErrPreviewFileTooLarge = errors.New("preview file read exceeds its byte bound")
 )
 
 // PreviewFile is existing file-service metadata, not a write grant. The
