@@ -357,7 +357,7 @@ Notes on behaviour that differs from a homeserver:
 
 ### How a request is admitted
 
-Admission happens once, before any handler runs. Which router serves each Matrix path, and which of them call the Matrix ForwardAuth endpoint, is in the [gateway routing tables](architecture.md#gateway-routing). The endpoint (`/internal/forward-auth/matrix`, `cmd/core/matrix_gateway.go`) resolves the caller and returns two headers that only the gateway can set: the acting actor context and a Matrix identity (device ID, transport, authority). The Matrix routes on Core's internal listener read identity only from those headers; the file service passes the actor context on to Core's internal Matrix media routes.
+On the routers that call the Matrix ForwardAuth endpoint, admission happens there, before any handler runs. Which router serves each Matrix path, and which of them call the Matrix ForwardAuth endpoint, is in the [gateway routing tables](architecture.md#gateway-routing). The endpoint (`/internal/forward-auth/matrix`, `cmd/core/matrix_gateway.go`) resolves the caller and returns two headers that only the gateway can set: the acting actor context and a Matrix identity (device ID, transport, authority). The Matrix routes on Core's internal listener read identity only from those headers; the file service passes the actor context on to Core's internal Matrix media routes.
 
 A request is admitted through exactly one of three paths (`internal/adapter/matrixclient/gateway.go`):
 

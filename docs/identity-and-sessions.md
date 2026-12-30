@@ -87,7 +87,7 @@ Consent for a client that receives `alkemio_actor_id` requires the Kratos identi
 
 The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On a code exchange, a grant of Core's client that carries an actor ID must name the subject's linked actor, admitted at the original sign-in instant, and a Matrix device grant becomes live (its sign-in was admitted at login, just before consent). On refresh the hook verifies the Hydra registration: Core's clients must still match their declaration and consent rule, and a grant that carries an actor ID or a Matrix device requires current actor admission at its original sign-in instant. A grant of a deployment-managed client whose subject is linked to an actor is admitted the same way at both steps. If the linked actor has changed, the hook reissues the claims with the current actor ID.
 
-No gateway router serves `/api/oidc/hook` (the `core` router excludes it; [gateway routing tables](architecture.md#gateway-routing)). Hydra calls it on core's public listener directly, over the private network, and the call carries no key or token.
+The gateway does not expose core's `/api/oidc/hook`. Hydra calls it on core's public listener directly, over the private network, and the call carries no key or token.
 
 A login or consent challenge that Hydra no longer has — unknown, already handled or expired — redirects the browser to the sign-in screen (`/login?app_signin=failed`), where the person can start again (`internal/adapter/hydra/admin.go`, `internal/adapter/http/oidc_provider_handlers.go`). A logout challenge is not treated this way: an unknown one answers `400 invalid_challenge`. A provider failure answers `503`.
 
@@ -183,7 +183,7 @@ With `ENABLE_NON_INTERACTIVE_LOGIN=true`, `POST /api/auth/non-interactive-login`
 
 ## Admission
 
-One chain resolves the actor for every entry point (`internal/adapter/http/middleware/auth.go`). It tries, in order:
+One chain (`middleware.Auth` in `internal/adapter/http/middleware/auth.go`) resolves the actor for GraphQL on Core's public listener and for the ForwardAuth endpoints `/internal/forward-auth/app` and `/internal/forward-auth` (`forwardAuth` in `forward_auth.go`); the forwarded GraphQL mount takes the actor from the header those endpoints set, and the Matrix endpoint has its own chain, which shares the session resolution. The chain tries, in order:
 
 1. The session cookie. A valid session yields its actor.
 2. A bearer token, when an `Authorization` header is present: a Hydra token, or a development token when those are enabled.
@@ -253,7 +253,7 @@ in the [gateway routing tables](architecture.md#gateway-routing).
 The forwarded headers are assertions, not credentials: they are not signed, and the internal listeners do not authenticate their callers. The services are built to run behind the gateway on a private network. A deployment must therefore ensure that:
 
 - only the gateway and the platform's own services can reach core's internal listener, `cmd/file` and `cmd/collaboration`;
-- a public route to those services removes any forwarded identity header a client sent, and sets a trusted value only through a ForwardAuth middleware (the [gateway routing tables](architecture.md#gateway-routing) list the development gateway's routers);
+- a public route to one of those services removes the identity headers that service trusts when a client sends them, and sets them only through a ForwardAuth middleware (the [gateway routing tables](architecture.md#gateway-routing) list the development gateway's routers);
 - Kratos and Hydra reach core's hook endpoints over the same private network: Kratos's login hook on the internal listener, Hydra's token hook on the public listener without passing the gateway.
 
 Client addresses follow the same rule. Core believes `X-Forwarded-For` only when the TCP peer is inside `TRUSTED_PROXY_CIDRS`, and examines at most `TRUSTED_PROXY_MAX_HOPS` entries from the right. With no trusted proxy configured the forwarded address is ignored and the client is the TCP peer.

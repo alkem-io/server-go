@@ -30,7 +30,7 @@ metadata, stream content, save, and lock the file.
                  └─────────────────────────────────────────────────────────┘
 ```
 
-1. **Token issuance** (`POST /wopi/token`) — the only actor-facing endpoint.
+1. **Token issuance** (`POST /wopi/token`), one of the two actor-facing endpoints with the lock status.
    Identity arrives as the `X-Alkemio-Actor-Id` header, set by the gateway's
    `file-identity` forwardAuth on the `wopi-actor` router, which also serves the
    lock-status route ([gateway routing tables](../../../docs/architecture.md#gateway-routing)). The service looks up the document in

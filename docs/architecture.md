@@ -243,9 +243,6 @@ Elasticsearch is optional and has two independent uses:
 
 ## Request flow
 
-A browser request passes through three stages: admission at the gateway, the operation in
-the owning service, and authorization in the database.
-
 ### 1. Gateway admission
 
 #### Gateway routing
