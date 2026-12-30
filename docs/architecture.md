@@ -125,8 +125,9 @@ no `go.mod`; it is part of the root module.
 - **Migrator.** `cmd/tools/migrate` is the only component that applies migrations. It takes
   a database URL and a required timeout and runs the runner in `migrations/`.
 - **Capture.** `kratos-capture install|verify` installs triggers in the Kratos database
-  that record identity changes (`internal/adapter/kratoscapture/*.sql`). Core polls those
-  records to keep its actors in step with Kratos identities
+  that record identity changes (`internal/adapter/kratoscapture/*.sql`). Core reads those
+  records, woken by a `NOTIFY` on the capture channel and polling as a fallback, to keep its
+  actors in step with Kratos identities
   ([Identity and sessions](identity-and-sessions.md)). The no-new-trigger rule covers the
   Alkemio database only; these triggers live in Kratos's database.
 
