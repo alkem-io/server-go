@@ -319,9 +319,10 @@ func (b boardImages) Load(_ context.Context, key string) ([]byte, error) {
 }
 
 type preparedAsset struct {
-	key  string
-	size image.Point
-	err  error
+	key    string
+	size   image.Point
+	vector bool // a vector's raster, at the scale chosen for it
+	err    error
 }
 
 type assetImages struct {
@@ -379,7 +380,7 @@ func (a *assetImages) get(ctx context.Context, id string) (preparedAsset, error)
 	if err == nil && len(data) > maxPreparedBytes-a.bytes {
 		err = logging.Diagnostic("prepared whiteboard images exceed the render memory bound").Annotate(ErrInvalidScene)
 	}
-	result := preparedAsset{size: size, err: err}
+	result := preparedAsset{size: size, vector: mime == "image/svg+xml", err: err}
 	if err == nil {
 		result.key = "image-" + strconv.Itoa(len(a.loader))
 		a.loader[result.key] = data
@@ -397,28 +398,29 @@ func normalizeAsset(ctx context.Context, engine *aster.Converter, mime string, r
 		if err := checkAssetSVG(string(raw)); err != nil {
 			return nil, image.Point{}, logging.Diagnostic("validate stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
 		}
-		// A vector larger than the screen box is rasterised within it, at the scale its own size gives before any render, so
-		// that its raster too has at most a screen level's pixels and no vector is refused for its size. The side that binds
-		// sets the scale: a tall, narrow vector's width can round to the pixel it already has. The rasterizer rounds each
-		// side up, so the scale is shaved by far less than a pixel to keep float error from adding one.
+		// A vector's raster is only pixels at a scale chosen before it is rasterised: the largest that fits the screen box,
+		// from the vector's size as the rasterizer derives it, which a raster at a sixteenth of the scale gives to within 16
+		// pixels a side. So no render is asked for at a size the screen box does not bound, and no vector is refused for its
+		// size. The rasterizer rounds each side up, so the scale is shaved by far less than a pixel.
 		scale := 1.0
-		size, known := svgSize(string(raw))
-		if width, height, scaled := screenLevel.Fit(size.X, size.Y); known && scaled {
-			scale = min(float64(width)/float64(size.X), float64(height)/float64(size.Y)) * (1 - 1e-9)
+		output, err := engine.SVGToPNG(string(raw), aster.WithContext(ctx), aster.WithScale(1.0/16))
+		if err == nil {
+			var cfg image.Config
+			if cfg, err = png.DecodeConfig(bytes.NewReader(output)); err == nil {
+				bound := image.Pt(cfg.Width*16, cfg.Height*16)
+				if fit := min(float64(screenLevel.Width)/float64(bound.X), float64(screenLevel.Height)/float64(bound.Y)); fit < 1 {
+					scale = fit * (1 - 1e-9)
+				}
+				output, err = engine.SVGToPNG(string(raw), aster.WithContext(ctx), aster.WithScale(scale))
+			}
 		}
-		output, err := engine.SVGToPNG(string(raw), aster.WithContext(ctx), aster.WithScale(scale))
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, image.Point{}, ctx.Err()
 			}
 			return nil, image.Point{}, logging.Diagnostic("rasterize stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
 		}
-		data, raster, err := normalizeRaster(ctx, "image/png", output, math.MaxInt)
-		if !known {
-			size = raster
-		}
-		// a saved crop describes the vector at its own size, whatever its raster's
-		return data, size, err
+		return normalizeRaster(ctx, "image/png", output, math.MaxInt)
 	}
 	return normalizeRaster(ctx, mime, raw, screenPixels)
 }
