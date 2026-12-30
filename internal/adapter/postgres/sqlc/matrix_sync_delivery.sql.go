@@ -166,28 +166,6 @@ func (q *Queries) NativeMatrixPeerPresence(ctx context.Context, arg NativeMatrix
 	return items, nil
 }
 
-const NotifyMatrixPresence = `-- name: NotifyMatrixPresence :exec
-SELECT pg_notify('native_stream', hint.id::text)
-FROM (
-  SELECT bound_actor() AS id
-  UNION
-  SELECT r.id
-  FROM credential c
-  CROSS JOIN LATERAL (SELECT r.id FROM room r WHERE r.id = c.resource_id AND r.kind IN ('direct', 'group') OFFSET 0) r
-  WHERE c.actor_id = bound_actor() AND c.resource_type = 'room'
-    AND c.role::text IN ('member', 'admin')
-    AND (c.expires_at IS NULL OR c.expires_at > now())
-) hint
-`
-
-// A waiting sync re-reads presence only when it wakes. Hint the actor's own syncs and each conversation it is a
-// member of: a peer's sync is subscribed to every conversation room it shares with the actor. The actor's room
-// credentials drive: direct and group rooms exist only under the messaging umbrella.
-func (q *Queries) NotifyMatrixPresence(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, NotifyMatrixPresence)
-	return err
-}
-
 const ReadMatrixDelivery = `-- name: ReadMatrixDelivery :one
 SELECT value, updated_at FROM entity_actor_attribute
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()

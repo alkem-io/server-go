@@ -1,0 +1,67 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/app"
+)
+
+// Each write that changes what a sync shows of a direct or group room without a message row marks the room in its own
+// transaction, so a continuing sync reads it again (#325): an actor's new or removed avatar, its parking and a guest's
+// upgrade mark the rooms where the actor holds a role. A room the write does not concern keeps its mark.
+func TestRoomChangeMarks(t *testing.T) {
+	p := newProducerFixture(t)
+	ctx := t.Context()
+	peer, _ := convOtherActor(t, p.pool, "mark-peer", "Mark Peer")
+	other, _ := convOtherActor(t, p.pool, "mark-other", "Mark Other")
+	unrelated := convRoom(t, p.pool, peer, other, false)
+	mark := func(room uuid.UUID) *string {
+		var tx *string
+		require.NoError(t, p.pool.QueryRow(ctx, `SELECT change_tx::text FROM room WHERE id=$1`, room).Scan(&tx))
+		return tx
+	}
+	marks := func(t *testing.T, room uuid.UUID, write func()) {
+		t.Helper()
+		before, untouched := mark(room), mark(unrelated)
+		write()
+		require.NotNil(t, mark(room))
+		require.NotEqual(t, before, mark(room), "the write marks the room where the actor holds a role")
+		require.Equal(t, untouched, mark(unrelated), "a room without the actor keeps its mark")
+	}
+
+	actor, _ := convOtherActor(t, p.pool, "mark-actor", "Mark Actor")
+	room := convRoom(t, p.pool, actor, peer, false)
+	var bucket uuid.UUID
+	require.NoError(t, p.pool.QueryRow(ctx, `SELECT entity_bucket($1)`, actor).Scan(&bucket))
+	avatar := p.upload(t, bucket, actor, "image/png", 400, 400)
+	attachments := &app.FileAttachService{Repository: p.store}
+	var attached uuid.UUID
+	marks(t, room, func() {
+		var err error
+		attached, err = attachments.Attach(p.as(actor), app.FileAttachment{Owner: actor, File: avatar, Destination: "avatar"})
+		require.NoError(t, err)
+	})
+	marks(t, room, func() { require.NoError(t, attachments.Detach(p.as(actor), actor, attached, "avatar")) })
+
+	_, err := p.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
+ VALUES($1,platform_id(),'users-admin'),($1,platform_id(),'support')`, p.admin)
+	require.NoError(t, err)
+	marks(t, room, func() {
+		require.NoError(t, p.svc.ActorLifecycle.Park(p.as(p.admin), actor, app.ParkActorRequest{Mode: app.ParkKept}))
+	})
+
+	var guest, guestRoom uuid.UUID
+	require.NoError(t, p.pool.QueryRow(ctx, `SELECT create_guest_graph('Mark guest','',now()+interval '1 hour')`).Scan(&guest))
+	guestRoom = convRoom(t, p.pool, peer, other, false)
+	_, err = p.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, guest, guestRoom)
+	require.NoError(t, err)
+	member, _ := convOtherActor(t, p.pool, "mark-member", "Mark Member")
+	marks(t, guestRoom, func() {
+		upgraded, err := p.store.UpgradeOfferGuest(ctx, guest, member)
+		require.NoError(t, err)
+		require.True(t, upgraded)
+	})
+}

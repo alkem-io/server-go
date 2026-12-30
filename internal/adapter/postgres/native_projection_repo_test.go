@@ -96,6 +96,8 @@ func TestNativeProjectedNodesAdmitRootAndCollapseHiddenAncestors(t *testing.T) {
 	rows, err = store.ProjectedNodes(bound, app.ProjectionQuery{ActorID: viewer, IDs: []uuid.UUID{}})
 	require.NoError(t, err)
 	require.Empty(t, rows, "explicit empty IDs do not discover all rooms")
+	_, err = store.ProjectedNodes(bound, app.ProjectionQuery{ActorID: viewer})
+	require.ErrorIs(t, err, domain.ErrInvalid, "a projection naming no IDs, root or conversation rooms is refused, never the whole platform")
 	_, err = store.ProjectedNodes(bound, app.ProjectionQuery{ActorID: owner, RootID: &forum})
 	require.ErrorIs(t, err, domain.ErrForbidden)
 

@@ -717,14 +717,10 @@ func (q *Queries) InsertGraphReferences(ctx context.Context, rows []byte) error 
 }
 
 const InsertGraphRoom = `-- name: InsertGraphRoom :exec
-WITH created AS MATERIALIZED (
- SELECT create_entity_with_profile('room',$1::uuid,$2::text,
-  $3::text,$4::text,$5::text,
-  p_created_by=>$6::uuid,p_id=>$7::uuid,
-  p_detail=>jsonb_build_object('kind',$8::public.authz_entity_kind)) AS id
-)
-SELECT id, CASE WHEN NOT public.authoring($1::uuid)
- THEN pg_notify('native_stream','') END FROM created
+SELECT create_entity_with_profile('room',$1::uuid,$2::text,
+ $3::text,$4::text,$5::text,
+ p_created_by=>$6::uuid,p_id=>$7::uuid,
+ p_detail=>jsonb_build_object('kind',$8::public.authz_entity_kind))
 `
 
 type InsertGraphRoomParams struct {
@@ -738,6 +734,7 @@ type InsertGraphRoomParams struct {
 	Kind        AuthzEntityKind
 }
 
+// No sync holds a room before its client names it, so a new room wakes none.
 func (q *Queries) InsertGraphRoom(ctx context.Context, arg InsertGraphRoomParams) error {
 	_, err := q.db.Exec(ctx, InsertGraphRoom,
 		arg.Parent,
