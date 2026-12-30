@@ -264,7 +264,7 @@ On spaces, the application form and membership preview use `READ_META`, the lega
 `SENT`, `ALREADY_MEMBER`, `ALREADY_INVITED`, `OPEN_APPLICATION`, `NOT_ALLOWED`, `PARENT_NOT_AUTHORIZED`, `ROLE_LIMIT_REACHED`, `ORGANIZATION_NOT_ACCEPTING_INVITATIONS`, `ORGANIZATION_LEAD_ROLE_LIMIT_REACHED`, `EXTRA_ROLE_LIMIT_REACHED`.
 
 - An email that belongs to an active user is addressed to that user.
-- An unknown email produces a `platform_invitation`. When a user later registers or verifies that address, the invitation is claimed: it moves to `archived` and a `membership_invitation` addressed to the user is created, unless the user is already invited or already a member; an invitation that also names another role is still addressed to a member, for that role (see [Creating actors](#creating-actors)).
+- An unknown email produces a `platform_invitation`. When a user later registers or verifies that address, the invitation is claimed: it moves to `archived` and a `membership_invitation` addressed to the user is created, unless the user is already invited, is already a member, or issued the organization invitation themself. The one exception: when the domain rule joined the user to that organization in the same claim, an invitation that also names a role beyond the entry role is still addressed to them, for that role (see [Creating actors](#creating-actors)).
 - Pending invitations count toward `max_holders`.
 - An organization is invited to a space only while its setting `membership.allow_space_invitations` is true (the default). An outcome for an organization also reports `noOrganizationAdmin` when the organization has no admin to answer it.
 - Inviting a virtual contributor to a space needs the space entitlement `space-flag-virtual-contributor-access`.
