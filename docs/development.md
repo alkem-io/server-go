@@ -193,8 +193,11 @@ SEED`.
 
 `make gen-migration` renders the seed section from the row files in `db/seed/` and refreshes the bootstrap
 catalogue. For a structural or declaration change, update those sources and add the next numbered
-`migrations/NNNN_description.up.sql` file. Keep released migrations byte-for-byte unchanged. Put a new enum
-label and the first SQL that uses it in two successive migrations so PostgreSQL can commit the label first.
+`migrations/NNNN_description.up.sql` file. Keep released migrations byte-for-byte unchanged. An unreleased
+migration may still be fixed in place. That changes the fingerprint of its version and of every later one, so a
+database already past it is refused until it is re-stamped once, with the statement the fixing pull request gives,
+or recreated. Put a new enum label and the first SQL that uses it in two successive migrations so PostgreSQL can
+commit the label first.
 
 ### Seed tables in `db/seed`
 
