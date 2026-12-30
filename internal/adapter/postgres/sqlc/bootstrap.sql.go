@@ -38,7 +38,7 @@ const InsertSeedAssistant = `-- name: InsertSeedAssistant :exec
 SELECT create_entity_with_profile('service_actor',$1::uuid,$2::text,
  $3::text,$4::text,$5::text,
  p_created_by=>$6::uuid,p_id=>$7::uuid,
- p_detail=>jsonb_build_object('kind','assistant','listed',false,'discovery_scope','direct_link','status','ready'))
+ p_detail=>'{"kind":"assistant","listed":false,"discovery_scope":"direct_link","status":"ready"}'::jsonb)
 `
 
 type InsertSeedAssistantParams struct {

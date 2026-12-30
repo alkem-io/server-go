@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1024,6 +1026,83 @@ func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
  JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
  WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, child).Scan(&sidebar))
 	require.Nil(t, sidebar)
+}
+
+// stageReorderRace commits another administrator's reorder of the same stage set just before the served request's reorder
+// statement starts, after that request has read the phases.
+type stageReorderRace struct {
+	postPageTracer
+	commit atomic.Pointer[func()]
+}
+
+func (tr *stageReorderRace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if pgscope.StatementName(data.SQL) == "ReorderWriteChoices" {
+		if commit := tr.commit.Swap(nil); commit != nil {
+			(*commit)()
+		}
+	}
+	return tr.postPageTracer.TraceQueryStart(ctx, conn, data)
+}
+
+// A subspace's sidebars belong to ranks. When another administrator's reorder commits between a request's read of the
+// phases and its reorder, every rank still keeps its own sidebar.
+func TestCoreSubspaceReorderKeepsEachRankItsSidebar(t *testing.T) {
+	t.Parallel()
+	race := &stageReorderRace{}
+	f := newDocumentFixture(t, race)
+	ctx := t.Context()
+	var child uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,'reorder-race','Reorder race',
+ '{"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)`, f.space, f.admin).Scan(&child))
+	f.space = child
+	postControlsStage(t, f)
+	_, err := f.pool.Exec(ctx, `INSERT INTO choice(choice_set_id,value,sort_order,created_by)
+SELECT cs.id,'Race phase '||n,n,$2 FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+CROSS JOIN generate_series(1,2) n WHERE cs.owner_entity_id=$1`, child, f.admin)
+	require.NoError(t, err)
+	phases := func() (ids []uuid.UUID, sidebars []string) {
+		t.Helper()
+		rows, err := f.pool.Query(ctx, `SELECT c.id,COALESCE(c.settings->>'sidebar','') FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id`, child)
+		require.NoError(t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			var sidebar string
+			require.NoError(t, rows.Scan(&id, &sidebar))
+			ids, sidebars = append(ids, id), append(sidebars, sidebar)
+		}
+		require.NoError(t, rows.Err())
+		return ids, sidebars
+	}
+	ranked := func(order []uuid.UUID) {
+		t.Helper()
+		lists := make([]string, len(order))
+		for i := range order {
+			lists[i] = fmt.Sprintf(`["rank %d"]`, i)
+		}
+		_, err := f.pool.Exec(context.WithoutCancel(ctx), `UPDATE choice c SET sort_order=o.position-1,
+ settings=jsonb_set(c.settings,'{sidebar}',($2::jsonb[])[o.position]) FROM unnest($1::uuid[]) WITH ORDINALITY o(id,position) WHERE c.id=o.id`,
+			order, lists)
+		require.NoError(t, err)
+	}
+	read, _ := phases()
+	require.GreaterOrEqual(t, len(read), 3)
+	ranked(read)
+	overtaking := append([]uuid.UUID{read[len(read)-1]}, read[:len(read)-1]...) // the other administrator's order
+	commit := func() { ranked(overtaking) }
+	race.commit.Store(&commit)
+	requested := append(slices.Clone(read[1:]), read[0]) // asked for from the phases as first read
+	const reorder = `mutation($owner:UUID!,$ids:[UUID!]!){reorderStages(input:{parent:$owner,ids:$ids}){id}}`
+	var result json.RawMessage
+	require.Empty(t, f.call(t, f.admin, reorder, map[string]any{"owner": child, "ids": requested}, &result))
+	require.Nil(t, race.commit.Load(), "the other reorder committed before this one's statement")
+	ids, sidebars := phases()
+	require.Equal(t, requested, ids)
+	for i, sidebar := range sidebars {
+		require.JSONEq(t, fmt.Sprintf(`["rank %d"]`, i), sidebar, "rank %d", i)
+	}
 }
 
 func TestCoreStageWritesUseDeclaredOwnerPolicy(t *testing.T) {
