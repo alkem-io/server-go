@@ -25,3 +25,8 @@ INSERT INTO public.attribute_type (namespace, name, kind, allowed_entity_types, 
 -- edit newly mentioning them notifies them (public server-go #375).
 UPDATE public.attribute_type SET value_schema=jsonb_set(value_schema,'{properties,edit_id}','{"type":"string","format":"uuid"}')
 WHERE namespace='chat' AND kind='outbox' AND name='message.text.changed.v1';
+-- Push limits by the user's decision of 2026-12-30 (public server-go #450): a person keeps up to 20 push devices per class,
+-- the oldest going first, and the per-minute push budget is gone, so every push is sent.
+UPDATE public.entity_type_config
+SET options=jsonb_set(options #- '{notifications,push,max_per_minute}','{notifications,push,max_subscriptions_per_user}','20')
+WHERE entity_type='platform';

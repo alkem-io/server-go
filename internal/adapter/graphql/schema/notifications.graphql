@@ -42,8 +42,12 @@ type NotificationRecipientResult {
 enum NotificationState { UNREAD, READ, ARCHIVED }
 enum NotificationMessageMediaKind { IMAGE, FILE }
 
-type Notification {
+"""An inbox row. node(id) returns it to its recipient alone, as the inbox shows it, so a push that names it can be
+fetched by id (035 contracts/push.md §3)."""
+type Notification implements Node {
   id: UUID!
+  """Always notification: an inbox row is no entity."""
+  entityType: String!
   type: String!
   category: NotificationCategory!
   payload: JSON!

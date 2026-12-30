@@ -26,11 +26,6 @@ const ChatCallPurpose = "user_conversation_call"
 // ChatMatrixEventPurpose is the per-event push to Matrix pushers' gateways.
 const ChatMatrixEventPurpose = "user_conversation_event"
 
-// UnbudgetedPushPurposes draw on no per-minute push budget, neither counting against it nor held back by it: a ring
-// (a missed call is no notice to catch up on) and a Matrix pusher's per-event push (a Matrix server sends every event
-// its rules notify of to the pusher).
-var UnbudgetedPushPurposes = []string{ChatCallPurpose, ChatMatrixEventPurpose}
-
 var ErrNotificationSourceRemoved = errors.New("notification source removed")
 
 type ChatNotificationFact struct {

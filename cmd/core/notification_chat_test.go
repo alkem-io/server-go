@@ -612,27 +612,17 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		mute(quiet, true)
 		ring("muted-ring")
 		require.Equal(t, 1, rings(recipient), "a muted room does not ring")
-		// The per-minute push budget holds no ring back (a missed call is no notice to catch up on).
+		// Every push is sent (the user's decision of 2026-12-30, #450): no per-minute budget holds a ring or a notice back,
+		// so 25 mentions to one recipient within a minute are all pushed, beside a ring.
 		mute(quiet, false)
-		budget := func(maximum int) {
-			t.Helper()
-			_, err := pool.Exec(ctx, `UPDATE entity_type_config SET options=jsonb_set(options,'{notifications,push,max_per_minute}',to_jsonb($1::int))
-				WHERE entity_type='platform'`, maximum)
-			require.NoError(t, err)
+		ring("unmuted-ring")
+		require.Equal(t, 2, rings(recipient), "an unmuted room rings again")
+		for i := range 25 {
+			stack.send(t, quiet, fmt.Sprintf("minute-mention-%d", i), []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"mention %d","m.mentions":{"user_ids":[%q]}}`,
+				i, stack.ids.User(recipient))), http.StatusOK)
+			intake(quiet)
 		}
-		budget(0)
-		defer budget(10)
-		ring("spent-budget-ring")
-		require.Equal(t, 2, rings(recipient), "a recipient without push budget left still gets the ring")
-		// Nor does a ring use the budget up: with this minute's other pushes aged out, one slot left still takes a mention.
-		_, err = pool.Exec(ctx, `UPDATE notification_delivery SET created_at=created_at-interval '1 minute' WHERE recipient_id=$1 AND purpose<>$2`,
-			recipient, kind.ChatCallPurpose)
-		require.NoError(t, err)
-		budget(1)
-		stack.send(t, quiet, "budget-mention", []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"budget mention","m.mentions":{"user_ids":[%q]}}`,
-			stack.ids.User(recipient))), http.StatusOK)
-		intake(quiet)
-		require.Equal(t, 2, pushed("mention", recipient), "the rings this minute leave the slot to the mention")
+		require.Equal(t, 26, pushed("mention", recipient), "25 pushes to one recipient in one minute are all sent")
 		mute(quiet, true)
 	})
 
@@ -862,10 +852,6 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		// The intake evaluates every default rule as the counts do: the recipient's display name highlights, a room
 		// mention highlights only from a sender at the room's notification level, and an edit newly mentioning the
 		// recipient pushes the edit event.
-		// A pusher's per-event push draws on no per-minute push budget: a Matrix server sends every event its rules notify of.
-		_, err = pool.Exec(ctx, `UPDATE entity_type_config SET options=jsonb_set(options,'{notifications,push,max_per_minute}','0')
-			WHERE entity_type='platform'`)
-		require.NoError(t, err)
 		pushedAs := func(txn string, content string) (string, string) {
 			t.Helper()
 			event := stack.send(t, otherGroup, txn, []byte(content), http.StatusOK)

@@ -395,6 +395,23 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	request(http.MethodPut, keyword, `{"pattern":"PLAIN","actions":["notify",{"set_tweak":"highlight"}]}`, http.StatusOK)
 	require.JSONEq(t, `{"rule_id":"plain-word","default":false,"enabled":true,"pattern":"PLAIN","actions":["notify",{"set_tweak":"highlight"}]}`,
 		string(request(http.MethodGet, keyword, "", http.StatusOK)))
+	// A person keeps at most 100 keyword rules, each pattern at most 255 characters (the user's consent under S15,
+	// 2026-12-30, #450): a 256-character pattern and the 101st rule are refused as too large, and a rule at the cap still
+	// changes. Characters count, not bytes.
+	long := "/v3/pushrules/global/content/long-word"
+	require.Contains(t, string(request(http.MethodPut, long, `{"pattern":"`+strings.Repeat("é", 256)+`","actions":["notify"]}`,
+		http.StatusRequestEntityTooLarge)), "M_TOO_LARGE")
+	request(http.MethodPut, long, `{"pattern":"`+strings.Repeat("é", 255)+`","actions":["notify"]}`, http.StatusOK)
+	for i := range 98 {
+		request(http.MethodPut, fmt.Sprintf("/v3/pushrules/global/content/filler-%d", i), `{"pattern":"zzfiller","actions":[]}`, http.StatusOK)
+	}
+	require.Contains(t, string(request(http.MethodPut, "/v3/pushrules/global/content/one-too-many", `{"pattern":"zz","actions":[]}`,
+		http.StatusRequestEntityTooLarge)), "M_TOO_LARGE")
+	request(http.MethodPut, long, `{"pattern":"longword","actions":["notify"]}`, http.StatusOK)
+	request(http.MethodDelete, long, "", http.StatusOK)
+	for i := range 98 {
+		request(http.MethodDelete, fmt.Sprintf("/v3/pushrules/global/content/filler-%d", i), "", http.StatusOK)
+	}
 	var listed struct {
 		Global map[string][]struct {
 			RuleID string `json:"rule_id"`

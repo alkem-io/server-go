@@ -38,6 +38,7 @@ type NotificationInboxQuery struct {
 	Limit            *int32
 	AfterCreated     *time.Time
 	AfterID          *uuid.UUID
+	ID               *uuid.UUID // one row by id, for node(id)
 	Categories       []string
 	States           []string
 	Space            *uuid.UUID

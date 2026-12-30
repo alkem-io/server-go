@@ -9,6 +9,7 @@ import (
 	"github.com/99designs/gqlgen/graphql"
 
 	"github.com/google/uuid"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
@@ -50,13 +51,8 @@ func (r *queryResolver) Notifications(ctx context.Context, categories []model.No
 	}
 	result := &model.NotificationConnection{Edges: []model.NotificationEdge{}, PageInfo: &model.PageInfo{HasNextPage: page.HasNext, HasPreviousPage: page.HasPrevious}}
 	for _, row := range page.Rows {
-		node, err := notificationModel(row.NotificationRow)
+		node, err := notificationNode(row, page.Headers)
 		if err != nil {
-			return nil, err
-		}
-		node.Actor = activityActorRef(row.Refs.Actor, page.Headers)
-		node.Space = activitySpaceRef(row.Refs.Space, page.Headers)
-		if node.Subject, err = activitySubjectRef(row.Refs.Subject, page.Headers); err != nil {
 			return nil, err
 		}
 		result.Edges = append(result.Edges, model.NotificationEdge{Node: node, Cursor: row.Cursor})
@@ -216,9 +212,38 @@ func decodeJSONValue(raw json.RawMessage, dst *any) error {
 	return json.Unmarshal(raw, dst)
 }
 
+// notificationNode is an inbox row with the faces of the refs its page read.
+func notificationNode(row app.NotificationItem, headers map[uuid.UUID]*app.NodeHeader) (*model.Notification, error) {
+	node, err := notificationModel(row.NotificationRow)
+	if err != nil {
+		return nil, err
+	}
+	node.Actor, node.Space = activityActorRef(row.Refs.Actor, headers), activitySpaceRef(row.Refs.Space, headers)
+	node.Subject, err = activitySubjectRef(row.Refs.Subject, headers)
+	return node, err
+}
+
+// inboxNode is the viewer's own inbox row by id, as their inbox shows it (the same read, its authorization and retention),
+// for node(id): a messenger app fetches the notice an activity push names (035 contracts/push.md §3). Nil for anyone else.
+func (r *queryResolver) inboxNode(ctx context.Context, id uuid.UUID, selections ast.SelectionSet) (model.Node, error) {
+	if r.Svc.Notifications == nil {
+		return nil, nil
+	}
+	operation := graphql.GetOperationContext(ctx)
+	page, err := r.Svc.Notifications.Notifications(ctx, 1, nil, app.NotificationInboxQuery{ID: &id,
+		MessageText:      selectsField(operation, "messageText", selections),
+		MessageMediaKind: selectsField(operation, "messageMediaKind", selections),
+		Payload:          selectsField(operation, "payload", selections),
+	}, referenceSelection(ctx, "Notification", selections))
+	if err != nil || len(page.Rows) == 0 {
+		return nil, err
+	}
+	return notificationNode(page.Rows[0], page.Headers)
+}
+
 func notificationModel(row app.NotificationRow) (*model.Notification, error) {
 	node := &model.Notification{
-		ID: row.ID, Type: row.Type,
+		ID: row.ID, EntityType: "notification", Type: row.Type,
 		Category:  model.NotificationCategory(strings.ToUpper(row.Category)),
 		State:     model.NotificationState(strings.ToUpper(row.State)),
 		CreatedAt: row.CreatedAt, ReadAt: row.ReadAt, MessageText: row.MessageText,

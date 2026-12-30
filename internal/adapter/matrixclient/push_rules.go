@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -117,6 +118,10 @@ func (s *SyncRoutes) getPushRule(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// A person keeps at most 100 keyword rules, each pattern at most 255 characters (the user's consent under S15, 2026-12-30,
+// #450). A PUT past either is refused as too large.
+const keywordRules, keywordPatternChars = 100, 255
+
 // writeKeywordRule keeps or removes the reader's keyword (content) rule (#375). Ids starting with "." are the server's.
 func (s *SyncRoutes) writeKeywordRule(w http.ResponseWriter, r *http.Request) {
 	ctx, _, err := verifiedWriteContext(r.Context())
@@ -139,22 +144,33 @@ func (s *SyncRoutes) writeKeywordRule(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, BadJSON("a content rule takes a pattern and actions"))
 			return
 		}
+		if utf8.RuneCountInString(rule.Pattern) > keywordPatternChars {
+			WriteError(w, &Error{Status: http.StatusRequestEntityTooLarge, Code: "M_TOO_LARGE", Message: "a keyword pattern is at most 255 characters"})
+			return
+		}
 	}
 	err = s.RoomTags.ChangeMatrixPushSettings(ctx, func(settings *kind.PushSettings) error {
-		i := slices.IndexFunc(settings.Content, func(existing kind.PushRule) bool { return existing.ID == id })
-		switch {
-		case r.Method == http.MethodPut && i < 0:
-			settings.Content = append(settings.Content, rule)
-		case r.Method == http.MethodPut:
-			settings.Content[i] = rule
-		case i < 0:
-			return domain.ErrNotFound
-		default:
-			settings.Content = slices.Delete(settings.Content, i, i+1)
-		}
-		return nil
+		return changeKeywordRule(settings, r.Method == http.MethodPut, rule)
 	})
 	writePushRuleResult(ctx, w, s, err)
+}
+
+// changeKeywordRule keeps, replaces or removes the keyword rule with the rule's id; a new one past the hundredth is refused.
+func changeKeywordRule(settings *kind.PushSettings, put bool, rule kind.PushRule) error {
+	i := slices.IndexFunc(settings.Content, func(existing kind.PushRule) bool { return existing.ID == rule.ID })
+	switch {
+	case put && i < 0 && len(settings.Content) >= keywordRules:
+		return &Error{Status: http.StatusRequestEntityTooLarge, Code: "M_TOO_LARGE", Message: "at most 100 keyword rules"}
+	case put && i < 0:
+		settings.Content = append(settings.Content, rule)
+	case put:
+		settings.Content[i] = rule
+	case i < 0:
+		return domain.ErrNotFound
+	default:
+		settings.Content = slices.Delete(settings.Content, i, i+1)
+	}
+	return nil
 }
 
 // changePushRule sets a server rule's or a keyword rule's enabled flag or actions (#375). A muted room's override and a

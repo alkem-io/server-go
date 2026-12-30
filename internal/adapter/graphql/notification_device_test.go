@@ -158,15 +158,20 @@ func TestNotificationPushDevicesOverHTTP(t *testing.T) {
 		require.Len(t, anonymous.Errors, 1)
 		require.Equal(t, "FORBIDDEN", anonymous.Errors[0].Extensions.Code)
 		require.Empty(t, f.devices(t, owner))
+		// A person keeps 20 push devices per class, the oldest going first (the user's decision of 2026-12-30, #450).
 		var first, newest model.PushSubscription
-		for i := range 11 {
+		for i := range 21 {
 			newest = f.subscribe(t, owner, "webpush", fmt.Sprintf("https://push.example.test/device/%d", i), keys)
 			if i == 0 {
 				first = newest
 			}
+			if i == 19 {
+				require.Len(t, f.devices(t, owner), 20, "20 devices all stay")
+				require.Contains(t, f.devices(t, owner), first)
+			}
 		}
 		devices := f.devices(t, owner)
-		require.Len(t, devices, 10)
+		require.Len(t, devices, 20, "the 21st replaces the oldest")
 		for _, device := range devices {
 			require.NotEqual(t, first.ID, device.ID)
 		}
@@ -178,15 +183,15 @@ func TestNotificationPushDevicesOverHTTP(t *testing.T) {
 		f.request(t, owner, disablePushMutation, args).read(t, "unsubscribePush", &changed)
 		require.True(t, changed)
 		padded := app.WebPushKeys{Auth: keys.Auth + "==", P256DH: keys.P256DH + "="}
-		refreshed := f.subscribe(t, owner, "webpush", "https://push.example.test/device/10", padded)
+		refreshed := f.subscribe(t, owner, "webpush", "https://push.example.test/device/20", padded)
 		require.Equal(t, newest.ID, refreshed.ID)
 		require.Equal(t, "disabled", refreshed.Status)
-		rebound := f.subscribe(t, other, "webpush", "https://push.example.test/device/10", keys)
+		rebound := f.subscribe(t, other, "webpush", "https://push.example.test/device/20", keys)
 		require.Equal(t, newest.ID, rebound.ID)
 		require.Equal(t, "disabled", rebound.Status)
 		f.request(t, other, enablePushMutation, args).read(t, "enablePush", &changed)
 		require.True(t, changed)
-		require.Len(t, f.devices(t, owner), 9)
+		require.Len(t, f.devices(t, owner), 19)
 		require.Len(t, f.devices(t, other), 1)
 		require.Equal(t, "active", f.devices(t, other)[0].Status)
 		f.request(t, other, enablePushMutation, args).read(t, "enablePush", &changed)
@@ -196,9 +201,9 @@ func TestNotificationPushDevicesOverHTTP(t *testing.T) {
 		expired := f.request(t, other, enablePushMutation, args)
 		require.Len(t, expired.Errors, 1)
 		require.Equal(t, "VALIDATION", expired.Errors[0].Extensions.Code)
-		require.Equal(t, "active", f.subscribe(t, other, "webpush", "https://push.example.test/device/10", keys).Status)
+		require.Equal(t, "active", f.subscribe(t, other, "webpush", "https://push.example.test/device/20", keys).Status)
 		wrongClass := f.request(t, other, subscribePushMutation, map[string]any{
-			"transport": "apns", "endpoint": "https://push.example.test/device/10",
+			"transport": "apns", "endpoint": "https://push.example.test/device/20",
 		})
 		require.Len(t, wrongClass.Errors, 1)
 		require.Equal(t, "CONFLICT", wrongClass.Errors[0].Extensions.Code)
@@ -212,15 +217,19 @@ func TestNotificationPushDevicesOverHTTP(t *testing.T) {
 		owner := f.user(t)
 		browser := f.subscribe(t, owner, "webpush", "https://push.example.test/browser", keys)
 		var first, newest model.PushSubscription
-		for i := range 11 {
+		for i := range 21 {
 			transport := []string{"fcm", "apns"}[i%2]
 			newest = f.subscribe(t, owner, transport, fmt.Sprintf("native-token-%d", i), nil)
 			if i == 0 {
 				first = newest
 			}
+			if i == 19 {
+				require.Len(t, f.devices(t, owner), 21, "20 native devices and the browser all stay")
+				require.Contains(t, f.devices(t, owner), first)
+			}
 		}
 		devices := f.devices(t, owner)
-		require.Len(t, devices, 11)
+		require.Len(t, devices, 21, "the 21st native device replaces the oldest; the browser keeps its own 20")
 		require.Contains(t, devices, browser)
 		for _, device := range devices {
 			require.NotEqual(t, first.ID, device.ID)
@@ -235,8 +244,8 @@ func TestNotificationPushDevicesOverHTTP(t *testing.T) {
 		var changed bool
 		f.request(t, owner, disablePushMutation, map[string]any{"id": newest.ID}).read(t, "unsubscribePush", &changed)
 		require.True(t, changed)
-		require.Len(t, f.devices(t, owner), 10)
-		registered := f.subscribe(t, owner, "fcm", "native-token-10", nil)
+		require.Len(t, f.devices(t, owner), 20)
+		registered := f.subscribe(t, owner, "fcm", "native-token-20", nil)
 		require.NotEqual(t, newest.ID, registered.ID)
 		require.Equal(t, "active", registered.Status)
 	})

@@ -391,27 +391,10 @@ WITH selectors AS MATERIALIZED (
     FROM (SELECT DISTINCT recipient_id,privilege FROM candidates) a
     WHERE (SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
            ARRAY[ROW($3::uuid,a.privilege)::authz_demand],false) verdict)
-), readers AS MATERIALIZED (
-    SELECT DISTINCT recipient_id FROM readable
-), push_counts AS MATERIALIZED (
-    SELECT d.recipient_id,count(*)::int AS used
-    FROM notification_delivery d
-    JOIN readers a ON a.recipient_id=d.recipient_id
-    JOIN attribute_type t ON t.kind='notification' AND t.name=d.purpose
-    WHERE d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
-      AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest' AND d.purpose<>ALL($4::text[])
-    GROUP BY d.recipient_id
-), push_limit AS MATERIALIZED (
-    SELECT (options#>>'{notifications,push,max_per_minute}')::int AS maximum
-    FROM entity_type_config WHERE entity_type='platform'
-), push_slots AS (
-    SELECT a.recipient_id,GREATEST(0,p.maximum-COALESCE(c.used,0))::int AS remaining
-    FROM readers a CROSS JOIN push_limit p
-    LEFT JOIN push_counts c ON c.recipient_id=a.recipient_id
 )
 SELECT c.recipient_id,c.entity_type,t.id AS purpose_id,t.name AS purpose,u.email AS address,
-       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,s.remaining
-FROM candidates c JOIN readable USING(recipient_id,privilege) JOIN push_slots s USING(recipient_id)
+       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push
+FROM candidates c JOIN readable USING(recipient_id,privilege)
 JOIN attribute_type t ON t.id=c.purpose_id
 LEFT JOIN notification_preference p ON p.purpose_id=t.id AND p.user_id=c.recipient_id
 LEFT JOIN "user" u ON u.id=c.recipient_id
@@ -419,10 +402,9 @@ ORDER BY c.recipient_id,t.name
 `
 
 type NotificationRecipientDecisionsParams struct {
-	Selectors  []byte
-	Privilege  AuthzPrivilege
-	SourceID   uuid.UUID
-	Unbudgeted []string
+	Selectors []byte
+	Privilege AuthzPrivilege
+	SourceID  uuid.UUID
 }
 
 type NotificationRecipientDecisionsRow struct {
@@ -435,16 +417,10 @@ type NotificationRecipientDecisionsRow struct {
 	InApp       *bool
 	Email       *bool
 	Push        *bool
-	Remaining   int32
 }
 
 func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg NotificationRecipientDecisionsParams) ([]NotificationRecipientDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, NotificationRecipientDecisions,
-		arg.Selectors,
-		arg.Privilege,
-		arg.SourceID,
-		arg.Unbudgeted,
-	)
+	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.Selectors, arg.Privilege, arg.SourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +438,6 @@ func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg Notifi
 			&i.InApp,
 			&i.Email,
 			&i.Push,
-			&i.Remaining,
 		); err != nil {
 			return nil, err
 		}

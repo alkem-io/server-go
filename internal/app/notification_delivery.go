@@ -239,6 +239,9 @@ type PushMessage struct {
 	CallerName string     `json:"caller_name,omitempty"`
 	Video      bool       `json:"video,omitempty"`
 	Expires    *int64     `json:"expires,omitempty"` // when a ring stops ringing (unix ms): its push is not delivered after
+	// Notification is the inbox row an activity push's notice created, which a messenger app fetches by node(id)
+	// (messaging-app, 2026-12-30); none for a digest of several notices.
+	Notification *uuid.UUID `json:"notification,omitempty"`
 	// Priority is a Matrix pusher's push priority: high for an event its rules sound or highlight, else low; Counts are
 	// its owner's counts at the send (#375).
 	Priority string            `json:"prio,omitempty"`

@@ -247,8 +247,9 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 	ring, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller, CallerName: "Ann",
 		Purpose: "user_conversation_call", Expires: &expired})
 	badge := int64(4)
+	notice := uuid.New() // the inbox row the activity's notice created, which the app fetches by node(id)
 	activity, _ := json.Marshal(app.PushMessage{Title: "Update in Space", Body: "Ann shared an update", URL: "/space/updates",
-		Purpose: "space_communication_updates", Badge: &badge})
+		Purpose: "space_communication_updates", Badge: &badge, Notification: &notice})
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, chat))
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, ring))
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, activity))
@@ -260,5 +261,5 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 		"data":{"purpose":"user_conversation_call","type":"call","room_id":"!`+room.String()+`:alkemio.test",
 		"event_id":"$`+event.String()+`","sender_id":"@`+caller.String()+`:alkemio.test","has_video":"false"}}}`, bodies[1], "an ended ring is not kept")
 	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"normal"},
-		"data":{"type":"activity","purpose":"space_communication_updates","unread_count":"4"}}}`, bodies[2])
+		"data":{"type":"activity","purpose":"space_communication_updates","unread_count":"4","notification_id":"`+notice.String()+`"}}}`, bodies[2])
 }

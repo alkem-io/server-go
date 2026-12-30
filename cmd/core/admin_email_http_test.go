@@ -639,6 +639,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 			Notifications struct {
 				Edges []struct {
 					Node struct {
+						ID      uuid.UUID
 						Type    string
 						Payload struct {
 							RemovedUserID uuid.UUID `json:"removed_user_id"`
@@ -648,7 +649,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 				}
 			}
 		}
-		const inbox = `{notifications(first:10){edges{node{type payload}}}}`
+		const inbox = `{notifications(first:10){edges{node{id type payload}}}}`
 		require.Empty(t, f.call(t, recipient, inbox, nil, &rendered))
 		require.Len(t, rendered.Notifications.Edges, 1)
 		item := rendered.Notifications.Edges[0].Node
@@ -674,7 +675,27 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 		var push map[string]string
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
  WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`, outboxID, recipient).Scan(&push))
-		require.Equal(t, map[string]string{"title": "User profile removed", "body": "A user profile has been removed from the platform", "url": "/"}, push)
+		require.Equal(t, map[string]string{"title": "User profile removed", "body": "A user profile has been removed from the platform", "url": "/",
+			"notification": item.ID.String()}, push, "an activity push names the inbox row the same notice created")
+		// A messenger app fetches that notice by node(id): its recipient reads it as their inbox shows it, nobody else
+		// reads anything (messaging-app, 2026-12-30).
+		var node struct {
+			Node *struct {
+				ID         uuid.UUID
+				EntityType string
+				Type       string
+			}
+		}
+		const byID = `query($id:UUID!){node(id:$id){id entityType ... on Notification{type}}}`
+		require.Empty(t, f.call(t, recipient, byID, map[string]any{"id": item.ID}, &node))
+		require.NotNil(t, node.Node)
+		require.Equal(t, item.ID, node.Node.ID)
+		require.Equal(t, "notification", node.Node.EntityType)
+		require.Equal(t, purpose, node.Node.Type)
+		require.Empty(t, f.call(t, f.admin, byID, map[string]any{"id": item.ID}, &node))
+		require.Nil(t, node.Node, "another person's inbox row is nothing to them")
+		require.Empty(t, f.call(t, recipient, byID, map[string]any{"id": uuid.New()}, &node))
+		require.Nil(t, node.Node, "an id that is no row of their inbox is nothing, though their inbox has one")
 		return worker.Drain(ctx)
 	}))
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery

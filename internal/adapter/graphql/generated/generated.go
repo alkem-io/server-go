@@ -905,6 +905,7 @@ type ComplexityRoot struct {
 		Actor            func(childComplexity int) int
 		Category         func(childComplexity int) int
 		CreatedAt        func(childComplexity int) int
+		EntityType       func(childComplexity int) int
 		ID               func(childComplexity int) int
 		MessageMediaKind func(childComplexity int) int
 		MessageText      func(childComplexity int) int
@@ -5794,6 +5795,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Notification.CreatedAt(childComplexity), true
+	case "Notification.entityType":
+		if e.ComplexityRoot.Notification.EntityType == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Notification.EntityType(childComplexity), true
 	case "Notification.id":
 		if e.ComplexityRoot.Notification.ID == nil {
 			break
@@ -9867,8 +9874,12 @@ type NotificationRecipientResult {
 enum NotificationState { UNREAD, READ, ARCHIVED }
 enum NotificationMessageMediaKind { IMAGE, FILE }
 
-type Notification {
+"""An inbox row. node(id) returns it to its recipient alone, as the inbox shows it, so a push that names it can be
+fetched by id (035 contracts/push.md §3)."""
+type Notification implements Node {
   id: UUID!
+  """Always notification: an inbox row is no entity."""
+  entityType: String!
   type: String!
   category: NotificationCategory!
   payload: JSON!
@@ -11639,6 +11650,8 @@ func (ec *executionContext) childFields_Notification(ctx context.Context, field 
 	switch field.Name {
 	case "id":
 		return ec.fieldContext_Notification_id(ctx, field)
+	case "entityType":
+		return ec.fieldContext_Notification_entityType(ctx, field)
 	case "type":
 		return ec.fieldContext_Notification_type(ctx, field)
 	case "category":
@@ -34773,6 +34786,36 @@ func (ec *executionContext) fieldContext_Notification_id(_ context.Context, fiel
 	return graphql.NewScalarFieldContext("Notification", field, false, false, "UUID")
 }
 
+func (ec *executionContext) _Notification_entityType(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalNString2string(nil, field.Selections, obj.EntityType)
+		if scalar != nil && scalar != graphql.Null {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Notification_entityType(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.EntityType, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Notification_entityType(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Notification", field, false, false, "String")
+}
+
 func (ec *executionContext) _Notification_type(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
 	if ec.plainScalars && obj != nil {
 		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
@@ -53477,6 +53520,13 @@ func (ec *executionContext) _Node(ctx context.Context, sel ast.SelectionSet, obj
 			return graphql.Null
 		}
 		return ec._Post(ctx, sel, obj)
+	case model.Notification:
+		return ec._Notification(ctx, sel, &obj)
+	case *model.Notification:
+		if obj == nil {
+			return graphql.Null
+		}
+		return ec._Notification(ctx, sel, obj)
 	case model.Member:
 		return ec._Member(ctx, sel, &obj)
 	case *model.Member:
@@ -59282,7 +59332,7 @@ func (ec *executionContext) _NodeEdge(ctx context.Context, sel ast.SelectionSet,
 	return out
 }
 
-var notificationImplementors = []string{"Notification"}
+var notificationImplementors = []string{"Notification", "Node"}
 
 func (ec *executionContext) _Notification(ctx context.Context, sel ast.SelectionSet, obj *model.Notification) graphql.Marshaler {
 	fields := graphql.CollectFields(ec.OperationContext, sel, notificationImplementors)
@@ -59295,6 +59345,11 @@ func (ec *executionContext) _Notification(ctx context.Context, sel ast.Selection
 			out.Values[i] = graphql.MarshalString("Notification")
 		case "id":
 			out.Values[i] = ec._Notification_id(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "entityType":
+			out.Values[i] = ec._Notification_entityType(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

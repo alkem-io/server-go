@@ -164,7 +164,6 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	selectorsJSON, _ := json.Marshal(selectors)
 	rows, err := s.q.NotificationRecipientDecisions(ctx, sqlc.NotificationRecipientDecisionsParams{
 		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
-		Unbudgeted: kind.UnbudgetedPushPurposes,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -445,11 +444,10 @@ func (s *BoundStore) projectNotifications(ctx context.Context, source sqlc.Begin
 
 func (s *BoundStore) notificationDrafts(ctx context.Context, id int64, event kind.OutboxEvent, targets []notificationTarget, ready []bool,
 	plans map[uuid.UUID]notificationPurposePlan, headers map[uuid.UUID]*app.NodeHeader, fixed []kind.FixedEmailDraft) ([]notificationDraft, error) {
-	pushUsed := make(map[uuid.UUID]int32)
 	var drafts []notificationDraft
 	for i, target := range targets {
 		channel, row := target.channel, target.row
-		if !ready[i] || channel == "push" && pushBudgeted(row.Purpose) && pushUsed[row.RecipientID] >= row.Remaining {
+		if !ready[i] {
 			continue
 		}
 		plan := plans[row.PurposeID]
@@ -474,12 +472,41 @@ func (s *BoundStore) notificationDrafts(ctx context.Context, id int64, event kin
 			draft.TypeID = row.PurposeID
 			draft.ID = uuid.NewSHA1(row.RecipientID, fmt.Appendf(nil, "%d:%s", id, row.Purpose))
 		}
-		if channel == "push" && pushBudgeted(row.Purpose) {
-			pushUsed[row.RecipientID]++
-		}
 		drafts = append(drafts, draft)
 	}
+	nameInboxRows(drafts)
 	return s.notificationEmailDestinations(ctx, event, plans, fixed, drafts)
+}
+
+// nameInboxRows gives each activity push the id of the inbox row its notice created for the same recipient in this
+// intake, so a messenger app fetches that notice by node(id) (messaging-app, 2026-12-30). A push with no such row, a
+// recipient without in-app for the purpose, names none.
+func nameInboxRows(drafts []notificationDraft) {
+	type key struct {
+		recipient uuid.UUID
+		purpose   string
+	}
+	inbox := make(map[key]uuid.UUID)
+	for _, draft := range drafts {
+		if draft.Channel == "inapp" {
+			inbox[key{*draft.Recipient, draft.Purpose}] = draft.ID
+		}
+	}
+	for i, draft := range drafts {
+		id, ok := uuid.Nil, false
+		if draft.Channel == "push" {
+			id, ok = inbox[key{*draft.Recipient, draft.Purpose}]
+		}
+		var message app.PushMessage
+		if !ok || json.Unmarshal(draft.Payload, &message) != nil || message.Type() != app.PushTypeActivity {
+			continue
+		}
+		var payload map[string]json.RawMessage
+		if json.Unmarshal(draft.Payload, &payload) == nil {
+			payload["notification"], _ = json.Marshal(id)
+			drafts[i].Payload, _ = json.Marshal(payload)
+		}
+	}
 }
 
 func (s *BoundStore) notificationEmailDestinations(ctx context.Context, event kind.OutboxEvent,
@@ -520,9 +547,6 @@ func notificationTargets(rows []sqlc.NotificationRecipientDecisionsRow, plans ma
 	return preferImmediateNotices(targets, plans)
 }
 
-// pushBudgeted is whether a push of the purpose draws on the recipient's per-minute push budget.
-func pushBudgeted(purpose string) bool { return !slices.Contains(kind.UnbudgetedPushPurposes, purpose) }
-
 func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
 	if !slices.ContainsFunc(targets, func(t notificationTarget) bool { return plans[t.row.PurposeID].supersededBy != "" }) {
 		return targets
@@ -534,8 +558,7 @@ func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]no
 	immediate := make(map[key]bool)
 	for _, target := range targets {
 		plan := plans[target.row.PurposeID]
-		if plan.render != nil && plan.Debounce[target.channel].Mode == "immediate" &&
-			(target.channel != "push" || target.row.Remaining > 0 || !pushBudgeted(target.row.Purpose)) {
+		if plan.render != nil && plan.Debounce[target.channel].Mode == "immediate" {
 			immediate[key{target.row.RecipientID, target.channel, target.row.Purpose}] = true
 		}
 	}
@@ -899,7 +922,7 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]sqlc.NotificationInboxRow, error) {
 	rows, err := s.q.NotificationInbox(ctx, sqlc.NotificationInboxParams{
 		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()), ContactSource: kind.ContactNotificationSourceKind,
-		PageLimit: query.Limit, Categories: query.Categories, States: query.States, Space: query.Space, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
+		PageLimit: query.Limit, ID: query.ID, Categories: query.Categories, States: query.States, Space: query.Space, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
 		WithMessageMediaKind: query.MessageMediaKind, WithPayload: query.Payload,
 	})
 	return rows, mapErr(err)
