@@ -1,6 +1,6 @@
 # Events, notifications and search
 
-Everything the server does after a request has committed runs from one mechanism: a transactional outbox in PostgreSQL, relayed to a NATS JetStream stream and handled by durable consumers. Activity feeds, the notification inbox, email and push delivery, contribution reporting and the Elasticsearch search index are all projections built by those consumers. None of them is written inline by a mutation, and each can be rebuilt or retried from retained facts.
+Everything the server does after a request has committed runs from one mechanism: a transactional outbox in PostgreSQL, relayed to a NATS JetStream stream and handled by durable consumers. Activity feeds, the notification inbox, email and push delivery, contribution reporting and the Elasticsearch search index are all projections built by those consumers. None of them is written inline by a mutation. A failed message is retried, and the search index can be rebuilt from PostgreSQL (see [Search](#search)); the activity log cannot be rebuilt from the facts, which are kept for seven days.
 
 This page describes that pipeline as it is implemented in `cmd/core`, `internal/adapter/nats`, `internal/app`, `internal/kind`, `internal/search`, `internal/adapter/search`, `internal/reporting` and `db/schema.sql`.
 
@@ -15,7 +15,9 @@ mutation tx ──► outbox row ──► relay ──► JetStream stream ALKE
                                                                           ├─ reporting      → Elasticsearch contribution index
                                                                           ├─ identity       → identity provider lifecycle
                                                                           ├─ matrix-device-revocation → Matrix device grants
-                                                                          └─ invitation_claim → membership invitations
+                                                                          ├─ invitation_claim → membership invitations
+                                                                          ├─ geocoding      → coordinates of a changed location
+                                                                          └─ vc-mentions, vc-replies → virtual contributor invocations
 ```
 
 ## The transactional outbox
@@ -30,7 +32,7 @@ A mutation enqueues its events through `Transaction.Enqueue` (`internal/adapter/
 2. It calls the SQL function `outbox_event_facts`, which overwrites declared payload fields with values observed in the database in that transaction (subject, parent, containing space, root space, post kind, attribution, actor and subject references). Caller-supplied values for those fields are discarded. A required observation that is missing aborts the transaction.
 3. For kinds bound to reporting, it freezes an event-time snapshot of the subject's ancestor chain and actor types into the payload.
 
-The row also records the request's correlation id, when there is one.
+The row also records the request's correlation id and the W3C trace parent of the producing span, when there are any.
 
 ### The `outbox` table
 
@@ -39,7 +41,8 @@ The row also records the request's correlation id, when there is one.
 | `id` | `bigint` identity. The business identity of the event for its whole life. |
 | `kind` | Wire kind, for example `post.published.v1`. |
 | `aggregate_id` | The entity the event is about; the platform id for global events. |
-| `correlation_id` | Request trace id; null for background work. |
+| `correlation_id` | Request correlation id; null for background work. |
+| `trace_parent` | W3C `traceparent` of the producing span; null for background work. |
 | `payload` | JSON object. |
 | `created_at` | Event time. |
 | `redelivery` | Transport retry generation, starting at 0. Only an operator replay increments it. |
@@ -62,17 +65,18 @@ A kind is a dot-separated lower-case name ending in `.v<n>` (`ValidOutboxKind` i
 
 The registry is loaded once at startup. There is no second list of kinds in Go: a kind the registry does not declare cannot be enqueued, and a binding names its handler by string.
 
-The seed declares these families:
+The seed declares 53 kinds, in these families:
 
 | Family | Kinds |
 |---|---|
 | Activity | `activity.calendar.event.created.v1`, `activity.callout.link.added.v1`, `activity.discussion.comment.v1`, `activity.memo.created.v1`, `activity.post.comment.v1`, `activity.subspace.created.v1`, `activity.update.sent.v1`, `activity.whiteboard.created.v1`, `activity.whiteboard.content.modified.v1`, `activity.whiteboard.framing.content.modified.v1` |
-| Content | `post.published.v1`, `post.response.created.v1`, `post.changed.v1`, `post.poll_voted.v1`, `post.poll_edited.v1`, `post.reaction_added.v1`, `forum.discussion.created.v1` |
+| Content | `post.published.v1`, `post.response.created.v1`, `post.changed.v1`, `post.poll_voted.v1`, `post.poll_edited.v1`, `post.reaction_added.v1`, `post.gallery_image_added.v1`, `forum.discussion.created.v1`, `about.location.changed.v1` |
 | Membership | `member.joined.v1`, `membership.requested.v1`, `membership.decided.v1` |
 | Messaging | `chat.message.changed.v1`, `chat.message.text.changed.v1`, `contact.message.v1` |
 | Identity | `identity.registered.v1`, `identity.email_verified.v1`, `identity.email_changed.v1`, `identity.password_changed.v1`, `identity.second_factor_changed.v1`, `identity.user_profile_removed.v1`, `identity.deactivate.v1`, `identity.reactivate.v1`, `identity.delete.v1`, `identity.matrix_device.revoke.v1` |
-| Platform | `space.created.v1`, `platform.role.changed.v1`, `platform.settings.changed.v1`, `template.defaults_cleared.v1` |
-| Documents | `access.changed.v1`, `document.opened.v1`, `document.viewed.v1`, `document.edited.v1`, `document.deleted.v1`, `collab.seed.v1`, `collab.reset.v1`, `file.copy.v1` |
+| Platform | `space.created.v1`, `space.content_edited.v1`, `platform.role.changed.v1`, `platform.settings.changed.v1`, `template.defaults_cleared.v1` |
+| Documents | `access.changed.v1`, `document.opened.v1`, `document.viewed.v1`, `document.edited.v1`, `document.deleted.v1`, `document.office_created.v1`, `document.office_replaced.v1`, `collab.seed.v1`, `collab.reset.v1`, `file.copy.v1` |
+| Virtual contributors | `ai.result.v1` |
 | Search | `entity.changed.v1`, `search.reindex.v1` |
 
 ## The relay
@@ -112,7 +116,8 @@ The message body is a JSON envelope:
 | `Nats-Msg-Id` | `<outbox id>:<redelivery>` — the broker deduplication key |
 | `Alkemio-Outbox-Id` | The outbox id |
 | `Alkemio-Outbox-Redelivery` | The redelivery generation |
-| Correlation header | The row's correlation id, when present; consumers restore it into their logging context |
+| `X-Correlation-ID` | The row's correlation id, when present; consumers restore it into their logging context |
+| `traceparent` | The row's trace parent, when present; consumers continue the trace from it |
 
 The connection retries indefinitely with a one-second wait. At startup, connecting and registering consumers retry transient broker failures with exponential backoff capped at 30 seconds.
 
@@ -124,7 +129,7 @@ The connection retries indefinitely with a one-second wait. At startup, connecti
 
 ### One durable consumer per capability
 
-At startup `serveWithOutbox` groups the registry's bindings by capability and creates one JetStream durable pull consumer for each, named after the capability and filtered to `alkemio.<kind>.*` for every kind bound to it. A capability has exactly one handler; core refuses to start if a capability declares two.
+At startup `serveWithOutbox` groups the registry's bindings by capability and creates one JetStream durable pull consumer for each, named after the capability and filtered to `alkemio.<kind>.*` for every kind bound to it. A capability has exactly one handler (two capabilities may share one); core refuses to start if a capability declares two.
 
 | Capability | Handler | Result |
 |---|---|---|
@@ -136,16 +141,19 @@ At startup `serveWithOutbox` groups the registry's bindings by capability and cr
 | `identity` | `identity.lifecycle` | Deactivate, reactivate and delete at the identity provider |
 | `matrix-device-revocation` | `matrix-device-revocation` | A Matrix device grant revoked after its token was revoked at the provider (see [Identity and sessions](identity-and-sessions.md#token-revocation)) |
 | `invitation_claim` | `membership.invitation_claim` | Pending invitations claimed by a newly registered or verified user |
+| `geocoding` | `geocoding` | Coordinates stored for an entity whose location changed (`about.location.changed.v1`) |
+| `vc-mentions` | `ai.invocation` | A virtual contributor invocation started from `chat.message.changed.v1` |
+| `vc-replies` | `ai.invocation` | The same handler, for the `ai.result.v1` fact that reports an invocation's outcome |
 
-`reporting` is disabled when no reporting index is configured, and `search` and `search-reindex` are disabled when no Elasticsearch URL is configured. A disabled capability gets no consumer and is left out of retention accounting.
+`reporting` is disabled when no reporting index is configured, `search` and `search-reindex` when no Elasticsearch URL is configured, and `notifications` when `NOTIFICATIONS_DISABLED=true`. A disabled capability gets no consumer and is left out of retention accounting. Core also runs a separate durable consumer, `vc-engine-completion`, on the subject `alkemio.ai.engine.completion` for the completions the AI engine publishes; those are not outbox facts.
 
-Consumer settings: explicit acknowledgement, `MaxAckPending = 1`, unlimited broker redelivery, and the backoff list from `capability_consumer_backoff` in `alkemio.yml` (default `[1s, 5s, 30s, 2m, 10m]`). A binding with `deliver_new` starts at messages published after the consumer was created; the others start from the beginning of the stream.
+Consumer settings: explicit acknowledgement, unlimited broker redelivery, and the backoff list from `capability_consumer_backoff` (required; `alkemio.yml` sets `[1s, 5s, 30s, 2m, 10m]`). A consumer takes one message at a time (`MaxAckPending = 1`), except `search`, which coalesces: it takes up to 100 at once and waits 30.25 seconds for an acknowledgement (its 250 ms window plus 30 seconds). `search-reindex` waits 30 minutes for one (`cmd/core/outbox.go`), so a full pass can finish before the broker redelivers. A binding with `deliver_new` starts at messages published after the consumer was created; the others start from the beginning of the stream.
 
-Each Collaboration instance has ephemeral consumers for `document.deleted.v1` and `access.changed.v1`.
+When Collaboration uses the PostgreSQL metadata store, each instance has an ephemeral consumer for `document.deleted.v1`, and, in the `authzeval` authorization mode, one for `access.changed.v1`.
 The first closes the deleted document’s room. The second rechecks live sessions for the affected actor or subtree through private Core requests of at most 100 pairs each and ends sessions that lose their held mode. If an ephemeral consumer is recreated, it resumes from its previous position.
-File replicas share the durable `wopi-access-change` consumer, created to receive only the facts published after it, and acknowledge after committing token deletions. Each File start also rechecks every stored token once, which covers the tokens issued before the consumer existed.
+When `WOPI_COLLABORA_URL` is set (which requires `NATS_URL`), File replicas share the durable `wopi-access-change` consumer, created to receive only the facts published after it, and acknowledge after committing token deletions. Each File start also rechecks every stored token once, which covers the tokens issued before the consumer existed.
 
-A fact whose handling fails is delivered again for as long as it fails, a second after the first failure and ever more slowly, to half a minute between deliveries. Both recheck clients (`FileCoreClient.LiveAccess`) ask a snapshot's pairs in document order, one batch after another. A batch Core answers with a failure leaves its pairs unchanged and the next batch is still asked. A batch Core does not answer at all, with no connection or after the client timeout, ends the asking: the remaining pairs stay unchanged and the fact is delivered again. Core weighs a call's pairs with one holders evaluation per group of documents asked about the same actors, so the combinations it evaluates are exactly the pairs asked. A statement has a cost of its own before it weighs anything, so the sessions of one actor on many documents share one statement instead of costing one each.
+A fact whose handling fails is delivered again for as long as it fails, a second after the first failure and ever more slowly (1, 2, 4, 8 and 16 seconds, then 30 seconds between deliveries). A fact whose payload is malformed is terminated instead. Both recheck clients (`FileCoreClient.LiveAccess`) ask a snapshot's pairs in document order, one batch after another. A batch Core answers with a failure leaves its pairs unchanged and the next batch is still asked. A batch Core does not answer at all, with no connection or after the client timeout, ends the asking: the remaining pairs stay unchanged and the fact is delivered again. How Core answers each batch is described in [Authorization](authorization.md#live-access-rechecks).
 
 The fact names the smallest scope that covers what changed: a credential an actor holds names the actor (`scope: actor`), a change under an entity names its subtree, and a change that reaches others through a credential an organization or space lends, or one whose reach is not known, names the platform and rechecks every live session. Parking a user, a virtual contributor or an account names the parked actor and its subtree; parking an organization names the platform. An invitation held by an organization or a virtual contributor lets its account's admins read the invited space while it is open, so every change of such an invitation's state, a parking that cancels it included, names the invited space's subtree.
 
@@ -155,16 +163,17 @@ Delivery is at least once and unordered across rows. Handlers are written so tha
 
 For each message the consumer (`internal/adapter/nats/consumer.go`):
 
-1. Decodes the envelope and the redelivery header. An undecodable message is quarantined, never retried into a handler.
+1. Decodes the envelope and the redelivery header. An undecodable message never reaches a handler.
 2. Reads the current `redelivery` of the source row from the database.
    - If the row's generation is newer than the message's, the message is superseded and acknowledged.
-   - If it is older, the message is invalid and quarantined.
-   - If the row is gone, the message is quarantined, unless the binding's policy is `destination_receipt` and the handler confirms the effect was already applied, in which case it is acknowledged. The activity handler acknowledges a missing retained source immediately, since the event has no remaining payload to materialize.
+   - If it is older, the message is invalid.
+   - If the row is gone, the message is invalid, unless the binding's policy is `destination_receipt` and the handler confirms the effect was already applied, in which case it is acknowledged.
    - If the database read fails, the message is negatively acknowledged with the backoff delay.
+   - The activity handler reads its source row itself, so this check runs for it only from the sixth delivery on. It acknowledges a missing source at once, logging a `source_missing` warning, since the event has no remaining payload to materialize.
 3. Calls the handler. Success is double-acknowledged.
-4. On failure, negatively acknowledges with the delay for that delivery number. A message gets five delivery attempts; on the fifth failure, or any later delivery, it is quarantined.
+4. On failure, or for a message marked invalid above, negatively acknowledges with the delay for that delivery number. A message gets five delivery attempts; on the fifth, or any later delivery, it is quarantined.
 
-**Quarantine** writes a dead letter and then acknowledges. A dead letter is an `audit_entry` row with category `outbox` and action `dead_letter`, holding the capability, subject, outbox id, redelivery and a reason; the payload is not copied. Its id is a deterministic UUID derived from capability, outbox id and redelivery, so repeated quarantine of the same attempt writes one row. If the dead letter cannot be stored, the message is negatively acknowledged and tried again later, so a message is never dropped without a record.
+**Quarantine** writes a dead letter and then acknowledges. A dead letter is an `audit_entry` row with category `outbox` and action `dead_letter`, holding the capability, the NATS subject, the outbox id, the redelivery and a reason, with the fact's aggregate as the entry's subject; the payload is not copied. A message that could not be decoded has no outbox id: its entry holds the stream and sequence instead. The id is a deterministic UUID derived from the capability, outbox id and redelivery (or stream and sequence), so repeated quarantine of the same attempt writes one row. If the dead letter cannot be stored, the message is negatively acknowledged and tried again later, so a message is never dropped without a record.
 
 ### Coalescing consumers
 
@@ -172,23 +181,25 @@ The `search` consumer runs in coalescing mode. After the first message it keeps 
 
 ### Operator replay
 
-`ops(command: "outbox-replay", args: {ids: [...], capability: "..."})` republishes dead-lettered rows. It requires the `PLATFORM_OPERATIONS_ADMIN` privilege on the platform. In one transaction it checks that the kind and capability are declared replayable, that the row is still within its publication deadline, that the row is published, and that a dead letter exists for the current attempt; it then increments `redelivery`, clears `published_at` and appends a `platform_operations` audit entry. The relay publishes the row again under a new message id. Every capability bound to the kind receives the replay, which is why a kind is replayable only when all its bindings declare `replay`.
+`ops(command: "outbox-replay", args: {ids: ["<outbox id>"], capability: "<capability>"})` republishes dead-lettered rows. It requires the `PLATFORM_OPERATIONS_ADMIN` privilege on the platform. In one transaction it checks that the kind and capability are declared replayable, that the row is still within its publication deadline, that the row is published, and that a dead letter exists for the current attempt; it then increments `redelivery`, clears `published_at` and appends a `platform_operations` audit entry. The relay publishes the row again under a new message id. Every capability bound to the kind receives the replay, which is why a kind is replayable only when all its bindings declare `replay`.
 
 ### Retention of published rows
 
-A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older than the kind's lifetime since publication, up to 1,000 due rows a sweep, found in one read of the published-row index and taken in no particular order: every due row goes in some sweep. The seed gives every kind seven days, except the security commands, which never expire. The normal expiry of a published event writes no audit entry; only a row whose notification intake never completed is an abandonment, and the sweep writes its `outbox`/`abandoned` audit entry in the same transaction. The same sweep deletes finished AI invocations once the longest lifetime has passed since they finished: their result's message has expired by then.
+A periodic sweep (`SweepExpiredPublishedOutbox`, every `SWEEPER_INTERVAL_S` seconds, 60 by default) deletes published rows older than the kind's lifetime since publication, at most 1,000 rows in all per run, found in one read of the published-row index and taken in no particular order: every due row goes in some sweep. The seed gives every kind seven days, except the security commands, which never expire. The normal expiry of a published event writes no audit entry; only a row whose notification intake never completed is an abandonment, and the sweep writes its `outbox`/`abandoned` audit entry in the same transaction. The same sweep deletes finished AI invocations once the longest lifetime has passed since they finished: their result's message has expired by then.
 
 ## Activity
 
-The `activity` table is an append-only event log in one table, read through its scope, actor, subject and time-ordered indexes (S25-ACTIVITY-ONE-TABLE). Feeds are computed at read time from it; there are no per-user feed tables. It is kept with no retention (A1, user 2026-10-23: “A1: keep axtivity history”).
+The `activity` table is an append-only event log in one table, read through its scope, actor, subject and time-ordered indexes. Feeds are computed at read time from it; there are no per-user feed tables. Activity is kept indefinitely: no retention policy applies and no job deletes rows by age. A row is removed only when its subject, scope or root entity is deleted, and the display facts of an erased actor are dropped from its payload, so the feed shows a placeholder.
 
-The `activity.materialize` handler re-reads the source outbox row, verifies that the message matches it, redacts erased actor facts from the payload, and inserts one row whose `id`, `type`, `actor_id`, `subject_id`, `scope_id` (containing space) and `root_id` (top-level space) come from the SQL function `activity_projection`. The insert is skipped when the row already exists, when a referenced entity is gone, or when the kind's activity retention has passed. The handler reports the outcome as `applied`, `duplicate`, `invalid`, `not_selected` or `activation_age_exceeded`. After commit a `created` live signal goes to the spaces above the scope.
+The `activity.materialize` handler re-reads the source outbox row, verifies that the message matches it, redacts erased actor facts from the payload, and inserts one row whose `id`, `type`, `actor_id` and `subject_id` come from the SQL function `activity_projection`. For content under a callout, `scope_id` (the containing space) and `root_id` (the top-level space) are resolved from the subject's ancestry at insert time; for everything else they come from the function. The insert is skipped when the row already exists or when a referenced entity is gone. The handler reports the outcome as `applied`, `duplicate`, `invalid`, `not_selected` or `activation_age_exceeded`; the last occurs only for a kind whose binding declares a maximum age, and no shipped kind does (every activity kind is `all-retained`). When a row was inserted, a `created` live signal goes to the scope space and every space above it after commit.
 
 Kinds bound to `activity` include the `activity.*` family, `post.published.v1`, `post.response.created.v1` and `member.joined.v1`. Creating a text response or task under a published post in a space records `post-created` activity.
 
 The two whiteboard content kinds are enqueued by the collaboration service's save, not by a GraphQL mutation. A live editing connection is noted the first time it changes a whiteboard; the next save records the document's new version and, in the same transaction, one fact per noted connection, attributed to that connection's editor (`SaveCollaborationDocument` in `internal/adapter/postgres/collaboration.go`). `activity.whiteboard.framing.content.modified.v1` is for a whiteboard that is a callout's content, `activity.whiteboard.content.modified.v1` for one that is a response. A save attempt carries its editors once, so a failed save records no activity for them.
 
 The GraphQL queries `activity` and `spaceActivity` (`internal/adapter/graphql/schema/notifications.graphql`) page over the table with a cursor of `(created_at, row id)`. The read runs inside the caller's read scope and the database marks each candidate row visible or not for that caller; only visible rows are returned, and a page made entirely of hidden rows still advances the cursor. When `totalCount` is selected, the same statement counts the rows the caller may see that match the filters, independent of the cursor.
+
+Without a total, the read looks back from the cursor in time windows of whole UTC months (the cursor's month, then 1, 2, 4 and more months) until the page is full; where a window boundary falls never changes the answer. For a feed over more than one space, the first two one-month windows read an index led by the UTC month (`idx_activity_month`), where one month's rows of every space lie together, so a window costs about one index probe instead of one per space. The page's own rows are read from that index too, but only when they fall in one month and come from more than one space. Wider windows, single-space feeds and single-space pages read the per-space index (`ReadActivityPage` in `internal/adapter/postgres/queries/activity_read.sql`).
 
 ## Notifications
 
@@ -202,27 +213,31 @@ A notification purpose is an `attribute_type` row with `kind = 'notification'`. 
 | `channels` | Subset of `inapp`, `email`, `push` |
 | `defaults` | Whether each channel is on when the user has not chosen |
 | `locked` | Channels the user cannot change |
-| `source_kinds` | The outbox kinds that can produce it |
+| `source_kinds` | The outbox kinds that can produce it; absent on the four purposes sent through a fixed e-mail route (an e-mail address change, and an organization or space invitation to a user not yet on the platform) |
 | `debounce` | Per channel: `mode` (`immediate`, `leading` or `digest`) with `quiet` and `max` in seconds |
 | `channels_by_actor_kind` | Channel restrictions by recipient type; guests receive none |
 | `support_fallback` | Whether an email may go to the platform support address when there is no other destination |
 | `source_privilege` | The privilege a recipient must hold on the fact's aggregate and the source of an inbox notice. The default is `READ`. |
 
-`db/notification-catalog.tsv` lists the user-facing purposes with their category, channels and defaults, and is read by the test fixtures in `internal/testkit`. Clients read the live registry through the `notificationKinds` query.
+`db/notification-catalog.tsv` is a reference listing of the user-facing purposes with their category, channels and defaults; no code or test reads it, and the rows in `db/seed/attributes/attribute_type.tsv` are the source. Clients read the live registry through the `notificationKinds` field of the `config` query.
 
-For example, `post.published.v1` produces `post_published`, `member.joined.v1` produces `member_joined` and two others, and `chat.message.changed.v1` produces `mention`, `comment_reply`, the conversation-message purposes and several more, and `chat.message.text.changed.v1` (an edit) produces `mention`.
+For example, `post.published.v1` produces `post_published`, `member.joined.v1` produces `member_joined` and three others, and `chat.message.changed.v1` produces `mention`, `comment_reply`, the conversation-message purposes and several more, and `chat.message.text.changed.v1` (an edit) produces `mention`.
 
-Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email.
+Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email. In the seed a direct conversation digests push after 5 seconds of quiet (60 at most) and e-mail after 300 (1,800 at most); a group conversation digests push after 5 seconds (120 at most) and e-mail after 1,200 (3,600 at most). The reaction e-mail is `leading` with 300 seconds of quiet. Conversation digests default to push on and e-mail off.
 
-Five purposes declare `source_privilege: READ_META`. Four are membership notices (`invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined`, which also carries the declined-application notice). They reach invitees, admins of an invited organization or virtual contributor, and declined applicants who can see the space card. For a top-level space, the invitee role grants `READ` only when the space inherits rights. A declined application grants no role.
+Five purposes declare `source_privilege: READ_META`. Four are membership notices (`invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined`, which also carries the declined-application notice). They reach invitees, admins of an invited organization, admins of the account that hosts an invited virtual contributor, and declined applicants who can see the space card. For a top-level space, the invitee role grants `READ` only when the space inherits rights. A declined application grants no role.
 
 The fifth purpose, `platform_admin_space_created`, reaches platform Support and License Managers who can see the new space's metadata, including when the space is private.
 
-Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. A stored one is deleted when a role change (demotion, leaving, removal) leaves its recipient without `GRANT` on the organization, and when the recipient or the organization is parked; getting the role back restores nothing. Support fallback for applications still routes to the configured email destination.
+Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. A stored one is deleted when a role change (demotion, leaving, removal) leaves its recipient without `GRANT` on the organization, and when the recipient or the organization is parked; getting the role back restores nothing. Organization applications and organization invitations to a space fall back to the e-mail address in `core.notifications.organization_invitations.support_email` (or `NOTIFICATIONS_ORGANIZATION_INVITATION_SUPPORT_EMAIL`) when the organization has no active admin; Core refuses to start if that address is empty while such a purpose is active. The in-app payload of an organization invitation decision carries `withheld_roles`, the names of the offered roles that were not given, and omits it when every offered role was given; space, user and virtual contributor decisions name the role in e-mail only.
 
 A mention of an organization (`organization_mention`) and a message to it (`organization_message`) reach its admins and owners, once per person. The other organization notices go to its admins only.
 
 When an administrator approves a space application or adds a member directly, the member-joined notice goes to the other space admins on their enabled channels. The new member still gets their own welcome according to their notification preferences.
+
+The notice for a platform role change, `platform_admin_user_global_role_changed`, has its audience and defaults under [Platform roles and administration](actors-and-membership.md#platform-roles-and-administration). When a user's profile is removed, `platform_admin_user_profile_removed` (from `identity.user_profile_removed.v1`) reaches the users who hold `users-admin` on the platform, except the operator who removed it (`internal/kind/notification_outcomes.go`).
+
+The notices for chat messages, mentions and replies follow the rules in [Messaging and Matrix](messaging-and-matrix.md#mentions): a muted conversation silences its digests and group-chat mentions for that member (comment and update rooms are not affected by mute), and a message of kind `m.notice` raises no notification.
 
 ### Intake
 
@@ -232,32 +247,32 @@ The `notifications.intake` handler (`MaterializeNotification` in `internal/adapt
 2. **Resolve.** For each purpose whose `source_kinds` contains the fact's kind, the purpose's Go handler (`internal/kind/notification*.go`, registered with `RegisterNotification`) reads current state and returns an audience and a renderer. An audience is a set of named recipients, the holders of given roles on a resource, or a declared audience, minus exclusions such as the acting user.
 3. **Decide.** One SQL statement (`NotificationRecipientDecisions`) expands the audiences into recipients. It keeps only actors that are not parked and for whom the authorization check grants the purpose's `source_privilege` (`READ` by default) on the fact's aggregate, evaluated as that recipient and decided per purpose, so one recipient can be kept for one purpose of a fact and withheld from another. It joins each recipient's stored preferences and remaining push allowance.
 4. **Select channels.** A channel is used when the purpose offers it, the recipient's preference (or the default) enables it, the recipient's actor kind allows it, and — for email — the recipient has an address.
-5. **Schedule.** `immediate` channels proceed. `leading` and `digest` channels go through a per-recipient window state that decides whether they proceed now; a digest that falls due is rendered later by the delivery worker.
+5. **Schedule.** `immediate` channels proceed. A `leading` channel sends the first notice and drops the rest until `quiet` seconds have passed. A `digest` channel never sends at intake: it records a pending window per recipient, and the delivery worker renders the digest once `quiet` seconds pass without a new notice, or `max` seconds after the first.
 6. **Render and store.** The renderer produces the per-channel payload. In-app rows go to `notification`; email and push rows go to `notification_delivery`. An `inbox` live signal is sent to each recipient after commit.
 
-If the source or its sender has been removed or erased by the time intake runs, the fact is suppressed and logged rather than failed. A fact that removes a chat message deletes the notification rows produced for that message.
+If the source or its sender has been removed or erased by the time intake runs, the fact is suppressed and logged rather than failed. A fact that removes a chat message deletes the in-app rows produced for that message and suppresses its queued e-mail and push rows with `source_removed`.
 
 ### Recipient preview
 
-`notificationRecipients(eventData: {sourceKind, purpose, entityId, triggeredBy, context}, first, after)` answers who would be notified by a fact without enqueuing it (`internal/app/notification_preview.go`, `internal/adapter/postgres/notification_preview.go`). It requires `PLATFORM_SETTINGS_ADMIN` on the platform and `READ` on `entityId`. `sourceKind` is an outbox kind, `entityId` its aggregate and `context` its payload, which must satisfy the kind's schema. The query runs the resolve, decide and channel-selection steps of intake against current state, writes nothing, and returns the recipients per channel (`emailRecipients`, `inAppRecipients`, `pushRecipients`) as id and display name, optionally narrowed to one `purpose`. Pages are ordered by recipient id and continue from a sealed cursor bound to the same arguments.
+The `notificationRecipients` query (its `eventData` input names `sourceKind`, `purpose`, `entityId`, `triggeredBy` and `context`, and it pages with `first` and `after`) answers who would be notified by a fact without enqueuing it (`internal/app/notification_preview.go`, `internal/adapter/postgres/notification_preview.go`). It requires `PLATFORM_SETTINGS_ADMIN` on the platform and `READ` on `entityId`. `sourceKind` is an outbox kind, `entityId` its aggregate and `context` its payload, which must satisfy the kind's schema. The query runs the resolve, decide and channel-selection steps of intake against current state, writes nothing, and returns the recipients per channel (`emailRecipients`, `inAppRecipients`, `pushRecipients`) as id and display name, optionally narrowed to one `purpose`. Pages are ordered by recipient id and continue from a sealed cursor bound to the same arguments.
 
 ### In-app inbox
 
 `notification` holds one row per recipient per fact per purpose, partitioned by month on `created_at`.
 
 - The id is deterministic: a UUIDv5 of the recipient and `<outbox id>:<purpose>`. `created_at` is the event time. Redelivering or replaying a fact therefore writes the same rows.
-- `payload` is frozen at intake (names, titles, references).
+- `payload` is frozen at intake: typed references (`refs` to the actors, spaces, posts, rooms, messages, organizations and requests involved) and a few small fields (`emoji`, `role_changes`, `outcome`, `chat_name`, `withheld_roles`). The one exception is the profile-removed notice, which holds its text. Names and titles are read when the notice is displayed. `messageText` is the current text of the comment or update the notice points to (the newest edit; a redacted message has none) and `messageMediaKind` is `IMAGE` or `FILE` for an attachment; each is read only when selected.
 - `state` is `unread`, `read` or `archived`; marks are the recipient's own data.
 
 A notice is listed only while its reader still holds the purpose's source privilege on each referenced space and room. A purpose that declares its source privilege uses organization references when the payload has no space reference. A contact-message notice also requires `READ` on the message's scope. Losing the privilege hides the notice without deleting it.
 
-Clients use `notifications` (paged; filterable by category, by state and by the source's own space as the payload's space reference names it; archived rows hidden unless the state filter names them), `viewer.unread` (unread counts in total, by category and by space), `markNotifications`, and the `notificationsUnreadCount` subscription. All of them read the retained inbox below, so a filter or count never reads past it. The inbox is the caller's own; an anonymous caller gets an empty page. A notification's `actor`, `space` and `subject` are the first actor, space and post its payload references. When selected, the page reads them once for all its rows, each under the reader's own privileges, so an inline poll or document card needs no read per notification; one the reader cannot see is null.
+Clients use `notifications` (paged, `first` from 1 to 100 and 20 by default; filterable by category, by state and by the source's own space as the payload's space reference names it; archived rows hidden unless the state filter names them), `viewer.unread` (unread counts in total, by category and by space; a notice counts under every space its payload names, and one naming no space counts in the total and by category only), `markNotifications`, and the `notificationsUnreadCount` subscription. `markNotifications` with `ids` sets any state, and `UNREAD` clears `readAt`; without `ids` it accepts only `READ` and marks every unread notice, optionally those of the given categories. An anonymous caller is refused. All of them read the retained inbox below, so a filter or count never reads past it. The inbox is the caller's own; an anonymous caller gets an empty page. A notification's `actor`, `space` and `subject` are the first actor, space and post its payload references. When selected, the page reads them once for all its rows, each under the reader's own privileges, so an inline poll or document card needs no read per notification; one the reader cannot see is null. That card read (`ReadCardFaces`) is generated from the same face template as every other keyed face read (`ReadKeyedFaces`, `internal/adapter/postgres/page_queries/keyed_faces.gen.sql.in`), so each face is defined once; it leaves out only the parts a card page cannot use, which keeps its plan small.
 
-An inbox keeps the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient). Intake keeps the size: after adding rows, it keeps each of those recipients' newest rows up to the cap. The sweep removes rows past the age and creates partitions ahead of time. The operator command `prune-notifications` applies both limits to every inbox. A read of the inbox reads each distinct purpose of its retained rows once and checks all their sources in one authorization batch, so every page and filter of one inbox costs the same.
+An inbox keeps the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient). Intake keeps the size: after adding rows, it keeps each of those recipients' newest rows up to the cap. The sweep removes rows past the age and creates partitions ahead of time. The operator command `ops(command: "prune-notifications")` applies both limits to every inbox; it needs `PLATFORM_OPERATIONS_ADMIN` and records the two removal counts (outside the retention period, over the per-user limit) in an audit entry. A read of the inbox reads each distinct purpose of its retained rows once and checks all their sources in one authorization batch, so every page and filter of one inbox costs the same.
 
 ### Preferences
 
-`notification_preference` stores a user's channel choice per purpose only where it differs from the purpose's defaults; an absent row means the defaults apply. Preferences are read at intake.
+`notification_preference` stores a user's channel choice per purpose only where it differs from the purpose's defaults; an absent row means the defaults apply. Preferences are read at intake. Only users have preferences. A user writes them with `setSettings`, giving the user as `id`, `namespace: "core"`, `name: "notification_prefs"` and as `value` a map of purpose to channel booleans; the write needs `UPDATE` on the user and is a patch, so omitted purposes and channels keep their choice. A choice equal to the default deletes the row. An unknown purpose or channel, or a locked channel set away from its default, is refused.
 
 ### External delivery
 
@@ -274,10 +289,10 @@ The delivery worker (`NotificationDeliveryWorker` in `internal/app/notification_
 | `sending` | Waiting for an attempt, in an attempt, or waiting to retry after `provider_failed` |
 | `sent` | The provider accepted it |
 | `sent_unknown` | The attempt ended without a known result; it is retried |
-| `suppressed` | Deliberately not sent: `source_or_actor_erased`, `sender_erased`, `endpoint_gone` or `email_blacklisted` |
+| `suppressed` | Deliberately not sent: `source_or_actor_erased`, `source_removed` (a chat message removed), `sender_erased`, `endpoint_gone` or `email_blacklisted` |
 | `dead_letter` | Given up: `exhausted` (attempt limit) or `expired` (too old) |
 
-The platform configuration sets the attempt limit (5) and the maximum delivery age (24 hours). An attempt with no recorded result after 10 minutes is reclaimed as `sent_unknown`. Reaching `sent`, `suppressed` or `dead_letter` clears the stored destination and rendered payload. A sweep deletes final rows by their own age, in bounded batches: dead letters after `retention.dead_letter_days`, sent push rows after the 30-day iOS badge window, and other sent or suppressed rows once they are older than the longest event lifetime, when no event can still be delivered. The transport receives a stable provider key derived from the row key, so a provider that supports idempotency keys can collapse a repeated send.
+The platform configuration sets the attempt limit (5 in the seed; the table allows at most 5) and the maximum delivery age (24 hours). An attempt with no recorded result after 10 minutes is reclaimed as `sent_unknown`. Reaching `sent`, `suppressed` or `dead_letter` clears the stored destination and rendered payload. A sweep deletes final rows by their own age, in bounded batches: dead letters after `retention.dead_letter_days` (7 days in the seed), sent push rows after the 30-day iOS badge window, and other sent or suppressed rows once they are older than the longest event lifetime, when no event can still be delivered. The transport receives a stable provider key derived from the row key, so a provider that supports idempotency keys can collapse a repeated send.
 
 Transports are configured per deployment (`cmd/core/notification_transports.go`):
 
@@ -294,17 +309,25 @@ Core refuses to start when a purpose bound to an active fact uses email and SMTP
 
 `push_subscription` holds a user's devices: a declared transport, a unique endpoint, the Web Push key pair for browser subscriptions, a status (`active`, `disabled`, `expired`) and a last-active time. Clients manage them with `subscribePush`, `unsubscribePush`, `enablePush` and `viewer.pushSubscriptions`.
 
-Browser subscriptions require base64url keys that decode to a 65-byte `p256dh` public key and a 16-byte `auth` secret. Invalid keys return `VALIDATION` before the subscription is saved. [RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)
+`transport` is `webpush`, `apns` or `fcm`, and an endpoint is at most 2048 characters. A browser endpoint must be an `https` address and carry `keys`: base64url values that decode to a 65-byte `p256dh` public key and a 16-byte `auth` secret ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)). A native token (`apns` or `fcm`) carries no keys. Invalid keys return `VALIDATION` before the subscription is saved, and an endpoint already held by a device of the other class is refused as a conflict. Each user keeps at most `notifications.push.max_subscriptions_per_user` devices per class (10 in the seed); subscribing deletes the oldest others of that class.
 
-A push delivery is sent to every active device of the recipient and counts as delivered when at least one device accepts it. A device whose endpoint reports gone is marked accordingly. Push to one recipient is limited per minute (10 in the seed); digest pushes are not counted against the limit. Browser devices that are expired or inactive for the configured period (30 days) are removed by the sweep. iOS pushes carry a badge count of pushes sent since the user last called `resetPushBadgeCount`.
+`unsubscribePush` disables a browser device (status `disabled`) and deletes a native one. `enablePush` re-activates a disabled browser device and is refused for a native one. Parking a user disables its active devices.
+
+A push delivery is sent to every active device of the recipient and counts as delivered when at least one device accepts it. How a device is found gone depends on its transport (`internal/adapter/push/`): Web Push treats `404` and `410` from the endpoint as gone, and the browser device becomes `expired`; APNs treats `410`, or `400` with reason `BadDeviceToken`, as gone, and the native device is deleted. FCM recognises no gone answer: any non-success is a provider failure, and the device stays. The delivery's result combines its devices (`cmd/core/notification_transports.go`): any device that accepts makes it delivered; otherwise any provider failure makes it a failure, retried until its attempts run out; when every device is gone, or the recipient has no active device at all, it is suppressed as `endpoint_gone`, without a retry. Browser devices that are expired or inactive for the configured period (30 days) are removed by the sweep; the sweep never reads native devices or `disabled` browser devices.
+
+The allowance for push to one recipient is `notifications.push.max_per_minute` (10 in the seed) minus the non-digest push rows created for them in the current clock minute. A push over the allowance is not created; the in-app and e-mail rows of the same fact are unaffected. Digest pushes are rendered when due and are neither counted nor limited.
+
+A push payload is `{title, body, url}` and an optional `tag`. Chat digest pushes carry the tag `messaging-digest-<room kind>`, and a callout reaction carries `SPACE_COLLABORATION_CALLOUT_REACTION:<post id>`. Web Push sends the payload as stored, with a time to live of four weeks, and the service worker applies the tag. FCM passes the tag as the Android notification tag, so a newer push replaces the older one. APNs sends the title, body, url and badge only, with no collapse identifier, so iOS does not replace an earlier push. The iOS badge is the number of `sent` push deliveries to the recipient since the last `resetPushBadgeCount`, within the 30-day window, counting the push being sent. Core sets no payload size limit and does not truncate a payload.
 
 ## Contribution events
 
-When `ELASTIC_INDEX_ACTIVITY_NAME` is set, the `reporting` capability (`internal/reporting`) writes contribution documents to that Elasticsearch index. It consumes, among others, `member.joined.v1`, `post.published.v1`, `post.response.created.v1`, `post.poll_voted.v1`, `post.poll_edited.v1`, `chat.message.changed.v1`, `activity.subspace.created.v1`, `activity.calendar.event.created.v1` and the `document.*` usage facts.
+When `ELASTIC_INDEX_ACTIVITY_NAME` is set, the `reporting` capability (`internal/reporting`) writes contribution documents to that Elasticsearch index. It consumes `member.joined.v1`, `post.published.v1`, `post.response.created.v1`, `post.gallery_image_added.v1`, `post.poll_voted.v1`, `post.poll_edited.v1`, `chat.message.changed.v1`, `activity.subspace.created.v1`, `activity.calendar.event.created.v1`, `space.content_edited.v1` and the document usage facts `document.opened.v1`, `document.viewed.v1`, `document.edited.v1`, `document.office_created.v1` and `document.office_replaced.v1`.
+
+Configuration is checked at startup. The index name must match `^[a-z0-9][a-z0-9._-]*$`. `ELASTICSEARCH_URL` (an absolute `http` or `https` URL without credentials, query or fragment), `ELASTICSEARCH_API_KEY` and an explicit `ENVIRONMENT` are required: Core's own default environment is deliberately not used, since it names the documents' environment. `ELASTIC_TLS_CA_CERT_PATH` optionally names a PEM file to trust. A write has a 10-second timeout, and a document's `@timestamp` is the time it is written.
 
 Each fact maps to one or more typed documents such as `SPACE_JOINED`, `SUBSPACE_CREATED`, `CALLOUT_CREATED`, `CALENDAR_EVENT_CREATED` or `POLL_VOTE_CONTRIBUTION`, carrying the subject id and name, the space, the author fields, the environment and a timestamp. Names and types come from the snapshot frozen into the payload at enqueue time, not from current state, so a later rename or deletion does not change what is reported.
 
-Every document has a deterministic id (`phoenix:<environment>:<key>:<type>`) and is written create-only. A conflict answer means it was written before and counts as success, which makes redelivery safe.
+Every document has a deterministic id (`phoenix:<environment>:<key>:<type>`), where `<key>` is the outbox row id, except that a published callout is keyed on its post so a re-publication is refused as already written; a whiteboard or memo contribution adds `:<actor id>`. It is written create-only. A conflict answer means it was written before and counts as success, which makes redelivery safe.
 
 ## Search
 
@@ -316,7 +339,7 @@ The search index holds nothing that is not derived from PostgreSQL. Every write 
 - index writes carry no version;
 - deleting the index loses nothing: a full pass rebuilds it from the database.
 
-Search is on when `ELASTICSEARCH_URL` is set; core then also requires `COLLAB_EDIT_URL` and `FILE_INTERNAL_URL`, the private addresses it reads document text from, and refuses to start without them. The client (`internal/adapter/search/index.go`) uses an optional API key and an optional CA certificate as the only trust root. Every call has a 10-second timeout and client retries are disabled. Building the client contacts nothing, so core starts and serves while Elasticsearch is down.
+Search is on when `ELASTICSEARCH_URL` is set; core then also requires `COLLAB_EDIT_URL` and `FILE_INTERNAL_URL`, the private addresses it reads document text from, and refuses to start without them. The client (`internal/adapter/search/index.go`) uses an optional API key (`ELASTICSEARCH_API_KEY`) and an optional CA certificate (`ELASTIC_TLS_CA_CERT_PATH`) as the only trust root. Every call has a 10-second timeout and client retries are disabled. Building the client contacts nothing, so core starts and serves while Elasticsearch is down.
 
 Writes and reads use different names (`internal/adapter/search/alias.go`):
 
@@ -325,7 +348,7 @@ Writes and reads use different names (`internal/adapter/search/alias.go`):
 | `phoenix-entities-v<mapping version>` | The physical index for the compiled mapping. Every write, count and sweep goes to it. |
 | `phoenix-entities` | An alias with exactly one target. Every query reads through it. |
 
-On first use core creates the physical index and, when the alias does not exist, points it at `phoenix-entities-v1` if that index exists and at the compiled index otherwise. The alias moves to the compiled index only at the end of a full pass (see [Full pass and reconcile](#full-pass-and-reconcile)), so queries keep reading the previous index while a new one fills. `deploy/elasticsearch/search-api-key.json` is the API key definition: read and alias management on the alias and the earlier indices, and write access to the current one.
+The mapping version is `3`, so the compiled index is `phoenix-entities-v3`. On first use core creates the physical index and, only when the alias does not exist, points it at `phoenix-entities-v1` if that index exists and at the compiled index otherwise. Startup never moves an existing alias: it moves to the compiled index only at the end of a full pass (see [Full pass and reconcile](#full-pass-and-reconcile)), so queries keep reading the previous index while a new one fills. Core never deletes an earlier index. `deploy/elasticsearch/search-api-key.json` is the API key definition: `manage`, `read` and `view_index_metadata` on the alias and the earlier indices, and `create_index`, `index`, `delete` and `maintenance` as well on the current one.
 
 ### What is indexed
 
@@ -338,9 +361,9 @@ The mapping (`internal/adapter/search/mapping.go`) is strict — unknown fields 
 | `depth` | byte | For a space, the number of spaces above it |
 | `ancestors` | keyword | Ids of every ancestor |
 | `stage_id` | keyword | The stage of the containing callout |
-| `display_name`, `tagline`, `description`, `location`, `tags` | text | Profile text, each truncated to 32 KiB |
+| `display_name`, `tagline`, `description`, `location`, `tags` | text | Profile text; `display_name`, `tagline` and `description` are each truncated to 32 KiB, `location` and `tags` are not |
 | `why`, `who` | text | A space's purpose texts, each truncated to 32 KiB |
-| `content` | text | The body of a document, or the text of a chat message |
+| `content` | text | The body of a document, or the text of a chat message (a message's text is truncated to 32 KiB) |
 | `message_ts`, `message_revision` | long, keyword | For a chat message: its timestamp and the id of the revision whose text is indexed |
 
 Which entities are indexed is declared by the seeded `search_categories` choice set. Each category is a set of `(entity type, kinds, position)` tuples:
@@ -350,10 +373,10 @@ Which entities are indexed is declared by the seeded `search_categories` choice 
 | `spaces` | Spaces |
 | `collaboration-tools` | Posts placed directly under a space (callouts), of the listed kinds |
 | `framings` | Content documents of a callout |
-| `contributions` | Text posts under a callout, and content documents of such responses |
+| `contributions` | Text posts under a callout, and the content documents of any post under a callout |
 | `contributors` | Users and organizations |
 
-An entity is not indexed when it is a tombstone, is template-authoring content, has a type excluded from search listing, or matches no tuple. For spaces and actors the indexed text fields are fields their public face discloses.
+An entity is not indexed when it is a `tombstone`, is template-authoring content, has a type excluded from search listing, is a user with a service profile (for the types that exclude those), or matches no tuple. For spaces and actors the indexed text fields are fields their public face discloses. A space removed with `deleteSpace` keeps its `space` type under the tombstones umbrella ([Data model](data-model.md#the-tombstones-umbrella)); search never shows it, because a hit is shown only to a reader with a privilege on it, and nobody holds one below the umbrella.
 
 Two kinds of entry are indexed outside the categories:
 
@@ -370,7 +393,7 @@ The `content` of a document entry is read, at indexing time, from the service th
 | Whiteboard (`excalidraw`) | Collaboration, `GET /internal/whiteboards/{id}/search-text`: the text elements of the saved scene, deleted ones left out (`cmd/collaboration/internal/domain/service/whiteboard_search_text.go`) | 32 KiB |
 | Office document or PDF | File, `GET /internal/blob/{hash}/search-text?mime=`: text extracted from the stored file (`cmd/file/document_search_text.go`) | 1,000,000 UTF-16 code units |
 
-File extracts text from PDF, CSV, RTF, Word, Excel, PowerPoint and OpenDocument text, spreadsheet and presentation files. A source file over 15 MiB or of another type has no body text. Each read has a 5-second timeout. A body that cannot be read is indexed as empty, with a warning in the log; the entry itself is still written.
+File extracts text from PDF (`application/pdf`), CSV, RTF (`application/rtf` and `text/rtf`), Word, Excel and PowerPoint (`.docx`, `.xlsx`, `.pptx`) and OpenDocument text, spreadsheet and presentation files (`.odt`, `.ods`, `.odp`). A source file over 15 MiB or of another type has no body text; the older binary Office formats answer 415. Each read has a 5-second timeout. A body that cannot be read is indexed as empty and the entry itself is still written. A `404`, `413` or `415` answer is silent; a warning is logged only for a transport failure or any other status.
 
 ### How facts keep the index current
 
@@ -381,7 +404,7 @@ The `search` capability is bound to `entity.changed.v1`, `space.created.v1`, `ac
 - `entity.changed.v1` names the subjects in its payload, some flagged as subtrees;
 - any other bound kind names its aggregate.
 
-`Service.Reconcile` (`internal/search/reconcile.go`) then, for the distinct targets of a coalescing window:
+`Service.Reconcile` (`internal/search/search.go`, planning in `internal/search/reconcile.go`) then, for the distinct targets of a coalescing window:
 
 1. reads the targets from the database in one query;
 2. for a target that is gone or a tombstone, deletes its entry and every entry naming it as an ancestor;
@@ -398,12 +421,12 @@ A build-time gate, `tools/gates/check_search_facts.py`, keeps the fact coverage 
 
 ### Full pass and reconcile
 
-A full pass is the outbox command `search.reindex.v1`, handled by the `search-reindex` consumer with a 30-minute acknowledgement wait (`internal/search/pass.go`):
+A full pass is the outbox command `search.reindex.v1`, handled by the `search-reindex` consumer (`internal/search/pass.go`), whose acknowledgement wait is 30 minutes (set in `cmd/core/outbox.go`):
 
 1. page through every entity of an indexed type and every template in the database, 500 ids at a time, and write the entry of each indexable one;
 2. page through every message, 500 ids at a time, and write the entry of each one that has searchable text;
 3. page through every entry in the index, 1,000 at a time, and delete those whose entity or message is absent or no longer indexable;
-4. publish: refresh the index and, when the alias `phoenix-entities` does not yet point at it, move the alias from the previous index to this one in one alias update.
+4. publish: if the alias `phoenix-entities` already serves this index, stop. Otherwise refresh the index (a failed shard is an error) and move the alias from the previous index to this one in one alias update. A publish fails if the alias has more than one target.
 
 The pass runs beside the incremental consumer and is safe to repeat. It is enqueued from three places:
 
@@ -411,20 +434,20 @@ The pass runs beside the incremental consumer and is safe to repeat. It is enque
 |---|---|
 | Empty or unpublished index | On first use, core ensures the index and the alias exist and, if the index holds no entries or the alias does not point at it yet, enqueues a pass |
 | Schedule | Every day at 02:00 UTC (`runSearchMaintenance` in `cmd/core/search.go`) |
-| Operator | `ops(command: "reindex")`, which requires `PLATFORM_OPERATIONS_ADMIN` on the platform and writes its audit entry in the same transaction as the command |
+| Operator | `ops(command: "reindex")`, which requires `PLATFORM_OPERATIONS_ADMIN` on the platform and writes its audit entry in the same transaction as the command. When search is off it still writes the audit entry, enqueues nothing and reports not-OK |
 
 A changed mapping changes the index name, so a new mapping version starts from an empty index and fills itself by the same pass, while queries are served from the previous index through the alias until the pass publishes. An existing index whose stored mapping differs from the compiled one is not written to.
 
 ### Querying
 
-`search(input: SearchInput!)` (`internal/adapter/graphql/schema/search.graphql`, `internal/app/search.go`) returns one bucket per requested category, in seeded order.
+The `search` query takes a `SearchInput` (`internal/adapter/graphql/schema/search.graphql`, `internal/app/search.go`) returns one bucket per requested category, in seeded order.
 
-- Input: 1 to 5 terms of at most 128 characters; optional `scope` (a space), `stage`, `categories`, `types`; `size` times the number of categories at most 40.
+- Input: 1 to 5 terms of at most 128 characters; optional `scope` (a space), `stage`, `categories` (their wire names: `spaces`, `collaboration-tools`, `framings`, `contributions`, `contributors`), `types` and `cursors` (a map from category to its cursor); `size` defaults to 4, and `size` times the number of categories is at most 40.
 - `types` takes `SearchResultType` values: `SPACE`, `SUBSPACE`, `CALLOUT`, `POST`, `WHITEBOARD`, `MEMO`, `COLLABORA_DOCUMENT`, `USER`, `ORGANIZATION` (`internal/app/search_types.go`). A type only narrows a category's declared tuples and never adds to them: `CALLOUT` and `POST` select posts by position, `WHITEBOARD` and `MEMO` select those document kinds, `COLLABORA_DOCUMENT` selects every other document kind, and `SPACE` and `SUBSPACE` select spaces by depth. A category that none of the given types applies to is left unrestricted.
-- Terms are matched as plain text with a `multi_match` over display name (weight 3), tags (weight 2), tagline, description, location, content and a space's purpose texts. They are never parsed as a query language.
+- Terms are matched as plain text with a `multi_match` of type `most_fields` over display name (weight 3), tags (weight 2), tagline, description, location, content and a space's purpose texts. They are never parsed as a query language.
 - Elasticsearch returns up to 1,000 ranked candidate ids per bucket and no content.
 - The database then judges every candidate as the requesting actor in one evaluation: `READ_META` on a space or actor candidate; for content, `READ` on the candidate and on each of its ancestors. Only admitted candidates are returned, and paging and totals count admitted candidates only. A total is answered with a `scope` too: it counts the admitted candidates under that scope, and for a contributor bucket those who hold the scope's entry role. A `scope` or `stage` the caller cannot read answers as one with no matches.
-- Returned hits are rendered from the database, not from the index. A second index query supplies the matched terms.
+- Returned hits are rendered from the database, not from the index. A second index query supplies the matched terms. A hit's `score` is 1 divided by its position among the bucket's entries the caller may read, so it reflects the admitted order, not the index's relevance score.
 - Bucket cursors are sealed and bound to the request's terms, scope, stage, types and category.
 
 At most eight searches are evaluated at once per core process, and the index work of one request is bounded to five seconds. When search is off, the index is unreachable, or the deadline passes, the query fails as unavailable; it does not return a partial answer.
@@ -433,8 +456,8 @@ At most eight searches are evaluated at once per core process, and the index wor
 
 Two MCP tools read the same index (`internal/adapter/http/mcp_search.go`, `internal/adapter/http/mcp_templates.go`, `internal/app/search_mcp.go`):
 
-- `search_content(query, limit)` splits the query into at most five terms and runs the search above over every category as the calling actor. It returns one list of matches ordered by score, each with a type (`space`, `subspace`, `callout`, `post`, `memo`, `whiteboard`, `collabora_document`, `user`, `organization`), id, display name, the containing space and callout when the caller can see them, and a URL.
-- `navigate_templates` with `action: "search"` ranks templates by name, description and tags, optionally within one innovation pack or one template type. A hit is returned only when the caller has `READ` on both the template and its pack, and only templates of listed packs are returned. It answers as unavailable until the alias points at the compiled index.
+- `search_content(query, limit)` splits the query into at most five terms and runs the search above over every category as the calling actor. A bucket holds at most 8 hits (40 divided by the five categories), fewer when `limit` is lower. It returns one list of matches ordered by score, each with a type (`space`, `subspace`, `callout`, `post`, `memo`, `whiteboard`, `collabora_document`, `user`, `organization`), id, display name, the containing space and callout when the caller can see them, and a URL.
+- `navigate_templates` with `action: "search"` ranks templates by name, description and tags, optionally within one innovation pack or one template type; `limit` defaults to 20 and is held between 1 and 50. A hit is returned only when the caller has `READ` on both the template and its pack, and only templates of listed packs are returned. It answers as unavailable until the alias points at the compiled index.
 
 ### Message search
 

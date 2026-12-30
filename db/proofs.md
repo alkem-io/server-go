@@ -3,7 +3,9 @@
 `cmd/tools/check-types` (`make check-types`) counts the tables in `db/schema.sql` and `migrations/` and
 compares them with the baseline `db/type-counts.json`. A table that is in neither the baseline nor this file
 fails the check. The tool reads this file's `## <table>` headings (a lowercase table name alone on the line)
-and nothing else. Keep those headings as they are.
+and nothing else. Keep those headings as they are. Every current table is also in the baseline, so today the
+gate passes on the baseline alone; the sections are the written argument. `scripts/check-sql-actors.py` also
+reads this file (see [Bound viewer SQL entry](#bound-viewer-sql-entry)).
 
 A new table needs a written argument that the need is not met by an existing carrier: a registry row, a
 choice set and labels, a link role, a room, a settings key, an attribute, a blueprint field, an
@@ -32,11 +34,6 @@ that shared identity and FK integrity.
 One condition term: a node selector (self, exact resource or edge), a fact name and a typed value set. Terms
 belong to a group by foreign key and their shape is enforced by CHECK constraints. Typed rows replace JSON
 condition expressions.
-
-## authz_path_step
-Ordered steps keyed by relation, variant and ordinal. Conditions and reference roles are foreign keys to their
-declarations, so a step cannot be orphaned when a declaration changes. See the second section of this name
-below.
 
 ## criterion
 A reusable typed match of subject and resource, referenced by grant rules and eligibility rules. Its identity,
@@ -71,10 +68,10 @@ privilege columns and weaker constraints.
 A relation that a rule names is an ordered walk. Each step is a tree step, the creator, a declared
 `entity_reference` role or a credential role, with a direction, a pick, a repeat flag and optional origin and
 while conditions. The evaluator joins and orders by `(relation, variant, ordinal)`, which is the primary key.
-Steps hold foreign keys to `condition_group`, `entity_type_config` and `attribute_type`, so a choice, label,
-setting or attribute cannot hold them. A column on a rule table would repeat a variable-length list on every
-rule that names the relation. The rows are declarations seeded with the schema; they have no lifecycle and no
-authorization of their own.
+Steps hold foreign keys to `condition_group`, `entity_type_config` and `attribute_type`, so a step cannot be
+orphaned when a declaration changes, and a choice, label, setting or attribute cannot hold them. A column on
+a rule table would repeat a variable-length list on every rule that names the relation. The rows are
+declarations seeded with the schema; they have no lifecycle and no authorization of their own.
 
 ## fact_type
 One row per fact and entity type allowed to carry it, with that type's optional default. The allowed pairs are
@@ -294,11 +291,11 @@ lookups of readable copies of the same bytes across buckets.
 
 ## message_budget_usage
 
-One counter per declared budget, scope and window is the authoritative admission state. A registry row
-declares the rule but cannot store a changing count, and an attribute would need an entity per window. The
-row holds `budget_id`, `scope_id`, `window_start`, `used` and optional `last_claim_at`; it stores no email,
-no payload and no foreign key. The composite primary key serializes competing admissions through a
-conditional upsert.
+One counter per declared budget and scope is the authoritative admission state; a claim in a new window
+restarts the count in place (#416). A registry row declares the rule but cannot store a changing count, and an
+attribute would need an entity per scope. The row holds `budget_id`, `scope_id`, `window_start`, `used` and
+optional `last_claim_at`; it stores no email, no payload and no foreign key. The primary key
+`(budget_id, scope_id)` serializes competing admissions through a conditional upsert.
 
 ## notification_delivery
 One attempt state per source fact × purpose × destination × channel, independent of the inbox read state. The
@@ -309,9 +306,10 @@ One row per user × notification purpose with the in-app, e-mail and push choice
 one column per purpose and channel and a migration per new purpose. `entity_attribute` would make preferences
 one JSON document per user. `purpose_id` is a foreign key to the purpose's `attribute_type` row.
 
-## UploadToken (GraphQL)
-Not a table. The `requestUpload` result carries the signed upload URL, expiry and size ceiling together. It is
-a short-lived capability and is not persisted. A `File` cannot represent bytes that have not been uploaded.
+## UploadToken
+GraphQL type, not a table. The `requestUpload` result carries the signed upload URL, expiry and size ceiling
+together. It is a short-lived capability and is not persisted. A `File` cannot represent bytes that have not
+been uploaded.
 
 ## graphql_native_comments
 
@@ -391,9 +389,6 @@ GraphQL type, no storage. The room action verdicts as booleans.
 
 GraphQL enum, no storage. The declared room kinds.
 
-## UploadToken
-
-GraphQL type, no storage. See `## UploadToken (GraphQL)` above.
 ## kratos_outbox
 
 A table in the Kratos database, not in `db/schema.sql` and not counted. `cmd/kratos-capture` installs it. A
@@ -412,6 +407,8 @@ A provider identity outlives the actor's live specialization: parking the actor 
 `user` cannot keep deleted bindings, and an attribute cannot enforce uniqueness of `(provider, external_id)`,
 which is the primary key. `actor_id` is a foreign key to `entity`. The row has a lifecycle (`bound`,
 `unconfirmed`, `deleted`) and carries `sessions_not_before`, the cutoff before which sessions are refused.
+`capture_cursor` is the last Kratos capture notice whose second-factor changes were reported, so each change is
+told once (#429).
 
 ## Entitlement creation admission
 
@@ -423,9 +420,9 @@ creation-options read and the create-space admission use the same functions. See
 ## Membership request chains and admission
 
 `membership_request.parent_request_id` is a self-referencing foreign key with `ON DELETE RESTRICT` and a
-no-self CHECK, not an attribute: invitation resolution walks the chain. `credential_role_rule_for_type`
-selects the role rule that applies to an actor type on a resource. Application answers are validated against
-the `core/membership_answers` schema. No table.
+no-self CHECK, not an attribute: invitation resolution walks the chain. `authz_credential_role_selection`
+selects the `credential_allowed_role` row that applies to a role and actor type on a resource, falling back to
+the type default. Application answers are validated against the `core/membership_answers` schema. No table.
 
 ### Declared space placement and creation overlays
 
@@ -442,7 +439,6 @@ Creation gates are the typed `entity_type_config.creation_rules` array. The plat
 `delegation_grant_for(requester, effective)` looks up an explicit delegation grant between two actors. The
 grant is a `core/delegation_grant` actor attribute; revoking removes the row. `authz_subject_of` builds the
 subject for a requester and effective actor. No table.
-
 
 ## DocRole
 
@@ -551,19 +547,23 @@ inventory is empty.
 
 No table. An audit category declares the payload keys that hold personal data (`pii_keys`). Scrubbing an actor
 removes those values from its audit payloads in the same transaction as the scrub.
-`TestActorLifecycleSelfParksThenSignsUpAgain` covers the keep path over GraphQL, the refused restore and the erase path in the service.
+`TestActorLifecycleKeptUserSignsUpAgain` covers the keep path over GraphQL, the refused restore and the scrub
+path in the service.
+
 ## message
 
-One relation holds every message record of a room: content events, account data and participation.
+One relation holds every message record of a room: content events and participation. Contact messages use it
+too, scoped to the recipient actor. Read markers and receipts are `read_marker` rows; account data is
+actor-state attributes.
 Attributes store one value per key and cannot hold repeated, independently addressable events or foreign keys
 between them. A JSON array per room would rewrite the room on every write and could not be paginated,
 deduplicated or written concurrently. `outbox` and `activity` are effects with other retention; neither is the
 chat history. A message is not an entity and has no grant policy of its own.
 
 Typed columns are the indexed identity, order and relation dimensions: `id`, `scope_id` (the room), kind,
-sender, `state_key`, relation and reply-root references, the dedupe key and request hash,
-`origin_server_ts` and the writing transaction `tx`. Bodies stay in a schema-validated `payload`. Order inside
-a room is `origin_server_ts`, unique per room. See
+sender, `state_key`, relation and reply-root references, the dedupe key and request hash, the client's
+`transaction_id` (#402), `origin_server_ts` and the writing transaction `tx`. Bodies stay in a
+schema-validated `payload`. Order inside a room is `origin_server_ts`, unique per room. See
 [docs/messaging-and-matrix.md](../docs/messaging-and-matrix.md).
 
 ## read_marker
@@ -575,7 +575,6 @@ place. As `message` rows every move added a row, so each read had to find the cu
 counts, and read by a sync position through its own `tx`: typed columns, keyed by those four. An attribute holds one
 value per entity, actor, type and key, has no room-scoped `tx` for a sync position and no target time to compare.
 It is not an entity: it follows its room's READ and needs no grant of its own, and it has no lifecycle.
-
 
 ## Native projection declarations
 
@@ -616,7 +615,6 @@ A Matrix avatar URL resolves through a link of role `mxc_avatar` to the owner's 
 `link_role_user_visible` reads a link role's declared visibility and `face_is_fixed` is the one predicate for
 a fixed face. No table.
 
-
 ### Bound audit attribution and writer inventory
 
 No table. Audit rows carry the requester and the effective actor. The Go writers pass both explicitly; no
@@ -654,6 +652,7 @@ table or column.
 its knowledge selection. It reuses `create_entity_with_profile`. `agent.knowledge_kind` is `space`,
 `external`, `none` or `other`, and the CHECK `agent_knowledge_pair` requires `knowledge_entity_id` exactly for
 `space`. No table is added beyond `ai_persona`.
+
 ### Curated homepage presentation
 
 An innovation hub's curated items are `entity_reference` rows of role `item`, ordered by `sort_order`. The hub
@@ -664,6 +663,7 @@ No column, table or grant.
 
 `entity_type_config.membership_invitee_role` names the pending credential that an invitation mints on a
 resource type. NULL means an invitation mints none. No table.
+
 ### Creation projection from the statement's existing grants
 
 No table. The account licensing query returns one row per creation option with its availability and remaining
@@ -715,7 +715,6 @@ it.
 The primary key is `(room_id, reply_root_id)`, with foreign keys to `room` and `agent` and a composite foreign
 key to `message(scope_id, id)`. The composite key proves that the root message belongs to the room. A second
 binding for the same root, a missing endpoint or a root from another room is refused by the keys.
-
 
 ## agent_config_secret_path
 
@@ -780,7 +779,6 @@ the one codec. `ENCRYPTION_KEY` supplies one base64-encoded 32-byte key, recorde
 ### Organization settings
 
 Organization settings are properties of the `core/org_settings` setting. No table or column.
-
 
 ## Existing type and parent own the handle
 

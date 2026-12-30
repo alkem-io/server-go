@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// SyncSlots are MATRIX_SYNC_DB_SLOTS (user, 2026-12-29: "even on busy system we have one connection available for
-// everything else"). A request on a path that reads the conversation snapshot holds one slot while it works, from its
+// SyncSlots are MATRIX_SYNC_DB_SLOTS, sized so that even on a busy system one database connection stays free for
+// the rest of Core. A request on a path that reads the conversation snapshot holds one slot while it works, from its
 // admission to its answer, and none while a sync waits for news. A request runs its statements one after another, so
 // the requests holding slots hold at most that many database connections. Waiting for a slot ends only with the request.
 type SyncSlots chan struct{}
