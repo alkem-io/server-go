@@ -161,23 +161,47 @@ func TestVectorLargerThanTheScreenBoxIsRasterisedWithinIt(t *testing.T) {
 	engine, err := aster.New(aster.WithMemoryLimit(renderMemory))
 	require.NoError(t, err)
 	defer func() { _ = engine.Close() }()
-	// each vector is rasterised once, within the 2560×1440 box by the side that binds: a tall, narrow one whose width rounds
-	// to the one pixel it has, one above the rasterizer's 16,777,216-pixel limit at its own size, and sizes given in other
-	// units, by the viewBox alone or as a percentage of it, read as the rasterizer reads them
-	for root, want := range map[string]image.Point{
-		`width="3200" height="1800"`: {2560, 1440}, `width="1" height="10000"`: {1, 1440}, `width="333" height="5000"`: {96, 1440},
-		`width="9000" height="7"`: {2560, 2}, `width="2561" height="1441"`: {2559, 1440}, `width="6000" height="4000"`: {2160, 1440},
-		`viewBox="0 0 6000 4000"`: {2160, 1440}, `width="50%" height="100%" viewBox="0,0,8000,2000"`: {2560, 1280},
-		`width="40in" height="10in"`: {2560, 640}, `width="200em" height="100em"`: {2560, 1280}, `width="300mm" height="200mm"`: {1134, 756},
+	// each vector is rasterised once, within the 2560×1440 box by the side that binds, and keeps its own size for the crop a
+	// board saved: a tall, narrow one whose width rounds to the one pixel it has, one above the rasterizer's
+	// 16,777,216-pixel limit at its own size, sizes given in other units, by the viewBox alone or as a percentage of it, a
+	// fractional one, and sides whose scaled size float error would round up past the box
+	for root, want := range map[string][2]image.Point{ // its own size, its raster's
+		`width="3200" height="1800"`: {{3200, 1800}, {2560, 1440}}, `width="1" height="10000"`: {{1, 10000}, {1, 1440}},
+		`width="333" height="5000"`: {{333, 5000}, {96, 1440}}, `width="9000" height="7"`: {{9000, 7}, {2560, 2}},
+		`width="2561" height="1441"`: {{2561, 1441}, {2559, 1440}}, `width="6000" height="4000"`: {{6000, 4000}, {2160, 1440}},
+		`viewBox="0 0 6000 4000"`: {{6000, 4000}, {2160, 1440}}, `width="50%" height="100%" viewBox="0,0,8000,2000"`: {{4000, 2000}, {2560, 1280}},
+		`width="40in" height="10in"`: {{3840, 960}, {2560, 640}}, `width="200em" height="100em"`: {{3200, 1600}, {2560, 1280}},
+		`width="300mm" height="200mm"`: {{1134, 756}, {1134, 756}}, `width="4199.9" height="1528"`: {{4200, 1528}, {2559, 931}},
+		`width="4200" height="2362"`: {{4200, 2362}, {2560, 1440}}, `width="3664" height="2062"`: {{3664, 2062}, {2559, 1440}},
 	} {
 		svg := `<svg xmlns="http://www.w3.org/2000/svg" ` + root + `><rect width="100%" height="100%" fill="#0000ff"/></svg>`
 		raster, size, err := normalizeAsset(t.Context(), engine, "image/svg+xml", []byte(svg))
 		require.NoError(t, err, root)
 		cfg, err := png.DecodeConfig(bytes.NewReader(raster))
 		require.NoError(t, err, root)
-		require.Equal(t, want, size, root)
-		require.Equal(t, want, image.Pt(cfg.Width, cfg.Height), root)
+		require.Equal(t, want, [2]image.Point{size, image.Pt(cfg.Width, cfg.Height)}, root)
 	}
+}
+
+// TestCroppedFractionalVectorRendersInPreviewAndPDF: a cropped vector of fractional size (4199.9×1528, saved with a natural
+// size of 4200×1528) is rasterised smaller than its own size, and its crop is checked against that own size rather than the
+// rounded raster, so the preview and the signing PDF both draw it, as they did when it was rasterised at its own size.
+func TestCroppedFractionalVectorRendersInPreviewAndPDF(t *testing.T) {
+	doc := yjs.NewDoc("cropped-fractional-vector")
+	defer doc.Destroy()
+	doc.GetMap("files").Set("0", "0")
+	addRenderElement(doc, map[string]any{
+		"id": "0", "index": "a0", "type": "image", "fileId": "0", "width": 150., "height": 100., "opacity": 100.,
+		"strokeColor": "transparent", "backgroundColor": "transparent", "scale": yjs.ArrayAny{1., 1.},
+		"crop": yjs.MakeObject("x", 0., "y", 0., "width", 1500., "height", 1000., "naturalWidth", 4200., "naturalHeight", 1528.),
+	})
+	load := func(context.Context, string, image.Point, int64) (string, []byte, error) {
+		return "image/svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="4199.9" height="1528"><rect width="100%" height="100%" fill="#0000ff"/></svg>`), nil
+	}
+	_, err := RenderPDF(t.Context(), doc, load)
+	require.NoError(t, err, "the signing PDF draws the cropped vector")
+	_, err = RenderPreview(t.Context(), doc, nil, load, func(err error) { t.Errorf("the preview marked the cropped vector: %v", err) })
+	require.NoError(t, err)
 }
 
 func TestDownscaledPhotosKeepTheirCropAndFlipInTheCompleteRender(t *testing.T) {

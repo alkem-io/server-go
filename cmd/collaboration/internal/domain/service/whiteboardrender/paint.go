@@ -140,7 +140,7 @@ func paintImage(paint *paintBuffer, i int, e savedElement, content preparedAsset
 			crop.X+crop.Width > crop.NaturalWidth || crop.Y+crop.Height > crop.NaturalHeight {
 			panic(logging.Diagnostic("invalid saved image crop"))
 		}
-		// The asset may be a size level of the stored image, its sides each rounded to whole pixels.
+		// The asset may be a size level of the stored image, its sides each rounded to whole pixels; a vector's is its own size.
 		if math.Abs(crop.NaturalWidth*float64(content.size.Y)-crop.NaturalHeight*float64(content.size.X)) > max(crop.NaturalWidth, crop.NaturalHeight) {
 			panic(logging.Diagnostic("saved image crop and stored image proportions disagree"))
 		}
