@@ -109,7 +109,9 @@ Rules the loader applies:
   variable wins.
 - An omitted setting takes its built-in default.
 - An unknown key in a service section fails startup. The accepted keys per
-  service are listed in `serviceSettings` in `internal/config/deployment.go`.
+  service are listed in `serviceSettings` in `internal/config/deployment.go`. A few
+  settings are not among them and come from the environment only: File's
+  `NATS_URL` and `PUBLIC_BASE_URL`, and Collaboration's `PUBLIC_BASE_URL`.
 - A YAML `null` fails startup, except for a small set of optional fields under
   `core.public` and the bucket of a bootstrap storage target.
 - The file must contain exactly one YAML document.

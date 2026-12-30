@@ -160,9 +160,10 @@ change (see [Code generation](#code-generation)).
 
 The central table is `entity`: every space, post, room, document, actor and so on is one
 row there, and `entity.parent_id` forms a single tree. Other tables hang off it by foreign
-key or through `entity_reference` rows. Kind-specific behaviour is declared in rows
-(`entity_type_config`, `post_kind`, `attribute_type`, `lifecycle_state`, ...) and loaded
-into a registry at startup.
+key or through `entity_reference` rows. Kinds are declared in rows (`entity_type_config`,
+`post_kind`, `attribute_type`, `lifecycle_state`, ...) loaded into a registry at startup;
+where a kind behaves differently, a Go handler registered under its name in
+`internal/kind/` does the work, and the rows choose which one applies.
 
 Connections are configured in `internal/config/config.go`: JIT is off, plans are generic
 (`plan_cache_mode=force_generic_plan`), and `DB_TRANSACTION_TIMEOUT` is a required setting
