@@ -32,12 +32,14 @@ Read the root [AGENTS.md](../../AGENTS.md) first; its rules apply here. This pag
 - **Authorization is asked of Core.** File takes the gateway actor's file verdict from Core at
   `POST /internal/authz/file`. The trusted internal WOPI token route (`/internal/wopi/token`)
   issues a token with the actor and editor mode supplied by Core at open. Saves require a valid write
-  token. Access-change events recheck live tokens through Core's batch verdict. Renames require
-  `UPDATE` on the document, checked via `POST /internal/authz/entity`.
-- **`openapi.yaml` files are generated**, not written: the `openapi` target of a sub-service's `Makefile` runs
-  `apispec` over its routes and handler code, tuned by the `apispec.yaml` beside it. The request and
-  response types define the schemas, whichever file declares them. After a change to a route, a handler, one
-  of those types or
+  token. Access-change events recheck live tokens through Core's batch verdict
+  (`POST /internal/authz/live-access`). Renames require `UPDATE` on the document, checked via
+  `POST /internal/authz/entity`.
+- **`openapi.yaml` files are generated**, not written: the `openapi` target of the `Makefile` in
+  `file-service/`, `replication/` and `wopi-service/` runs `apispec` over its routes and handler code, tuned by
+  the `apispec.yaml` beside it (`file-service` pins its `apispec` version; the other two need `apispec` on
+  `PATH`). `trust-gateway/` has no generated specification. The request and response types define the
+  schemas, whichever file declares them. After a change to a route, a handler, one of those types or
   `apispec.yaml`, regenerate; do not edit `openapi.yaml` by hand. The root drift check does not regenerate
   these files, so a stale one is not caught there.
 - **The sub-service `Makefile`s and `.githooks` came with the imports.** For the directories in the root
