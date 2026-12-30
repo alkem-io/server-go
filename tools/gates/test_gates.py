@@ -318,7 +318,7 @@ class AuthzSinglePathProbes(Fixture):
             self.assertIn('internal/adapter/postgres/queries/split.sql:3: calls the authorization evaluator', out)
 
     def test_every_sql_entry_point_counts_in_any_file_type(self):
-        names = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'authz_holders',
+        names = ('authz_evaluate', 'authz_subtree_batch', 'authz_holders',
                  'authz_file_access', 'matrix_media_access', 'authz_native_check')
         self.write('internal/adapter/postgres/reads/shortcut.sql',
                    '-- name: Shortcut :many\nSELECT a.allowed FROM authz_evaluate(ARRAY[d], false) AS a;\n')

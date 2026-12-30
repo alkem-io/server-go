@@ -359,7 +359,7 @@ The extension exposes these functions; `EXECUTE` is revoked from `PUBLIC` on all
 
 | Function | Purpose |
 |---|---|
-| `authz_native_check(subject, demands, proofs)` | Verdicts for one subject and a set of demands, one decision per demand; a target that is not an entity is denied |
+| `authz_native_check(subject, demands, proofs)` | One verdict per unique (target, privilege) pair, ordered by target UUID then privilege enum order. An unknown target is denied. |
 | `authz_subtree_batch(root, ...)` | One page of an entity's subtree with the bound identity's privileges on each node |
 | `authz_holders(targets, privileges, subject_matches, candidates)` | The inverse question: which actors hold a privilege on the targets |
 | `authz_native_carrier(entity)` | Kind and liveness of an entity, read from its type's declared columns (`authz_kind_column`, `authz_status_column`) |
@@ -383,8 +383,6 @@ or ask for `held` matches only (the Matrix room roster).
 | Function | Purpose |
 |---|---|
 | `authz_evaluate(demands, proofs)` | The checked entry: evaluates demands for the bound acting identity. `proofs` must be false; true is refused (`0A000`) |
-| `authz_evaluate_bound(binding, demands, proofs)` | The same for an explicit binding, which must equal the bound pair |
-| `authz_demands(demands)` | Validates and de-duplicates a demand array |
 | `authz_subject_of(requester, effective)` | Builds the subject (actor, liveness, audiences, mask) and admits the acting pair |
 | `authz_subject_row(actor)` | The subject of one actor acting as itself, without admission |
 | `authz_public_read(targets)` | Annotates whether the public actor (the one actor of the type that declares `authz_public_annotation`, the `anonymous` actor) could read the targets; it never changes the bound identity |

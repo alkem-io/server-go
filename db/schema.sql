@@ -3753,7 +3753,7 @@ CREATE OR REPLACE FUNCTION public.authz_file_access(p_files uuid[],p_admin boole
 RETURNS TABLE(accesses public.authz_file_access_row[],owner_readable boolean,matches bigint)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=pg_catalog,public SET plan_cache_mode=force_generic_plan AS $$
 DECLARE
-  binding_ public.authz_binding := public.authz_bound_identity();
+  binding_ public.authz_binding := ROW(public.bound_requester(),public.bound_actor(),NULL)::public.authz_binding;
   face_ boolean := p_slot IN ('avatar','banner','banner_wide','card');
 BEGIN
   IF p_admin IS NULL THEN
@@ -3787,7 +3787,7 @@ BEGIN
     UNION ALL SELECT f.bucket_id,'FILE_DELETE' FROM files f WHERE p_admin
     UNION ALL SELECT p_owner,s.privilege FROM scope s
   ), answers AS MATERIALIZED (
-    SELECT d.* FROM public.authz_evaluate_bound(binding_,ARRAY(
+    SELECT d.* FROM public.authz_evaluate(ARRAY(
       SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demands d),false) d
   ), occurrences AS (
     SELECT p.owner_id FROM faces p WHERE p.owner_id=p_owner AND p.file_id=p_files[1] AND p.slot=p_slot
@@ -3822,9 +3822,8 @@ END $$;
 CREATE OR REPLACE FUNCTION public.file_read_set(p_actor uuid,p_files uuid[])
 RETURNS TABLE(id uuid,can_read boolean) LANGUAGE plpgsql STABLE SECURITY INVOKER
 SET search_path=pg_catalog,public AS $$
-DECLARE binding_ public.authz_binding := public.authz_bound_identity();
 BEGIN
-  IF p_actor IS DISTINCT FROM binding_.effective THEN
+  IF p_actor IS DISTINCT FROM public.bound_actor() THEN
     RAISE EXCEPTION 'alternate file-read identity is not admitted' USING ERRCODE='0A000';
   END IF;
   RETURN QUERY SELECT r.id,r.can_read
@@ -3836,9 +3835,8 @@ END $$;
 CREATE OR REPLACE FUNCTION public.file_access_set(p_actor uuid,p_files uuid[])
 RETURNS TABLE(id uuid,can_read boolean,can_read_upload_metadata boolean,can_admin boolean)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=pg_catalog,public AS $$
-DECLARE binding_ public.authz_binding := public.authz_bound_identity();
 BEGIN
-  IF p_actor IS DISTINCT FROM binding_.effective THEN
+  IF p_actor IS DISTINCT FROM public.bound_actor() THEN
     RAISE EXCEPTION 'alternate file-access identity is not admitted' USING ERRCODE='0A000';
   END IF;
   RETURN QUERY SELECT r.id,r.can_read,r.can_read_upload_metadata,r.can_admin
@@ -4950,22 +4948,6 @@ BEGIN
   RETURN ROW(requester_,effective_,effective_)::public.authz_binding;
 END $$;
 
-CREATE FUNCTION public.authz_demands(p_demands public.authz_demand[])
-RETURNS public.authz_demand[] LANGUAGE plpgsql IMMUTABLE AS $$
-DECLARE result_ public.authz_demand[];
-BEGIN
-  IF p_demands IS NULL
-    OR (cardinality(p_demands)>0 AND array_ndims(p_demands)<>1)
-    OR EXISTS (SELECT FROM unnest(p_demands) d
-      WHERE d.target IS NULL OR d.privilege IS NULL) THEN
-    RAISE EXCEPTION 'invalid authorization demand' USING ERRCODE='22023';
-  END IF;
-  SELECT COALESCE(array_agg(ROW(d.target,d.privilege)::public.authz_demand
-    ORDER BY d.target,d.privilege),'{}'::public.authz_demand[]) INTO result_
-  FROM (SELECT DISTINCT target,privilege FROM unnest(p_demands)) d;
-  RETURN result_;
-END $$;
-
 -- Live carrier declarations and explicit served-domain metadata. No derived state.
 -- (1) the node: every entity with its kind, from the tables that carry a kind (no new column, no writer change)
 
@@ -4998,7 +4980,7 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.authz_subject_row(uuid) FROM PUBLIC;
 
-CREATE FUNCTION public.authz_subject_of(p_requester uuid,p_effective uuid)
+CREATE OR REPLACE FUNCTION public.authz_subject_of(p_requester uuid,p_effective uuid)
 RETURNS public.authz_subject LANGUAGE plpgsql STABLE AS $$
 DECLARE result_ public.authz_subject; mask_ public.authz_delegation_mask;
 BEGIN
@@ -5009,14 +4991,21 @@ BEGIN
   IF result_.actor IS NULL THEN
     RAISE EXCEPTION 'authorization requires a declared evaluated actor' USING ERRCODE='AKZ01';
   END IF;
-  IF (p_requester<>p_effective OR NOT result_.live)
-    AND NOT public.actor_acts_for(p_requester,p_effective) THEN
-    mask_ := public.delegation_grant_for(p_requester,p_effective);
-    IF mask_ IS NOT DISTINCT FROM NULL THEN
-      RAISE EXCEPTION 'bound acting identity is not admitted'
-        USING ERRCODE='42501',DETAIL='authz_acting_admission_denied';
+  IF p_requester<>p_effective OR NOT result_.live THEN
+    IF NOT EXISTS (
+      SELECT FROM public.entity e JOIN public.entity_type_config c USING(entity_type)
+      WHERE e.id=p_requester AND c.is_actor
+    ) THEN
+      RAISE EXCEPTION 'authorization requires a declared requester actor' USING ERRCODE='AKZ01';
     END IF;
-    result_.mask := mask_;
+    IF NOT public.actor_acts_for(p_requester,p_effective) THEN
+      mask_ := public.delegation_grant_for(p_requester,p_effective);
+      IF mask_ IS NOT DISTINCT FROM NULL THEN
+        RAISE EXCEPTION 'bound acting identity is not admitted'
+          USING ERRCODE='42501',DETAIL='authz_acting_admission_denied';
+      END IF;
+      result_.mask := mask_;
+    END IF;
   END IF;
   RETURN result_;
 END $$;
@@ -5024,42 +5013,27 @@ REVOKE ALL ON FUNCTION public.authz_subject_of(uuid,uuid) FROM PUBLIC;
 
 CREATE EXTENSION authz_v01_native WITH SCHEMA public;
 
-CREATE FUNCTION public.authz_evaluate_bound(p_binding public.authz_binding,
-  p_demands public.authz_demand[],p_proofs boolean)
-RETURNS SETOF public.authz_decision LANGUAGE plpgsql STABLE AS $$
-DECLARE
-  demands_ public.authz_demand[] := public.authz_demands(p_demands);
-  subject_ public.authz_subject;
+CREATE OR REPLACE FUNCTION public.authz_evaluate(p_demands public.authz_demand[],
+  p_proofs boolean DEFAULT false) RETURNS SETOF public.authz_decision
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 BEGIN
-  IF (ROW(p_binding.requester,p_binding.effective,p_binding.evaluated) =
-      ROW(public.bound_requester(),public.bound_actor(),p_binding.effective)) IS NOT TRUE THEN
-    RAISE EXCEPTION 'invalid authorization evaluation identity' USING ERRCODE='AKZ01';
-  END IF;
-  subject_ := CASE WHEN p_proofs IS NOT NULL THEN public.authz_subject_of(p_binding.requester,p_binding.effective) END;
   IF p_proofs IS NOT FALSE THEN
     RAISE EXCEPTION USING ERRCODE=CASE WHEN p_proofs THEN '0A000' ELSE '22023' END,
       MESSAGE=CASE WHEN p_proofs THEN 'authorization proofs require access inspection'
         ELSE 'authorization evaluation mode is required' END;
   END IF;
-  RETURN QUERY SELECT r.* FROM public.authz_native_check(subject_,demands_,false) r;
+  RETURN QUERY SELECT r.* FROM public.authz_native_check(
+    public.authz_subject_of(public.bound_requester(),public.bound_actor()),p_demands,false) r;
 END $$;
-REVOKE ALL ON FUNCTION public.authz_evaluate_bound(public.authz_binding,
-  public.authz_demand[],boolean) FROM PUBLIC;
-
-CREATE FUNCTION public.authz_evaluate(p_demands public.authz_demand[],
-  p_proofs boolean DEFAULT false) RETURNS SETOF public.authz_decision
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
-  SELECT r.* FROM public.authz_evaluate_bound(public.authz_bound_identity(),p_demands,p_proofs) r
-$$;
 
 -- Public-read annotation only. It never changes the bound acting identity and
 -- cannot request another actor or a write privilege. Callers still gate the face.
-CREATE FUNCTION public.authz_public_read(p_targets uuid[])
+CREATE OR REPLACE FUNCTION public.authz_public_read(p_targets uuid[])
 RETURNS TABLE(target uuid,allowed boolean)
 LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, public AS $$
 DECLARE
-  binding_ public.authz_binding := public.authz_bound_identity();
+  binding_ public.authz_binding := ROW(public.bound_requester(),public.bound_actor(),NULL)::public.authz_binding;
   demands_ public.authz_demand[];
   privilege_ public.authz_privilege;
 BEGIN
@@ -5080,7 +5054,7 @@ BEGIN
     '{}'::public.authz_demand[]) INTO demands_ FROM unnest(p_targets) t(id);
   PERFORM public.authz_subject_of(binding_.requester,binding_.effective);
   RETURN QUERY SELECT r.target,r.allowed FROM public.authz_native_check(
-    public.authz_subject_row(binding_.evaluated),public.authz_demands(demands_),false) r;
+    public.authz_subject_row(binding_.evaluated),demands_,false) r;
 END $$;
 
 -- Runtime receives only the checked entries. Their owner must be a non-runtime

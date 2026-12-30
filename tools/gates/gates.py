@@ -312,7 +312,7 @@ def gate_sql_plan_baseline(ctx):
 AUTHZ_SINGLE_PATH = 'tools/gates/authz-single-path.tsv'
 # The SQL entry points count in any file type, Go strings included (sqlc output and the scope package hold their SQL
 # there); the Go entry point counts in Go code only.
-EVALUATOR_SQL = re.compile(r'\b(?:authz_evaluate|authz_evaluate_bound|authz_subtree_batch|authz_holders'
+EVALUATOR_SQL = re.compile(r'\b(?:authz_evaluate|authz_subtree_batch|authz_holders'
                            r'|authz_file_access|matrix_media_access|authz_native_check)\s*\(', re.I)
 EVALUATOR_GO = re.compile(r'\.Decide\s*\(')
 SQL_COMMENT = re.compile(r'--[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
