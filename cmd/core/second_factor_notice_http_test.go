@@ -26,9 +26,9 @@ import (
 
 // The person hears of a second-factor change from the capture, whatever path stored it in Kratos: enabling and disabling
 // TOTP and generating or regenerating recovery codes notify once each; using a recovery code, or a settings submission
-// that keeps the factors, notifies nobody (the user, 2026-12-29: the notice moves from the settings hook to the capture).
-// A factor added and removed again before Core catches up tells both, as legacy's settings hook did (the user,
-// 2026-12-29: each notice comes from the capture notice's own change).
+// that keeps the factors, notifies nobody: the notice comes from the identity capture, not the settings hook.
+// A factor added and removed again before Core catches up tells both, as legacy's settings hook did, because each
+// notice comes from the captured change itself.
 func TestSecondFactorNoticeFromTheCapture(t *testing.T) {
 	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)

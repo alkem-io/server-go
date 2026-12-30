@@ -12,10 +12,13 @@ refusals come first.
 
 ```sh
 make check-gates drift-checks          # source gates, then generated code is current
-make schema-check                      # only when db/schema.sql or db/seed/ changed; needs Docker
+make schema-check                      # when db/schema.sql, db/seed/ or migrations/ changed; Docker, or LEDGER_DB
 make lint                              # go vet and golangci-lint on packages changed since origin/develop
 scripts/dev-test.sh <packages touched> # for example ./internal/app/... ./internal/adapter/graphql/...
 ```
+
+`make schema-check` starts a throwaway PostgreSQL in Docker; without Docker, point `LEDGER_DB` at a disposable
+PostgreSQL 18 database with the native extension; the check applies the migrations to it.
 
 Add `make vips-check` when the change touches `cmd/file` or `internal/adapter/imaging`; it needs
 libvips and CGO. It builds, vets and lints the tagged code, then tests the imaging adapter, the trust gateway

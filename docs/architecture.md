@@ -54,7 +54,8 @@ Core listens on two ports:
   database at startup and exits when it cannot reach it). An unknown path gets `501`;
 - an **internal listener** (`CORE_INTERNAL_ADDRESS`, default `:8443`) that speaks HTTP/1.1
   and cleartext HTTP/2. It carries the gateway admission endpoints, the forwarded GraphQL
-  and Matrix routes, Matrix media, the verdict endpoints the other services call
+  and Matrix routes, the internal Matrix media routes File calls (`/internal/matrix/media/read`, `admit`,
+  `complete`), the verdict endpoints the other services call
   (`/internal/authz/file`, `/internal/authz/entity`, `/internal/authz/live-access`), the
   Kratos login hook, the other services' calls and `/metrics`. The public router answers `404`
   for every `/internal/*` path. [Identity and sessions](identity-and-sessions.md#cores-two-listeners)
@@ -84,7 +85,9 @@ File listens on a public port (`FILE_PORT`, default `4003`) and an internal addr
 - Internal: routes used by Core and Collaboration to store, copy, delete and read files and
   blobs, issue WOPI tokens, and sign and verify documents.
 
-Matrix media is served by Core, which stores the bytes through File.
+File serves the public Matrix media routes (`/_matrix/client/v1/media/…` and the media upload paths). For each
+request it asks Core's internal Matrix media routes to read, admit or complete the file, and serves the bytes
+itself.
 
 File holds no authorization state. For every download it asks Core's internal listener for
 a verdict on the file id (`POST /internal/authz/file`). An upload carries a token that Core
@@ -272,7 +275,7 @@ discovery) go to Core's public listener without ForwardAuth.
   List fields are Relay connections paged by keyset ([Spaces and content](spaces-and-content.md#connections)
   has the rules and each list's bound). Subscriptions run over the same endpoint.
 - **Matrix.** `internal/adapter/matrixclient/` implements the client-server routes (sync,
-  sliding sync, send, room state, read markers, typing, presence, devices, media, calls) on
+  sliding sync, send, room state, read markers, typing, presence, devices, calls; media is File's) on
   top of the same application services and the same message rows. There is no separate
   homeserver ([Messaging and Matrix](messaging-and-matrix.md)).
 - **Files.** File receives the actor id from admission, asks Core for the file verdict and

@@ -79,7 +79,7 @@ login() {
     -d "$(jq -n --arg e "$1" --arg p "$password" --arg c "$csrf" \
       '{method: "password", identifier: $e, password: $p, csrf_token: $c}')" \
     "$kratos/self-service/login?flow=$(jq -r .id <<<"$flow")"
-  curl -sS -o /dev/null -L --max-redirs 15 -c "$jar" -b "$jar" "$base/api/auth/oidc/login?return_to=/"
+  curl -sS -o /dev/null -L --max-redirs 15 -c "$jar" -b "$jar" "$base/api/auth/oidc/login?returnTo=/"
 }
 
 # gql <email> <query> [variables]: the response body.

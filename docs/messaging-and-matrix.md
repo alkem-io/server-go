@@ -392,6 +392,18 @@ Element Classic does not speak OAuth natively, so `/_matrix/client/v3/login` off
 
 The platform web client needs none of this. The GraphQL field `viewer.matrix` gives it its Matrix user ID, the base URL to use and the session expiry, and `GET /v3/account/whoami` returns its device ID.
 
+### Live sync stream (decided, not built yet)
+
+[Issue #22](https://github.com/alkem-io/server-go/issues/22) decides how the platform's own clients will stop polling once they have caught up. None of it is built yet; no route below exists on develop.
+
+- **Transport:** server-sent events, one long-lived `text/event-stream` response from server to client. Sending, receipts, typing and presence stay ordinary requests.
+- **Format:** each event is one sliding-sync response batch, `event: sync` with `id: <pos>`, in exactly the shape a POST sliding sync answers.
+- **Routes:** `POST /_matrix/client/unstable/io.alkemio.sync_stream?pos=<pos>` opens the stream after an ordinary sliding-sync catch-up, with a sliding-sync request body; `PUT /_matrix/client/unstable/io.alkemio.sync_stream/{conn_id}` changes the lists and room subscriptions of an open stream without reopening it. Both are admitted like every other Matrix call.
+- **Capability:** `/_matrix/client/versions` lists `io.alkemio.sync_stream` in `unstable_features`. A client that does not see it keeps polling; stock clients keep classic and POST sliding sync unchanged, and those stay the catch-up and fallback path.
+- **Resume:** a reconnect sends `Last-Event-ID` (or `pos`). An unknown or expired position answers `400 M_UNKNOWN_POS` before the stream starts, or `event: reset` once it is open; the client then catches up afresh. The stream ends with `event: token_expired` when its access token expires and `event: signed_out` on sign-out, a revoked device or a parked actor, and sends a `: ping` comment every 20 to 25 seconds.
+- **Clients reconnect forever:** on any loss of the stream they reconnect from their last `pos` with an exponential, jittered delay capped at 10 seconds, and never stop trying; while it is down they keep catching up with ordinary sliding-sync requests. Only `signed_out` stops them.
+- **First server change:** a continuing sliding sync reads only the rooms that changed, as a continuing classic sync does, before the web client moves to sliding sync.
+
 ## Outside the Matrix API
 
 A few messaging features are reached through GraphQL instead (`internal/adapter/graphql/schema/`):
@@ -404,7 +416,7 @@ A few messaging features are reached through GraphQL instead (`internal/adapter/
 | `sendContactMessage` | sends a `contact` message to a user or organization; it is stored in `message` with the recipient as scope and delivered as a notification, not shown in a room. A message is at most 2,048 characters, and a sender may send at most 20 in any 60 minutes (`MESSAGE_SEND_LIMIT_REACHED`). The gate is `CREATE_MESSAGE` on an organization recipient and `SEND_CONTACT_MESSAGE` on a user; `onBehalfOf` names the sending actor |
 | `config.matrix`, `viewer.matrix` | server name, homeserver URL and session details for the web client |
 
-Live updates for rooms and conversations are delivered through Matrix sync, a long-poll of at most `MATRIX_SYNC_MAX_WAIT`, not through GraphQL subscriptions.
+Live updates for rooms and conversations are delivered through Matrix sync, a long-poll of at most `MATRIX_SYNC_MAX_WAIT`, not through GraphQL subscriptions. The decided stream that replaces polling for the platform's own clients is described in [Live sync stream](#live-sync-stream-decided-not-built-yet).
 
 ## Configuration
 

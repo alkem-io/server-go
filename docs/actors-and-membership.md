@@ -103,7 +103,7 @@ An account hosts:
 
 `User.hosted` and `Organization.hosted` require `READ_USERS` on the platform and return `null` to signed-out viewers and guests. Registered viewers get the profile's hosted resources according to its discovery scope and account-read rules.
 
-`AccountSummary` in `internal/adapter/graphql/schema/viewer.graphql` and `plan.graphql` exposes the host, the hosted resources, the plan assignments, `canAcceptTransfer`, `externalSubscriptionLinked`, the entitlements with their usage, and `canCreate` answers per creatable kind. The plan assignments and the entitlements need `READ_LICENSE` on the account (held by its admins and the License Manager) and are `null` without it.
+`AccountSummary` in `internal/adapter/graphql/schema/viewer.graphql` and `plan.graphql` exposes the host, the hosted resources, the plan assignments, `canAcceptTransfer`, `externalSubscriptionLinked`, the entitlements with their usage, and `canCreate` answers per creatable kind. The plan assignments and the entitlements need `READ_LICENSE` on the account (held by its admins and the License Manager). Without it, `planAssignments`, which is non-null, answers a forbidden error rather than an empty list, and `entitlements` is `null`.
 
 `transfer(id, account)` moves a hosted root space, pack, hub or virtual contributor to another account (`SpaceWriteService.Transfer` in `internal/app/transfer.go`). It needs `TRANSFER_RESOURCE_OFFER` on the source account and `TRANSFER_RESOURCE_ACCEPT` on the target account; the admins of an account hold both on it, and the Platform Resource Admin on every account. It is refused with an entitlement error when the target account has no capacity for the resource, unless the caller holds `ACCOUNT_LICENSE_MANAGE` on the target account. A transfer made by a holder of `TRANSFER_RESOURCE_OFFER` on the platform is audited as `resource_moved` in category `platform_resource`. What a transfer rewrites is described in [Moving, transferring and converting](spaces-and-content.md#moving-transferring-and-converting).
 
@@ -380,19 +380,19 @@ Assignment rules:
 - A change writes an audit entry and the fact `platform.role.changed.v1`. A change refused by one of these rules writes one `refused` entry with `payload.rejectedRule` and still answers with the refusal if that entry cannot be written.
 - A change to a role other than a `feature-*` role notifies every holder of `roles-admin` who can read the user whose role changed (`platform_admin_user_global_role_changed`), the admin who made it included, except by push about their own change (#425). The person whose role changed is not notified.
 
-Holders are read with `actors(filter: {platformRole})`, under that role's `holders_read_privilege` alone: `PLATFORM_ROLE_HOLDERS_READ` (Roles Admin, Audit Reader) for the administrative roles, `FEATURE_ROLE_HOLDERS_READ` (Users Admin, and anyone with `PLATFORM_ROLE_HOLDERS_READ`) for the `feature-*` roles. `Viewer.platformRoles` lists the caller's own live platform roles and `Viewer.platformPrivileges` the caller's privileges on the platform node.
+Holders are read with `actors(filter: {platformRole: "<role>"})`, for example `platformRole: "roles-admin"`, under that role's `holders_read_privilege` alone: `PLATFORM_ROLE_HOLDERS_READ` (Roles Admin, Audit Reader) for the administrative roles, `FEATURE_ROLE_HOLDERS_READ` (Users Admin, and anyone with `PLATFORM_ROLE_HOLDERS_READ`) for the `feature-*` roles. `Viewer.platformRoles` lists the caller's own live platform roles and `Viewer.platformPrivileges` the caller's privileges on the platform node.
 
-Each admin list and administration-console section has its own privilege on the platform node, reached through implication rows from the role privileges:
+Each admin list and administration-console section has its own privilege on the platform node, reached through implication rows from the role privileges (one exception is noted below the table):
 
 | Admin list | Read with | Privilege | Implied by |
 |---|---|---|---|
-| Users | `actors(filter: {admin: true, types: [user]})` | `PLATFORM_LIST_USERS` | `PLATFORM_USERS_ADMIN`, `PLATFORM_LICENSING_LISTS_READ` |
-| Organizations | `actors(filter: {admin: true, types: [organization]})` | `PLATFORM_LIST_ORGANIZATIONS` | `PLATFORM_CONTENT_FULL_ACCESS`, `PLATFORM_SUPPORT_LISTS_READ`, `PLATFORM_LICENSING_LISTS_READ` |
-| Virtual contributors | `actors(filter: {admin: true, types: [virtual_contributor]})` | `PLATFORM_LIST_VIRTUAL_CONTRIBUTORS` | `PLATFORM_CONTENT_FULL_ACCESS` |
+| Users | `actors(filter: {admin: true, types: ["user"]})` | `PLATFORM_LIST_USERS` | `PLATFORM_USERS_ADMIN`, `PLATFORM_LICENSING_LISTS_READ` |
+| Organizations | `actors(filter: {admin: true, types: ["organization"]})` | `PLATFORM_LIST_ORGANIZATIONS` | `PLATFORM_CONTENT_FULL_ACCESS`, `PLATFORM_SUPPORT_LISTS_READ`, `PLATFORM_LICENSING_LISTS_READ` |
+| Virtual contributors | `actors(filter: {admin: true, types: ["virtual_contributor"]})` | `PLATFORM_LIST_VIRTUAL_CONTRIBUTORS` | `PLATFORM_CONTENT_FULL_ACCESS` |
 | Innovation packs, hubs | `library` with the platform as scope | `PLATFORM_LIST_INNOVATION_PACKS`, `PLATFORM_LIST_INNOVATION_HUBS` | `PLATFORM_CONTENT_FULL_ACCESS`, `PLATFORM_SUPPORT_LISTS_READ` |
 | Spaces (exact total of the top-level list) | `spaces` | `PLATFORM_LIST_SPACES` | `PLATFORM_CONTENT_FULL_ACCESS`, `PLATFORM_LICENSING_LISTS_READ` |
 
-The console sections are `PLATFORM_SECTION_SPACES`, `PLATFORM_SECTION_USERS`, `PLATFORM_SECTION_ORGANIZATIONS`, `PLATFORM_SECTION_AUTHORIZATION`, `PLATFORM_SECTION_AUTHORIZATION_POLICIES` and `PLATFORM_SECTION_TRANSFER`, each implied by the privileges of the roles that work there. The users list returns an email only where the caller holds `READ_USER_PII` on that user, and an email filter needs it on every user the other filters cover.
+The console sections are `PLATFORM_SECTION_SPACES`, `PLATFORM_SECTION_USERS`, `PLATFORM_SECTION_ORGANIZATIONS`, `PLATFORM_SECTION_AUTHORIZATION`, `PLATFORM_SECTION_AUTHORIZATION_POLICIES` and `PLATFORM_SECTION_TRANSFER`. Each is implied by the privileges of the roles that work there, except `PLATFORM_SECTION_TRANSFER`, which `resource-admin` is granted directly (`db/seed/rules/grant_rule.tsv`). The users list returns an email only where the caller holds `READ_USER_PII` on that user, and an email filter needs it on every user the other filters cover.
 
 Administrative operations and the privilege each one checks:
 
@@ -400,7 +400,7 @@ Administrative operations and the privilege each one checks:
 |---|---|
 | `actors(filter)` admin listing | The listed type's `admin_list_privilege` (above), or, with a `platformRole` filter, only the role's holders-read privilege |
 | `actors(filter)` ordinary directory | `READ_USERS` on the platform; a virtual contributor under a discovery scope other than public is listed only to a viewer who may update it (a direct link, or the host's own organization for anyone outside that account) |
-| `requests(actor: …)` | `PLATFORM_USERS_ADMIN` |
+| `requests(actor: "<user id>")` | `PLATFORM_USERS_ADMIN` |
 | `identities(...)`, `adminChangeEmail`, `ops("delete-identity")` | `PLATFORM_USERS_ADMIN` |
 | `adminResetUserSecondFactor` | `PLATFORM_SECOND_FACTOR_RESET` |
 | `setAttribute` on the platform, `setPlatformWellKnownVirtualContributor` | `PLATFORM_SETTINGS_ADMIN` |

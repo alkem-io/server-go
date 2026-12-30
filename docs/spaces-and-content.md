@@ -162,7 +162,7 @@ A readable post's reaction totals are available separately from the reactor iden
 
 ### Creating a post
 
-`createPost(input: {parent, stage, handle, blueprint, template, publish, notify})` returns a `BlueprintResult` (`internal/app/content_create.go`). The blueprint is a versioned JSON envelope with one root node of type `post`; it is the same format a template uses to transport a post.
+`createPost` takes a `CreatePostInput` (`parent`, `stage`, `handle`, `blueprint`, `template`, `publish`, `notify`) and returns a `BlueprintResult` (`internal/app/content_create.go`). The blueprint is a versioned JSON envelope with one root node of type `post`; it is the same format a template uses to transport a post.
 
 Which privilege is needed on the parent is declared per child kind in the post type's creation rules:
 
@@ -307,7 +307,7 @@ At every start, `internal/bootstrap/` creates a template for each platform slot 
 
 ## Space creation
 
-`createSpace(input: {parent, account, plan, status, handle, blueprint, template, tutorials})` creates both top-level spaces and subspaces (`internal/app/space_create.go`, `internal/app/create_space_template.go`).
+`createSpace`, with a `CreateSpaceInput` (`parent`, `account`, `plan`, `status`, `handle`, `blueprint`, `template`, `tutorials`), creates both top-level spaces and subspaces (`internal/app/space_create.go`, `internal/app/create_space_template.go`).
 
 1. Exactly one of `account` (top-level) and `parent` (subspace) is given. `plan` and `status` are allowed only with `account`, and `status` only as `ACTIVE` or `INACTIVE`. An anonymous caller is refused.
 2. The blueprint has exactly one root node of type `space` with a profile and no handle. Tagline is at most 128 characters and description at most 65568. The `files`, `assets` and `artifacts` carriers must be absent or empty.

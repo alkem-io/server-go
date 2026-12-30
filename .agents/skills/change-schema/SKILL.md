@@ -45,5 +45,15 @@ and keep the resulting state in `db/schema.sql` and `db/seed/`.
 Run `make migrate-up DATABASE_URL=... MIGRATE_TIMEOUT=30s` before restarting Core (`deploy/local/update.sh`
 does it for the local stack). The runner applies only pending versions and commits each version separately.
 Core verifies the resulting fingerprint at startup. A database built from a migration you have since changed
-or renumbered has a fingerprint outside the chain and is refused: recreate it (`make dev-down` and
-`make dev-up`, or `deploy/local/update.sh --reset`).
+or renumbered has a fingerprint outside the chain and is refused. Re-stamp it once with the statement the
+fixing pull request gives, or recreate it. `make dev-down` keeps the stack's volumes, so it does not help on its
+own. To recreate the `make dev-up` stack, remove its volumes, which deletes **all** of its data (database, NATS,
+Elasticsearch, stored files):
+
+```sh
+docker compose --env-file deploy/dev/dev.env -f deploy/dev/compose.yml --profile '*' down --volumes --remove-orphans
+make dev-up
+```
+
+For the `deploy/local` stack, `deploy/local/update.sh --reset` replaces only the refused database with a fresh
+seeded one; that database's data is lost.

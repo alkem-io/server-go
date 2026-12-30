@@ -180,7 +180,7 @@ generated connection types.
 
 ### Drift check
 
-`make drift-checks` proves that generated code is current. It runs `gen-migration -check` and `gen-privileges -check`,
+`make drift-checks` proves that generated code is current. It runs `gen-migration -check`, `gen-registry -check` and `gen-privileges -check`,
 regenerates the connection schema, the sqlc output and the gqlgen output, and fails on any `git diff` in the generated paths.
 CI runs the same target.
 
