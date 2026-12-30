@@ -419,7 +419,7 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 		_, err = pool.Exec(ctx, `UPDATE entity_actor_attribute a SET value=$2::jsonb,updated_at=now() FROM attribute_type k WHERE `+key, viewer, value)
 		require.NoError(t, err)
 	}
-	var others []kind.PushRule
+	others := make([]kind.PushRule, 0, 98)
 	for i := range 98 {
 		others = append(others, kind.PushRule{ID: fmt.Sprintf("filler-%d", i), Enabled: true, Actions: []any{}, Pattern: "zzfiller"})
 	}
