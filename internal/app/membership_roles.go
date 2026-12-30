@@ -712,38 +712,33 @@ func (s *MembershipRoleService) DirectCandidates(ctx context.Context, input Memb
 	}
 	page := &MembershipList{HasPrevious: after != nil, Headers: map[uuid.UUID]*NodeHeader{}}
 	scan := s.Candidates.DirectScan(input)
-	// the grant verdicts the first round reads serve every round of the request, so the rounds, their faces and those
-	// verdicts are read in one snapshot on every transport (a WebSocket query has no request-wide scope of its own)
-	err = s.Reader.WithReadScope(ctx, func(ctx context.Context) (err error) {
-		page.Members, page.HasNext, err = CollectPage(ctx, first, func(ctx context.Context, span int) (RoundRead[MembershipMember], error) {
-			var read RoundRead[MembershipMember]
-			accepted, allowed, err := scan(ctx, span)
-			if err != nil {
-				return read, err
-			}
-			if !slices.Contains(slices.Collect(maps.Values(allowed)), true) {
-				return read, domain.ErrForbidden
-			}
-			if read.Read = accepted.Read; len(accepted.Rows) == 0 {
-				return read, nil
-			}
-			ids := make([]uuid.UUID, len(accepted.Rows))
-			for i, c := range accepted.Rows {
-				ids[i] = c.ID
-			}
-			listing, err := s.Reader.ReadSubtreePage(ctx, SubtreeQuery{Actors: ids, Selection: selection}, nil, nil, len(ids))
-			if err != nil {
-				return read, err
-			}
-			maps.Copy(page.Headers, listing.Headers)
-			for _, c := range accepted.Rows {
-				if listing.Headers.Actor(c.ID).FaceVisible() {
-					read.Rows = append(read.Rows, MembershipMember{ActorID: c.ID, DisplayName: c.DisplayName, Unpromoted: c.Unpromoted})
-				}
-			}
+	page.Members, page.HasNext, err = CollectPage(ctx, first, func(ctx context.Context, span int) (RoundRead[MembershipMember], error) {
+		var read RoundRead[MembershipMember]
+		accepted, allowed, err := scan(ctx, span)
+		if err != nil {
+			return read, err
+		}
+		if !slices.Contains(slices.Collect(maps.Values(allowed)), true) {
+			return read, domain.ErrForbidden
+		}
+		if read.Read = accepted.Read; len(accepted.Rows) == 0 {
 			return read, nil
-		})
-		return err
+		}
+		ids := make([]uuid.UUID, len(accepted.Rows))
+		for i, c := range accepted.Rows {
+			ids[i] = c.ID
+		}
+		listing, err := s.Reader.ReadSubtreePage(ctx, SubtreeQuery{Actors: ids, Selection: selection}, nil, nil, len(ids))
+		if err != nil {
+			return read, err
+		}
+		maps.Copy(page.Headers, listing.Headers)
+		for _, c := range accepted.Rows {
+			if listing.Headers.Actor(c.ID).FaceVisible() {
+				read.Rows = append(read.Rows, MembershipMember{ActorID: c.ID, DisplayName: c.DisplayName, Unpromoted: c.Unpromoted})
+			}
+		}
+		return read, nil
 	})
 	if err != nil {
 		return nil, err

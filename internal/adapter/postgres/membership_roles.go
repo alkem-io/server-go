@@ -127,11 +127,12 @@ func (r membershipRoles) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[u
 	return out, nil
 }
 
-// DirectScan opens one request's DIRECT candidate scan from input's cursor. Each round reads span candidates after the
-// scan position and hands over the ones setRoles would accept from the caller; the position moves past every candidate
-// read, rejected ones included, and stays in the scan, so a rejected row never leaves the store. The caller's verdicts
-// on the grant privileges are read by the first round and serve the later ones, so the rounds run in one read scope
-// (app.MembershipRoleService.DirectCandidates opens it).
+// DirectScan opens one request's DIRECT candidate scan from input's cursor. Each round reads, in one snapshot, span
+// candidates after the scan position and hands over the ones setRoles would accept from the caller; the position moves
+// past every candidate read, rejected ones included, and stays in the scan, so a rejected row never leaves the store.
+// The caller's verdicts on the grant privileges are read by the first round and serve the later ones of the request. A
+// grant revoked between two rounds only decides whether this page still shows candidates the caller could see when the
+// request began, as if it were revoked a few milliseconds later; nothing is written and no invariant depends on it.
 func (s *Store) DirectScan(input app.MembershipListInput) func(context.Context, int) (app.RoundRead[app.DirectCandidate], map[app.AuthorizationPrivilege]bool, error) {
 	var allowed map[app.AuthorizationPrivilege]bool
 	resource, role := input.Resource, *input.Role
