@@ -244,7 +244,7 @@ For each identity-bearing route the gateway first blanks the forwarded header on
 | Public path | ForwardAuth | Forwarded to | Credentials removed before forwarding |
 |---|---|---|---|
 | `/api/private/graphql`, `/graphql` | `/internal/forward-auth/app` | Core internal listener, `/internal/app/graphql` | |
-| `/_matrix/client/…`, except discovery, registration, `versions`, `auth_metadata` and login | `/internal/forward-auth/matrix` | Core internal listener | `Cookie` |
+| `/_matrix/client/…`, except discovery, registration, `versions`, `auth_metadata`, login and media | `/internal/forward-auth/matrix` | Core internal listener | `Cookie` |
 | `/collab/…` | `/internal/forward-auth` | `cmd/collaboration` | |
 | File downloads (`GET`/`HEAD` under `/api/files/`), document PDF | `/internal/forward-auth` | `cmd/file` | `Cookie`, `Authorization` |
 | `/wopi/token`, `/wopi/files/{id}/lock-status` | `/internal/forward-auth` | `cmd/file` | `Cookie` |
@@ -257,7 +257,7 @@ Routes with no ForwardAuth are either unauthenticated by nature (sign-in and pro
 ### What the services do with it
 
 - Core's forwarded GraphQL mount and Matrix mount decode `X-Alkemio-Request-Context` into the request's actor context (`middleware.ForwardedActor`). A request with no header, more than one, or an inconsistent payload is refused with `401`.
-- `cmd/file` reads `X-Alkemio-Actor-Id` and refuses a request without it.
+- `cmd/file` reads `X-Alkemio-Actor-Id` on its file routes and refuses a request without it. On the Matrix media routes the gateway clears that header and sets `X-Alkemio-Request-Context` instead, which File passes on, as a header, to Core's internal Matrix media routes (`internal/adapter/http/file_verdict_client.go`).
 - `cmd/collaboration` runs with `AUTH_MODE=header` behind the gateway and reads the header named by `AUTH_TOKEN_HEADER`. It refuses to start in that mode when the header name is unset or is `Authorization`, because the named header is trusted as given. Its default, `AUTH_MODE=open`, authenticates everyone anonymously and is meant for tests.
 
 ### Deployment contract

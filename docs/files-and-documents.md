@@ -76,7 +76,7 @@ Saving new content for an existing file keeps the file id and points the row at 
 
 | Listener | Setting | Callers |
 |---|---|---|
-| public | `FILE_PORT` (default 4003) | Browsers, through the gateway, which stamps the resolved actor in `X-Alkemio-Actor-Id`. |
+| public | `FILE_PORT` (default 4003) | Browsers, through the gateway, which stamps the resolved actor in `X-Alkemio-Actor-Id`; on the Matrix media routes it sets `X-Alkemio-Request-Context` instead, which File forwards to Core. |
 | internal | `FILE_INTERNAL_ADDRESS` (default `:8443`) | Core and the collaboration service inside the cluster. It trusts its callers, so the deployment keeps it off public routing. |
 
 Public routes:

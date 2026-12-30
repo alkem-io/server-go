@@ -429,7 +429,9 @@ subject and target.
 
 File and Collaboration do not evaluate. They ask Core on its internal listener and name the actor in
 the request body. A request that also carries a browser credential (`Cookie` or `Authorization`) is
-refused, so the actor has one source.
+refused, so the actor has one source. File's Matrix media routes are the exception: they ask
+`/internal/matrix/media/*` and pass the gateway's `X-Alkemio-Request-Context` header on instead of an
+actor in the body.
 
 | Route | Answers |
 |---|---|

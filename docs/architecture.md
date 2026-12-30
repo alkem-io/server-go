@@ -255,8 +255,8 @@ on Core's internal listener:
 | Endpoint | Used for | Result header |
 | --- | --- | --- |
 | `/internal/forward-auth/app` | GraphQL | `X-Alkemio-Request-Context` (the full actor context) |
-| `/internal/forward-auth/matrix` | Matrix client-server routes | `X-Alkemio-Request-Context`, `X-Alkemio-Matrix-Identity` |
-| `/internal/forward-auth` | File downloads, WOPI token routes, Collaboration | `X-Alkemio-Actor-Id` |
+| `/internal/forward-auth/matrix` | Matrix client-server routes, and Matrix media on File | `X-Alkemio-Request-Context`, `X-Alkemio-Matrix-Identity` |
+| `/internal/forward-auth` | File downloads under `/api/files/`, WOPI token routes, Collaboration | `X-Alkemio-Actor-Id` |
 
 Admission (`internal/adapter/http/middleware/`) resolves the caller in this order: session
 cookie, Hydra bearer token, development token when enabled, otherwise anonymous. It
