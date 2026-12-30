@@ -2384,8 +2384,8 @@ END $$;
 -- 10. ACTIVITY, NOTIFICATION, OUTBOX, AUDIT, PUSH
 -- ----------------------------------------------------------------------------
 
--- append-only event substrate; all feeds computed at read. One table read through its time-ordered indexes
--- (S25-ACTIVITY-ONE-TABLE), kept with no retention (A1, user 2026-10-23: “A1: keep axtivity history”). payload
+-- append-only event substrate; all feeds computed at read. One table read through its time-ordered indexes,
+-- kept with no retention: activity history is kept for good. payload
 -- freezes typed actor_facts; missing actor facts render an erased placeholder.
 CREATE TABLE activity (
   row_id       bigint GENERATED ALWAYS AS IDENTITY,
