@@ -145,9 +145,10 @@ func TestMatrixReadMarkerMovesForwardInPlace(t *testing.T) {
 	require.Len(t, authorMarks[room], 1, "another member sees only the public receipt")
 }
 
-// Migration 0046 moves, for each marker key, exactly the row the reads before it returned as current into read_marker:
-// a row a reader can return, then the newest target, then the newest row, with its time and writing transaction. It
-// leaves no marker in message. A later write moves the copied row.
+// Migration 0046 moves, for each read_marker key, the row the reads before it returned as current: a row a reader can
+// return, then the newest target, then the newest row, with its time and writing transaction. A receipt without a
+// category, imported before receipts carried a thread, is unthreaded and shares the key of its reader's other
+// unthreaded receipts. It leaves no marker in message. A later write moves the copied row.
 func TestMatrixReadMarkerHistoryMovesToItsTable(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -173,6 +174,8 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 		{"receipt", "unthreaded", &viewer, nil, 1, 1},
 		{"receipt", "unthreaded", &viewer, nil, 3, 1},
 		{"receipt", "unthreaded", &viewer, nil, 2, 17}, // newer row (37) than the target-3 row (31), older target
+		{"receipt", "", &viewer, nil, 2, 18},           // no category: unthreaded, the newest row (38), older target
+		{"receipt", "", &author, nil, 4, 5},            // a reader whose only receipt has no category
 		{"receipt", "main", &viewer, nil, 4, 2},
 		{"private_receipt", "unthreaded", &viewer, &viewer, 2, 2},
 		{"private_receipt", "unthreaded", &viewer, &viewer, 4, 3},
@@ -196,7 +199,7 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 		}
 		_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,owner_actor_id,state_key,relation_id,relation_kind,payload)
  SELECT target.scope_id,target.origin_server_ts+$1,t.id,$2,$3,$4,target.id,$5,
-  CASE WHEN $5='fully_read' THEN '{"refs":{"actors":[],"subjects":[]}}'::jsonb
+  CASE WHEN $5='fully_read' OR $8='' THEN '{"refs":{"actors":[],"subjects":[]}}'::jsonb
        ELSE jsonb_build_object('category',$8::text,'refs','{"actors":[],"subjects":[]}'::jsonb) END
  FROM message target CROSS JOIN attribute_type t
  WHERE target.id=$6 AND t.namespace='native' AND t.kind='message' AND t.name=$7`,
@@ -211,18 +214,18 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 		Read           time.Time
 		Tx             string
 	}
-	// The current row per key as the reads before 0046 chose it.
-	rows, err := pool.Query(ctx, `SELECT DISTINCT ON (m.scope_id,m.kind_id,m.owner_actor_id,m.state_key)
-  m.scope_id, COALESCE(m.owner_actor_id,m.sender_id), t.name, COALESCE(m.payload->>'category','unthreaded'),
-  m.relation_id, target.origin_server_ts, m.created_at, m.tx::text
+	// The current row per read_marker key, chosen as the reads before 0046 chose it.
+	rows, err := pool.Query(ctx, `SELECT DISTINCT ON (m.scope_id,t.name,reader,category)
+  m.scope_id, reader, t.name, category, m.relation_id, target.origin_server_ts, m.created_at, m.tx::text
  FROM message m JOIN attribute_type t ON t.id=m.kind_id
  JOIN message target ON target.scope_id=m.scope_id AND target.id=m.relation_id
- WHERE m.scope_id=$1 AND m.relation_kind IN ('receipt','fully_read') AND (m.owner_actor_id IS NOT NULL OR m.sender_id IS NOT NULL)
- ORDER BY m.scope_id,m.kind_id,m.owner_actor_id,m.state_key,target.origin_server_ts DESC,m.origin_server_ts DESC`, room)
+ CROSS JOIN LATERAL (SELECT COALESCE(m.owner_actor_id,m.sender_id) reader, COALESCE(m.payload->>'category','unthreaded') category) k
+ WHERE m.scope_id=$1 AND m.relation_kind IN ('receipt','fully_read') AND reader IS NOT NULL
+ ORDER BY m.scope_id,t.name,reader,category,target.origin_server_ts DESC,m.origin_server_ts DESC`, room)
 	require.NoError(t, err)
 	expected, err := pgx.CollectRows(rows, pgx.RowToStructByPos[current])
 	require.NoError(t, err)
-	require.Len(t, expected, 5)
+	require.Len(t, expected, 6)
 
 	body, err := migrations.FS.ReadFile("0046_read_markers_one_row_per_key.up.sql")
 	require.NoError(t, err)
@@ -243,7 +246,8 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 		winners[key{row.Reader, row.Kind, row.Category}] = row.Target
 	}
 	require.Equal(t, map[key]uuid.UUID{
-		{viewer, "receipt", "unthreaded"}:         texts[3], // the newest target, not the newest row (texts[2])
+		{viewer, "receipt", "unthreaded"}:         texts[3], // the newest target, not the newest rows (texts[2])
+		{author, "receipt", "unthreaded"}:         texts[4],
 		{viewer, "receipt", "main"}:               texts[4],
 		{viewer, "private_receipt", "unthreaded"}: texts[4],
 		{viewer, "fully_read", "unthreaded"}:      texts[4],
@@ -257,7 +261,7 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
 	viewerCtx := conversationCreateActor(ctx, viewer)
 	marks, err := store.ReadMatrixRoomMarkers(viewerCtx, []uuid.UUID{room}, nil, false)
 	require.NoError(t, err)
-	require.Len(t, marks[room], 5, "the viewer's four keys and the outsider's public receipt")
+	require.Len(t, marks[room], 6, "the viewer's four keys and the author's and the outsider's public receipts")
 	controls, kinds, err := store.MatrixReadMarks(viewerCtx)
 	require.NoError(t, err)
 	results, err := (&app.NativeMessageService{Controls: controls}).QueueState(viewerCtx, []app.MessageWrite{{ScopeID: room,
