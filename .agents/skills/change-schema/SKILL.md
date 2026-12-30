@@ -22,7 +22,12 @@ and keep the resulting state in `db/schema.sql` and `db/seed/`.
 
 1. **Edit the source**: `db/schema.sql` for DDL, or a tab-separated row file under `db/seed/`. Never edit the
    seed section between `-- BEGIN GENERATED SEED` and `-- END GENERATED SEED`. Add the next numbered
-   up migration. Introduce a new enum label in one version and first use it in a later version.
+   up migration, `migrations/NNNN_name.up.sql`, one above the latest version on `origin/develop` and with no
+   gap. Introduce a new enum label in one version and first use it in a later version. The
+   `released-migrations` gate refuses any change to a migration up to the newest release tag. A merged but
+   unreleased one is not frozen by the gate, but every database already migrated past it would then be refused,
+   so correct it with a new migration. If another pull request takes your number first, the gate names the
+   number to rename yours to.
 2. **A new table** also needs:
    - a `## <table>` section in `db/proofs.md` (`check-types` fails without it);
    - its row in `db/seed/inventory.tsv`, which lists every table and where its rows come from;
@@ -36,5 +41,8 @@ and keep the resulting state in `db/schema.sql` and `db/seed/`.
 
 ## Upgrade local databases
 
-Run `make migrate-up DATABASE_URL=... MIGRATE_TIMEOUT=30s` before restarting Core. The runner applies only
-pending versions and commits each version separately. Core verifies the resulting fingerprint at startup.
+Run `make migrate-up DATABASE_URL=... MIGRATE_TIMEOUT=30s` before restarting Core (`deploy/local/update.sh`
+does it for the local stack). The runner applies only pending versions and commits each version separately.
+Core verifies the resulting fingerprint at startup. A database built from a migration you have since changed
+or renumbered has a fingerprint outside the chain and is refused: recreate it (`make dev-down` and
+`make dev-up`, or `deploy/local/update.sh --reset`).

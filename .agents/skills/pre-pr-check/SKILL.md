@@ -23,7 +23,8 @@ libvips and CGO. It builds, vets and lints the tagged code, then tests the imagi
 `vips-check` recipe in the `Makefile` has the list. Add `make check-gate-selftests` when the change touches
 `tools/gates/`.
 
-`make lint` compares with `origin/develop`: fetch first. CI lints the whole module (`LINT_FULL=1`), so a
+`make lint` and the gates compare with `origin/develop`, and the `released-migrations` gate needs the release
+tags: run `git fetch origin develop --tags` first. CI lints the whole module (`LINT_FULL=1`), so a
 finding in a package you did not touch appears only there.
 
 A pull request that changes only Markdown, files under `docs/`, workflows other than `ci.yml` or `.coderabbit.yaml`,
@@ -41,6 +42,8 @@ and nothing under `db/`, skips the heavy steps of the CI jobs (`tools/gates/docs
 | `check-sql-actors` | An evaluator function is called with a caller-supplied identity. | Use the acting actor of the transaction. |
 | `check-timestamps` | An `UPDATE` leaves `updated_at` unset. | Set it in the query. |
 | `check-search-facts` | A write of an indexed column has no row in `tools/gates/search-facts.tsv`. | Add the fact and the test that proves it. |
+| `check-file-references` | A write of a column that can hold a file reference skips file admission, or code outside `internal/fileref` parses file locators. | Admit the files through the existing path, or add a reasoned row to `tools/gates/file-reference-exempt.tsv`. |
+| `released-migrations` | A merged migration changed, one was removed, or a new one has the wrong name or number. | Leave merged files alone; name the new file `NNNN_name.up.sql`, one above develop's latest version. |
 | `sql-objects` | SQL functions, triggers or function body lines grew against the merge base. | Change an existing object instead. |
 | `schema-check` | A seeded table differs from its row file, or a guard assertion failed. | Fix the source and run `make generate`. |
 

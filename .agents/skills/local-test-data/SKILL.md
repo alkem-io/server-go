@@ -14,8 +14,9 @@ deploy/local/update.sh                                                    # firs
 deploy/local/seed-test-data.sh                                            # then the test data
 ```
 
-`update.sh --reset` replaces the database only when the new schema refuses the existing one; otherwise it keeps
-the data. Use it when a pull changed the schema, and seed again if it did replace the database.
+`update.sh` migrates the existing database forward and keeps its data. `update.sh --reset` replaces the
+database only when the migrator refuses it (a fingerprint mismatch, for example after a branch's migration
+changed); seed again if it did replace the database.
 
 Run the seed command after every fresh database. It is safe to run again: accounts, roles and members that
 exist are kept.
