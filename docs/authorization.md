@@ -305,6 +305,12 @@ snapshot.
 - The kernel names no label of any vocabulary. Entity types, kinds, privileges, roles, paths and
   facts reach it only as rows, so adding one of them, or changing a rule, changes rows and not
   evaluator code.
+- An edge criterion whose path is a single credential step, such as `READ_ACTOR_ACCOUNT` through
+  a space that both actors belong to, is answered from the subject's side when that side is small.
+  If the subject holds at most eight anchors of the criterion's role and type, counting the ones its
+  acting principals lend it, the kernel tests only those anchors against the target's credentials.
+  A heavily connected target's other memberships are then never read. Above eight anchors, and for
+  proofs and holder questions, it follows the target's path instead (#289).
 
 The extension exposes these functions; `EXECUTE` is revoked from `PUBLIC` on all of them.
 
