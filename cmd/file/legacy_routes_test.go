@@ -56,11 +56,11 @@ type legacyBytes struct {
 	io.Closer
 }
 
-// legacyVariants answers the cached size levels as the vips build's cache does: a BMP's card copy, and the stored bytes of an
-// image already within its level.
+// legacyVariants answers the cached size levels as the vips build's cache does: a BMP's or an AVIF's card copy, and the stored
+// bytes of an image already within its level.
 func legacyVariants(cache *storage.Cache) func(context.Context, string, string, app.Blob, []app.BlobStorage) (app.BlobReader, bool, error) {
 	return func(ctx context.Context, level, mime string, blob app.Blob, sources []app.BlobStorage) (app.BlobReader, bool, error) {
-		if level == "card" && mime == "image/bmp" {
+		if level == "card" && (mime == "image/bmp" || mime == "image/avif") {
 			return legacyBytes{bytes.NewReader([]byte("cached copy")), io.NopCloser(nil)}, true, nil
 		}
 		reader, err := cache.Open(ctx, blob, sources)
@@ -222,6 +222,9 @@ func TestKeptLegacyInternalRoutes(t *testing.T) {
 	copied := read("?size=card&mime=image%2Fbmp")
 	require.Equal(t, []any{http.StatusOK, "image/jpeg", "cached copy"}, []any{copied.Code, copied.Header().Get("Content-Type"), copied.Body.String()},
 		"a BMP's cached copy is served as the JPEG it is")
+	copied = read("?size=card&mime=image%2Favif")
+	require.Equal(t, []any{http.StatusOK, "image/webp", "cached copy"}, []any{copied.Code, copied.Header().Get("Content-Type"), copied.Body.String()},
+		"an AVIF's cached copy is served as the WebP it is")
 	within := read("?size=small&mime=image%2Fpng")
 	require.Equal(t, []any{http.StatusOK, "image/png"}, []any{within.Code, within.Header().Get("Content-Type")})
 	require.True(t, strings.HasPrefix(within.Body.String(), "plain bytes "), "an image within the level: its verified stored bytes")

@@ -232,11 +232,15 @@ func (p *Processor) Downscale(ctx context.Context, src io.Reader, dst io.Writer,
 	if level.Pixels == 0 {
 		width, height = level.Width, level.Height // vips fits the image inside the box itself
 	}
-	format := image.OriginalFormat()
+	format, export := image.OriginalFormat(), image.ExportNative
+	if mime == "image/avif" {
+		// libheif decodes AVIF but has no AV1 encoder here: an AVIF's levels are WebP, which keeps its alpha and animation (#245).
+		format, export = vips.ImageTypeWEBP, func() ([]byte, *vips.ImageMetadata, error) { return image.ExportWebp(vips.NewWebpExportParams()) }
+	}
 	if err := image.ThumbnailWithSize(width, height, vips.InterestingNone, vips.SizeDown); err != nil {
 		return false, err
 	}
-	encoded, metadata, err := image.ExportNative()
+	encoded, metadata, err := export()
 	if err != nil {
 		return false, err
 	}

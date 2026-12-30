@@ -12,7 +12,7 @@ case $1 in
                 if [[ $3 == rest ]]; then packages+=(poppler-utils); fi
                 ;;
             schema|gates) packages+=(docker-cli docker-cli-buildx postgresql18-client) ;;
-            vips) packages+=(docker-cli docker-cli-buildx pkgconf vips-dev vips-heif vips-jxl vips-poppler libheif-aom poppler-utils) ;;
+            vips) packages+=(docker-cli docker-cli-buildx pkgconf vips-dev vips-heif vips-jxl vips-poppler poppler-utils) ;;
             drift) packages+=(curl) ;;
             *) exit 2 ;;
         esac

@@ -173,9 +173,13 @@ func (s *FileDownloadService) OpenInternalImage(ctx context.Context, id uuid.UUI
 	return s.readContent(ctx, id, math.MaxInt64, need)
 }
 
+// variantMIME is the type a level's copy is served as: its source's, except BMP's, written as JPEG, and AVIF's, written as WebP.
 func variantMIME(source, stored string) string {
-	if source == "image/bmp" {
+	switch source {
+	case "image/bmp":
 		return "image/jpeg"
+	case "image/avif":
+		return "image/webp"
 	}
 	return stored
 }
