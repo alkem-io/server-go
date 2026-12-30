@@ -59,6 +59,7 @@ generate: gen-migration gen-registry gen-privileges gen-connections sqlc gqlgen
 .PHONY: drift-checks
 drift-checks:
 	go run ./cmd/tools/gen-migration -check
+	go run ./cmd/tools/gen-registry -check
 	go run ./cmd/tools/gen-privileges -check
 	go run ./cmd/tools/gen-connections
 	git diff --exit-code internal/adapter/graphql/schema/connections.gen.graphql
