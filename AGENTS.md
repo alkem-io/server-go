@@ -90,7 +90,8 @@ Follow these from the start instead of meeting the gate.
    develop's latest version, with no gap. The released-migrations gate refuses a change to any migration up to
    the last version of the newest stable release tag (`vX.Y.Z`), and the removal of an existing up migration.
    A merged migration not yet in a release may be fixed in place; a database already past it then needs a
-   one-off re-stamp or a fresh start ([Append-only migrations](docs/development.md#append-only-migrations)).
+   fresh start, or the statements that bring it in line and a one-off re-stamp, which by itself records only the
+   new fingerprint ([Append-only migrations](docs/development.md#append-only-migrations)).
    The migrator commits each version's SQL, schema fingerprint and version row in one transaction, so a failed
    run leaves the previous version intact; `make migrate-down` and `migrate-down-all` are refused. A new enum
    label and its first use go in two consecutive migrations, because PostgreSQL must commit the label first.

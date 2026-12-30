@@ -440,7 +440,8 @@ change to `db/schema.sql` or the row files (#156). Migrations in a stable releas
 `tools/gates/gates.py` refuses a change to any migration up to the latest stable release tag, the removal of an
 up migration, and a new migration whose number is not the next one above the target branch's latest. A merged
 migration not yet in a release may be fixed in place; that changes the stamp of its version and every later one, so
-a database already past it is refused until it is re-stamped once or recreated (#460). A migration may also repair existing rows in the same transaction; `0003` mints the handles imported posts lacked
+a database already past it is refused until it is recreated, or brought in line and re-stamped once; a re-stamp
+alone records only the new stamp (#460). A migration may also repair existing rows in the same transaction; `0003` mints the handles imported posts lacked
 (#185) and `0049` clears generated group room names (#433). A new enum label and its first use go into two
 consecutive migrations.
 
@@ -448,8 +449,8 @@ A database is initialized or upgraded with `make migrate-up DATABASE_URL=... MIG
 the embedded golang-migrate runner (`cmd/tools/migrate`). Each version commits its SQL, its stamp and a clean
 version row in one transaction, so a failed version leaves the previous one intact and can be retried after a
 fix. The stamp is a SHA-256 chained over every up body applied so far, stored as the comment on the `public`
-schema (`migrations/ledger.go`). Core compares it with the stamp of its embedded chain at start and refuses to
-start on a mismatch (`cmd/core/boot.go`). `make migrate-down` and `migrate-down-all` are refused; a correction to a
+schema (`migrations/ledger.go`). Core requires it to equal the stamp of its latest embedded version at start, so it
+refuses to start on a database at an earlier version or with a different stamp (`cmd/core/boot.go`). `make migrate-down` and `migrate-down-all` are refused; a correction to a
 released migration is a new up migration.
 
 Initial data beyond the declarations is created by Go code in `internal/bootstrap`, which Core runs at every

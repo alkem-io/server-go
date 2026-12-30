@@ -42,7 +42,8 @@ its commit in the verdict.
 
 Reply with `PASS <commit>` or `FAIL <commit>` and numbered findings. Each finding gives `file:line`, what is
 wrong, and what would fix it, and says whether it blocks the merge. A finding that changes no answer on real
-data and breaks no test is not a blocker.
+data and breaks no test is not a blocker, except under checks 4 (authorization) and 7 (public material): an
+unapproved authorization change, or a secret, personal data or production data in the change, always blocks.
 
 Do not fix the code yourself. Do not ask for a second round on a later `develop` merge, a renumbered
 migration, a test-only commit or a small fix; a new review is due only when the author changes the substance

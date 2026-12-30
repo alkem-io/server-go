@@ -47,7 +47,7 @@ There are two Compose-based stacks. Both start from an empty database.
    them: Traefik (gateway), PostgreSQL with the native extension, NATS, Redis,
    Elasticsearch, Ory Kratos, Ory Hydra, a development mail inbox, Collabora
    and LiveKit with its helper containers.
-2. Runs `make migrate-up` against the development database.
+2. Runs `make migrate-up MIGRATE_TIMEOUT=5m` against the development database.
 3. Builds Core into `bin/alkemio-server` and starts it on the host in the
    foreground.
 4. Runs the `dev-accounts` Compose service, which creates verified development
@@ -211,7 +211,10 @@ history:
 
 A migration that is merged but not yet in a stable release may still be fixed in place. That changes the
 fingerprint of its version and of every later one, so a database already past it is refused until it is
-re-stamped once, with the statement the fixing pull request gives, or recreated.
+re-stamped once, with the statement the fixing pull request gives, or recreated. A re-stamp records only the
+new fingerprint; it does not apply the changed SQL. It is enough only for a database that already holds what the
+fixed migration produces; for any other, the fixing pull request gives the statements that bring its schema and
+rows in line before the re-stamp, or the database is recreated.
 
 ### Seed tables in `db/seed`
 
@@ -241,8 +244,9 @@ Each version commits its SQL, clean version row and cumulative SHA-256 fingerpri
 (`migrations/runner.go`). A failed version leaves the last committed version intact so the migrator can be
 retried. The migrator brings forward a database at any version of its embedded chain and refuses one whose
 fingerprint is not in the chain, such as a database built from a migration file that has since changed.
-Run migrations before starting the new Core: Core compares the fingerprint in the `public` schema comment with
-its whole embedded chain and refuses to start on a mismatch.
+Run migrations before starting the new Core: Core requires the fingerprint in the `public` schema comment to equal
+its latest embedded version's, so it refuses to start on a database at an earlier version as well as on a
+mismatch (`migrations.Check`, `cmd/core/boot.go`).
 
 ### The Go seed in Core
 

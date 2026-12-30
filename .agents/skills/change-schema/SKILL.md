@@ -27,7 +27,9 @@ and keep the resulting state in `db/schema.sql` and `db/seed/`.
    `released-migrations` gate refuses any change to a migration up to the newest release tag. A merged but
    unreleased one may be fixed in place when it is wrong (for example, when it fails on real data): every
    database already past it is then refused until it is re-stamped once or recreated, so the pull request gives
-   the re-stamp statement. If another pull request takes your number first, the gate names the
+   the re-stamp statement. A re-stamp records only the new fingerprint and applies none of the changed SQL: when
+   the fix changes the schema or repairs rows, the pull request also gives the statements that bring an existing
+   database in line, or says that such databases must be recreated. If another pull request takes your number first, the gate names the
    number to rename yours to.
 2. **A new table** also needs:
    - a `## <table>` section in `db/proofs.md` (`check-types` fails without it);
@@ -45,8 +47,8 @@ and keep the resulting state in `db/schema.sql` and `db/seed/`.
 Run `make migrate-up DATABASE_URL=... MIGRATE_TIMEOUT=30s` before restarting Core (`deploy/local/update.sh`
 does it for the local stack). The runner applies only pending versions and commits each version separately.
 Core verifies the resulting fingerprint at startup. A database built from a migration you have since changed
-or renumbered has a fingerprint outside the chain and is refused. Re-stamp it once with the statement the
-fixing pull request gives, or recreate it. `make dev-down` keeps the stack's volumes, so it does not help on its
+or renumbered has a fingerprint outside the chain and is refused. Re-stamp it once with the statements the
+fixing pull request gives (a re-stamp alone changes no schema or rows), or recreate it. `make dev-down` keeps the stack's volumes, so it does not help on its
 own. To recreate the `make dev-up` stack, remove its volumes, which deletes **all** of its data (database, NATS,
 Elasticsearch, stored files):
 

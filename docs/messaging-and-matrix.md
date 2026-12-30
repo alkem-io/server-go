@@ -420,7 +420,7 @@ Live updates for rooms and conversations are delivered through Matrix sync, a lo
 
 ## Configuration
 
-Each setting is an environment variable, or the same name in lower case under `core:` in `alkemio.yml`. With no `MATRIX_*` setting at all, no Matrix route is mounted. If any is set, the seven from `MATRIX_SERVER_NAME` through `MATRIX_SYNC_TYPING_HORIZON` are all required and Core does not start without them.
+Each setting is an environment variable, or the same name in lower case under `core:` in `alkemio.yml`. Matrix is configured when any of `MATRIX_SERVER_NAME`, `MATRIX_HOMESERVER_URL`, `MATRIX_MAX_REQUEST_BYTES`, `MATRIX_SYNC_TOKEN_KEY`, `MATRIX_SYNC_MAX_WAIT`, `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON`, `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_SHARED_SECRET` or `MATRIX_TURN_URIS` is set (`matrixConfigurationPresent` in `internal/config/consumer.go`); `MATRIX_SYNC_DB_SLOTS` alone does not count. Without one of them no Matrix route is mounted. With one, the seven from `MATRIX_SERVER_NAME` through `MATRIX_SYNC_TYPING_HORIZON` are all required and Core does not start without them.
 
 | Setting | Purpose |
 |---|---|

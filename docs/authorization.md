@@ -533,7 +533,7 @@ identity, but the levels it returns are those of the actors named in the request
    after the target branch's last. `make schema-check` applies the whole chain to an empty database
    and requires the result to equal `db/schema.sql`, and every seeded table to equal its row file, so
    the migration and the row files cannot drift apart.
-4. `make migrate-up` (`cmd/tools/migrate`) applies the pending versions; each commits its SQL,
+4. `make migrate-up MIGRATE_TIMEOUT=30s` (`cmd/tools/migrate`) applies the pending versions; each commits its SQL,
    fingerprint and version row in one transaction. The initial version installs `authz_v01_native`,
    so the database image must contain the native library. `go run ./cmd/tools/gen-migration -check`
    (part of `make drift-checks`) fails when the generated section no longer matches the source files.
