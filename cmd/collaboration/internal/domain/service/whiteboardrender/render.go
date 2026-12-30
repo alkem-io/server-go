@@ -21,7 +21,6 @@ import (
 	"github.com/gen2brain/gav1d/avif"
 	"github.com/mgilbir/aster"
 	_ "golang.org/x/image/bmp"
-	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
 	"github.com/alkem-io/server-go/internal/app"
@@ -30,9 +29,9 @@ import (
 
 const (
 	// An OOM would terminate the collaboration pod, disconnecting all live editors. The loader reads each raster image as a
-	// cached size level no larger than the screen box, which the file service makes for every image type it accepts, so decoding
-	// follows the drawn size, not the stored photo (#245). Allow up to 16 MiB of compressed input per decoder: a screen-level
-	// copy is at most 2560×1440 RGBA.
+	// cached size level no larger than the screen box, which the file service makes for every image type it accepts, and the
+	// decoder takes no stored image with more pixels than that: it would be an original the file service did not scale, and
+	// this service never decodes an original (#245). Allow up to 16 MiB of compressed input per decoder.
 	maxSourceBytes = 16 << 20
 	// The heaviest acceptance boards exceed 96 MiB of Aster allocations.
 	// At 128 MiB per render the four boards peaked at 663 MiB RSS together.
@@ -398,19 +397,27 @@ func normalizeAsset(ctx context.Context, engine *aster.Converter, mime string, r
 		if err := checkAssetSVG(string(raw)); err != nil {
 			return nil, image.Point{}, logging.Diagnostic("validate stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
 		}
+		// A vector is rasterised at its own size, and again within the screen box when it is larger, so that its raster too has
+		// at most a screen level's pixels.
 		output, err := engine.SVGToPNG(string(raw), aster.WithContext(ctx))
+		if cfg, cfgErr := png.DecodeConfig(bytes.NewReader(output)); err == nil && cfgErr == nil {
+			if width, _, scaled := screenLevel.Fit(cfg.Width, cfg.Height); scaled {
+				output, err = engine.SVGToPNG(string(raw), aster.WithContext(ctx), aster.WithScale(float64(width)/float64(cfg.Width)))
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, image.Point{}, ctx.Err()
 			}
 			return nil, image.Point{}, logging.Diagnostic("rasterize stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
 		}
-		raw, mime = output, "image/png"
+		return normalizeRaster(ctx, "image/png", output, math.MaxInt)
 	}
-	return normalizeRaster(ctx, mime, raw)
+	return normalizeRaster(ctx, mime, raw, screenPixels)
 }
 
-func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, image.Point, error) {
+// normalizeRaster decodes a raster of at most maxPixels pixels into the PNG the scene embeds.
+func normalizeRaster(ctx context.Context, mime string, raw []byte, maxPixels int) ([]byte, image.Point, error) {
 	var cfg image.Config
 	var err error
 	if mime == "image/avif" {
@@ -425,35 +432,31 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, imag
 	if err != nil {
 		return nil, image.Point{}, logging.Diagnostic("decode stored image header").Wrap(errors.Join(ErrInvalidScene, err))
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, image.Point{}, logging.Diagnostic("stored image has no pixels").Annotate(ErrInvalidScene)
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxPixels/cfg.Height {
+		return nil, image.Point{}, logging.Diagnostic("stored image has no pixels or more than a screen-level copy").Annotate(ErrInvalidScene)
 	}
 	var decoded image.Image
 	if mime == "image/avif" {
-		decoded, err = avif.Decode(bytes.NewReader(raw), avif.Options{AutoRotate: true})
+		decoded, err = avif.Decode(bytes.NewReader(raw), avif.Options{AutoRotate: true, FrameSizeLimit: maxPixels})
 	} else {
 		decoded, _, err = image.Decode(bytes.NewReader(raw))
 	}
 	if err != nil {
 		return nil, image.Point{}, logging.Diagnostic("decode stored image pixels").Wrap(errors.Join(ErrInvalidScene, err))
 	}
-	size := decoded.Bounds().Size()
-	// The loader's size level already fits the drawn size; a vector image's raster, or a stored image read when the file service
-	// could not write its copy, is fitted into the screen box.
-	if width, height, scaled := screenLevel.Fit(size.X, size.Y); scaled {
-		fitted := image.NewRGBA(image.Rect(0, 0, width, height))
-		draw.ApproxBiLinear.Scale(fitted, fitted.Bounds(), decoded, decoded.Bounds(), draw.Src, nil)
-		decoded = fitted
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, image.Point{}, err
 	}
 	var pngData bytes.Buffer
 	err = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pngData, decoded)
-	return pngData.Bytes(), size, err
+	return pngData.Bytes(), decoded.Bounds().Size(), err
 }
 
-var screenLevel, _ = app.ImageSizeLevel("screen")
+// A size level's copy has at most the screen box's pixels, in either orientation.
+var (
+	screenLevel, _ = app.ImageSizeLevel("screen")
+	screenPixels   = screenLevel.Width * screenLevel.Height
+)
 
 func must(err error) {
 	if err != nil {

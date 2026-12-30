@@ -112,54 +112,71 @@ func TestZeroStrokeHatchStillHasAPositiveScanStep(t *testing.T) {
 	}))
 }
 
-func TestLargeAssetDownscalesAndDuplicateReusesThePreparedImage(t *testing.T) {
+func TestDecoderTakesAtMostAScreenLevelAndDuplicateReusesThePreparedImage(t *testing.T) {
 	doc := yjs.NewDoc("asset-budget")
 	defer doc.Destroy()
 	files := doc.GetMap("files")
 	files.Set("a", "locator")
 	files.Set("b", "locator")
-	var original bytes.Buffer
-	size := image.Pt(3000, 2000)
-	if err := png.Encode(&original, image.NewRGBA(image.Rectangle{Max: size})); err != nil {
-		t.Fatal(err)
+	encode := func(size image.Point) []byte {
+		var out bytes.Buffer
+		if err := png.Encode(&out, image.NewRGBA(image.Rectangle{Max: size})); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
 	}
+	// The file service's screen level of a 3000×2000 photo, and the photo itself, which it serves only when it could not write
+	// that copy.
+	screen, original := encode(image.Pt(2160, 1440)), encode(image.Pt(3000, 2000))
 	calls := 0
 	a := assetImages{locations: files, images: make(map[string]preparedAsset), loader: make(boardImages), load: func(_ context.Context, locator string, _ image.Point, maxBytes int64) (string, []byte, error) {
 		calls++
 		if locator != "locator" || maxBytes != maxSourceBytes {
 			t.Fatalf("unexpected asset request: %s, %d", locator, maxBytes)
 		}
-		return "image/png", original.Bytes(), nil
+		return "image/png", screen, nil
 	}}
 	first, err := a.get(t.Context(), "a")
-	if err != nil || first.size != size {
-		t.Fatalf("lost original geometry: %+v, %v", first, err)
+	if err != nil || first.size != image.Pt(2160, 1440) {
+		t.Fatalf("lost the size level's geometry: %+v, %v", first, err)
 	}
 	second, err := a.get(t.Context(), "b")
 	if err != nil || first.key != second.key || calls != 1 {
 		t.Fatalf("duplicate loaded another image: %d, %v", calls, err)
 	}
-	cfg, err := png.DecodeConfig(bytes.NewReader(a.loader[first.key]))
-	if err != nil || cfg.Width != 2160 || cfg.Height != 1440 {
-		t.Fatalf("an original the file service could not scale was not fitted to the screen box: %+v, %v", cfg, err)
+	if _, _, err := normalizeAsset(t.Context(), nil, "image/png", original); !errors.Is(err, ErrInvalidScene) {
+		t.Fatalf("an original the file service did not scale was decoded: %v", err)
 	}
-	if _, _, err := normalizeRaster(t.Context(), "image/jpeg", original.Bytes()); !errors.Is(err, ErrInvalidScene) {
+	if _, _, err := normalizeRaster(t.Context(), "image/jpeg", screen, screenPixels); !errors.Is(err, ErrInvalidScene) {
 		t.Fatal("mismatched persisted MIME was accepted")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := normalizeAsset(ctx, nil, "image/png", original.Bytes()); !errors.Is(err, context.Canceled) {
+	if _, _, err := normalizeAsset(ctx, nil, "image/png", screen); !errors.Is(err, context.Canceled) {
 		t.Fatalf("asset validation ignored cancellation: %v", err)
 	}
+}
+
+func TestVectorLargerThanTheScreenBoxIsRasterisedWithinIt(t *testing.T) {
+	engine, err := aster.New(aster.WithMemoryLimit(renderMemory))
+	require.NoError(t, err)
+	defer func() { _ = engine.Close() }()
+	vector, size, err := normalizeAsset(t.Context(), engine, "image/svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="3200" height="1800"><rect width="3200" height="1800" fill="#0000ff"/></svg>`))
+	require.NoError(t, err)
+	cfg, err := png.DecodeConfig(bytes.NewReader(vector))
+	require.NoError(t, err)
+	require.Equal(t, image.Pt(2560, 1440), size)
+	require.Equal(t, image.Pt(2560, 1440), image.Pt(cfg.Width, cfg.Height))
 }
 
 func TestDownscaledPhotosKeepTheirCropAndFlipInTheCompleteRender(t *testing.T) {
 	doc := yjs.NewDoc("large-cropped-images")
 	defer doc.Destroy()
 	var raw bytes.Buffer
-	photo := image.NewRGBA(image.Rect(0, 0, 3000, 2000))
-	draw.Draw(photo, image.Rect(0, 0, 750, 2000), image.NewUniform(color.RGBA{R: 255, A: 255}), image.Point{}, draw.Src)
-	draw.Draw(photo, image.Rect(750, 0, 3000, 2000), image.NewUniform(color.RGBA{B: 255, A: 255}), image.Point{}, draw.Src)
+	// The screen level of a 3000×2000 photo: the crop keeps the photo's own size.
+	photo := image.NewRGBA(image.Rect(0, 0, 2160, 1440))
+	draw.Draw(photo, image.Rect(0, 0, 540, 1440), image.NewUniform(color.RGBA{R: 255, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(photo, image.Rect(540, 0, 2160, 1440), image.NewUniform(color.RGBA{B: 255, A: 255}), image.Point{}, draw.Src)
 	if err := png.Encode(&raw, photo); err != nil {
 		t.Fatal(err)
 	}
@@ -267,13 +284,13 @@ func TestAVIFCompatibleBrandUsesTheBoundedNativeDecoder(t *testing.T) {
 		if err != nil || len(source) < 20 || string(source[4:8]) != "ftyp" {
 			t.Fatal("missing valid AVIF fixture")
 		}
-		want, pixels, err := normalizeRaster(t.Context(), "image/avif", source)
+		want, pixels, err := normalizeRaster(t.Context(), "image/avif", source, screenPixels)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// Change only the major brand, retaining the AVIF compatible brand.
 		copy(source[8:12], "mif1")
-		got, actual, err := normalizeRaster(t.Context(), "image/avif", source)
+		got, actual, err := normalizeRaster(t.Context(), "image/avif", source, screenPixels)
 		if err != nil || !bytes.Equal(got, want) || actual != pixels {
 			t.Fatalf("valid compatible-brand AVIF did not preserve its output: %v", err)
 		}
