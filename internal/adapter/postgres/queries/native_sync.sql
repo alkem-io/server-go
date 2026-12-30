@@ -377,9 +377,11 @@ LIMIT sqlc.arg(page_size)::bigint;
 -- The recursive relations of a chain root (MaxRelationDepth levels), one page in either direction, as
 -- NativeSyncEventRelations reads the first level: thread replies by root, which have no thread of their own, and
 -- reactions and edits at every level by their chain root and kind. A reaction or edit below the first level counts when
--- its target, and that target's target below the second level, is a valid reply or reaction or edit of the chain whose
--- own target is the root: two keyed reads at most (up and top), where the levels above it are never read whole. Those
--- reads also keep the walk's answer where a redaction raced a new reaction below it, and below an erased message.
+-- its target, and that target's target below the second level, is a reply or a reaction or edit whose own target is the
+-- root: two keyed reads at most (up and top), for the depth of three levels, where the levels above are never read
+-- whole. A redacted or erased message's rows below it are deleted with it, so the levels above only skip a stub (its
+-- payload down to its refs) for what arrived after: a reaction committed beside its target's redaction, or one on an
+-- erased message, which the reaction's admission does not refuse.
 SELECT child.id, child.origin_server_ts
 FROM unnest(sqlc.arg(kinds)::text[]) AS requested(kind)
 CROSS JOIN LATERAL (
@@ -400,13 +402,12 @@ CROSS JOIN LATERAL (
   (SELECT m.id, m.origin_server_ts FROM message m
    LEFT JOIN LATERAL (
      SELECT up.reply_root_id, up.relation_id FROM message up
-     WHERE up.id = m.relation_id AND m.relation_id <> sqlc.arg(event_id)::uuid AND up.owner_actor_id IS NULL
-       AND NOT message_redacted(up.id) AND up.payload IS DISTINCT FROM jsonb_build_object('refs', up.payload->'refs') OFFSET 0
+     WHERE up.id = m.relation_id AND m.relation_id <> sqlc.arg(event_id)::uuid
+       AND up.payload IS DISTINCT FROM jsonb_build_object('refs', up.payload->'refs') OFFSET 0
    ) up ON true
    LEFT JOIN LATERAL (
      SELECT top.reply_root_id, top.relation_id FROM message top
      WHERE top.id = up.relation_id AND up.reply_root_id IS NULL AND up.relation_id <> sqlc.arg(event_id)::uuid
-       AND top.owner_actor_id IS NULL AND NOT message_redacted(top.id)
        AND top.payload IS DISTINCT FROM jsonb_build_object('refs', top.payload->'refs') OFFSET 0
    ) top ON true
    WHERE requested.kind <> 'thread' AND NOT sqlc.arg(forward)::boolean
@@ -422,13 +423,12 @@ CROSS JOIN LATERAL (
   (SELECT m.id, m.origin_server_ts FROM message m
    LEFT JOIN LATERAL (
      SELECT up.reply_root_id, up.relation_id FROM message up
-     WHERE up.id = m.relation_id AND m.relation_id <> sqlc.arg(event_id)::uuid AND up.owner_actor_id IS NULL
-       AND NOT message_redacted(up.id) AND up.payload IS DISTINCT FROM jsonb_build_object('refs', up.payload->'refs') OFFSET 0
+     WHERE up.id = m.relation_id AND m.relation_id <> sqlc.arg(event_id)::uuid
+       AND up.payload IS DISTINCT FROM jsonb_build_object('refs', up.payload->'refs') OFFSET 0
    ) up ON true
    LEFT JOIN LATERAL (
      SELECT top.reply_root_id, top.relation_id FROM message top
      WHERE top.id = up.relation_id AND up.reply_root_id IS NULL AND up.relation_id <> sqlc.arg(event_id)::uuid
-       AND top.owner_actor_id IS NULL AND NOT message_redacted(top.id)
        AND top.payload IS DISTINCT FROM jsonb_build_object('refs', top.payload->'refs') OFFSET 0
    ) top ON true
    WHERE requested.kind <> 'thread' AND sqlc.arg(forward)::boolean

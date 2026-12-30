@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	"github.com/alkem-io/server-go/internal/app"
 )
 
 type convPlanNode struct {
@@ -312,9 +313,9 @@ FROM message e, generate_series(1, 600) g WHERE e.scope_id = $1) f ON f.kind = k
 UNION ALL SELECT 'reaction', 9000 + c.origin_server_ts, $2::uuid, NULL, c.id, 'reaction', NULL
 FROM message c WHERE c.scope_id = $1 AND c.reply_root_id IS NOT NULL AND c.origin_server_ts % 11 = 0) f ON f.kind = k.name`,
 		// Below the first level: an edit of every 13th answer, a reaction on each of the event's reactions and a private
-		// reaction on every 17th answer; then a reaction on each of those and on the answers' reactions (the third level),
-		// every other edit and every other reaction on a reaction redacted; then a fourth and a fifth level, and every
-		// third reaction of the third level redacted.
+		// reaction on every 17th answer; then a reaction on the edits, on the reactions on reactions and on the answers'
+		// reactions (the third level), every other edit and every other reaction on a reaction redacted; then a fourth
+		// and a fifth level, and every third reaction of the third level redacted.
 		fixture+`SELECT 'replace' AS kind, 20000 + r.origin_server_ts AS ts, $3::uuid AS sender, NULL::uuid AS root, r.id AS target,
   'replace' AS rel, NULL::uuid AS owner FROM message r
 WHERE r.scope_id = $1 AND r.reply_root_id IS NOT NULL AND r.origin_server_ts < 2000 AND r.origin_server_ts % 13 = 0
@@ -324,7 +325,7 @@ UNION ALL SELECT 'reaction', 700000 + r.origin_server_ts, $3::uuid, NULL, r.id, 
 FROM message r WHERE r.scope_id = $1 AND r.reply_root_id IS NOT NULL AND r.origin_server_ts < 2000 AND r.origin_server_ts % 17 = 0) f ON f.kind = k.name`,
 		fixture+`SELECT 'reaction' AS kind, 100000 + c.origin_server_ts AS ts, $2::uuid AS sender, NULL::uuid AS root, c.id AS target,
   'reaction' AS rel, NULL::uuid AS owner FROM message c WHERE c.scope_id = $1 AND (c.origin_server_ts BETWEEN 10001 AND 10600
-  OR c.origin_server_ts BETWEEN 21001 AND 21600 OR c.origin_server_ts BETWEEN 61001 AND 61600 OR c.origin_server_ts BETWEEN 701001 AND 701600)
+  OR c.origin_server_ts BETWEEN 21001 AND 21600 OR c.origin_server_ts BETWEEN 61001 AND 61600)
 UNION ALL SELECT 'redaction', 400000 + c.origin_server_ts, $3::uuid, NULL, c.id, 'redaction', NULL
 FROM message c WHERE c.scope_id = $1 AND c.origin_server_ts % 2 = 0
   AND (c.origin_server_ts BETWEEN 21001 AND 21600 OR c.origin_server_ts BETWEEN 61001 AND 61600)) f ON f.kind = k.name`,
@@ -345,7 +346,12 @@ FROM message e, generate_series(1, 25) g WHERE e.scope_id = $1 AND e.origin_serv
 		fixture+`SELECT 'redaction' AS kind, 3100 AS ts, $3::uuid AS sender, NULL::uuid AS root, e.id AS target, 'redaction' AS rel,
   NULL::uuid AS owner FROM message e WHERE e.scope_id = $1 AND e.origin_server_ts = 3000
 UNION ALL SELECT 'reaction', 200 + c.origin_server_ts, $3::uuid, NULL, c.id, 'reaction', NULL
-FROM message c WHERE c.scope_id = $1 AND c.origin_server_ts BETWEEN 3001 AND 3025) f ON f.kind = k.name`)
+FROM message c WHERE c.scope_id = $1 AND c.origin_server_ts BETWEEN 3001 AND 3025) f ON f.kind = k.name`,
+		// A redaction strips its target and the target's edits down to their refs, as the redaction trigger does. The rows
+		// below a redacted target stay, as before this change or where a reaction committed beside the redaction.
+		`UPDATE message t SET payload = jsonb_build_object('refs', t.payload->'refs')
+FROM message r WHERE r.scope_id = $1 AND r.relation_kind = 'redaction' AND t.sender_id IN ($2, $3)
+  AND (t.id = r.relation_id OR t.relation_kind = 'replace' AND t.relation_id = r.relation_id)`)
 	var event uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM message WHERE scope_id=$1 AND origin_server_ts=1000`, relationRoom).Scan(&event))
 	const directRelations = `SELECT m.id FROM message m
@@ -383,7 +389,7 @@ ORDER BY m.origin_server_ts DESC`
 
 	walk := convRelationWalk
 	// The reactions and edits a kind's seek passes on the way to its 51st answer: the page and the rows it skips (below
-	// the third level, or below a redacted or private one), never an older one.
+	// the third level, redacted or private ones, or rows below a redacted one), never an older one.
 	const window = convRelationTree + `, answer AS (
   SELECT ts, rel, row_number() OVER (PARTITION BY rel ORDER BY ts DESC) AS n FROM tree WHERE depth > 0 AND rel IN ('reaction', 'replace'))
 SELECT count(*) FROM message m WHERE m.relation_root_id = $2 AND m.relation_kind IN ('reaction', 'replace')
@@ -492,9 +498,35 @@ func testMatrixRedactionRemovesRelationsBelow(t *testing.T, pool *pgxpool.Pool, 
 	onReaction := send(memberCookie, "m.reaction", react, onReply, "➕")
 	onRoot := send(peerCookie, "m.reaction", react, root, "👍")
 	request(t, http.MethodPost, base+"/receipt/m.read/"+url.PathEscape(matrixclient.Event(onReaction)), "{}", memberCookie, http.StatusOK)
+	send(peerCookie, "m.room.message", text, "unread after the receipt")
 	walked(root)
 	below := []uuid.UUID{onReply, undone, undo, replyEdit, onEdit, onReaction}
 	require.Len(t, stored(below...), len(below))
+	roomID := "!" + room.String() + ":platform.test"
+	unread := func() (classic, sliding app.ConversationUnread) {
+		t.Helper()
+		var full struct {
+			Rooms struct {
+				Join map[string]struct {
+					Unread    app.ConversationUnread `json:"unread_notifications"`
+					Ephemeral json.RawMessage        `json:"ephemeral"`
+				}
+			}
+		}
+		response := request(t, http.MethodGet, "/v3/sync?filter="+url.QueryEscape(`{"room":{"timeline":{"limit":0}}}`), "", memberCookie, http.StatusOK)
+		require.NoError(t, json.Unmarshal(response["rooms"], &full.Rooms))
+		require.Contains(t, string(full.Rooms.Join[roomID].Ephemeral), matrixclient.Event(onReaction), "the member's receipt is served")
+		var list struct {
+			Rooms map[string]app.ConversationUnread
+		}
+		response = request(t, http.MethodPost, "/unstable/org.matrix.simplified_msc3575/sync",
+			fmt.Sprintf(`{"room_subscriptions":{%q:{"timeline_limit":0}}}`, roomID), memberCookie, http.StatusOK)
+		require.NoError(t, json.Unmarshal(response["rooms"], &list.Rooms))
+		return full.Rooms.Join[roomID].Unread, list.Rooms[roomID]
+	}
+	classic, sliding := unread()
+	require.Positive(t, classic.Notifications)
+	require.Equal(t, classic, sliding)
 
 	// The redacted reply takes its edit, the reactions on it, on its edit and on its reaction, and the earlier redaction
 	// of one of them; the reply, its redaction and the root's own reaction stay.
@@ -502,11 +534,15 @@ func testMatrixRedactionRemovesRelationsBelow(t *testing.T, pool *pgxpool.Pool, 
 	require.Empty(t, stored(below...))
 	require.ElementsMatch(t, []uuid.UUID{root, reply, replyRedaction, onRoot}, stored(root, reply, replyRedaction, onRoot))
 	walked(root)
-	// The member's receipt keeps its position: it names the removed reaction, as a receipt names any event it was given.
+	// The member's receipt keeps its position: it names the removed reaction, as a receipt names any event it was given,
+	// and both syncs serve it with the same unread counts as before.
 	var target uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT target_id FROM read_marker WHERE room_id=$1 AND reader_id=$2 AND kind='receipt'`,
 		room, member).Scan(&target))
 	require.Equal(t, onReaction, target)
+	afterClassic, afterSliding := unread()
+	require.Equal(t, classic, afterClassic)
+	require.Equal(t, sliding, afterSliding)
 
 	// A redacted reaction takes the reactions on it; a redacted edit takes the reactions on the edit, not the original's.
 	reaction := send(memberCookie, "m.reaction", react, root, "❤️")
