@@ -12,7 +12,7 @@ Authorization (what an admitted actor may do) is a separate subject, covered in 
 | Ory Hydra | OAuth2 / OpenID Connect server. Issues the authorization codes, ID tokens, JWT access tokens and refresh tokens. It delegates login, consent and logout decisions to core. |
 | `cmd/core` | Serves the browser session endpoints, Hydra's login, consent and logout challenges, Hydra's token hook, the client registration endpoint, the gateway admission endpoints and the MCP endpoint. Stores sessions in Redis and the identity link in PostgreSQL. |
 | Redis | Holds session records, the per-identity index of those sessions, one-time native-app handoffs and login attempt counters. |
-| Traefik | The gateway. Routes public paths and calls core's ForwardAuth endpoints before forwarding to core's private GraphQL mount, `cmd/file` and `cmd/collaboration`. |
+| Traefik | The gateway. Its routes, and which of them call core's ForwardAuth endpoints, are in the [gateway routing table](architecture.md#gateway-routing). |
 | `cmd/file`, `cmd/collaboration` | Read the actor the gateway resolved from a request header. They do not validate cookies or tokens themselves. |
 | `cmd/kratos-capture` | Installs and verifies the change-capture triggers in the Kratos database that core reads to keep its user records in step with Kratos. |
 
@@ -239,25 +239,15 @@ A failed admission returns its `401`, `403` or `503` (Matrix errors on the Matri
 
 ### Routes
 
-For each identity-bearing route the gateway first blanks the forwarded header on the incoming request, so the value a service receives is always the one core produced, and then calls ForwardAuth.
-
-| Public path | ForwardAuth | Forwarded to | Credentials removed before forwarding |
-|---|---|---|---|
-| `/api/private/graphql`, `/graphql` | `/internal/forward-auth/app` | Core internal listener, `/internal/app/graphql` | |
-| `/_matrix/client/…`, except discovery, registration, `versions`, `auth_metadata`, login and media | `/internal/forward-auth/matrix` | Core internal listener | `Cookie` |
-| `/collab/…` | `/internal/forward-auth` | `cmd/collaboration` | |
-| File downloads (`GET`/`HEAD` under `/api/files/`), document PDF | `/internal/forward-auth` | `cmd/file` | `Cookie`, `Authorization` |
-| `/wopi/token`, `/wopi/files/{id}/lock-status` | `/internal/forward-auth` | `cmd/file` | `Cookie` |
-| Matrix media under `/_matrix/client/v1/media/` and media upload | `/internal/forward-auth/matrix` | `cmd/file` | `Cookie`, `Authorization` |
-| `/api/auth/…`, `/api/oidc/…` (except the hook), `/api/public/…`, the other `/api/private/…` paths, `/rest/mcp`, `/oidc/end_session`, the Matrix discovery, registration and login paths, `/healthz` | none | Core public listener | |
-| `/ory/kratos/public/…`, `/hydra/…` | none | Kratos, Hydra | |
-
-Routes with no ForwardAuth are either unauthenticated by nature (sign-in and provider flows, discovery) or authenticate inside core (MCP, the admission chain on the public listener). File uploads and the office suite's WOPI callbacks carry their own signed tokens (an upload token signed by core, a WOPI access token issued by the file service) and are forwarded with the actor header cleared.
+Which public path goes through which ForwardAuth endpoint to which backend, and which headers the gateway
+removes on the way, is the [gateway routing table](architecture.md#gateway-routing). The gateway clears every
+forwarded identity header a client sent before it calls ForwardAuth, so the value a service receives is always
+the one core produced.
 
 ### What the services do with it
 
 - Core's forwarded GraphQL mount and Matrix mount decode `X-Alkemio-Request-Context` into the request's actor context (`middleware.ForwardedActor`). A request with no header, more than one, or an inconsistent payload is refused with `401`.
-- `cmd/file` reads `X-Alkemio-Actor-Id` on its file routes and refuses a request without it. On the Matrix media routes the gateway clears that header and sets `X-Alkemio-Request-Context` instead, which File passes on, as a header, to Core's internal Matrix media routes (`internal/adapter/http/file_verdict_client.go`).
+- `cmd/file` reads `X-Alkemio-Actor-Id` on its identity-bearing routes (downloads, the document PDF, WOPI token issue and lock status) and refuses such a request without it. A browser upload carries the upload token Core signed and arrives with the actor header cleared (`cmd/file/upload.go`). On the Matrix media routes File receives `X-Alkemio-Request-Context` instead and passes it on, as a header, to Core's internal Matrix media routes (`internal/adapter/http/file_verdict_client.go`).
 - `cmd/collaboration` runs with `AUTH_MODE=header` behind the gateway and reads the header named by `AUTH_TOKEN_HEADER`. It refuses to start in that mode when the header name is unset or is `Authorization`, because the named header is trusted as given. Its default, `AUTH_MODE=open`, authenticates everyone anonymously and is meant for tests.
 
 ### Deployment contract
@@ -265,7 +255,7 @@ Routes with no ForwardAuth are either unauthenticated by nature (sign-in and pro
 The forwarded headers are assertions, not credentials: they are not signed, and the internal listeners do not authenticate their callers. The services are built to run behind the gateway on a private network. A deployment must therefore ensure that:
 
 - only the gateway and the platform's own services can reach core's internal listener, `cmd/file` and `cmd/collaboration`;
-- every public route to those services passes through a gateway chain that clears the forwarded header and then calls ForwardAuth, as `deploy/dev/traefik.yml` does;
+- every public route to those services clears the forwarded identity headers a client sent, and every identity-bearing one then calls ForwardAuth, as the [gateway routing table](architecture.md#gateway-routing) shows;
 - Kratos and Hydra reach core's hook endpoints over the same private network: Kratos's login hook on the internal listener, Hydra's token hook on the public listener without passing the gateway.
 
 Client addresses follow the same rule. Core believes `X-Forwarded-For` only when the TCP peer is inside `TRUSTED_PROXY_CIDRS`, and examines at most `TRUSTED_PROXY_MAX_HOPS` entries from the right. With no trusted proxy configured the forwarded address is ignored and the client is the TCP peer.

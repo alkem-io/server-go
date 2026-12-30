@@ -248,25 +248,58 @@ the owning service, and authorization in the database.
 
 ### 1. Gateway admission
 
-`deploy/dev/traefik.yml` is a working example of the routing. For each admitted route the
-gateway first clears any client-supplied identity header, then calls a ForwardAuth endpoint
-on Core's internal listener:
+#### Gateway routing
 
-| Endpoint | Used for | Result header |
-| --- | --- | --- |
-| `/internal/forward-auth/app` | GraphQL | `X-Alkemio-Request-Context` (the full actor context) |
-| `/internal/forward-auth/matrix` | Matrix client-server routes, and Matrix media on File | `X-Alkemio-Request-Context`, `X-Alkemio-Matrix-Identity` |
-| `/internal/forward-auth` | File downloads under `/api/files/`, WOPI token routes, Collaboration | `X-Alkemio-Actor-Id` |
+This table is the one description of the gateway's routes; the other pages link here. It is read router by
+router from `deploy/dev/traefik.yml`, the development gateway, which a deployment's gateway follows; a pull
+request that changes that file updates this table. Of overlapping routers the one with the higher priority wins,
+and without a priority the longer rule wins (Traefik's default): a Matrix `OPTIONS` preflight (210) takes
+`matrix-options`, a media request (200) `matrix-media`, and discovery and login (300) `matrix-discovery`, ahead of
+`matrix` (100). "Removed" lists the request headers the gateway clears before forwarding; a header a ForwardAuth
+endpoint sets reaches the backend. Every router except `kratos`, `hydra`, `collabora` and `client` also clears a
+client-supplied `X-Correlation-ID`.
 
-Admission (`internal/adapter/http/middleware/`) resolves the caller in this order: session
-cookie, Hydra bearer token, development token when enabled, otherwise anonymous. It
-resolves the actor behind the credential and returns the result as a response header that
-the gateway copies onto the forwarded request. A request is admitted once; downstream
-handlers use the forwarded identity and do not validate the session again.
+| Router | Priority | Matches | ForwardAuth | Removed before forwarding | Rewrite | Backend |
+|---|---|---|---|---|---|---|
+| `graphql` |  | `/api/private/graphql, /graphql` | `/internal/forward-auth/app` sets `X-Alkemio-Request-Context` | — | path → `/internal/app/graphql` | Core internal |
+| `core` |  | `(/api/private/…, /api/public/…, /api/auth/…, /api/oidc/…, /healthz) and not /api/private/graphql and not /api/oidc/hook and not /api/private/rest/storage/file/by-reference and not /api/private/rest/storage/document/… and not /api/private/rest/document/…` | none | — | — | Core public |
+| `oidc-end-session` |  | `GET and (/oidc/end_session, /v1/oidc/end_session)` | none | — | — | Core public |
+| `mcp` |  | `/rest/mcp` | none | — | — | Core public |
+| `matrix-discovery` | 300 | `/.well-known/matrix/client, /.well-known/matrix/server, /_matrix/client/versions, /_matrix/client/v3/register, /_matrix/client/v1/auth_metadata, /_matrix/client/unstable/org.matrix.msc2965/auth_metadata, ~^/_matrix/client/(r0\|v3)/login(/sso/(redirect\|callback))?$` | none | — | `r0` → `v3` | Core public |
+| `matrix-openid` | 300 | `/_matrix/federation/v1/openid/userinfo` | none | — | — | Core public |
+| `cleverbase-callback` |  | `GET and /oauth/cleverbase/callback` | none | `X-Alkemio-Actor-Id` | — | File |
+| `calendar-ics` |  | `GET and ~^/calendar/event/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/ics$` | none | — | — | Core public |
+| `matrix` | 100 | `/_matrix/client, /_matrix/client/…` | `/internal/forward-auth/matrix` sets `X-Alkemio-Matrix-Identity`, `X-Alkemio-Request-Context` | `Cookie` | `r0` → `v3` | Core internal |
+| `matrix-options` | 210 | `OPTIONS and (/_matrix/client/…, /_matrix/media/v3/upload, /_matrix/media/r0/upload)` | none | `Authorization`, `Cookie`, `X-Alkemio-Actor-Id`, `X-Alkemio-Matrix-Identity`, `X-Alkemio-Request-Context` | `r0` → `v3` | Core internal |
+| `matrix-media` | 200 | `/_matrix/client/v1/media/…, /_matrix/media/v3/upload, /_matrix/media/r0/upload` | `/internal/forward-auth/matrix` sets `X-Alkemio-Request-Context` | `Authorization`, `Cookie`, `X-Alkemio-Actor-Id`, `X-Alkemio-Matrix-Identity` | `r0` → `v3` | File |
+| `kratos-login` |  | `POST and /ory/kratos/public/self-service/login` | none | — | — | Core public |
+| `kratos` |  | `/ory/kratos/public/…` | none | — | strips `/ory/kratos/public` | Kratos |
+| `hydra-revocation` | 300 | `POST and /hydra/oauth2/revoke` | none | — | path → `/api/oidc/revoke` | Core public |
+| `hydra` |  | `/hydra/…` | none | — | strips `/hydra` | Hydra |
+| `collaboration` |  | `/collab/…` | `/internal/forward-auth` sets `X-Alkemio-Actor-Id` | — | — | Collaboration |
+| `collabora` |  | `/browser/…, /cool/…, /hosting/discovery, /hosting/capabilities` | none | — | — | Collabora |
+| `file` |  | `/api/files/…, /api/storage/…, /api/private/rest/storage/file/by-reference` | none | `Cookie`, `X-Alkemio-Actor-Id` | — | File |
+| `file-download` | 200 | `(GET, HEAD) and (/api/files/…, /api/private/rest/storage/file/by-reference)` | `/internal/forward-auth` sets `X-Alkemio-Actor-Id` | `Authorization`, `Cookie`, `X-Alkemio-Matrix-Identity` | — | File |
+| `document-pdf` |  | `GET and ~^/api/private/rest/document/[0-9A-Fa-f-]{36}/pdf$` | `/internal/forward-auth` sets `X-Alkemio-Actor-Id` | `Authorization`, `Cookie`, `X-Alkemio-Matrix-Identity` | — | File |
+| `wopi` |  | `/wopi/…` | none | `Cookie`, `X-Alkemio-Actor-Id` | — | File |
+| `wopi-actor` | 100 | `/wopi/token, ~^/wopi/files/[^/]+/lock-status$` | `/internal/forward-auth` sets `X-Alkemio-Actor-Id` | `Cookie` | — | File |
+| `file-legacy-document` |  | `~^/api/private/rest/storage/document/[0-9A-Fa-f-]{36}$` | none | — | `301` to `/api/files/{id}` | File |
+| `client` | 1 | `/… and not /rest/internal/… and not /internal/… and not /collab/… and not /_matrix/federation/…` | none | — | — | web client |
 
-The gateway then rewrites GraphQL requests to `/internal/app/graphql` on Core's internal
-listener. Routes that manage sessions themselves (OIDC, the MCP endpoint, Matrix login and
-discovery) go to Core's public listener without ForwardAuth.
+What this means for each backend:
+
+- **No ForwardAuth.** Core's public routes (sessions, OIDC, MCP, Matrix discovery and login, the Kratos login
+  proxy, Hydra token revocation) authenticate inside Core or need no identity. A Matrix `OPTIONS` preflight is
+  answered on Core's internal listener without admission (`cmd/core/matrix_gateway.go`). File's uploads
+  (`PUT /api/storage/…`, router `file`) carry the upload token Core signed instead of an actor header, and
+  Collabora's WOPI callbacks (router `wopi`) carry their WOPI access token.
+- **ForwardAuth.** Admission (`internal/adapter/http/middleware/`) resolves the caller as
+  [Identity and sessions](identity-and-sessions.md#admission) describes and returns the result as the headers
+  the table lists, which the gateway copies onto the forwarded request. A request is admitted once;
+  downstream handlers use the forwarded identity and do not validate the session again. The Matrix endpoint
+  applies the Matrix client API's own admission
+  ([Messaging and Matrix](messaging-and-matrix.md#how-a-request-is-admitted)). What each header carries is in
+  [Identity and sessions](identity-and-sessions.md#forwardauth-endpoints).
 
 ### 2. The operation
 

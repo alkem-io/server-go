@@ -28,7 +28,7 @@ tests.
   the same public/internal split.
 - GraphQL has one endpoint under two public paths, `/api/private/graphql` and `/graphql`. The gateway admits
   both, attaches the caller's identity and forwards to `/internal/app/graphql` on Core's internal listener
-  (`deploy/dev/traefik.yml`). Core's public router mounts both too (`cmd/core/main.go`) and refuses `/graphql`
+  ([gateway routing](../../../docs/architecture.md#gateway-routing)). Core's public router mounts both too (`cmd/core/main.go`) and refuses `/graphql`
   when it arrives with `X-Forwarded-Prefix: /api/public`.
 - Core calls File at `FILE_INTERNAL_URL` and Collaboration at `COLLAB_EDIT_URL`.
 - File calls Core at `CORE_INTERNAL_URL`; Collaboration calls Core at `AUTH_SERVICE_URL`. Both ask Core's

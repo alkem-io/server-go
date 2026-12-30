@@ -323,7 +323,7 @@ Every Matrix identifier is a typed UUID in a fixed text form, produced and parse
 
 ### Endpoints
 
-All paths are under `/_matrix/client` unless shown otherwise. Legacy `r0` paths are rewritten to `v3` at the edge proxy (the development example is in `deploy/dev/traefik.yml`).
+All paths are under `/_matrix/client` unless shown otherwise. Legacy `r0` paths are rewritten to `v3` at the gateway ([gateway routing table](architecture.md#gateway-routing)).
 
 | Area | Endpoints |
 |---|---|
@@ -357,7 +357,7 @@ Notes on behaviour that differs from a homeserver:
 
 ### How a request is admitted
 
-Admission happens once, before any handler runs. The edge proxy sends every Matrix media request and every `/_matrix/client` request except discovery, registration, `versions`, `auth_metadata` and login to a forward-auth endpoint on the core service (`/internal/forward-auth/matrix`, `cmd/core/matrix_gateway.go`); the excepted routes go straight to the public listener. The proxy clears any client-supplied identity headers first. The endpoint resolves the caller and returns two headers that only the proxy can set: the acting actor context and a Matrix identity (device ID, transport, authority). The Matrix routes are mounted on the core service's internal listener and read identity only from those headers. Media requests are the exception: after the same admission they go to the file service, which passes the actor context on to Core's internal Matrix media routes for each request.
+Admission happens once, before any handler runs. Which Matrix paths pass the Matrix ForwardAuth endpoint, which go straight to Core's public listener, that media goes to the file service and that an `OPTIONS` preflight is answered without admission are in the [gateway routing table](architecture.md#gateway-routing). The endpoint (`/internal/forward-auth/matrix`, `cmd/core/matrix_gateway.go`) resolves the caller and returns two headers that only the gateway can set: the acting actor context and a Matrix identity (device ID, transport, authority). The Matrix routes on Core's internal listener read identity only from those headers; the file service passes the actor context on to Core's internal Matrix media routes.
 
 A request is admitted through exactly one of three paths (`internal/adapter/matrixclient/gateway.go`):
 
@@ -440,4 +440,4 @@ Each setting is an environment variable, or the same name in lower case under `c
 | `core.matrix.session.device_idle` (`alkemio.yml`) | how long an idle device record lasts; 72 hours by default, whole seconds |
 | `core.matrix.typing_timeout_max` (`alkemio.yml`) | the longest typing notice a client may ask for; 120 seconds by default |
 
-The loader and its validation are in `internal/config/matrix.go`; a development routing example, including the forward-auth middleware and header stripping, is in `deploy/dev/traefik.yml`.
+The loader and its validation are in `internal/config/matrix.go`; the gateway's routes, ForwardAuth and header clearing are in the [gateway routing table](architecture.md#gateway-routing).
