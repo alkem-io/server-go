@@ -77,7 +77,7 @@ func TestRenderMissingAssetInvalidSVGAndCancellationAreNotPartial(t *testing.T) 
 		t.Fatalf("missing image produced a partial preview: %v", err)
 	}
 	doc.GetMap("files").Set("image-key", "locator")
-	if out, err := Render(t.Context(), doc, func(_ context.Context, locator string, limit int64) (string, []byte, error) {
+	if out, err := Render(t.Context(), doc, func(_ context.Context, locator string, _ image.Point, limit int64) (string, []byte, error) {
 		if locator != "locator" || limit <= 0 {
 			t.Fatal("wrong asset request")
 		}
@@ -142,7 +142,7 @@ func TestUnreadableImagePlaceholderKeepsFrameClipTransformAndOpacity(t *testing.
 		"opacity": 50., "strokeColor": "transparent", "backgroundColor": "transparent", "scale": yjs.ArrayAny{1., 1.},
 	})
 	failures := 0
-	out, err := render(t.Context(), doc, nil, func(context.Context, string, int64) (string, []byte, error) {
+	out, err := render(t.Context(), doc, nil, func(context.Context, string, image.Point, int64) (string, []byte, error) {
 		return "image/png", []byte("unreadable"), nil
 	}, 190, 140, func(error) { failures++ })
 	if err != nil || failures != 1 {
@@ -253,7 +253,7 @@ func TestUntitledFramesAndEmptyEmbedsStillRenderTheirPlaceholders(t *testing.T) 
 				"opacity": 100., "strokeWidth": 2., "fillStyle": "solid",
 				"strokeColor": "transparent", "backgroundColor": "transparent",
 			})
-			out, err := Render(t.Context(), doc, func(context.Context, string, int64) (string, []byte, error) {
+			out, err := Render(t.Context(), doc, func(context.Context, string, image.Point, int64) (string, []byte, error) {
 				t.Fatal("placeholder attempted asset I/O")
 				return "", nil, nil
 			})
@@ -328,7 +328,7 @@ func TestInvalidSceneRefusesBothOutputsBeforeResolvingAssets(t *testing.T) {
 			})
 			root := d.GetMap("elements")
 			tc.edit(d, root, root.Get("shape").(*yjs.YMap))
-			out, err := Render(t.Context(), d, func(context.Context, string, int64) (string, []byte, error) {
+			out, err := Render(t.Context(), d, func(context.Context, string, image.Point, int64) (string, []byte, error) {
 				t.Fatal("invalid geometry triggered asset I/O")
 				return "", nil, nil
 			})

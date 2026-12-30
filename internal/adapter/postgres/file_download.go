@@ -32,7 +32,7 @@ func (s *Store) DownloadFile(ctx context.Context, id uuid.UUID, occurrence app.F
 	}
 	row := rows[0]
 	file := app.FileDownload{BlobName: row.BlobName, Targets: row.Targets, Size: row.Size, MIME: row.Mime, OriginalName: row.OriginalName,
-		Name: row.Name, Extension: row.Extension, DetectExtension: row.DetectExtension}
+		Name: row.Name, Extension: row.Extension, DetectExtension: row.DetectExtension, Width: int(row.ImageWidth), Height: int(row.ImageHeight)}
 	copy(file.Hash[:], row.ContentHash)
 	return file, nil
 }

@@ -24,6 +24,7 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
@@ -31,6 +32,8 @@ const (
 	// An OOM would terminate the collaboration pod, disconnecting all live editors.
 	// Against the 1 GiB pod limit, four 4096×4096 16-bit image renders peak
 	// below 750 MiB RSS. Allow up to 16 MiB of compressed input per decoder.
+	// The loader reads a cached size level no larger than the screen box, so the pixel bound only meets an original the file
+	// service returned unscaled because it could not re-encode it (#245).
 	maxSourceBytes  = 16 << 20
 	maxSourcePixels = 16 << 20
 	// The heaviest acceptance boards exceed 96 MiB of Aster allocations.
@@ -44,8 +47,9 @@ const (
 	maxLiveElements = 10000
 )
 
-// AssetLoader reads one saved opaque locator up to the supplied byte limit.
-type AssetLoader func(context.Context, string, int64) (mime string, contents []byte, err error)
+// AssetLoader reads one saved opaque locator up to the supplied byte limit; need is the pixel size the whole image is drawn at
+// on the output, for the loader to read the smallest cached size level that covers it.
+type AssetLoader func(ctx context.Context, locator string, need image.Point, maxBytes int64) (mime string, contents []byte, err error)
 
 const ErrInvalidScene = logging.Diagnostic("saved whiteboard cannot be rendered")
 
@@ -125,6 +129,8 @@ func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, eng
 		p.svg.writef(`<rect x="%g" y="%g" width="%g" height="%g" fill="#ffffff"/>`, x, y, viewportWidth, viewportHeight)
 		p.svg.writef(`<clipPath id="export"><rect x="%g" y="%g" width="%d" height="%d"/></clipPath><g clip-path="url(#export)">`, left, top, w, h)
 	}
+	// The viewBox meets the output: one scene unit is drawn at this many output pixels.
+	p.assets.needs = imageNeeds(items, assets.locations, min(float64(width)/viewportWidth, float64(height)/viewportHeight))
 	p.svg.writef(`<rect x="%g" y="%g" width="%d" height="%d" fill="%s"/>`, left, top, w, h, background)
 	if err := p.paint(ctx, items); err != nil {
 		return nil, err
@@ -320,9 +326,36 @@ type assetImages struct {
 	locations *yjs.YMap
 	engine    *aster.Converter
 	load      AssetLoader
+	needs     map[string]image.Point
 	images    map[string]preparedAsset
 	loader    boardImages
 	bytes     int
+}
+
+// imageNeeds is the pixel size each saved image locator is drawn at on the output, the largest over its elements: the element's
+// box at scale output pixels per scene unit, widened to the whole image where a crop shows part of it.
+func imageNeeds(items []savedElement, locations *yjs.YMap, scale float64) map[string]image.Point {
+	// Whole pixels, rounded up; a saved value outside the plane's range is left to the painter to refuse.
+	pixels := func(length float64) int {
+		if !(length*scale > 0) {
+			return 0
+		}
+		return int(math.Ceil(min(length*scale, 1e7)))
+	}
+	needs := make(map[string]image.Point)
+	for _, e := range items {
+		locator, ok := locations.Get(e.FileID).(string)
+		if e.Type != "image" || !ok {
+			continue
+		}
+		width, height := e.Width, e.Height
+		if c := e.Crop; c != nil && c.Width > 0 && c.Height > 0 {
+			width, height = c.NaturalWidth*e.Width/c.Width, c.NaturalHeight*e.Height/c.Height
+		}
+		need := needs[locator]
+		needs[locator] = image.Pt(max(need.X, pixels(width)), max(need.Y, pixels(height)))
+	}
+	return needs
 }
 
 func (a *assetImages) get(ctx context.Context, id string) (preparedAsset, error) {
@@ -333,7 +366,7 @@ func (a *assetImages) get(ctx context.Context, id string) (preparedAsset, error)
 	if cached, ok := a.images[locator]; ok {
 		return cached, cached.err
 	}
-	mime, raw, err := a.load(ctx, locator, maxSourceBytes)
+	mime, raw, err := a.load(ctx, locator, a.needs[locator], maxSourceBytes)
 	if err != nil {
 		return preparedAsset{}, err
 	}
@@ -402,10 +435,11 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, imag
 		return nil, image.Point{}, logging.Diagnostic("decode stored image pixels").Wrap(errors.Join(ErrInvalidScene, err))
 	}
 	size := decoded.Bounds().Size()
-	if scale := float64(sceneWidth) / float64(max(size.X, size.Y)); scale < 1 {
-		scaled := image.NewRGBA(image.Rect(0, 0, max(1, int(math.Round(float64(size.X)*scale))), max(1, int(math.Round(float64(size.Y)*scale)))))
-		draw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), decoded, decoded.Bounds(), draw.Src, nil)
-		decoded = scaled
+	// The loader's size level already fits the drawn size; only an original the file service could not scale exceeds the screen box.
+	if width, height, scaled := screenLevel.Fit(size.X, size.Y); scaled {
+		fitted := image.NewRGBA(image.Rect(0, 0, width, height))
+		draw.ApproxBiLinear.Scale(fitted, fitted.Bounds(), decoded, decoded.Bounds(), draw.Src, nil)
+		decoded = fitted
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, image.Point{}, err
@@ -414,6 +448,8 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, imag
 	err = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pngData, decoded)
 	return pngData.Bytes(), size, err
 }
+
+var screenLevel, _ = app.ImageSizeLevel("screen")
 
 func must(err error) {
 	if err != nil {

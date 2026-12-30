@@ -24,6 +24,8 @@ type FileDownload struct {
 	OriginalName    string
 	Extension       string
 	DetectExtension bool
+	// Width and Height are the image's recorded upright size, 0 when it was not measured.
+	Width, Height int
 }
 
 type FileDownloadRepository interface {
@@ -40,11 +42,57 @@ type MediaReference struct {
 // ImageLevel is a downscale level: a pixel budget, or else a bounding box.
 type ImageLevel struct{ Pixels, Width, Height int }
 
-var imageLevels = map[string]ImageLevel{"small": {Pixels: 104960}, "card": {Pixels: 562500}, "screen": {Width: 2560, Height: 1440}}
+// imageLevels are the cached downscale levels, smallest first.
+var imageLevels = []struct {
+	name string
+	ImageLevel
+}{{"small", ImageLevel{Pixels: 104960}}, {"card", ImageLevel{Pixels: 562500}}, {"screen", ImageLevel{Width: 2560, Height: 1440}}}
 
 func ImageSizeLevel(name string) (ImageLevel, bool) {
-	level, ok := imageLevels[name]
-	return level, ok
+	for _, level := range imageLevels {
+		if level.name == name {
+			return level.ImageLevel, true
+		}
+	}
+	return ImageLevel{}, false
+}
+
+// Fit is the size of the level's copy of a width × height image, and whether it is smaller than the image: a box scales by
+// min(1, X/w, Y/h), a budget by the square root of budget / (w × h).
+func (l ImageLevel) Fit(width, height int) (int, int, bool) {
+	if l.Pixels == 0 {
+		switch {
+		case width <= l.Width && height <= l.Height:
+			return width, height, false
+		case width*l.Height >= height*l.Width:
+			return l.Width, max(1, (height*l.Width+width/2)/width), true
+		}
+		return max(1, (width*l.Height+height/2)/height), l.Height, true
+	}
+	scale := math.Sqrt(float64(l.Pixels) / (float64(width) * float64(height)))
+	if scale >= 1 {
+		return width, height, false
+	}
+	return min(l.Pixels, max(1, int(float64(width)*scale))), min(l.Pixels, max(1, int(float64(height)*scale))), true
+}
+
+// CoveringImageLevel is the smallest level whose copy of a width × height image has at least needWidth × needHeight pixels, or ""
+// for the original: when no level covers the need, when the image already fits the smallest level that would, or when its size is
+// unknown (0).
+func CoveringImageLevel(width, height, needWidth, needHeight int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	for _, level := range imageLevels {
+		w, h, scaled := level.Fit(width, height)
+		if !scaled {
+			return ""
+		}
+		if w >= needWidth && h >= needHeight {
+			return level.name
+		}
+	}
+	return ""
 }
 
 type FileDownloadService struct {
@@ -99,6 +147,11 @@ func (s *FileDownloadService) Open(ctx context.Context, grant fileverdict.FileRe
 	if cachedHash != nil && file.Hash == *cachedHash {
 		return file, nil, nil
 	}
+	return s.openLevel(ctx, file, level)
+}
+
+// openLevel opens a raster image's cached copy at level, or the original bytes for no level or any other file.
+func (s *FileDownloadService) openLevel(ctx context.Context, file FileDownload, level string) (FileDownload, BlobReader, error) {
 	if level != "" && s.Variant != nil {
 		mime := NormalizeMIME(file.MIME)
 		if strings.HasPrefix(mime, "image/") && !strings.HasPrefix(mime, "image/svg") {
@@ -112,6 +165,12 @@ func (s *FileDownloadService) Open(ctx context.Context, grant fileverdict.FileRe
 	}
 	reader, err := s.read(ctx, file)
 	return file, reader, err
+}
+
+// OpenInternalImage opens an internal image at the smallest cached level that covers the pixels need asks for its recorded size,
+// or its original bytes when none does (a renderer's read of an embedded image, #245).
+func (s *FileDownloadService) OpenInternalImage(ctx context.Context, id uuid.UUID, need func(width, height int) (int, int)) (FileDownload, BlobReader, error) {
+	return s.readContent(ctx, id, math.MaxInt64, need)
 }
 
 func variantMIME(source, stored string) string {
@@ -142,7 +201,7 @@ type BatchContent struct {
 func (s *FileDownloadService) ReadContentBatch(ctx context.Context, ids []uuid.UUID, budget int64) []BatchContent {
 	results := make([]BatchContent, 0, len(ids))
 	for _, id := range ids {
-		file, reader, err := s.readContent(ctx, id, budget)
+		file, reader, err := s.readContent(ctx, id, budget, nil)
 		if err != nil {
 			results = append(results, BatchContent{Err: err})
 			continue
@@ -160,15 +219,17 @@ func (s *FileDownloadService) ReadContentBatch(ctx context.Context, ids []uuid.U
 
 // OpenInternalFile opens verified bytes for the trusted file-service content route.
 func (s *FileDownloadService) OpenInternalFile(ctx context.Context, id uuid.UUID) (FileDownload, BlobReader, error) {
-	return s.readContent(ctx, id, math.MaxInt64)
+	return s.readContent(ctx, id, math.MaxInt64, nil)
 }
 
-// OpenInternalBlob opens an immutable blob selected by the trusted file-service hash route.
-func (s *FileDownloadService) OpenInternalBlob(ctx context.Context, file FileDownload) (BlobReader, error) {
-	return s.read(ctx, file)
+// OpenInternalBlob opens an immutable blob selected by the trusted file-service hash route, as its cached copy at level when the
+// caller names the level and a raster image MIME (file.MIME).
+func (s *FileDownloadService) OpenInternalBlob(ctx context.Context, file FileDownload, level string) (FileDownload, BlobReader, error) {
+	return s.openLevel(ctx, file, level)
 }
 
-func (s *FileDownloadService) readContent(ctx context.Context, id uuid.UUID, remaining int64) (FileDownload, BlobReader, error) {
+// readContent is the trusted internal read of a file's bytes; need, when given, selects the cached size level covering it.
+func (s *FileDownloadService) readContent(ctx context.Context, id uuid.UUID, remaining int64, need func(width, height int) (int, int)) (FileDownload, BlobReader, error) {
 	file, err := s.Repository.DownloadFile(ctx, id, FileAccessRequest{}, nil)
 	if err != nil {
 		return FileDownload{}, nil, err
@@ -176,6 +237,10 @@ func (s *FileDownloadService) readContent(ctx context.Context, id uuid.UUID, rem
 	if remaining <= 0 || file.Size > remaining {
 		return FileDownload{}, nil, ErrBatchContentLimit
 	}
-	reader, err := s.read(ctx, file)
-	return file, reader, err
+	level := ""
+	if need != nil {
+		width, height := need(file.Width, file.Height)
+		level = CoveringImageLevel(file.Width, file.Height, width, height)
+	}
+	return s.openLevel(ctx, file, level)
 }

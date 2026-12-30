@@ -124,7 +124,7 @@ func TestLargeAssetDownscalesAndDuplicateReusesThePreparedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	a := assetImages{locations: files, images: make(map[string]preparedAsset), loader: make(boardImages), load: func(_ context.Context, locator string, maxBytes int64) (string, []byte, error) {
+	a := assetImages{locations: files, images: make(map[string]preparedAsset), loader: make(boardImages), load: func(_ context.Context, locator string, _ image.Point, maxBytes int64) (string, []byte, error) {
 		calls++
 		if locator != "locator" || maxBytes != maxSourceBytes {
 			t.Fatalf("unexpected asset request: %s, %d", locator, maxBytes)
@@ -140,8 +140,8 @@ func TestLargeAssetDownscalesAndDuplicateReusesThePreparedImage(t *testing.T) {
 		t.Fatalf("duplicate loaded another image: %d, %v", calls, err)
 	}
 	cfg, err := png.DecodeConfig(bytes.NewReader(a.loader[first.key]))
-	if err != nil || cfg.Width != 1800 || cfg.Height != 1200 {
-		t.Fatalf("did not preserve downscaled proportions: %+v, %v", cfg, err)
+	if err != nil || cfg.Width != 2160 || cfg.Height != 1440 {
+		t.Fatalf("an original the file service could not scale was not fitted to the screen box: %+v, %v", cfg, err)
 	}
 	if _, _, err := normalizeRaster(t.Context(), "image/jpeg", original.Bytes()); !errors.Is(err, ErrInvalidScene) {
 		t.Fatal("mismatched persisted MIME was accepted")
@@ -173,7 +173,7 @@ func TestDownscaledPhotosKeepTheirCropAndFlipInTheCompleteRender(t *testing.T) {
 			"crop":  yjs.MakeObject("x", 0., "y", 0., "width", 1500., "height", 1000., "naturalWidth", 3000., "naturalHeight", 2000.),
 		})
 	}
-	data, err := Render(t.Context(), doc, func(context.Context, string, int64) (string, []byte, error) {
+	data, err := Render(t.Context(), doc, func(context.Context, string, image.Point, int64) (string, []byte, error) {
 		return "image/png", raw.Bytes(), nil
 	})
 	if err != nil {
@@ -225,7 +225,7 @@ func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 				props[k] = v
 			}
 			addRenderElement(doc, props)
-			out, err := Render(t.Context(), doc, func(_ context.Context, locator string, _ int64) (string, []byte, error) {
+			out, err := Render(t.Context(), doc, func(_ context.Context, locator string, _ image.Point, _ int64) (string, []byte, error) {
 				if locator != "locator" {
 					t.Fatal("wrong persisted asset")
 				}
@@ -235,7 +235,7 @@ func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 				t.Fatalf("invalid image did not refuse the signing rendition: %v", err)
 			}
 			var reasons []error
-			out, err = RenderPreview(t.Context(), doc, nil, func(_ context.Context, _ string, _ int64) (string, []byte, error) {
+			out, err = RenderPreview(t.Context(), doc, nil, func(_ context.Context, _ string, _ image.Point, _ int64) (string, []byte, error) {
 				return "image/png", tc.data, nil
 			}, func(err error) {
 				reasons = append(reasons, err)

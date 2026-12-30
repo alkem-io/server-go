@@ -96,7 +96,7 @@ Internal routes (`cmd/file/legacy_routes.go`, `cmd/file/ingest.go`, `cmd/file/si
 |---|---|
 | `POST /internal/file`, `POST /internal/file/copy` | Create or copy a file. |
 | `GET /internal/file/{id}/meta`, `GET /internal/file/{id}/content` | Read a file's metadata or bytes. |
-| `GET /internal/blob/{hash}/content` | Read a blob by content hash. |
+| `GET /internal/blob/{hash}/content` | Read a blob by content hash. With `?size=<level>&mime=<image type>`, the cached copy at that level of an image the caller verified to be of that type, its type in `Content-Type`; `400` for an unknown level or a type that is not an image. |
 | `GET /internal/blob/{hash}/search-text?mime=` | The text of a stored PDF, CSV, RTF, OOXML or OpenDocument file, for the search index (`cmd/file/document_search_text.go`). `415` for another type, `413` for a source over 15 MiB. |
 | `PUT /internal/file/{id}/content`, `PATCH /internal/file/{id}`, `DELETE /internal/file/{id}` | Replace content, update, delete. |
 | `POST /internal/file/content-batch` | Read several files in one call, within a byte budget. |
@@ -267,7 +267,9 @@ Variants are made on read, never on upload. `?size=` selects a level (`internal/
 | `card` | 562,500 pixels in total |
 | `screen` | fits inside 2560 x 1440 |
 
-An image already within the level is served as stored. A variant keeps the format of its source, except BMP, which is served as JPEG. SVG is never scaled. Variants are derived from the verified original, kept only in the local cache, and regenerated when evicted; they have no row in the database.
+An image already within the level is served as stored. A variant keeps the format of its source, except BMP, which is served as JPEG. SVG is never scaled. Variants are derived from the verified original, kept only in the local cache, and regenerated when evicted; they have no row in the database. An image whose format libvips cannot write back is served as stored.
+
+The whiteboard and memo renderers read each embedded image at the smallest level whose copy has the pixels the image is drawn at, else as the original (`app.CoveringImageLevel`). The drawn size comes from the output and the image's box: for a whiteboard, the element's box on the 1800 x 720 render, widened to the whole image where a crop shows part of it; for a memo PDF, the image fitted into the A4 text column at 150 DPI. A whiteboard reads at most the `screen` level, since the collaboration service decodes in pure Go; a memo PDF reads the original through libvips when no level covers its box. Neither refuses an image for its size.
 
 ## Documents
 
@@ -313,7 +315,7 @@ After each save, and after a `REPLACE_CONTENT` upload, the file container queues
 | `pdf` | The stored bytes, unchanged. |
 | Office types | Converted by Collabora. |
 | Whiteboard | The saved scene rendered by the collaboration service and wrapped as a one-page PDF. |
-| Memo | The collaboration service's HTML of the saved memo, laid out as A4 pages by the file container (`cmd/file/memo_pdf.go`). |
+| Memo | The collaboration service's HTML of the saved memo, laid out as A4 pages by the file container (`cmd/file/memo_pdf.go`), each image read at the size level its box needs at 150 DPI. |
 
 Whiteboard and memo PDFs need `COLLAB_INTERNAL_URL`; office PDFs need WOPI. Without the service a type answers 503.
 
@@ -354,7 +356,7 @@ The first changed, successful save opens a five-second window; at its end the wo
 
 Every whiteboard preview render reads the stored preview settings (`updateDocument(settings: {previewSettings})`). Auto, the default, draws the full scene. Custom draws the stored coordinates on every preview render. Fixed draws them only when no preview exists, so content saves keep its image. A crop outside the saved export bounds falls back to the full scene. A settings change detaches the preview in the same transaction, and Core then offers a render through the missing-preview request without waiting for it. If that offer is lost, the next save or the startup recovery draws the preview. Until then the document has no preview.
 
-Startup recovery also backfills missing previews on a restored import. Intrinsic failures wait for a new saved revision or preview setting. Temporary failures are eligible again after ten minutes, even across a restart. A card preview marks an unreadable image and draws the rest. Signing requires a complete rendition and returns a validation refusal when that rendition cannot be drawn. Both paths downscale large images before composition.
+Startup recovery also backfills missing previews on a restored import. Intrinsic failures wait for a new saved revision or preview setting. Temporary failures are eligible again after ten minutes, even across a restart. A card preview marks an unreadable image and draws the rest. Signing requires a complete rendition and returns a validation refusal when that rendition cannot be drawn. Both paths read each embedded image at the size level it is drawn at (see [Image processing and variants](#image-processing-and-variants)); an original the file container returns unscaled is fitted into the `screen` box, and only such an original over 16 megapixels is refused.
 
 
 A preview is read like any other file, through `GET /api/files/{file}?owner=<document>&slot=preview`.

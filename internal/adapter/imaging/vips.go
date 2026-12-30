@@ -10,7 +10,6 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
-	"math"
 	"sync"
 
 	"github.com/davidbyttow/govips/v2/vips"
@@ -226,7 +225,7 @@ func (p *Processor) Downscale(ctx context.Context, src io.Reader, dst io.Writer,
 	if err := p.checkPixels(width, image.Height()); err != nil {
 		return false, err
 	}
-	width, height, scaled := variantDimensions(width, height, level)
+	width, height, scaled := level.Fit(width, height)
 	if !scaled {
 		return false, nil
 	}
@@ -250,24 +249,6 @@ func (p *Processor) Downscale(ctx context.Context, src io.Reader, dst io.Writer,
 	return true, ctx.Err()
 }
 
-func variantDimensions(width, height int, level app.ImageLevel) (int, int, bool) {
-	if level.Pixels == 0 { // a box: scale = min(1, X/w, Y/h)
-		switch {
-		case width <= level.Width && height <= level.Height:
-			return width, height, false
-		case width*level.Height >= height*level.Width:
-			return level.Width, max(1, (height*level.Width+width/2)/width), true
-		}
-		return max(1, (width*level.Height+height/2)/height), level.Height, true
-	}
-	budget := level.Pixels
-	scale := math.Sqrt(float64(budget) / (float64(width) * float64(height)))
-	if scale >= 1 {
-		return width, height, false
-	}
-	return min(budget, max(1, int(float64(width)*scale))), min(budget, max(1, int(float64(height)*scale))), true
-}
-
 func (p *Processor) downscaleBMP(ctx context.Context, src io.Reader, dst io.Writer, level app.ImageLevel) (bool, error) {
 	// Keep just the headers read to check the dimensions before decoding the pixels.
 	var header bytes.Buffer
@@ -278,7 +259,7 @@ func (p *Processor) downscaleBMP(ctx context.Context, src io.Reader, dst io.Writ
 	if err := p.checkPixels(config.Width, config.Height); err != nil {
 		return false, err
 	}
-	width, height, scaled := variantDimensions(config.Width, config.Height, level)
+	width, height, scaled := level.Fit(config.Width, config.Height)
 	if !scaled {
 		return false, nil
 	}

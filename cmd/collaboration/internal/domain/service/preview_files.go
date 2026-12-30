@@ -1,14 +1,17 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"image"
 	"slices"
 
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service/whiteboardrender"
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/logging"
 )
@@ -44,7 +47,7 @@ type previewFileSource struct {
 	verifyOwner bool
 }
 
-func (s previewFileSource) asset(ctx context.Context, locator string, maxBytes int64) (previewAsset, error) {
+func (s previewFileSource) asset(ctx context.Context, locator string, need image.Point, maxBytes int64) (previewAsset, error) {
 	fileID, ok := fileref.ParseAsset(locator, s.origin)
 	id := fileID.ID
 	if !ok || id == s.checkpoint || s.bucket == uuid.Nil {
@@ -60,10 +63,7 @@ func (s previewFileSource) asset(ctx context.Context, locator string, maxBytes i
 	if err != nil {
 		return previewAsset{}, logging.Diagnostic("look up stored whiteboard image").Wrap(err)
 	}
-	if file.Size > maxBytes {
-		return previewAsset{}, logging.Diagnostic("stored whiteboard image exceeds the 16 MiB byte limit").Annotate(whiteboardrender.ErrInvalidScene)
-	}
-	if !eligiblePreviewAsset(file, id, s.bucket, maxBytes) {
+	if !eligiblePreviewAsset(file, id, s.bucket) {
 		return previewAsset{}, logging.Diagnostic("preview asset is not an eligible owned image").Annotate(whiteboardrender.ErrInvalidScene)
 	}
 	mime := file.MIME
@@ -76,18 +76,29 @@ func (s previewFileSource) asset(ctx context.Context, locator string, maxBytes i
 	default:
 		return previewAsset{}, logging.Diagnostic("unsupported saved preview image format").Annotate(whiteboardrender.ErrInvalidScene)
 	}
-	raw, err := s.files.ReadPreviewAsset(ctx, file.ContentHash, file.Size)
+	return s.read(ctx, file, mime, need, maxBytes)
+}
+
+// read reads a verified asset's bytes: a raster image as the smallest cached size level that covers its drawn size, at most the
+// screen level, so the original is never decoded here and its stored size is no bound (#245); a vector image as stored.
+func (s previewFileSource) read(ctx context.Context, file port.PreviewFile, mime string, need image.Point, maxBytes int64) (previewAsset, error) {
+	level := ""
+	if mime != "image/svg+xml" {
+		level = cmp.Or(app.CoveringImageLevel(file.ImageWidth, file.ImageHeight, need.X, need.Y), "screen")
+	} else if file.Size > maxBytes {
+		return previewAsset{}, logging.Diagnostic("stored whiteboard image exceeds the 16 MiB byte limit").Annotate(whiteboardrender.ErrInvalidScene)
+	}
+	served, raw, err := s.files.ReadPreviewAsset(ctx, file.ContentHash, mime, level, maxBytes)
 	if err != nil {
 		return previewAsset{}, logging.Diagnostic("read stored whiteboard image bytes").Wrap(err)
 	}
-	if int64(len(raw)) != file.Size {
+	if level == "" && int64(len(raw)) != file.Size {
 		return previewAsset{}, logging.Diagnostic("preview asset size did not match metadata").Annotate(whiteboardrender.ErrInvalidScene)
 	}
-	return previewAsset{mime: mime, bytes: raw}, nil
+	return previewAsset{mime: served, bytes: raw}, nil
 }
 
-func eligiblePreviewAsset(file port.PreviewFile, id, bucket uuid.UUID, maxBytes int64) bool {
+func eligiblePreviewAsset(file port.PreviewFile, id, bucket uuid.UUID) bool {
 	return file.ID == id && file.BucketID == bucket && !file.Temporary &&
-		len(file.ContentHash) == 64 &&
-		file.Size > 0 && file.Size <= maxBytes
+		len(file.ContentHash) == 64 && file.Size > 0
 }

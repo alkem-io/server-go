@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"image"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -226,8 +227,8 @@ type documentPreview struct {
 	origin   string
 }
 
-func (s previewFileSource) load(ctx context.Context, locator string, limit int64) (string, []byte, error) {
-	asset, err := s.asset(ctx, locator, limit)
+func (s previewFileSource) load(ctx context.Context, locator string, need image.Point, limit int64) (string, []byte, error) {
+	asset, err := s.asset(ctx, locator, need, limit)
 	return asset.mime, asset.bytes, err
 }
 

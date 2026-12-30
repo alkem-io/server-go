@@ -58,7 +58,7 @@ func TestPackagedRendererMatchesSavedBrowserCorpus(t *testing.T) {
 			if err := yjs.ApplyUpdateV2(doc, f.Snapshot, nil); err != nil {
 				t.Fatal(err)
 			}
-			load := func(_ context.Context, locator string, _ int64) (string, []byte, error) {
+			load := func(_ context.Context, locator string, _ image.Point, _ int64) (string, []byte, error) {
 				if raw, ok := f.Assets[locator]; ok {
 					if strings.HasPrefix(raw, "<svg") {
 						return "image/svg+xml", []byte(raw), nil

@@ -51,7 +51,10 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 		case "GET /internal/file/" + preview.String() + "/meta":
 			_, _ = io.WriteString(w, `{"id":"`+preview.String()+`","storageBucketId":"`+bucket.String()+`","externalID":"`+hash+`","mimeType":"text/plain","size":7}`)
 		case "GET /internal/blob/" + hash + "/content":
-			_, _ = io.WriteString(w, "revised")
+			if r.URL.RawQuery != "" {
+				w.Header().Set("Content-Type", "image/jpeg") // a BMP's cached copy is a JPEG
+			}
+			_, _ = io.WriteString(w, map[string]string{"": "revised", "mime=image%2Fbmp&size=card": "scaled"}[r.URL.RawQuery])
 		default:
 			t.Errorf("unexpected file request %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -67,8 +70,11 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 	row, err := files.LookupPreviewAsset(t.Context(), id)
 	require.NoError(t, err)
 	require.Equal(t, bucket, row.BucketID)
-	raw, err := files.ReadPreviewAsset(t.Context(), row.ContentHash, row.Size)
+	served, raw, err := files.ReadPreviewAsset(t.Context(), row.ContentHash, row.MIME, "", row.Size)
 	require.NoError(t, err)
-	require.Equal(t, "revised", string(raw))
+	require.Equal(t, []string{"text/plain", "revised"}, []string{served, string(raw)})
 	require.True(t, replaced)
+	served, raw, err = files.ReadPreviewAsset(t.Context(), row.ContentHash, "image/bmp", "card", 16<<20)
+	require.NoError(t, err)
+	require.Equal(t, []string{"image/jpeg", "scaled"}, []string{served, string(raw)}, "the size level's bytes as the file service serves them")
 }
