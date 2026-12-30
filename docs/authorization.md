@@ -536,7 +536,7 @@ identity, but the levels it returns are those of the actors named in the request
    so the database image must contain the native library. `go run ./cmd/tools/gen-migration -check`
    (part of `make drift-checks`) fails when the generated section no longer matches the source files.
 
-The general procedure is in [Data model](data-model.md#the-seed-section-and-the-migration) and
+The general procedure is in [Data model](data-model.md#the-seed-section-and-migrations) and
 [Development](development.md#append-only-migrations).
 
 Because the kernel compiles type-level rows once per connection and a row change does not invalidate

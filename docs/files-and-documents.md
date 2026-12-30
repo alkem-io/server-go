@@ -232,14 +232,7 @@ The query `files(resource, includeSubspaces)` is a resource's Storage tab (`inte
 
 The file container keeps no authorization state. For every download it reads the actor from `X-Alkemio-Actor-Id` (exactly one value; the nil UUID means anonymous) and asks core at `POST /internal/authz/file`. Core answers from one SQL function, `authz_file_access` in `db/schema.sql`, which runs inside the same evaluator as every other permission check.
 
-An actor may read a file when either holds:
-
-- the actor has `READ` on the entity the file is attached to (`file.owner_entity_id`). When the file fills that owner's `avatar`, `banner`, `banner_wide` or `card` slot, `READ_META` on the owner is enough;
-- the actor is the file's creator, acting as themself or fully delegated.
-
-The bucket plays no part in a read. A file with no owner is readable by its creator only.
-
-When `owner` and `slot` are given, the owner itself must be readable and the file must occur exactly once in that slot of that owner. No match denies; more than one match is an ambiguity error.
+Who may read a file, and what an `owner` and `slot` add, is decided as [Authorization](authorization.md#reading-a-file) describes. An occurrence that does not match denies; more than one match is an ambiguity error.
 
 Core keeps each definitive verdict for 10 seconds per actor, file and occurrence (`internal/app/file_access.go`), so a revoked reader loses access within that time. Errors are never cached.
 

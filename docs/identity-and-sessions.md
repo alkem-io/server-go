@@ -244,7 +244,7 @@ For each identity-bearing route the gateway first blanks the forwarded header on
 | Public path | ForwardAuth | Forwarded to | Credentials removed before forwarding |
 |---|---|---|---|
 | `/api/private/graphql`, `/graphql` | `/internal/forward-auth/app` | Core private listener, `/internal/app/graphql` | |
-| `/_matrix/client/…` | `/internal/forward-auth/matrix` | Core private listener | `Cookie` |
+| `/_matrix/client/…`, except discovery, registration, `versions`, `auth_metadata` and login | `/internal/forward-auth/matrix` | Core private listener | `Cookie` |
 | `/collab/…` | `/internal/forward-auth` | `cmd/collaboration` | |
 | File downloads (`GET`/`HEAD` under `/api/files/`), document PDF | `/internal/forward-auth` | `cmd/file` | `Cookie`, `Authorization` |
 | `/wopi/token`, `/wopi/files/{id}/lock-status` | `/internal/forward-auth` | `cmd/file` | `Cookie` |
