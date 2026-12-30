@@ -360,7 +360,7 @@ func (r *postWriteRepository) ClearPostCarriers(ctx context.Context, id uuid.UUI
 }
 
 // replaceEventType sets an event's type to one value of the platform's core.event_type vocabulary (seeded on the platform,
-// migration 0001's event_type rows), where the importer writes it too. Every earlier type label of the event goes,
+// migration 0001's event_type rows), where imported events have it too. Every earlier type label of the event goes,
 // whichever event_type choice set it was in, so an imported type never survives an edit. A value outside the vocabulary is
 // invalid.
 func replaceEventType(ctx context.Context, tx *pgscope.View, event uuid.UUID, value string) error {

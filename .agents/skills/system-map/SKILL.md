@@ -18,9 +18,8 @@ this page is the short index. When the code and this map disagree, the code wins
 | `migration` | `/bin/alkemio-migrate` | `cmd/tools/migrate` | the only path that applies migrations; Core only checks them |
 | `kratos-capture` | `/bin/kratos-capture` | `cmd/kratos-capture` | installs and verifies the identity-change capture in the Kratos database |
 
-The other `cmd/tools/*` mains are build-time generators and gates run by the Makefile. `cmd/importer`, the retired
-one-time loader of legacy data, stays for reference only: `scripts/go-packages.sh` leaves it out of builds, checks and
-tests.
+The other `cmd/tools/*` mains are build-time generators and gates run by the Makefile. The one-off legacy importer was
+removed after the production migration (2026-12-14); see git history.
 
 ## Listeners and calls between processes
 

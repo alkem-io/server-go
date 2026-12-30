@@ -13,7 +13,7 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-// DirectoryQuery is one page of the ordinary directory: the asked kinds, a display-name substring, a keyset cursor.
+// DirectoryQuery is one page of the ordinary directory: the asked kinds, a search substring, a keyset cursor.
 type DirectoryQuery struct {
 	Types []string
 	Terms *string

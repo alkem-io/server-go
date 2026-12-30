@@ -81,20 +81,13 @@ func TestNotificationSupportDeploymentSetting(t *testing.T) {
 		{"    inbox: {days: 7, cap: 25}\n    organization_invitations: {support_email: support@example.test}", ""},
 	} {
 		require.NoError(t, os.WriteFile(path, []byte("core:\n  notifications:\n"+example.settings+"\n"), 0600))
-		inputs, err := OpenInputs("core")
-		require.NoError(t, err)
-		inbox, err := inputs.Inbox()
+		cfg, err := LoadCore()
 		if example.wantErr != "" {
-			require.ErrorContains(t, err, example.wantErr)
-			require.Empty(t, inbox)
-			_, err = LoadCore()
 			require.ErrorContains(t, err, example.wantErr)
 			continue
 		}
 		require.NoError(t, err)
-		require.Equal(t, Inbox{Days: 7, Cap: 25}, inbox)
-		cfg, err := LoadCore()
-		require.NoError(t, err)
+		require.Equal(t, Inbox{Days: 7, Cap: 25}, cfg.Policy.Inbox)
 		require.Equal(t, "support@example.test", cfg.Notifications.SupportEmail)
 		t.Setenv("NOTIFICATIONS_ORGANIZATION_INVITATION_SUPPORT_EMAIL", "")
 		cfg, err = LoadCore()

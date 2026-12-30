@@ -312,3 +312,21 @@ func TestS3ObjectErrorsNameBucketAndKey(t *testing.T) {
 	_, err = sink.Open(ctx, name)
 	require.ErrorContains(t, err, "S3 read objects/"+blobKeyForTest(name))
 }
+
+// TestS3PutFailsWhenTheExistingObjectCannotBeChecked: put-if-absent never uploads over an object it could not read back.
+func TestS3PutFailsWhenTheExistingObjectCannotBeChecked(t *testing.T) {
+	t.Parallel()
+	fixture := &s3Fixture{bucketStatus: http.StatusOK, objectStatus: http.StatusInternalServerError, deleteStatus: http.StatusNoContent}
+	server := httptest.NewServer(fixture)
+	t.Cleanup(server.Close)
+	sink, _ := fixtureS3Sink(t, server.URL)
+	stage, err := sink.Stage(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, stage.Discard()) })
+	_, err = io.WriteString(stage, "bytes")
+	require.NoError(t, err)
+	require.Error(t, sink.Put(t.Context(), BlobNameForTest("unchecked"), stage))
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	require.Zero(t, fixture.multipart+fixture.singles)
+}

@@ -22,8 +22,8 @@ subject and the skills under `.agents/skills/`.
 The Alkemio collaboration platform backend, written in Go. One module (`github.com/alkem-io/server-go`)
 ships five binaries: Core (`cmd/core`: GraphQL, sessions, OIDC, Matrix client-server routes, MCP, outbox
 relay), File (`cmd/file`), Collaboration (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`)
-and `cmd/kratos-capture`. `cmd/importer`, the one-time loader of legacy data, is retired: it is kept for
-reference and left out of builds, checks and images (`scripts/go-packages.sh`).
+and `cmd/kratos-capture`. The one-off legacy importer was removed after the production migration (2026-12-14);
+see git history.
 
 `cmd/collaboration` and the four directories under `cmd/file` listed in `cmd/file/IMPORTED.md` are imported
 code with their own layout. Each of the two trees has an `AGENTS.md`; read it before working there.

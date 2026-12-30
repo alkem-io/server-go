@@ -20,7 +20,7 @@ const formResponsePageQuery = `query($id:UUID!,$first:Int!,$after:String){post(i
 const ownFormResponseQuery = `query($post:UUID!,$first:Int!,$after:String,$mine:Boolean!=false,$order:PostOrder!=MANUAL){post(id:$post){id
  responses(first:$first,after:$after,mine:$mine,order:$order){edges{cursor node{id handle author{id}}} pageInfo{hasNextPage endCursor} totalCount}}}`
 
-// The legacy importer left imported form responses without a handle, and the responses page of their form then
+// The legacy import left imported form responses without a handle, and the responses page of their form then
 // failed for every reader with INTERNAL at post.responses (alkem-io/alkemio#2265). The migration mints the missing
 // handles; after it the page loads.
 func TestImportedFormResponsesLoadOnceTheirHandlesAreMinted(t *testing.T) {
@@ -44,7 +44,7 @@ func TestImportedFormResponsesLoadOnceTheirHandlesAreMinted(t *testing.T) {
 		_, codes = postControlsCreate(t, f, actor, form, answer)
 		require.Empty(t, codes)
 	}
-	// As the importer wrote them: no handle.
+	// As the legacy import wrote them: no handle.
 	_, err := f.pool.Exec(t.Context(), `UPDATE entity SET handle=NULL,updated_at=updated_at WHERE parent_id=$1 AND entity_type='post'`, form)
 	require.NoError(t, err)
 	names, err := fs.Glob(migrations.FS, "*_mint_missing_post_handles.up.sql")

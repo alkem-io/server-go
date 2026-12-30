@@ -1,2 +1,0 @@
--- valid: audit entries are platform-level history with no owner; subjectUserId / initiatorUserId / subjectOrganizationId are history references without FK (attribution only), and no legacy rule refuses a row
--- cite: none recorded

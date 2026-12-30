@@ -143,8 +143,6 @@ internal/app/matrix_access.go:MatrixAccess.UserID
 internal/app/fileverdict/grant.go:MatrixRequest.ServerName
 # Reason: Matrix mediaId is an untrusted URL path segment; only the core HTTP edge's canonical ParseMedia decodes it into a UUID.
 internal/app/fileverdict/grant.go:MatrixRequest.MediaID
-# Reason: Legacy classification valueSet[].id is an opaque authored slug, mapped once to a fresh native choice UUID; it is not an entity or source-row UUID.
-cmd/importer/about/children.go:choiceValue.Key
 
 # Collaboration Yjs GUIDs and request correlation strings are opaque protocol values.
 cmd/collaboration/internal/domain/model/control.go:ControlMessage.RequestID
