@@ -2,8 +2,8 @@
 
 This page describes how to build, run, test and ship the Alkemio Go server (module
 `github.com/alkem-io/server-go`). It covers the toolchain, the local stacks, configuration, the Makefile, the
-code generators, the database lifecycle, the legacy importer, the quality gates, CI, the container images and
-the Go conventions the checks enforce.
+code generators, the database lifecycle, the quality gates, CI, the container images and the Go conventions the
+checks enforce.
 
 One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
 (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`) and the Kratos capture installer (`cmd/kratos-capture`).
@@ -83,8 +83,7 @@ containers. In host mode, add `-f deploy/local/compose.host.yml` and start Core 
 `deploy/local/update.sh` pulls, migrates and restarts the stack. Elasticsearch is opt-in through the Compose
 profile `search`.
 
-`deploy/import` holds the restore of the sealed f155 legacy archive with its replay and curation SQL, and
-`deploy/elasticsearch` the API key definition for the search alias and its indices.
+`deploy/elasticsearch` holds the API key definition for the search alias and its indices.
 
 ## Configuration
 
@@ -97,7 +96,7 @@ All configuration is read at startup by `internal/config`. There are two sources
 
 The YAML file is one document with up to four top-level sections: `shared`, `core`, `file` and
 `collaboration`. Each service reads `shared` and its own section (`OpenInputs` in
-`internal/config/deployment.go`). The importer reads the `core` section.
+`internal/config/deployment.go`).
 
 Rules the loader applies:
 
@@ -236,122 +235,6 @@ licence plan catalogue, the platform application form and a default space.
 A failing step stops startup. Extra bootstrap users can be listed in the configuration
 (`bootstrap.extra_users` in the `core` section, or a file named by `BOOTSTRAP_EXTRA_USERS_CONFIG`); Core
 rejects that list in production mode.
-
-## Legacy data importer
-
-The legacy importer (`cmd/importer`) was retired after the production migration and is kept for historical reference.
-
-The source is a PostgreSQL copy of a legacy Core database at 144 or more TypeORM migrations. It can be a restore of
-a capture or of a distilled capture; the dev and acceptance imports use a distilled one, whose dropped rows never
-reach the receipt. The import writes to its source (the space preparation, the whiteboard and memo preparation and
-the migration map), so give each run a copy of its own. `importer import` takes an empty target database and runs
-its migration. Flags name files holding the source and target connection strings, storage configuration and
-encryption keys (see `cmd/importer/actors/command.go`).
-
-The scripts in `deploy/import` fit one source only. `restore-f155.sh` restores the sealed acceptance archive and
-brings it from 140 to 144 migrations with `f155-replay.sql`. `post-details-source-preparation.sql` then curates
-that archive's phase names: it checks that archive's exact counts and stops on any other source. Do not run it on
-another capture; the importer's classification refuses a flow-state tag that names no state of its flow
-(`classify/rules/tagset.sql`).
-
-Virtual contributors can carry encrypted settings: an assistant id or an API key. When any does, pass
-`--legacy-encryption-key-file` with mode `0600`. The file holds the 32 raw bytes obtained by base64-decoding
-legacy's `ENCRYPTION_KEY` or the default `security.encryption_key` from its `alkemio.yml`. The importer reseals
-API keys with those same bytes. Set Core's `ENCRYPTION_KEY` to the same base64 value that legacy used.
-
-Pass `--kratos-database` or set `KRATOS_DATABASE_URL` to the migrated Kratos database the environment will serve.
-If the run restores a Kratos archive, restore and run Kratos migrations before `importer import`. The importer keeps
-imported authentication-ID bindings, otherwise links the newest matching identity by lowercased email, and deletes the
-remaining identities. Production uses the same invocation and points it at that migration's Kratos database.
-
-The import runs as an ordered list of families defined in `cmd/importer/cmd/registry.go`: actors, spaces,
-catalogues, templates, accounts, membership, credentials, posts, rooms, audit entries, profiles, files, room
-history, notifications, API keys and final content rewrites. Each family has its own package under
-`cmd/importer/`. The run writes a private report (`--out`) with counts and the identifiers of skipped or altered
-rows, and prints each area's counts and refusal counts, without identifiers, to standard output for the job log.
-
-Before the families, `importer import` runs the whiteboard and memo preparation when the source has no
-`import_preparation.document_rewrite` table: it runs `node` on `cmd/importer/offline/wb-rehome/rehome.cjs`, which
-reads every whiteboard and memo body under its legacy key and records the embedded images each document uses.
-Without that record, every embedded image would be dropped as unused. The preparer also removes each reference to a
-file that can never exist: one whose legacy file record is absent, or whose object the complete volume and replica
-inventories (or the pre-migrated mapping's `missing` status) prove absent. The import gives the preparer the list of
-those keys; an incomplete inventory or a read error fails the import as before. A whiteboard keeps the image element,
-which Excalidraw draws as its missing-image placeholder; a memo image becomes its alt text; external URLs are kept.
-`FIL03/<kind>_removed_image_refs` counts the removed references by reason, and the private receipt names the documents.
-
-`--document-preparer` names the script; the default is `/opt/wb-rehome/rehome.cjs`, where the importer image carries
-it with Node. To run from a checkout, run `npm ci` in that directory and pass
-`--document-preparer cmd/importer/offline/wb-rehome/rehome.cjs`. If Node or the script is missing or the preparer
-fails, the import stops before it touches the target. A preparation table that already exists is used as it is.
-
-Chats are imported as far as they are valid (`cmd/importer/rooms/`). A group chat is kept while it has at
-least one member and a non-empty title; a title that is too long is shortened and reported. When the legacy
-data holds several direct-message rooms for the same pair of users, they become one conversation: the oldest
-room is kept, every source room maps to it, and their histories are merged in time order, with a reply, edit
-or redaction never placed before the message it refers to. Merged rooms are listed in the report.
-
-The importer normalizes images the same way the File service does, so it is built with the `vips` tag.
-
-### Import using pre-migrated storage
-
-Use `--pre-migrated-storage-config` in place of `--legacy-storage-file`. Supply the native targets through
-`--file-storage-config` in either mode. The operator config has `manifest_file`, `mapping_dsn_file`, `capture_id`,
-and optional `legacy_origins` for resolving links. Set `capture_id` to the final legacy Core capture's exact name,
-such as `acceptance-20260101T000000Z`. Relative manifest and DSN file paths are resolved from the operator config.
-The auxiliary database grants the importer read access to `file_migration.name_map`.
-
-The manifest is JSON with `version: 1`, `capture_id`, `mapping_sha256`, the `ready` and `missing` row counts,
-and `targets` in the same format as the existing target list. Copy the bulk data ahead of cutover, then reconcile
-the final delta against the legacy database capture being imported. Publish the manifest once every target is
-complete. Keep the seal and the prepared objects immutable across import retries. The importer compares the
-destination names, adapter kinds, roots/endpoints and buckets with the manifest. Reads use the configured target order.
-
-`file_migration.name_map` has the following columns.
-
-| Column | Meaning |
-| --- | --- |
-| `legacy_key text PRIMARY KEY` | Exact legacy SHA3-256 name or CIDv0 key. Include legacy objects covered by the current import inventory, even without a file row, and explicitly account for final capture file keys with no bytes. |
-| `status text NOT NULL` | `ready` after every target is verified. `missing` after complete legacy inventories establish absence. |
-| `sha256 bytea` | The 32-byte digest of the stored bytes. The object lives at `aa/bb/<sha256-hex>` on each target. |
-| `size_bytes bigint` | Byte count of the stored data. |
-| `is_svg boolean` | Apply the importer's existing SVG sniff to the first 3072 bytes of the data stored on the target. |
-| `legacy_sha3_matches boolean` | For SHA3 names, record whether the old name matched the data. A mismatch is admissible for a volume object. Use null for CIDv0 objects. |
-
-Copy volume objects as stored and use verified plaintext from legacy replicas. For `missing`, leave the digest,
-size, SVG result and SHA3 observation null. The manifest hash is the lowercase SHA-256 of exactly this PostgreSQL
-COPY text stream, which encodes the binary digest as lowercase hex for transport.
-
-```sql
-COPY (
-  SELECT legacy_key,status,encode(sha256,'hex'),size_bytes,is_svg,legacy_sha3_matches
-  FROM file_migration.name_map ORDER BY legacy_key COLLATE "C"
-) TO STDOUT WITH (FORMAT text);
-```
-
-The importer registers the ready blobs and marks their replicas present in the file import transaction. The bulk
-path uses the mapping without downloading, hashing or copying ready objects. Confirmed missing objects follow
-the existing missing-bytes disposition. A missing map entry for a SHA3 or CIDv0 key used in the import, a seal
-mismatch, or an invalid ready row fails the run. The report counts prepared keys in the existing legacy inventory
-categories and counts distinct reused blobs under `EXT02/pre_migrated_unique_blobs`.
-
-With prepared storage, the import first stages the document bodies from the prepared replicas into a private
-temporary directory for the preparer. The import is one command:
-
-```sh
-importer import --source-dsn-file source.dsn --target-dsn-file target.dsn \
-  --kratos-database "$KRATOS_DATABASE_URL" \
-  --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out receipt.json
-```
-
-The separate steps remain valid as a manual alternative: `importer stage-document-snapshots` with the same source DSN,
-storage targets and prepared config and `--out-dir snapshot-bodies`, then `node rehome.cjs source.dsn source.dsn
-snapshot-bodies prepared.json`, then the import above. Run by hand without the key list, the preparer removes
-only references to files with no legacy record.
-
-Pass the usual capture-specific Synapse and encryption inputs when needed. A ready snapshot that cannot be
-read or verified stops staging. The importer still writes any new bytes it generates, including rewritten bodies.
-A retry takes fresh database restores and a new staging directory and can reuse the same sealed handoff.
 
 ## Quality gates
 

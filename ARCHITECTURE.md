@@ -12,8 +12,7 @@ The repository is one Go module that builds three long-running services and thre
 - **File** (`cmd/file`) owns blob upload and download, image normalization, previews, PDF rendering and WOPI. The
   WOPI service and the document-signing trust gateway run inside this binary as libraries.
 - **Collaboration** (`cmd/collaboration`) owns the Yjs document runtime for whiteboards and memos.
-- The **migrator** (`cmd/tools/migrate`), the **importer** (`cmd/importer`) and **Kratos capture**
-  (`cmd/kratos-capture`) are run-to-completion tools.
+- The **migrator** (`cmd/tools/migrate`) and **Kratos capture** (`cmd/kratos-capture`) are run-to-completion tools.
 
 The project runs, but does not implement, Traefik, PostgreSQL, NATS JetStream, Redis, Ory Kratos, Ory Hydra,
 Collabora Online and, optionally, Elasticsearch and LiveKit. There is no separate Matrix homeserver: Core serves

@@ -122,7 +122,7 @@ the quality gates and CI.
 | `db/` | The canonical schema (`db/schema.sql`), seed row files (`db/seed/`) and guard checks |
 | `migrations/` | The generated migration and its runner |
 | `integration/authz/native/` | The native PostgreSQL authorization extension and its image |
-| `deploy/` | Compose stacks for development (`dev/`, `local/`) and historical importer preparation scripts (`import/`) |
+| `deploy/` | Compose stacks for development (`dev/`, `local/`) |
 | `scripts/`, `tools/gates/` | Build, lint, CI and source-gate scripts |
 | `bench/` | Seed loader and client fixtures for the proof-of-concept stack |
 | `docs/` | Documentation |

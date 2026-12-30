@@ -67,7 +67,7 @@ def main():
         print("Go lint inputs changed; checking the full module.", flush=True)
         return lint_full()
 
-    files = {Path(name) for name in changed if name.endswith(".go") and not name.startswith("cmd/importer/")}
+    files = {Path(name) for name in changed if name.endswith(".go")}
     directories = {file.parent for file in files if file.parent.is_dir()}
     # The full target works on the main module. Imported nested modules retain their own tooling.
     paths = sorted(f"./{directory}" for directory in directories

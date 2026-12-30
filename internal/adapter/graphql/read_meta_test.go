@@ -161,7 +161,7 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 	require.Contains(t, standalone, f.first)
 
 	// a user's street address is READ_USER_SETTINGS and the email READ_USER_PII: a READ_META reader gets neither; the
-	// location as the importer stores it (cmd/importer/about/profiles_write.sql:3-5: the coordinates as top-level lat, lng)
+	// location as imported profiles store it (the coordinates as top-level lat, lng)
 	_, err = f.pool.Exec(ctx, `UPDATE profile SET location='{"city":"Delft","country":"NL","addressLine1":"Main street 1","lat":52.01,"lng":4.36}'
 	 WHERE entity_id=$1`, f.member)
 	require.NoError(t, err)
