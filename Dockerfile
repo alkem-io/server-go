@@ -83,12 +83,13 @@ RUN apk add --no-cache ca-certificates tzdata \
     && adduser -D -u 65532 -G nonroot nonroot
 
 # ── The target platform's libvips unpacked on the build host, with no target emulation: the cross-link's sysroot and the file
-# container's runtime layer (the arm64 file image builds on an amd64 host, as the link spike proved).
+# container's runtime layer (the arm64 file image builds on an amd64 host, as the link spike proved). libheif-aom is the AV1
+# encoder libvips writes an AVIF image's size levels with; libheif alone only decodes AVIF (#245).
 FROM --platform=$BUILDPLATFORM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS file-target
 
 ARG TARGETARCH
 RUN set -eu; arch=$(case "$TARGETARCH" in arm64) echo aarch64;; amd64) echo x86_64;; esac); \
-    for root in "sysroot vips-dev build-base" "runtime vips vips-heif vips-jxl vips-poppler"; do \
+    for root in "sysroot vips-dev build-base" "runtime vips vips-heif vips-jxl vips-poppler libheif-aom"; do \
       set -- $root; dir=$1; shift; \
       apk add --quiet --root "/$dir" --arch "$arch" --initdb --no-scripts --keys-dir "/usr/share/apk/keys/$arch" \
         --repositories-file /etc/apk/repositories "$@"; \

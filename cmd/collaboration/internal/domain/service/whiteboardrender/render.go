@@ -29,13 +29,11 @@ import (
 )
 
 const (
-	// An OOM would terminate the collaboration pod, disconnecting all live editors.
-	// Against the 1 GiB pod limit, four 4096×4096 16-bit image renders peak
-	// below 750 MiB RSS. Allow up to 16 MiB of compressed input per decoder.
-	// The loader reads a cached size level no larger than the screen box, so the pixel bound only meets an original the file
-	// service returned unscaled because it could not re-encode it (#245).
-	maxSourceBytes  = 16 << 20
-	maxSourcePixels = 16 << 20
+	// An OOM would terminate the collaboration pod, disconnecting all live editors. The loader reads each raster image as a
+	// cached size level no larger than the screen box, which the file service makes for every image type it accepts, so decoding
+	// follows the drawn size, not the stored photo (#245). Allow up to 16 MiB of compressed input per decoder: a screen-level
+	// copy is at most 2560×1440 RGBA.
+	maxSourceBytes = 16 << 20
 	// The heaviest acceptance boards exceed 96 MiB of Aster allocations.
 	// At 128 MiB per render the four boards peaked at 663 MiB RSS together.
 	// Match Aster's derived limits while preparing images and constructing SVG.
@@ -422,12 +420,12 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, imag
 	if err != nil {
 		return nil, image.Point{}, logging.Diagnostic("decode stored image header").Wrap(errors.Join(ErrInvalidScene, err))
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxSourcePixels/cfg.Height {
-		return nil, image.Point{}, logging.Diagnostic("stored image exceeds the 16-megapixel decode bound").Annotate(ErrInvalidScene)
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, image.Point{}, logging.Diagnostic("stored image has no pixels").Annotate(ErrInvalidScene)
 	}
 	var decoded image.Image
 	if mime == "image/avif" {
-		decoded, err = avif.Decode(bytes.NewReader(raw), avif.Options{AutoRotate: true, FrameSizeLimit: maxSourcePixels})
+		decoded, err = avif.Decode(bytes.NewReader(raw), avif.Options{AutoRotate: true})
 	} else {
 		decoded, _, err = image.Decode(bytes.NewReader(raw))
 	}
@@ -435,7 +433,8 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, imag
 		return nil, image.Point{}, logging.Diagnostic("decode stored image pixels").Wrap(errors.Join(ErrInvalidScene, err))
 	}
 	size := decoded.Bounds().Size()
-	// The loader's size level already fits the drawn size; only an original the file service could not scale exceeds the screen box.
+	// The loader's size level already fits the drawn size; a vector image's raster, or a stored image read when the file service
+	// could not write its copy, is fitted into the screen box.
 	if width, height, scaled := screenLevel.Fit(size.X, size.Y); scaled {
 		fitted := image.NewRGBA(image.Rect(0, 0, width, height))
 		draw.ApproxBiLinear.Scale(fitted, fitted.Bounds(), decoded, decoded.Bounds(), draw.Src, nil)

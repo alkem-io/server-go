@@ -19,7 +19,7 @@ One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/fi
 | sqlc | pinned in `scripts/ci/check.sh` (`sqlc` case) | `make sqlc` |
 | gqlgen | pinned in `go.mod`, run through `tools/gqlgen` | `make gqlgen` |
 | golangci-lint v2 | pinned in `scripts/ci/check.sh` and `.github/workflows/ci.yml` | `make lint`, `make vips-check` |
-| libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file` and `internal/adapter/imaging` with the `vips` build tag |
+| libvips with HEIF, JPEG XL and Poppler support, an AV1 encoder for libheif (Alpine `libheif-aom`), `pkg-config`, a C compiler | — | building or testing `cmd/file` and `internal/adapter/imaging` with the `vips` build tag |
 
 gqlgen needs no separate installation: `make gqlgen` runs it with `go run`. sqlc and golangci-lint must be on
 `PATH`.

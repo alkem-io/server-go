@@ -77,11 +77,11 @@ func (l ImageLevel) Fit(width, height int) (int, int, bool) {
 }
 
 // CoveringImageLevel is the smallest level whose copy of a width × height image has at least needWidth × needHeight pixels, or ""
-// for the original: when no level covers the need, when the image already fits the smallest level that would, or when its size is
-// unknown (0).
+// for the original: when no level covers the need, or when the image already fits the smallest level that would. An image of
+// unknown size (0) is read at the largest level, which the file service fits to it as it reads it.
 func CoveringImageLevel(width, height, needWidth, needHeight int) string {
 	if width <= 0 || height <= 0 {
-		return ""
+		return imageLevels[len(imageLevels)-1].name
 	}
 	for _, level := range imageLevels {
 		w, h, scaled := level.Fit(width, height)

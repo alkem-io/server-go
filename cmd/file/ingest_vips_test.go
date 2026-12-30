@@ -232,6 +232,22 @@ func TestFileImageDownscaleUsesTheOrdinaryReadAndCache(t *testing.T) {
 	defer jxlVariant.Close()
 	require.Equal(t, vips.ImageTypeJXL, jxlVariant.OriginalFormat())
 	require.LessOrEqual(t, jxlVariant.Width()*jxlVariant.Height(), 104960)
+	// An AVIF image's size levels are written through the image's AV1 encoder; libheif alone only decodes AVIF (#245).
+	photo, err := vips.NewImageFromBuffer(original)
+	require.NoError(t, err)
+	avif, _, err := photo.ExportAvif(vips.NewAvifExportParams())
+	photo.Close()
+	require.NoError(t, err)
+	avifAddress, _ := seed(avif, "image/avif")
+	code, avifHeaders, avifBytes := fetch(t, avifAddress+"?size=small")
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "image/avif", avifHeaders.Get("Content-Type"))
+	require.Contains(t, avifHeaders.Get("ETag"), "-small", "a cached copy, not the stored bytes")
+	avifVariant, err := vips.NewImageFromBuffer(avifBytes)
+	require.NoError(t, err)
+	defer avifVariant.Close()
+	require.Equal(t, vips.ImageTypeAVIF, avifVariant.OriginalFormat())
+	require.LessOrEqual(t, avifVariant.Width()*avifVariant.Height(), 104960)
 
 	for _, query := range []string{"size=large", "size=small&size=card"} {
 		invalid, _, _ := fetch(t, address+"?"+query)

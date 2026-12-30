@@ -28,7 +28,7 @@ func TestCoveringImageLevelPicksTheSmallestCopyThatCovers(t *testing.T) {
 		{"large photo across a preview", 8660, 5773, 1800, 1200, "screen"},
 		{"large portrait photo filling a page column", 4000, 6000, 1059, 1588, ""},
 		{"large photo drawn past the screen box", 8660, 5773, 3000, 2000, ""},
-		{"unmeasured image", 0, 0, 240, 160, ""},
+		{"unmeasured image: the largest level, fitted as the file service reads it", 0, 0, 240, 160, "screen"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.level, app.CoveringImageLevel(tc.width, tc.height, tc.needWidth, tc.needHeight))
