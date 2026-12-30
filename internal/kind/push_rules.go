@@ -120,7 +120,8 @@ type PushEvent struct {
 	HasMentions, MentionsMe, RoomMention bool
 	// The sender's power level reaches the room's notifications.room level (sender_notification_permission).
 	SenderNotifies bool
-	// A message's body, which Evaluate matches against the body rules; "" when none of them can match it.
+	// A message's body, which Evaluate matches against the body rules. A count passes "" for a body its read ruled out:
+	// only a pattern of wildcards alone matches "", and that pattern lets every body through the read.
 	Body string
 	// What Evaluate found in the body: 1 + the position of the first enabled content rule matching it (0 for none),
 	// the reader's display name, @room.
@@ -290,7 +291,7 @@ var pushRuleMatches = map[string]func(PushEvent) bool{
 
 // Evaluate is the outcome of the first enabled rule that matches, in the server's order; none matching notifies nothing.
 func (r PushRules) Evaluate(e PushEvent) PushOutcome {
-	if e.Body != "" && message(e) {
+	if message(e) { // an empty body too: a pattern of wildcards alone matches it, as Matrix globs do
 		e.content, e.displayName, e.atRoom = r.contentRule(e.Body), r.named != nil && r.named.MatchString(e.Body), atRoom.MatchString(e.Body)
 	}
 	for _, kind := range PushRuleKinds {
@@ -338,10 +339,11 @@ func roomRuleOutcome(e PushEvent) (PushOutcome, bool) {
 // Count is n events like e counted under the rules: their notifications and highlights.
 func (r PushRules) Count(e PushEvent, n int64) (notifications, highlights int64) {
 	// An incoming ring or call invite counts once, without a highlight, whatever its m.mentions say: the user's ruling on
-	// missed calls in the unread count (S03-REPIN-TRIAGE-RULINGS (5)). The master rule still silences it; whom it rings
-	// stays with the ring rules.
+	// missed calls in the unread count (S03-REPIN-TRIAGE-RULINGS (5)). The master rule still silences it unless its actions
+	// notify, as the push does; whom it rings stays with the ring rules.
 	if e.Ring || e.CallInvite {
-		if r.settings.enabled("override", serverPushRules["override"][0]) {
+		master := serverPushRules["override"][0]
+		if r.settings.enabled("override", master) && !pushOutcome(r.settings.actions("override", master)).Notify {
 			return 0, 0
 		}
 		return n, 0

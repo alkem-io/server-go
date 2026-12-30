@@ -444,6 +444,8 @@ func TestMatrixMentionsOnlyRoomRuleCountsMentionsAndRings(t *testing.T) {
 	require.Equal(t, []string{"first", "plain-word"}, []string{listed.Global["content"][0].RuleID, listed.Global["content"][1].RuleID})
 	require.Contains(t, string(request(http.MethodPut, "/v3/pushrules/global/content/stray?after=.m.rule.contains_user_name",
 		`{"pattern":"zz","actions":[]}`, http.StatusBadRequest)), "M_INVALID_PARAM", "a rule goes only next to a keyword rule of the reader's")
+	require.Contains(t, string(request(http.MethodPut, "/v3/pushrules/global/content/team%5Cword", `{"pattern":"zz","actions":[]}`,
+		http.StatusBadRequest)), "M_INVALID_PARAM", "Matrix allows no backslash in a rule_id (CodeRabbit on #450)")
 	request(http.MethodDelete, "/v3/pushrules/global/content/first", "", http.StatusOK)
 	both(app.ConversationUnread{Notifications: 4, Highlights: 2}, "a keyword alerts and highlights through mentions-only")
 	request(http.MethodPut, keyword+"/enabled", `{"enabled":false}`, http.StatusOK)

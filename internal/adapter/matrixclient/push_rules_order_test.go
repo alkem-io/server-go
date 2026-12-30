@@ -42,3 +42,19 @@ func TestKeywordRulesKeepMatrixOrder(t *testing.T) {
 	require.ErrorAs(t, put("new", "new", ""), &refused, "a rule is not placed next to itself")
 	require.Equal(t, []string{"both", "middle", "old", "last", "new"}, order())
 }
+
+// A PUT keeps an existing keyword rule's enabled state, whether it changes the rule or moves it; a new rule is enabled
+// (CodeRabbit on #450).
+func TestKeywordRulePutKeepsItsEnabledState(t *testing.T) {
+	settings := kind.PushSettings{Content: []kind.PushRule{{ID: "quiet", Enabled: false, Pattern: "quiet", Actions: []any{}}}}
+	put := func(id, after string) {
+		require.NoError(t, putKeywordRule(&settings, kind.PushRule{ID: id, Enabled: true, Pattern: id + "s", Actions: []any{}}, "", after))
+	}
+	put("quiet", "")
+	require.False(t, settings.Content[0].Enabled, "changing a disabled rule keeps it disabled")
+	require.Equal(t, "quiets", settings.Content[0].Pattern)
+	put("loud", "")
+	put("quiet", "loud")
+	require.Equal(t, []bool{true, false}, []bool{settings.Content[0].Enabled, settings.Content[1].Enabled},
+		"a new rule is enabled, and moving a disabled rule keeps it disabled")
+}

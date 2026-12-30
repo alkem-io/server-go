@@ -135,6 +135,10 @@ func (s *SyncRoutes) writeKeywordRule(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, InvalidParam("rule_id starting with . is reserved for server rules"))
 		return
 	}
+	if strings.ContainsAny(id, `/\`) { // Matrix allows neither in a rule_id
+		WriteError(w, InvalidParam("a rule_id holds no slash or backslash"))
+		return
+	}
 	rule := kind.PushRule{ID: id, Enabled: true}
 	if r.Method == http.MethodPut {
 		raw, err := readSendBody(w, r, s.MaxRequestBytes)
@@ -162,12 +166,16 @@ func (s *SyncRoutes) writeKeywordRule(w http.ResponseWriter, r *http.Request) {
 
 // putKeywordRule keeps the keyword rule in the order Matrix gives (#450): a new rule is the most important one unless
 // before or after names the rule it goes next to (before wins when both do), and a changed rule keeps its place unless
-// one of them moves it. A new rule past the hundredth is refused, as is a before or after naming no keyword rule.
+// one of them moves it, and its enabled state always: a new rule is enabled. A new rule past the hundredth is refused, as
+// is a before or after naming no keyword rule.
 func putKeywordRule(settings *kind.PushSettings, rule kind.PushRule, before, after string) error {
 	index := func(rules []kind.PushRule, id string) int {
 		return slices.IndexFunc(rules, func(existing kind.PushRule) bool { return existing.ID == id })
 	}
 	i := index(settings.Content, rule.ID)
+	if i >= 0 {
+		rule.Enabled = settings.Content[i].Enabled
+	}
 	switch {
 	case i < 0 && len(settings.Content) >= keywordRules:
 		return &Error{Status: http.StatusRequestEntityTooLarge, Code: "M_TOO_LARGE", Message: "at most 100 keyword rules"}
