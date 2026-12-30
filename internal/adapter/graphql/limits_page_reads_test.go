@@ -389,6 +389,18 @@ func TestAdminTransferActorsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.Len(t, ids, 500)
 	require.True(t, page.PageInfo.HasNextPage)
 	require.Equal(t, accepting, pageWalk(t, f, operator, document, "actors", 500, map[string]any{"terms": tag, "accept": true}))
+
+	// an email filter is admitted by READ_USER_PII on every user the other filters cover, decided before the email match,
+	// so the refusal does not depend on which addresses match: one match or 800, the request decides every covered user
+	var users int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM "user"`).Scan(&users))
+	for _, email := range []string{"xfer-" + tag + "-1@", "xfer-" + tag} {
+		_, ids, _ = pageRead(t, f, operator, `query($email:String){actors(filter:{types:["user"],email:$email},first:50){
+ edges{node{id}} pageInfo{hasNextPage endCursor}}}`, "actors", map[string]any{"email": email})
+		decided := trace.verdicts(t, f.pool, operator, "ListActorsAdmin")
+		t.Logf("admin email filter, %d matches on the page, %d users: %d verdicts", len(ids), users, decided)
+		require.GreaterOrEqual(t, decided, users, "every covered user's READ_USER_PII, matched or not")
+	}
 }
 
 // actors(filter.ids, first: N) above its page faces the spans the page needs, not every id: guests the viewer may not face,

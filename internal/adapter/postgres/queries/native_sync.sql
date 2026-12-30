@@ -238,8 +238,7 @@ DO UPDATE SET value = EXCLUDED.value, updated_at = now();
 -- Roots by their newest valid reply, newest first. The room's thread replies are walked newest first from the position
 -- in their own index; a valid reply is kept only when its root has no newer valid reply, so each root comes once, at its
 -- newest reply, and the walk stops at the page. Each probe reads its root's index in time order and stops at the first
--- row; it takes the room and the reader as filters (IS NOT DISTINCT FROM), never as keys of the room's or the reader's
--- every message.
+-- row; it takes the room as a filter (IS NOT DISTINCT FROM), never as a key of the room's every message.
 SELECT root.id, reply.origin_server_ts AS latest_ts
 FROM message reply
 JOIN message root ON root.id = reply.reply_root_id AND root.scope_id = reply.scope_id
@@ -254,25 +253,52 @@ CROSS JOIN LATERAL (
     LIMIT 1
   ) superseding
 ) probe
-LEFT JOIN LATERAL (
-  SELECT true AS replied FROM message mine
-  WHERE sqlc.arg(participated)::boolean AND mine.reply_root_id = root.id AND mine.scope_id IS NOT DISTINCT FROM root.scope_id
-    AND mine.owner_actor_id IS NULL AND mine.sender_id IS NOT DISTINCT FROM bound_actor() AND NOT message_redacted(mine.id)
-    AND mine.payload IS DISTINCT FROM jsonb_build_object('refs', mine.payload->'refs')
-  ORDER BY mine.origin_server_ts
-  LIMIT 1
-) mine ON true
 WHERE reply.scope_id = sqlc.arg(room_id)::uuid AND reply.reply_root_id IS NOT NULL
   AND reply.origin_server_ts < COALESCE(sqlc.narg(before_ts)::bigint, 9007199254740992)
   AND reply.owner_actor_id IS NULL AND NOT message_redacted(reply.id)
   AND reply.payload IS DISTINCT FROM jsonb_build_object('refs', reply.payload->'refs')
   AND probe.newest
-  AND (NOT sqlc.arg(participated)::boolean OR root.sender_id = bound_actor() OR mine.replied)
 ORDER BY reply.origin_server_ts DESC
 LIMIT sqlc.arg(page_size)::bigint;
 
+-- name: NativeSyncParticipatedThreadRoots :many
+-- The roots the reader wrote or answered, by their newest valid reply, newest first. The candidates are the reader's own
+-- messages in the room (idx_message_room_sender): a root they wrote, or a valid reply of theirs naming its root. A
+-- candidate costs a keyed root read and one probe for the root's newest valid reply, so the read grows with the reader's
+-- messages in the room, never with the room's other threads. The probe seeks the root's replies from the newest one
+-- and reads none older than the reader's own newest valid reply there (the floor; 0 for a root of theirs). It names no
+-- room (a thread reply's room is its root's, as every writer checks): a room condition would make the planner take the
+-- root's replies for a few and read them all.
+SELECT root.id, latest.origin_server_ts AS latest_ts
+FROM (
+  SELECT COALESCE(m.reply_root_id, m.id) AS id,
+    COALESCE(max(m.origin_server_ts) FILTER (WHERE m.reply_root_id IS NOT NULL), 0) AS floor
+  FROM message m
+  WHERE m.scope_id = sqlc.arg(room_id)::uuid AND m.sender_id = bound_actor()
+    AND m.state_key IS NULL AND (m.relation_kind IS NULL OR m.relation_kind = 'reply')
+    AND (m.reply_root_id IS NULL OR m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+      AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs'))
+  GROUP BY 1
+) candidate
+CROSS JOIN LATERAL (
+  SELECT root.id FROM message root WHERE root.id = candidate.id AND root.scope_id = sqlc.arg(room_id)::uuid OFFSET 0
+) root
+CROSS JOIN LATERAL (
+  SELECT newest.origin_server_ts FROM message newest
+  WHERE newest.reply_root_id = root.id AND newest.origin_server_ts >= candidate.floor
+    AND newest.owner_actor_id IS NULL AND NOT message_redacted(newest.id)
+    AND newest.payload IS DISTINCT FROM jsonb_build_object('refs', newest.payload->'refs')
+  ORDER BY newest.origin_server_ts DESC
+  LIMIT 1
+) latest
+WHERE latest.origin_server_ts < COALESCE(sqlc.narg(before_ts)::bigint, 9007199254740992)
+ORDER BY latest.origin_server_ts DESC
+LIMIT sqlc.arg(page_size)::bigint;
+
 -- name: NativeSyncConversationEventPosition :one
-SELECT m.origin_server_ts
+-- The event's position and whether it roots its relation chain: neither a thread reply nor a reaction or edit.
+SELECT m.origin_server_ts,
+  (m.reply_root_id IS NULL AND m.relation_kind IS DISTINCT FROM 'reaction' AND m.relation_kind IS DISTINCT FROM 'replace')::boolean AS chain_root
 FROM message m JOIN attribute_type t ON t.id = m.kind_id
 WHERE m.id = sqlc.arg(event_id)::uuid AND m.scope_id = sqlc.arg(room_id)::uuid
   AND m.owner_actor_id IS NULL AND t.namespace = 'native' AND t.options->>'channel' = 'timeline';
@@ -347,9 +373,81 @@ ORDER BY CASE WHEN sqlc.arg(forward)::boolean THEN child.origin_server_ts END,
          CASE WHEN NOT sqlc.arg(forward)::boolean THEN child.origin_server_ts END DESC
 LIMIT sqlc.arg(page_size)::bigint;
 
+-- name: NativeSyncEventRelationChain :many
+-- The recursive relations of a chain root (MaxRelationDepth levels), one page in either direction, as
+-- NativeSyncEventRelations reads the first level: thread replies by root, which have no thread of their own, and
+-- reactions and edits at every level by their chain root and kind. A reaction or edit below the first level counts when
+-- its target, and that target's target below the second level, is a valid reply or reaction or edit of the chain whose
+-- own target is the root: two keyed reads at most (up and top), where the levels above it are never read whole. Those
+-- reads also keep the walk's answer where a redaction raced a new reaction below it, and below an erased message.
+SELECT child.id, child.origin_server_ts
+FROM unnest(sqlc.arg(kinds)::text[]) AS requested(kind)
+CROSS JOIN LATERAL (
+  (SELECT m.id, m.origin_server_ts FROM message m
+   WHERE requested.kind = 'thread' AND NOT sqlc.arg(forward)::boolean AND m.reply_root_id = sqlc.arg(event_id)::uuid
+     AND m.origin_server_ts < COALESCE(sqlc.narg(from_ts)::bigint, 9007199254740992)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+   ORDER BY m.origin_server_ts DESC LIMIT sqlc.arg(page_size)::bigint)
+  UNION ALL
+  (SELECT m.id, m.origin_server_ts FROM message m
+   WHERE requested.kind = 'thread' AND sqlc.arg(forward)::boolean AND m.reply_root_id = sqlc.arg(event_id)::uuid
+     AND m.origin_server_ts > COALESCE(sqlc.narg(from_ts)::bigint, 0)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+   ORDER BY m.origin_server_ts LIMIT sqlc.arg(page_size)::bigint)
+  UNION ALL
+  (SELECT m.id, m.origin_server_ts FROM message m
+   LEFT JOIN LATERAL (
+     SELECT up.reply_root_id, up.relation_id FROM message up
+     WHERE up.id = m.relation_id AND m.relation_id <> sqlc.arg(event_id)::uuid AND up.owner_actor_id IS NULL
+       AND NOT message_redacted(up.id) AND up.payload IS DISTINCT FROM jsonb_build_object('refs', up.payload->'refs') OFFSET 0
+   ) up ON true
+   LEFT JOIN LATERAL (
+     SELECT top.reply_root_id, top.relation_id FROM message top
+     WHERE top.id = up.relation_id AND up.reply_root_id IS NULL AND up.relation_id <> sqlc.arg(event_id)::uuid
+       AND top.owner_actor_id IS NULL AND NOT message_redacted(top.id)
+       AND top.payload IS DISTINCT FROM jsonb_build_object('refs', top.payload->'refs') OFFSET 0
+   ) top ON true
+   WHERE requested.kind <> 'thread' AND NOT sqlc.arg(forward)::boolean
+     AND m.relation_root_id = sqlc.arg(event_id)::uuid AND m.relation_kind = requested.kind
+     AND m.origin_server_ts < COALESCE(sqlc.narg(from_ts)::bigint, 9007199254740992)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+     AND (m.relation_id = sqlc.arg(event_id)::uuid OR up.reply_root_id = sqlc.arg(event_id)::uuid
+       OR up.relation_id = sqlc.arg(event_id)::uuid OR top.reply_root_id = sqlc.arg(event_id)::uuid
+       OR top.relation_id = sqlc.arg(event_id)::uuid)
+   ORDER BY m.origin_server_ts DESC LIMIT sqlc.arg(page_size)::bigint)
+  UNION ALL
+  (SELECT m.id, m.origin_server_ts FROM message m
+   LEFT JOIN LATERAL (
+     SELECT up.reply_root_id, up.relation_id FROM message up
+     WHERE up.id = m.relation_id AND m.relation_id <> sqlc.arg(event_id)::uuid AND up.owner_actor_id IS NULL
+       AND NOT message_redacted(up.id) AND up.payload IS DISTINCT FROM jsonb_build_object('refs', up.payload->'refs') OFFSET 0
+   ) up ON true
+   LEFT JOIN LATERAL (
+     SELECT top.reply_root_id, top.relation_id FROM message top
+     WHERE top.id = up.relation_id AND up.reply_root_id IS NULL AND up.relation_id <> sqlc.arg(event_id)::uuid
+       AND top.owner_actor_id IS NULL AND NOT message_redacted(top.id)
+       AND top.payload IS DISTINCT FROM jsonb_build_object('refs', top.payload->'refs') OFFSET 0
+   ) top ON true
+   WHERE requested.kind <> 'thread' AND sqlc.arg(forward)::boolean
+     AND m.relation_root_id = sqlc.arg(event_id)::uuid AND m.relation_kind = requested.kind
+     AND m.origin_server_ts > COALESCE(sqlc.narg(from_ts)::bigint, 0)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+     AND (m.relation_id = sqlc.arg(event_id)::uuid OR up.reply_root_id = sqlc.arg(event_id)::uuid
+       OR up.relation_id = sqlc.arg(event_id)::uuid OR top.reply_root_id = sqlc.arg(event_id)::uuid
+       OR top.relation_id = sqlc.arg(event_id)::uuid)
+   ORDER BY m.origin_server_ts LIMIT sqlc.arg(page_size)::bigint)
+) child
+ORDER BY CASE WHEN sqlc.arg(forward)::boolean THEN child.origin_server_ts END,
+         CASE WHEN NOT sqlc.arg(forward)::boolean THEN child.origin_server_ts END DESC
+LIMIT sqlc.arg(page_size)::bigint;
+
 -- name: NativeSyncEventRelationTree :many
--- The recursive read, for annotations and edits below the first level: they hang off every node above them, and a new
--- one may annotate the oldest reply, so each level above is read whole (at most MaxRelationDepth levels).
+-- The recursive read below an event inside a chain (a thread reply, reaction or edit): it reads the event's own
+-- reactions and edits level by level, each level above read whole (at most MaxRelationDepth levels).
 WITH RECURSIVE relation_tree(id, origin_server_ts, rel, depth) AS (
   SELECT sqlc.arg(event_id)::uuid, 0::bigint, ''::text, 0
   UNION ALL

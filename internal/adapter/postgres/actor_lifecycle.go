@@ -271,7 +271,12 @@ func (t *transaction) scrubActorMessageBodies(ctx context.Context, ids []uuid.UU
 		keys[i], versions[i], scrubbed[i] = message.ID, message.Version, payload
 	}
 	count, err := t.q.ScrubActorMessageBody(ctx, sqlc.ScrubActorMessageBodyParams{Ids: keys, Versions: versions, Scrubbed: scrubbed, Actors: ids})
-	return lifecycleRowsChanged(count, len(messages), err)
+	if err := lifecycleRowsChanged(count, len(messages), err); err != nil {
+		return err
+	}
+	// A scrubbed reply, reaction or edit hides what hangs below it, as a redaction does, so that goes too.
+	_, err = t.q.DeleteNativeRelationsBelow(ctx, keys)
+	return err
 }
 
 func (t *transaction) scrubActorAuditEntries(ctx context.Context, ids []uuid.UUID) error {

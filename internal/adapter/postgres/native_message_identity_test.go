@@ -91,6 +91,13 @@ func TestNativeMessageWriterUsesVerifiedBearerAndConversationAdmission(t *testin
 	_, err = writer.AddReaction(ctx, annotation)
 	require.ErrorIs(t, err, domain.ErrConflict)
 
+	remove := app.RedactMessageInput{RoomID: f.room, MessageID: *reacted.RecordID, TransactionID: "reaction-redaction"}
+	_, err = writer.Redact(member, remove)
+	require.ErrorIs(t, err, domain.ErrForbidden)
+	redacted, err := writer.Redact(ctx, remove)
+	require.NoError(t, err)
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT relation_id FROM message WHERE id=$1`, redacted.RecordID).Scan(&target))
+	require.Equal(t, *reacted.RecordID, target)
 	removeText := app.RedactMessageInput{RoomID: f.room, MessageID: *written.RecordID, TransactionID: "text-redaction"}
 	_, err = writer.Redact(member, removeText)
 	require.ErrorIs(t, err, domain.ErrForbidden)
@@ -100,13 +107,8 @@ func TestNativeMessageWriterUsesVerifiedBearerAndConversationAdmission(t *testin
 	var scrubbed bool
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT NOT (payload ? 'body') FROM message WHERE id=$1`, written.RecordID).Scan(&scrubbed))
 	require.True(t, scrubbed)
-	remove := app.RedactMessageInput{RoomID: f.room, MessageID: *reacted.RecordID, TransactionID: "reaction-redaction"}
-	_, err = writer.Redact(member, remove)
-	require.ErrorIs(t, err, domain.ErrForbidden)
-	redacted, err := writer.Redact(ctx, remove)
-	require.NoError(t, err)
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT relation_id FROM message WHERE id=$1`, redacted.RecordID).Scan(&target))
-	require.Equal(t, *reacted.RecordID, target)
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE id IN ($1,$2)`, reacted.RecordID, redacted.RecordID).Scan(&count))
+	require.Zero(t, count, "the redacted reply takes its reaction and that reaction's redaction")
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT message_count FROM room WHERE id=$1`, f.room).Scan(&count))
 	require.Equal(t, 2, count, "redacted content and reactions do not count toward the room summary")
 }

@@ -89,6 +89,115 @@ func convSum(rows map[string]float64) (total float64) {
 	return total
 }
 
+// convPages serves Matrix list pages to the member and reads the fixture and the oracles of the page tests.
+type convPages struct {
+	t            *testing.T
+	pool         *pgxpool.Pool
+	router       http.Handler
+	read         func(path string) *http.Request
+	member, peer uuid.UUID
+}
+
+func (p convPages) serve(path string) (events []string, next string, body map[string]json.RawMessage, sample convRequestSample) {
+	p.t.Helper()
+	r := p.read(path)
+	w := httptest.NewRecorder()
+	p.router.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), convRequestSampleKey{}, &sample)))
+	require.Equal(p.t, http.StatusOK, w.Code, "%s: %s", path, w.Body)
+	require.NoError(p.t, json.Unmarshal(w.Body.Bytes(), &body))
+	var chunk []struct {
+		ID string `json:"event_id"`
+	}
+	require.NoError(p.t, json.Unmarshal(body["chunk"], &chunk))
+	for _, event := range chunk {
+		events = append(events, event.ID)
+	}
+	if raw, ok := body["next_batch"]; ok {
+		next = convJSONString(p.t, raw)
+	}
+	return events, next, body, sample
+}
+
+// drain pages the list to its end and checks that every page before the last is full.
+func (p convPages) drain(path string, size int) []string {
+	p.t.Helper()
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	all := []string{}
+	for query := path; ; {
+		events, next, _, _ := p.serve(query)
+		all = append(all, events...)
+		if next == "" {
+			return all
+		}
+		require.Len(p.t, events, size, "a page before the last is full")
+		query = path + sep + "from=" + url.QueryEscape(next)
+	}
+}
+
+func (p convPages) oracle(sql string, args ...any) []string {
+	p.t.Helper()
+	rows, err := p.pool.Query(p.t.Context(), sql, args...)
+	require.NoError(p.t, err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(p.t, err)
+	events := make([]string, len(ids))
+	for i, id := range ids {
+		events[i] = matrixclient.Event(id)
+	}
+	return events
+}
+
+// insert runs the fixture statements with the room, the member and the peer as their parameters.
+func (p convPages) insert(room uuid.UUID, statements ...string) {
+	p.t.Helper()
+	ctx := p.t.Context()
+	require.NoError(p.t, pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		for _, statement := range statements {
+			if _, err := tx.Exec(ctx, statement, room, p.member, p.peer); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	_, err := p.pool.Exec(ctx, `ANALYZE message`) // the planner sees the fixture, as autovacuum shows it a live table
+	require.NoError(p.t, err)
+}
+
+// convPageFixture inserts the rows its SELECT lists (kind, ts, sender, root, target, rel, owner) into room $1; a reaction
+// or edit names the root of its chain as the message writer does.
+const convPageFixture = `WITH k AS (SELECT name, id, $1::uuid AS room, $2::uuid AS member, $3::uuid AS peer
+  FROM attribute_type WHERE namespace = 'native' AND kind = 'message')
+INSERT INTO message(scope_id, origin_server_ts, kind_id, sender_id, reply_root_id, relation_id, relation_kind, owner_actor_id,
+  relation_root_id, payload)
+SELECT $1, f.ts, k.id, f.sender, f.root, f.target, f.rel, f.owner,
+       (SELECT COALESCE(t.relation_root_id, t.reply_root_id, t.id) FROM message t WHERE t.id = f.target AND f.rel IN ('reaction', 'replace')),
+       jsonb_build_object('body', 'page fixture', 'key', '👍', 'refs', jsonb_build_object('actors', jsonb_build_array(f.sender), 'subjects', '[]'::jsonb))
+FROM k JOIN (`
+
+// convRelationTree is the recursive read the chain root's recursive page replaced ($1 room, $2 event), the oracle of every
+// recursive page: it walks three levels from the event, each node a valid thread answer, reaction or edit of this room,
+// and stops below a redacted, private or scrubbed one.
+const convRelationTree = `WITH RECURSIVE tree(id, ts, rel, depth) AS (
+  SELECT $2::uuid, 0::bigint, ''::text, 0
+  UNION ALL
+  SELECT c.id, c.origin_server_ts, c.rel, tree.depth + 1 FROM tree CROSS JOIN LATERAL (
+    SELECT m.id, m.origin_server_ts, 'thread'::text AS rel, m.scope_id, m.owner_actor_id, m.payload FROM message m WHERE m.reply_root_id = tree.id
+    UNION ALL
+    SELECT m.id, m.origin_server_ts, m.relation_kind, m.scope_id, m.owner_actor_id, m.payload FROM message m
+    WHERE m.relation_id = tree.id AND m.relation_kind IN ('reaction', 'replace')) c
+  WHERE tree.depth < 3 AND c.scope_id = $1 AND c.owner_actor_id IS NULL AND NOT message_redacted(c.id)
+    AND c.payload IS DISTINCT FROM jsonb_build_object('refs', c.payload->'refs'))`
+
+// convRelationWalk lists the walk's events of the kinds $3, newest first.
+const convRelationWalk = convRelationTree + `
+SELECT id FROM tree WHERE depth > 0 AND rel = ANY($3) ORDER BY ts DESC`
+
 // testMatrixThreadAndRelationPages proves that the thread list and an event's relations read their page, not the room
 // or the event's whole relation set, and serve every row once across pages, as the statements they replace did.
 func testMatrixThreadAndRelationPages(t *testing.T, pool *pgxpool.Pool, router http.Handler, member, peer uuid.UUID,
@@ -96,80 +205,8 @@ func testMatrixThreadAndRelationPages(t *testing.T, pool *pgxpool.Pool, router h
 ) {
 	t.Helper()
 	ctx := t.Context()
-	serve := func(path string) (events []string, next string, body map[string]json.RawMessage, sample convRequestSample) {
-		t.Helper()
-		r := read(path)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), convRequestSampleKey{}, &sample)))
-		require.Equal(t, http.StatusOK, w.Code, "%s: %s", path, w.Body)
-		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-		var chunk []struct {
-			ID string `json:"event_id"`
-		}
-		require.NoError(t, json.Unmarshal(body["chunk"], &chunk))
-		for _, event := range chunk {
-			events = append(events, event.ID)
-		}
-		if raw, ok := body["next_batch"]; ok {
-			next = convJSONString(t, raw)
-		}
-		return events, next, body, sample
-	}
-	drain := func(path string) []string {
-		t.Helper()
-		var all []string
-		for from := ""; ; {
-			sep := "?"
-			if strings.Contains(path, "?") {
-				sep = "&"
-			}
-			query := path
-			if from != "" {
-				query += sep + "from=" + url.QueryEscape(from)
-			}
-			events, next, _, _ := serve(query)
-			all = append(all, events...)
-			if next == "" {
-				return all
-			}
-			require.Len(t, events, 500, "a page before the last is full")
-			from = next
-		}
-	}
-	oracle := func(sql string, args ...any) []string {
-		t.Helper()
-		rows, err := pool.Query(ctx, sql, args...)
-		require.NoError(t, err)
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-		require.NoError(t, err)
-		events := make([]string, len(ids))
-		for i, id := range ids {
-			events[i] = matrixclient.Event(id)
-		}
-		return events
-	}
-	insert := func(room uuid.UUID, statements ...string) {
-		t.Helper()
-		require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
-				return err
-			}
-			for _, statement := range statements {
-				if _, err := tx.Exec(ctx, statement, room, member, peer); err != nil {
-					return err
-				}
-			}
-			return nil
-		}))
-		_, err := pool.Exec(ctx, `ANALYZE message`) // the planner sees the fixture, as autovacuum shows it a live table
-		require.NoError(t, err)
-	}
-	const fixture = `WITH k AS (SELECT name, id, $1::uuid AS room, $2::uuid AS member, $3::uuid AS peer
-  FROM attribute_type WHERE namespace = 'native' AND kind = 'message')
-INSERT INTO message(scope_id, origin_server_ts, kind_id, sender_id, reply_root_id, relation_id, relation_kind, owner_actor_id, payload)
-SELECT $1, f.ts, k.id, f.sender, f.root, f.target, f.rel, f.owner,
-       jsonb_build_object('body', 'page fixture', 'key', '👍', 'refs', jsonb_build_object('actors', jsonb_build_array(f.sender), 'subjects', '[]'::jsonb))
-FROM k JOIN (`
+	p := convPages{t: t, pool: pool, router: router, read: read, member: member, peer: peer}
+	serve, drain, oracle, insert, fixture := p.serve, p.drain, p.oracle, p.insert, convPageFixture
 	threadRoom := convRoom(t, pool, member, peer, false)
 	// 600 roots, each answered right away and once more later in a shuffled order, 200 newer main-timeline messages,
 	// a redacted newest answer on every 50th root and a private row on every 60th: 2,022 messages.
@@ -218,7 +255,7 @@ ORDER BY max(reply.origin_server_ts) DESC`
 	events, next, _, _ = serve(threads + "?include=all&limit=1000")
 	require.Len(t, events, 500, "a limit above the page maximum is served as 500 with the continuation token")
 	require.NotEmpty(t, next)
-	require.Equal(t, allRoots, drain(threads+"?include=all&limit=1000"), "paging by 500 reaches every root once, in order")
+	require.Equal(t, allRoots, drain(threads+"?include=all&limit=1000", 500), "paging by 500 reaches every root once, in order")
 	mine := oracle(groupedRoots, threadRoom, true, member)
 	require.NotEmpty(t, mine)
 	require.Less(t, len(mine), 600)
@@ -228,7 +265,10 @@ ORDER BY max(reply.origin_server_ts) DESC`
 		if from != "" {
 			query += "&from=" + url.QueryEscape(from)
 		}
-		page, more, _, _ := serve(query)
+		page, more, _, pageSample := serve(query)
+		if from == "" {
+			sample = pageSample
+		}
 		participated = append(participated, page...)
 		if more == "" {
 			break
@@ -236,7 +276,26 @@ ORDER BY max(reply.origin_server_ts) DESC`
 		from = more
 	}
 	require.Equal(t, mine, participated)
+	var own, ownAnywhere int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE scope_id = $1 AND state_key IS NULL
+  AND (relation_kind IS NULL OR relation_kind = 'reply')), count(*) FROM message WHERE sender_id = $2`, threadRoom, member).Scan(&own, &ownAnywhere))
+	examined = convExaminedRows(t, pool, member, sample, "NativeSyncParticipatedThreadRoots")
+	t.Logf("participated thread list, first 50 of %d roots, reader wrote %d messages here, %d in all rooms: message rows examined by scan %v",
+		len(mine), own, ownAnywhere, examined)
+	// The read starts from the reader's own roots and answers (in this small database PostgreSQL may take them from
+	// the reader's messages in every room), never the room's other messages, and costs each of those threads its root
+	// and one row of its newest-answer seek.
+	require.Equal(t, float64(len(mine)), examined["idx_message_root"])
+	require.LessOrEqual(t, convSum(examined), float64(ownAnywhere+2*len(mine)))
 
+	testMatrixRelationPages(p)
+}
+
+// testMatrixRelationPages proves that an event's relations, one level or recursive, read their page and give the
+// answers of the reads they replaced, in both directions and for every relation type.
+func testMatrixRelationPages(p convPages) {
+	t, pool, member, peer, ctx := p.t, p.pool, p.member, p.peer, p.t.Context()
+	serve, drain, oracle, insert, fixture := p.serve, p.drain, p.oracle, p.insert, convPageFixture
 	relationRoom := convRoom(t, pool, member, peer, false)
 	// One event with 600 relations: thread answers, reactions on every 7th and edits on every 30th position, every 37th
 	// relation redacted, and a reaction on every 11th answer one level down.
@@ -251,7 +310,42 @@ FROM message e, generate_series(1, 600) g WHERE e.scope_id = $1) f ON f.kind = k
 		fixture+`SELECT 'redaction' AS kind, 5000 + c.origin_server_ts AS ts, $3::uuid AS sender, NULL::uuid AS root,
   c.id AS target, 'redaction' AS rel, NULL::uuid AS owner FROM message c WHERE c.scope_id = $1 AND c.origin_server_ts > 1000 AND c.origin_server_ts % 37 = 0
 UNION ALL SELECT 'reaction', 9000 + c.origin_server_ts, $2::uuid, NULL, c.id, 'reaction', NULL
-FROM message c WHERE c.scope_id = $1 AND c.reply_root_id IS NOT NULL AND c.origin_server_ts % 11 = 0) f ON f.kind = k.name`)
+FROM message c WHERE c.scope_id = $1 AND c.reply_root_id IS NOT NULL AND c.origin_server_ts % 11 = 0) f ON f.kind = k.name`,
+		// Below the first level: an edit of every 13th answer, a reaction on each of the event's reactions and a private
+		// reaction on every 17th answer; then a reaction on each of those and on the answers' reactions (the third level),
+		// every other edit and every other reaction on a reaction redacted; then a fourth and a fifth level, and every
+		// third reaction of the third level redacted.
+		fixture+`SELECT 'replace' AS kind, 20000 + r.origin_server_ts AS ts, $3::uuid AS sender, NULL::uuid AS root, r.id AS target,
+  'replace' AS rel, NULL::uuid AS owner FROM message r
+WHERE r.scope_id = $1 AND r.reply_root_id IS NOT NULL AND r.origin_server_ts < 2000 AND r.origin_server_ts % 13 = 0
+UNION ALL SELECT 'reaction', 60000 + c.origin_server_ts, $2::uuid, NULL, c.id, 'reaction', NULL
+FROM message c WHERE c.scope_id = $1 AND c.relation_kind = 'reaction' AND c.origin_server_ts < 2000
+UNION ALL SELECT 'reaction', 700000 + r.origin_server_ts, $3::uuid, NULL, r.id, 'reaction', $3::uuid
+FROM message r WHERE r.scope_id = $1 AND r.reply_root_id IS NOT NULL AND r.origin_server_ts < 2000 AND r.origin_server_ts % 17 = 0) f ON f.kind = k.name`,
+		fixture+`SELECT 'reaction' AS kind, 100000 + c.origin_server_ts AS ts, $2::uuid AS sender, NULL::uuid AS root, c.id AS target,
+  'reaction' AS rel, NULL::uuid AS owner FROM message c WHERE c.scope_id = $1 AND (c.origin_server_ts BETWEEN 10001 AND 10600
+  OR c.origin_server_ts BETWEEN 21001 AND 21600 OR c.origin_server_ts BETWEEN 61001 AND 61600 OR c.origin_server_ts BETWEEN 701001 AND 701600)
+UNION ALL SELECT 'redaction', 400000 + c.origin_server_ts, $3::uuid, NULL, c.id, 'redaction', NULL
+FROM message c WHERE c.scope_id = $1 AND c.origin_server_ts % 2 = 0
+  AND (c.origin_server_ts BETWEEN 21001 AND 21600 OR c.origin_server_ts BETWEEN 61001 AND 61600)) f ON f.kind = k.name`,
+		fixture+`SELECT 'reaction' AS kind, 200000 + c.origin_server_ts AS ts, $3::uuid AS sender, NULL::uuid AS root, c.id AS target,
+  'reaction' AS rel, NULL::uuid AS owner FROM message c WHERE c.scope_id = $1 AND c.origin_server_ts BETWEEN 110001 AND 161600
+UNION ALL SELECT 'redaction', 400000 + c.origin_server_ts, $3::uuid, NULL, c.id, 'redaction', NULL
+FROM message c WHERE c.scope_id = $1 AND c.origin_server_ts BETWEEN 110001 AND 110600 AND c.origin_server_ts % 3 = 0) f ON f.kind = k.name`,
+		fixture+`SELECT 'reaction' AS kind, 300000 + c.origin_server_ts AS ts, $2::uuid AS sender, NULL::uuid AS root, c.id AS target,
+  'reaction' AS rel, NULL::uuid AS owner FROM message c WHERE c.scope_id = $1 AND c.origin_server_ts BETWEEN 310001 AND 361600
+  AND c.origin_server_ts % 5 = 0) f ON f.kind = k.name`,
+		// A redacted root with reactions, answers and edits, and a reaction on each of those.
+		fixture+`SELECT 'text' AS kind, 3000 AS ts, $2::uuid AS sender, NULL::uuid AS root, NULL::uuid AS target,
+  NULL::text AS rel, NULL::uuid AS owner) f ON f.kind = k.name`,
+		fixture+`SELECT CASE WHEN g <= 10 THEN 'reaction' WHEN g <= 20 THEN 'text' ELSE 'replace' END AS kind, 3000 + g AS ts,
+  $2::uuid AS sender, CASE WHEN g BETWEEN 11 AND 20 THEN e.id END AS root, CASE WHEN g <= 10 OR g > 20 THEN e.id END AS target,
+  CASE WHEN g <= 10 THEN 'reaction' WHEN g > 20 THEN 'replace' END AS rel, NULL::uuid AS owner
+FROM message e, generate_series(1, 25) g WHERE e.scope_id = $1 AND e.origin_server_ts = 3000) f ON f.kind = k.name`,
+		fixture+`SELECT 'redaction' AS kind, 3100 AS ts, $3::uuid AS sender, NULL::uuid AS root, e.id AS target, 'redaction' AS rel,
+  NULL::uuid AS owner FROM message e WHERE e.scope_id = $1 AND e.origin_server_ts = 3000
+UNION ALL SELECT 'reaction', 200 + c.origin_server_ts, $3::uuid, NULL, c.id, 'reaction', NULL
+FROM message c WHERE c.scope_id = $1 AND c.origin_server_ts BETWEEN 3001 AND 3025) f ON f.kind = k.name`)
 	var event uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM message WHERE scope_id=$1 AND origin_server_ts=1000`, relationRoom).Scan(&event))
 	const directRelations = `SELECT m.id FROM message m
@@ -264,10 +358,10 @@ ORDER BY m.origin_server_ts DESC`
 	require.Greater(t, len(every), 500)
 	relations := "/v1/rooms/" + url.PathEscape("!"+relationRoom.String()+":platform.test") + "/relations/" + url.PathEscape(matrixclient.Event(event))
 
-	events, next, _, sample = serve(relations + "?limit=50")
+	events, next, _, sample := serve(relations + "?limit=50")
 	require.Equal(t, every[:50], events)
 	require.NotEmpty(t, next)
-	examined = convExaminedRows(t, pool, member, sample, "NativeSyncEventRelations")
+	examined := convExaminedRows(t, pool, member, sample, "NativeSyncEventRelations")
 	t.Logf("relations, first 50 of %d (three kinds): message rows examined by scan %v", len(every), examined)
 	require.LessOrEqual(t, convSum(examined), float64(3*51), "each kind reads at most its page from its own index")
 	events, next, body, sample := serve(relations + "/m.thread?recurse=true&limit=50")
@@ -282,8 +376,157 @@ ORDER BY m.origin_server_ts DESC`
 	events, next, _, _ = serve(relations + "?limit=1000")
 	require.Len(t, events, 500)
 	require.NotEmpty(t, next)
-	require.Equal(t, every, drain(relations+"?limit=1000"), "paging by 500 reaches every relation once, newest first")
+	require.Equal(t, every, drain(relations+"?limit=1000", 500), "paging by 500 reaches every relation once, newest first")
 	forward := slices.Clone(every)
 	slices.Reverse(forward)
-	require.Equal(t, forward, drain(relations+"?dir=f&limit=1000"), "and oldest first")
+	require.Equal(t, forward, drain(relations+"?dir=f&limit=1000", 500), "and oldest first")
+
+	walk := convRelationWalk
+	// The reactions and edits a kind's seek passes on the way to its 51st answer: the page and the rows it skips (below
+	// the third level, or below a redacted or private one), never an older one.
+	const window = convRelationTree + `, answer AS (
+  SELECT ts, rel, row_number() OVER (PARTITION BY rel ORDER BY ts DESC) AS n FROM tree WHERE depth > 0 AND rel IN ('reaction', 'replace'))
+SELECT count(*) FROM message m WHERE m.relation_root_id = $2 AND m.relation_kind IN ('reaction', 'replace')
+  AND m.origin_server_ts >= COALESCE((SELECT a.ts FROM answer a WHERE a.rel = m.relation_kind AND a.n = 51), 0)`
+	var redactedRoot, answer uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT (SELECT id FROM message WHERE scope_id=$1 AND origin_server_ts=3000),
+  (SELECT id FROM message WHERE scope_id=$1 AND origin_server_ts=1001)`, relationRoom).Scan(&redactedRoot, &answer))
+	all := []string{"thread", "reaction", "replace"}
+	recursive := oracle(walk, relationRoom, event, all)
+	var below int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE scope_id=$1 AND origin_server_ts > 1600 AND origin_server_ts <> 3000
+  AND (origin_server_ts < 3000 OR origin_server_ts > 3225)`, relationRoom).Scan(&below))
+	t.Logf("recursive relations of the event: %d of %d stored rows below its first level", len(recursive)-len(every), below)
+	require.Greater(t, len(recursive), len(every)+150, "the levels below the first add reactions and edits")
+	events, next, body, sample = serve(relations + "?recurse=true&limit=50")
+	require.Equal(t, recursive[:50], events)
+	require.NotEmpty(t, next)
+	require.JSONEq(t, "3", string(body["recursion_depth"]))
+	examined = convExaminedRows(t, pool, member, sample, "NativeSyncEventRelationChain")
+	var passed int
+	require.NoError(t, pool.QueryRow(ctx, window, relationRoom, event).Scan(&passed))
+	t.Logf("recursive relations, first 50 of %d (three kinds, three levels), %d reactions and edits up to each kind's page end: "+
+		"message rows examined by scan %v", len(recursive), passed, examined)
+	require.Equal(t, float64(51+2), examined["idx_message_root"], "the answers' seek, as on the first level")
+	// EXPLAIN reports the rows a filter removed as a rounded average over the kinds' seeks, hence the delta of one.
+	require.InDelta(t, float64(passed), examined["idx_message_relation_root"], 1, "the reactions and edits up to each kind's page end")
+	require.LessOrEqual(t, examined["message_pkey"], float64(2*passed), "each at most the two levels above it")
+	require.InDelta(t, float64(51+2+passed), convSum(examined)-examined["message_pkey"], 1)
+	paths := map[string][]string{"": all, "/m.annotation": {"reaction"}, "/m.replace": {"replace"}, "/m.thread": {"thread"}}
+	for root, base := range map[uuid.UUID]string{event: relations, redactedRoot: strings.TrimSuffix(relations, url.PathEscape(matrixclient.Event(event))) +
+		url.PathEscape(matrixclient.Event(redactedRoot))} {
+		for path, kinds := range paths {
+			want := oracle(walk, relationRoom, root, kinds)
+			require.Equal(t, want, drain(base+path+"?recurse=true&limit=50", 50), "%s%s newest first", base, path)
+			slices.Reverse(want)
+			require.Equal(t, want, drain(base+path+"?recurse=true&dir=f&limit=50", 50), "%s%s oldest first", base, path)
+		}
+	}
+	// An event inside a chain walks its own few levels.
+	inside := strings.TrimSuffix(relations, url.PathEscape(matrixclient.Event(event))) + url.PathEscape(matrixclient.Event(answer))
+	events, _, _, sample = serve(inside + "?recurse=true&limit=50")
+	require.Equal(t, oracle(walk, relationRoom, answer, all), events)
+	examined = convExaminedRows(t, pool, member, sample, "NativeSyncEventRelationTree")
+	t.Logf("recursive relations of an answer with an edit and reactions: %d events, message rows examined by scan %v", len(events), examined)
+}
+
+// testMatrixRedactionRemovesRelationsBelow proves that redacting a reply, reaction or edit removes what hangs below it
+// in the redaction's transaction, keeps the stub and its redaction, leaves a redacted root's relations as they were,
+// and that the root's recursive page then equals the walk it replaced.
+func testMatrixRedactionRemovesRelationsBelow(t *testing.T, pool *pgxpool.Pool, router http.Handler, member, peer uuid.UUID,
+	memberCookie, peerCookie *http.Cookie, request convMatrixRequest, read func(path string) *http.Request,
+) {
+	t.Helper()
+	ctx := t.Context()
+	room := convRoom(t, pool, member, peer, false)
+	base := "/v3/rooms/" + url.PathEscape("!"+room.String()+":platform.test")
+	pages := convPages{t: t, pool: pool, router: router, member: member, peer: peer, read: read}
+	var txn int
+	id := func(response map[string]json.RawMessage) uuid.UUID {
+		parsed, err := matrixclient.ParseEvent(convJSONString(t, response["event_id"]))
+		require.NoError(t, err)
+		return parsed
+	}
+	send := func(cookie *http.Cookie, kind, content string, args ...any) uuid.UUID {
+		t.Helper()
+		txn++
+		for i, arg := range args {
+			if event, ok := arg.(uuid.UUID); ok {
+				args[i] = matrixclient.Event(event)
+			}
+		}
+		return id(request(t, http.MethodPut, fmt.Sprintf("%s/send/%s/t%d", base, kind, txn), fmt.Sprintf(content, args...), cookie, http.StatusOK))
+	}
+	const text, answer = `{"msgtype":"m.text","body":%q}`, `{"msgtype":"m.text","body":"answer","m.relates_to":{"rel_type":"m.thread","event_id":%q}}`
+	const react = `{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":%q}}`
+	const edit = `{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`
+	redact := func(cookie *http.Cookie, target uuid.UUID) uuid.UUID {
+		t.Helper()
+		txn++
+		return id(request(t, http.MethodPut, fmt.Sprintf("%s/redact/%s/t%d", base, url.PathEscape(matrixclient.Event(target)), txn), "{}", cookie, http.StatusOK))
+	}
+	stored := func(ids ...uuid.UUID) []uuid.UUID {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT id FROM message WHERE id = ANY($1)`, ids)
+		require.NoError(t, err)
+		kept, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		require.NoError(t, err)
+		return kept
+	}
+	walked := func(root uuid.UUID) {
+		t.Helper()
+		relations := "/v1/rooms/" + url.PathEscape("!"+room.String()+":platform.test") + "/relations/" + url.PathEscape(matrixclient.Event(root))
+		want := pages.oracle(convRelationWalk, room, root, []string{"thread", "reaction", "replace"})
+		require.Equal(t, want, pages.drain(relations+"?recurse=true&limit=2", 2))
+		slices.Reverse(want)
+		require.Equal(t, want, pages.drain(relations+"?recurse=true&dir=f&limit=2", 2))
+	}
+
+	root := send(memberCookie, "m.room.message", text, "root")
+	reply := send(peerCookie, "m.room.message", answer, root)
+	onReply := send(peerCookie, "m.reaction", react, reply, "👍")
+	undone := send(memberCookie, "m.reaction", react, reply, "🎉")
+	undo := redact(memberCookie, undone)
+	replyEdit := send(peerCookie, "m.room.message", edit, reply)
+	onEdit := send(memberCookie, "m.reaction", react, replyEdit, "👀")
+	onReaction := send(memberCookie, "m.reaction", react, onReply, "➕")
+	onRoot := send(peerCookie, "m.reaction", react, root, "👍")
+	request(t, http.MethodPost, base+"/receipt/m.read/"+url.PathEscape(matrixclient.Event(onReaction)), "{}", memberCookie, http.StatusOK)
+	walked(root)
+	below := []uuid.UUID{onReply, undone, undo, replyEdit, onEdit, onReaction}
+	require.Len(t, stored(below...), len(below))
+
+	// The redacted reply takes its edit, the reactions on it, on its edit and on its reaction, and the earlier redaction
+	// of one of them; the reply, its redaction and the root's own reaction stay.
+	replyRedaction := redact(peerCookie, reply)
+	require.Empty(t, stored(below...))
+	require.ElementsMatch(t, []uuid.UUID{root, reply, replyRedaction, onRoot}, stored(root, reply, replyRedaction, onRoot))
+	walked(root)
+	// The member's receipt keeps its position: it names the removed reaction, as a receipt names any event it was given.
+	var target uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT target_id FROM read_marker WHERE room_id=$1 AND reader_id=$2 AND kind='receipt'`,
+		room, member).Scan(&target))
+	require.Equal(t, onReaction, target)
+
+	// A redacted reaction takes the reactions on it; a redacted edit takes the reactions on the edit, not the original's.
+	reaction := send(memberCookie, "m.reaction", react, root, "❤️")
+	onIt := send(peerCookie, "m.reaction", react, reaction, "➕")
+	second := send(memberCookie, "m.room.message", answer, root)
+	secondEdit := send(memberCookie, "m.room.message", edit, second)
+	onSecondEdit := send(peerCookie, "m.reaction", react, secondEdit, "👀")
+	onSecond := send(peerCookie, "m.reaction", react, second, "👍")
+	reactionRedaction, editRedaction := redact(memberCookie, reaction), redact(memberCookie, secondEdit)
+	require.Empty(t, stored(onIt, onSecondEdit))
+	require.ElementsMatch(t, []uuid.UUID{reaction, reactionRedaction, second, secondEdit, onSecond, editRedaction},
+		stored(reaction, reactionRedaction, second, secondEdit, onSecond, editRedaction))
+	walked(root)
+
+	// A redacted root keeps its answers and reactions, readable as before.
+	other := send(memberCookie, "m.room.message", text, "other root")
+	otherAnswer := send(peerCookie, "m.room.message", answer, other)
+	onOther := send(peerCookie, "m.reaction", react, other, "👍")
+	onOtherAnswer := send(memberCookie, "m.reaction", react, otherAnswer, "👍")
+	otherRedaction := redact(memberCookie, other)
+	require.Len(t, stored(other, otherAnswer, onOther, onOtherAnswer, otherRedaction), 5)
+	walked(other)
 }

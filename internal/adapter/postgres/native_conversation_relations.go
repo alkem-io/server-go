@@ -24,23 +24,28 @@ type conversationEventEdge struct {
 
 func (s *Store) ReadConversationThreads(ctx context.Context, req app.ConversationThreadRead) (app.ConversationEventPage, error) {
 	return s.readConversationEventPage(ctx, req.Room, req.TimelineLimit(), func(ctx context.Context, b *BoundStore, size int64) ([]conversationEventEdge, error) {
-		rows, err := b.q.NativeSyncThreadRoots(ctx, sqlc.NativeSyncThreadRootsParams{
-			RoomID: req.Room, Participated: req.Participated, BeforeTs: req.Before, PageSize: size,
-		})
-		if err != nil {
-			return nil, err
+		var picks []conversationEventEdge
+		if req.Participated {
+			rows, err := b.q.NativeSyncParticipatedThreadRoots(ctx, sqlc.NativeSyncParticipatedThreadRootsParams{
+				RoomID: req.Room, BeforeTs: req.Before, PageSize: size,
+			})
+			for _, row := range rows {
+				picks = append(picks, conversationEventEdge{id: row.ID, position: row.LatestTs})
+			}
+			return picks, err
 		}
-		picks := make([]conversationEventEdge, 0, len(rows))
+		rows, err := b.q.NativeSyncThreadRoots(ctx, sqlc.NativeSyncThreadRootsParams{RoomID: req.Room, BeforeTs: req.Before, PageSize: size})
 		for _, row := range rows {
 			picks = append(picks, conversationEventEdge{id: row.ID, position: row.LatestTs})
 		}
-		return picks, nil
+		return picks, err
 	})
 }
 
 func (s *Store) ReadConversationRelations(ctx context.Context, req app.ConversationRelationRead) (app.ConversationEventPage, error) {
 	return s.readConversationEventPage(ctx, req.Room, req.TimelineLimit(), func(ctx context.Context, b *BoundStore, size int64) ([]conversationEventEdge, error) {
-		if _, err := conversationEventPosition(ctx, b, req.Room, req.Event); err != nil {
+		event, err := conversationEvent(ctx, b, req.Room, req.Event)
+		if err != nil {
 			return nil, err
 		}
 		if len(req.Kinds) == 0 {
@@ -48,8 +53,19 @@ func (s *Store) ReadConversationRelations(ctx context.Context, req app.Conversat
 		}
 		var picks []conversationEventEdge
 		depth := min(max(req.Depth, 1), app.MaxRelationDepth)
-		// A thread root is a top-level message, so below the first level there are only annotations and edits.
-		if depth > 1 && slices.ContainsFunc(req.Kinds, func(kind string) bool { return kind != "thread" }) {
+		// A thread root is a top-level message, so below the first level there are only annotations and edits. Those of a
+		// chain root are read by the chain's key; an event inside a chain walks its own few levels.
+		recursive := depth > 1 && slices.ContainsFunc(req.Kinds, func(kind string) bool { return kind != "thread" })
+		if recursive && event.ChainRoot && depth == app.MaxRelationDepth {
+			rows, err := b.q.NativeSyncEventRelationChain(ctx, sqlc.NativeSyncEventRelationChainParams{
+				EventID: req.Event, Forward: req.Forward, FromTs: req.From, Kinds: req.Kinds, PageSize: size,
+			})
+			for _, row := range rows {
+				picks = append(picks, conversationEventEdge{id: row.ID, position: row.OriginServerTs})
+			}
+			return picks, err
+		}
+		if recursive {
 			rows, err := b.q.NativeSyncEventRelationTree(ctx, sqlc.NativeSyncEventRelationTreeParams{
 				RoomID: req.Room, EventID: req.Event, Depth: depth,
 				Forward: req.Forward, FromTs: req.From, Kinds: req.Kinds, PageSize: size,
@@ -69,12 +85,12 @@ func (s *Store) ReadConversationRelations(ctx context.Context, req app.Conversat
 	})
 }
 
-func conversationEventPosition(ctx context.Context, b *BoundStore, room, event uuid.UUID) (int64, error) {
-	position, err := b.q.NativeSyncConversationEventPosition(ctx, sqlc.NativeSyncConversationEventPositionParams{RoomID: room, EventID: event})
+func conversationEvent(ctx context.Context, b *BoundStore, room, event uuid.UUID) (sqlc.NativeSyncConversationEventPositionRow, error) {
+	row, err := b.q.NativeSyncConversationEventPosition(ctx, sqlc.NativeSyncConversationEventPositionParams{RoomID: room, EventID: event})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, domain.ErrNotFound
+		return row, domain.ErrNotFound
 	}
-	return position, err
+	return row, err
 }
 
 func readableTimelineRoom(ctx context.Context, b *BoundStore, room uuid.UUID) error {
@@ -94,10 +110,11 @@ func (s *Store) ReadConversationContext(ctx context.Context, req app.RoomContext
 		if err := readableTimelineRoom(ctx, b, req.Room); err != nil {
 			return err
 		}
-		position, err := conversationEventPosition(ctx, b, req.Room, req.Event)
+		event, err := conversationEvent(ctx, b, req.Room, req.Event)
 		if err != nil {
 			return err
 		}
+		position := event.OriginServerTs
 		before, after := req.NeighborLimits()
 		edges := []conversationEventEdge{{id: req.Event, position: position}}
 		if before+after > 0 {

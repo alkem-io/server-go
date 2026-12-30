@@ -851,8 +851,12 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		v1room := "/v1/rooms/" + url.PathEscape(roomID)
 		anchor := url.PathEscape(event)
 		failRequest("NativeSyncThreadRoots", "GET", v1room+"/threads?include=all", "", "chunk")
+		failRequest("NativeSyncParticipatedThreadRoots", "GET", v1room+"/threads?include=participated", "", "chunk")
 		failRequest("NativeSyncEventRelations", "GET", v1room+"/relations/"+anchor, "", "chunk")
-		failRequest("NativeSyncEventRelationTree", "GET", v1room+"/relations/"+anchor+"?recurse=true", "", "chunk")
+		failRequest("NativeSyncEventRelationChain", "GET", v1room+"/relations/"+anchor+"?recurse=true", "", "chunk")
+		inside := convJSONString(t, request(t, "PUT", strings.Replace(sendPath, "/m.room.message/", "/m.reaction/", 1)+"fault-anchor",
+			fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":"👍"}}`, event), peerCookie, http.StatusOK)["event_id"])
+		failRequest("NativeSyncEventRelationTree", "GET", v1room+"/relations/"+url.PathEscape(inside)+"?recurse=true", "", "chunk")
 		failRequest("NativeSyncConversationEventPosition", "GET", v3room+"/event/"+anchor, "", "event_id")
 		failRequest("NativeSyncConversationNeighbors", "GET", v3room+"/context/"+anchor, "", "event")
 		failRequest("NativeSyncRelationBundles", "GET", v3room+"/event/"+anchor, "", "event_id")
@@ -1078,6 +1082,11 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		testMatrixThreadAndRelationPages(t, pool, router, member, peer, func(path string) *http.Request {
 			return newRequest(http.MethodGet, path, "", memberCookie)
 		})
+	})
+	t.Run("a redaction removes the relations below the redacted event", func(t *testing.T) {
+		// The peer signed out above; a new session of theirs writes here.
+		testMatrixRedactionRemovesRelationsBelow(t, pool, router, member, peer, memberCookie, cookie(peer, peerSub), request,
+			func(path string) *http.Request { return newRequest(http.MethodGet, path, "", memberCookie) })
 	})
 }
 

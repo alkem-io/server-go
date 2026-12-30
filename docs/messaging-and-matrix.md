@@ -120,7 +120,7 @@ An avatar is an uploaded media item. Setting it re-points the upload's `link` ro
 
 ## Messages
 
-Everything that happens in a room is a row in `message`. The table is append-only in practice: an update trigger rejects any change to a row's headers, and the payload can change only through redaction or the erasure of a sender's content.
+Everything that happens in a room is a row in `message`. An update trigger rejects any change to a row's headers, and the payload can change only through redaction or the erasure of a sender's content. Rows are removed only below a redacted or erased reply, reaction or edit (see [Redaction](#redaction)).
 
 | Column | Meaning |
 |---|---|
@@ -132,6 +132,7 @@ Everything that happens in a room is a row in `message`. The table is append-onl
 | `tx` | the writing transaction's `xid8`, used by sync |
 | `relation_id`, `relation_kind` | the message this one refers to, and how |
 | `reply_root_id` | the thread root, for threaded replies |
+| `relation_root_id` | for a reaction or edit, the root of its chain: its target's root, else the target's thread root, else the target |
 | `owner_actor_id`, `state_key` | set for per-actor and keyed records such as member changes |
 | `media_file_id`, `media_locator_id` | the attachment, when there is one |
 | `payload` | the kind's JSON body, validated against the kind's schema |
@@ -179,6 +180,8 @@ A reaction is a `reaction` record whose `relation_id` is the target message and 
 
 A `redaction` record points at its target. An insert trigger then strips the payload of the target, and of every edit of it, down to its reference list, so the removed content no longer exists in the database. Matrix clients then receive the target with empty content and `unsigned.redacted_because`. A redacted edit also keeps its `m.relates_to`, whether it was removed on its own or with its original, so a client does not take it for a deleted message. Redacting a `text` or `media` message decrements the room's `message_count` and, if it was the newest, recomputes `last_message_at`.
 
+Redacting a thread reply, a reaction or an edit also deletes, in the same transaction, everything below it: its reactions and edits at every level, the redactions of those, and whatever relates to them (`DeleteNativeRelationsBelow`). No reader saw them any more. The redacted record and its own redactions stay, as the stub clients show. A redacted chain root (a top-level message) keeps its replies and reactions, which stay readable as before. Erasing an actor's content does the same below each of their replies, reactions and edits. Nothing else names the deleted rows: notifications, activity, the outbox and search name originals only, and they carry no media. A read marker that names one keeps its position, as a receipt names any event it was given.
+
 ### Mentions
 
 `text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete. For a space's comment room, the nearest private space in its ancestry further limits suggestions to its current members. Open space trees and rooms outside spaces use the room-read scope.
@@ -204,8 +207,11 @@ Only `mxc://` URIs of the configured server are accepted. A room's storage bucke
 The relation and thread routes read only the page they serve, at most 500 events. A larger `limit` gets 500 events and a `next_batch`.
 
 - **Relations.** Each requested relation type is read from its own index, starting at the `from` position and stopping at the page: thread replies by their root, annotations and edits by their target and type. This covers one level (`recurse` absent or false) and `recurse=true` limited to `m.thread`. A thread root is always a top-level message, so the deeper levels hold only annotations and edits.
-- **Recursion with annotations or edits.** `recurse=true` that also asks for annotations or edits still reads the event's whole relation tree, up to three levels. An annotation can target the oldest reply at any time, so the newest ones can be found only through every node above them.
-- **Threads.** The list walks the room's thread replies newest first in their own index (`idx_message_thread_reply`), starting at the `from` position. It keeps a reply when that reply is its root's newest unredacted reply, and stops when the page is full. The room's other messages are never read. With `include=participated`, the walk skips roots the reader took no part in and goes on until the page is full.
+- **Recursion with annotations or edits.** Every reaction and edit stores the root of its chain (`relation_root_id`): its target's root, else the target's thread root, else the target. The insert writes it once, as a target never changes. `recurse=true` on a chain root (an event that is neither a thread reply nor a reaction or edit) reads each requested type from one index, starting at the `from` position and stopping at the page: thread replies by their root, annotations and edits at every level by their root and type (`idx_message_relation_root`). A row below the first level counts only when the one or two levels above it are unredacted and visible, and its depth stays within three levels, as before. Those are at most two key reads per row; the levels above are never read whole.
+  - Measured: the first page of 50 under a thread of 600 replies, reactions, edits and reactions on those, deeper chains and redactions at every level reads 53 replies, 418 reactions and edits up to each type's page end (the page and the rows it skips: deeper than three levels, or under a redacted or private one) and at most two key reads for each of those. The read it replaced visited the whole tree on every page: 2,441 nodes and 4,776 index probes for a thread of 600 replies with 3 reactions each, 60 edits each with a reaction, and 45 relations of the root.
+  - `recurse=true` on an event inside a chain (a reply, reaction or edit) still walks the event's own levels; such a tree is that event's reactions and edits and theirs (4 events in the test above).
+- **Threads.** The list walks the room's thread replies newest first in their own index (`idx_message_thread_reply`), starting at the `from` position. It keeps a reply when that reply is its root's newest unredacted reply, and stops when the page is full. The room's other messages are never read.
+- **Participated threads.** `include=participated` starts from the reader's own messages in the room (`idx_message_room_sender`): the roots they wrote and the roots of their unredacted thread replies. Each candidate costs one root read and one seek for its newest unredacted reply, which never goes below the reader's own newest reply there. The read grows with the reader's messages in the room, never with the room's other threads.
 
 Pagination tokens are opaque envelopes signed with an HMAC key (`MATRIX_SYNC_TOKEN_KEY`). A history token is bound to the actor and the room it was issued for and is rejected anywhere else. Every page is authorized again at read time; holding a token grants nothing.
 

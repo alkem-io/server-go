@@ -11,6 +11,36 @@ import (
 	"github.com/google/uuid"
 )
 
+const DeleteNativeRelationsBelow = `-- name: DeleteNativeRelationsBelow :execrows
+WITH RECURSIVE below(id) AS (
+  SELECT child.id FROM unnest($1::uuid[]) AS requested(id)
+  CROSS JOIN LATERAL (
+    SELECT target.id FROM message target WHERE target.id = requested.id
+      AND (target.reply_root_id IS NOT NULL OR target.relation_kind IN ('reaction', 'replace')) OFFSET 0
+  ) target
+  CROSS JOIN LATERAL (
+    SELECT m.id FROM message m WHERE m.relation_id = target.id AND m.relation_kind IN ('reaction', 'replace') OFFSET 0
+  ) child
+  UNION
+  SELECT child.id FROM below
+  CROSS JOIN LATERAL (
+    SELECT m.id FROM message m WHERE m.relation_id = below.id AND m.relation_kind IN ('reaction', 'replace', 'redaction') OFFSET 0
+  ) child
+)
+DELETE FROM message WHERE id = ANY(ARRAY(SELECT id FROM below))
+`
+
+// A redacted or scrubbed reply, reaction or edit hides everything below it, so its transaction removes those rows: the
+// reactions and edits below it at every level, their redactions and whatever relates to those. The message itself and
+// its own redactions stay, the stub clients show; a chain root keeps its relations, which stay readable as before.
+func (q *Queries) DeleteNativeRelationsBelow(ctx context.Context, targets []uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, DeleteNativeRelationsBelow, targets)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const InsertNativeMessage = `-- name: InsertNativeMessage :one
 WITH candidate AS MATERIALIZED (
  SELECT t.id, ($1::uuid IS NULL OR EXISTS (
@@ -23,10 +53,12 @@ WITH candidate AS MATERIALIZED (
  ))::boolean AS invocation_allowed
  FROM attribute_type t WHERE t.namespace='native' AND t.name=$3::text AND t.kind='message'
 ), inserted AS (
-INSERT INTO message(scope_id, kind_id, sender_id, state_key, relation_id, relation_kind, reply_root_id, payload, dedupe_key, request_hash,
-                    transaction_id, media_file_id, media_locator_id, origin_server_ts)
+INSERT INTO message(scope_id, kind_id, sender_id, state_key, relation_id, relation_kind, reply_root_id, relation_root_id, payload,
+                    dedupe_key, request_hash, transaction_id, media_file_id, media_locator_id, origin_server_ts)
 SELECT $2::uuid, t.id, COALESCE($4::uuid, bound_actor()), $5::text,
        $6::uuid, $7::text, $8::uuid,
+       (SELECT COALESCE(target.relation_root_id, target.reply_root_id, target.id) FROM message target
+        WHERE target.id = $6::uuid AND $7::text IN ('reaction', 'replace')),
        $9::jsonb,
        $10::bytea, $11::bytea, $12::text,
        $13::uuid, $14::uuid,
@@ -64,7 +96,8 @@ type InsertNativeMessageRow struct {
 	InvocationStale bool
 }
 
-// The sender is the transaction's actor, except the VC whose notice a conversation reset posts.
+// The sender is the transaction's actor, except the VC whose notice a conversation reset posts. A reaction or edit
+// names the root of its chain: its target's root, else the target's thread root, else the target.
 func (q *Queries) InsertNativeMessage(ctx context.Context, arg InsertNativeMessageParams) (InsertNativeMessageRow, error) {
 	row := q.db.QueryRow(ctx, InsertNativeMessage,
 		arg.Invocation,

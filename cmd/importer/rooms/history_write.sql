@@ -22,8 +22,19 @@ INSERT INTO link(id,owner_entity_id,role,uri,file_id,created_by,created_at)
  FROM import_history_admitted h CROSS JOIN attribute_type t
  WHERE h.locator_id IS NOT NULL AND t.link_role_key='mxc';
 
-INSERT INTO message(id,scope_id,origin_server_ts,kind_id,sender_id,relation_id,relation_kind,reply_root_id,media_file_id,media_locator_id,payload,created_at)
- SELECT h.id,h.scope_id,h.native_ts,t.id,h.actor_id,h.relation_id,h.relation_kind,h.reply_root_id,
+-- A reaction or edit names the root of its chain: its target's root, else the target's thread root, else the target.
+-- Every target is an admitted event of this batch (history_admit.sql).
+WITH RECURSIVE chain(id,root) AS (
+ SELECT h.id,COALESCE(target.reply_root_id,target.id) FROM import_history_admitted h
+ JOIN import_history_admitted target ON target.id=h.relation_id
+ WHERE h.relation_kind IN ('reaction','replace')
+  AND target.relation_kind IS DISTINCT FROM 'reaction' AND target.relation_kind IS DISTINCT FROM 'replace'
+ UNION ALL
+ SELECT h.id,chain.root FROM chain JOIN import_history_admitted h ON h.relation_id=chain.id AND h.relation_kind IN ('reaction','replace')
+)
+INSERT INTO message(id,scope_id,origin_server_ts,kind_id,sender_id,relation_id,relation_kind,reply_root_id,relation_root_id,
+  media_file_id,media_locator_id,payload,created_at)
+ SELECT h.id,h.scope_id,h.native_ts,t.id,h.actor_id,h.relation_id,h.relation_kind,h.reply_root_id,chain.root,
   CASE WHEN h.locator_id IS NOT NULL THEN h.file_id END,h.locator_id,
   jsonb_build_object('refs',jsonb_build_object('actors',jsonb_build_array(h.actor_id),'subjects','[]'::jsonb))
   ||CASE WHEN h.redacted THEN '{}' ELSE jsonb_strip_nulls(CASE h.kind
@@ -39,6 +50,7 @@ INSERT INTO message(id,scope_id,origin_server_ts,kind_id,sender_id,relation_id,r
   ||CASE WHEN h.kind IN ('text','media') AND h.falling_back IS NOT NULL THEN jsonb_build_object('is_falling_back',h.falling_back) ELSE '{}' END
   END,to_timestamp(h.ts/1000.0)
  FROM import_history_admitted h JOIN attribute_type t ON t.namespace='native' AND t.kind='message' AND t.name=h.kind
+ LEFT JOIN chain ON chain.id=h.id
  CROSS JOIN LATERAL (SELECT CASE WHEN h.kind='replace' THEN h.content->'m.new_content' ELSE h.content END value) text_content
  LEFT JOIN import_uri_values body ON body.family='matrix_body' AND (body.owner,body.id)=(h.scope_id,h.id)
  LEFT JOIN import_uri_values html ON html.family='matrix_html' AND (html.owner,html.id)=(h.scope_id,h.id)

@@ -2496,6 +2496,9 @@ CREATE TABLE message (
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   -- The client's transaction ID of a Matrix write. Only the device whose retry key (dedupe_key) it reproduces is told it.
   transaction_id text,
+  -- The root of the chain a reaction or edit hangs in: its target's root, else the target's thread root, else the target.
+  -- Written once by the insert, as the target never changes; the recursive relations page of a root reads it (#237).
+  relation_root_id uuid,
   CHECK(dedupe_key IS NULL OR request_hash IS NOT NULL),
   CHECK((relation_id IS NULL)=(relation_kind IS NULL)),
   CHECK((media_file_id IS NULL)=(media_locator_id IS NULL)),
@@ -2503,7 +2506,8 @@ CREATE TABLE message (
   UNIQUE(scope_id,origin_server_ts),
   UNIQUE(scope_id,id), -- a reply binding's root must belong to its room.
   FOREIGN KEY(kind,kind_id) REFERENCES attribute_type(kind,id),
-  FOREIGN KEY(scope_id,relation_id) REFERENCES message(scope_id,id)
+  FOREIGN KEY(scope_id,relation_id) REFERENCES message(scope_id,id),
+  FOREIGN KEY(scope_id,relation_root_id) REFERENCES message(scope_id,id)
 );
 
 -- Typed reply-chain identity; no polymorphic UUID or synthetic root entity.
@@ -2527,8 +2531,13 @@ CREATE INDEX idx_message_room_state ON message(scope_id,kind_id,state_key,origin
 -- A message's newest edit, reactions and redactions are read by (relation, kind), newest first.
 CREATE INDEX idx_message_relation ON message(relation_id,relation_kind,origin_server_ts) WHERE relation_id IS NOT NULL;
 CREATE INDEX idx_message_root ON message(reply_root_id,origin_server_ts) WHERE reply_root_id IS NOT NULL;
+-- A root's reactions and edits at every level, by kind and time: its recursive relations page reads only that page (#237).
+CREATE INDEX idx_message_relation_root ON message(relation_root_id,relation_kind,origin_server_ts) WHERE relation_root_id IS NOT NULL;
 -- A room's thread replies, newest first: the thread list walks them to its page, never the room's other messages (#237).
 CREATE INDEX idx_message_thread_reply ON message(scope_id,origin_server_ts) INCLUDE (reply_root_id) WHERE reply_root_id IS NOT NULL;
+-- A reader's own roots and thread replies in a room: the participated thread list starts from them (#237).
+CREATE INDEX idx_message_room_sender ON message(scope_id,sender_id) INCLUDE (id,reply_root_id)
+  WHERE state_key IS NULL AND (relation_kind IS NULL OR relation_kind='reply');
 CREATE INDEX idx_message_sender ON message(sender_id) WHERE sender_id IS NOT NULL;
 
 -- A Matrix read marker or receipt (#404): one row per room, reader, kind and category, moved forward in place by
