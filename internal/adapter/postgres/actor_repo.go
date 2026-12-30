@@ -424,9 +424,8 @@ func (s *BoundStore) releaseReplacedLinkFile(ctx context.Context, owner uuid.UUI
 // ── shared label helpers ──────────────────────────────────────────────────────
 
 // replaceLabelsByName replaces the entity's values of the core attribute name: its labels in every choice set of that
-// attribute go, as the reads take them all (an imported tag list sits in its owner's own set,
-// cmd/importer/about/children_write.sql:25-36), and the values are labelled in the attribute's global instance, found
-// or created.
+// attribute go, as the reads take them all (an imported tag list sits in its owner's own set), and the values are
+// labelled in the attribute's global instance, found or created.
 func replaceLabelsByName(ctx context.Context, tx *pgscope.View, entityID uuid.UUID, name string, values []string) error {
 	var attrTypeID uuid.UUID
 	if err := tx.QueryRow(ctx, `SELECT id FROM attribute_type WHERE namespace='core' AND name=$1 AND kind='choice_set'`, name).Scan(&attrTypeID); err != nil {

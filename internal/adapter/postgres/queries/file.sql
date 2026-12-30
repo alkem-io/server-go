@@ -500,7 +500,7 @@ SELECT COALESCE(t.displaced,'00000000-0000-0000-0000-000000000000')::uuid AS dis
 FROM touched t;
 
 -- name: SetImageAspectRatio :exec
--- A profile image's display aspect ratio is its file's imageAspectRatio, as the importer carries legacy visual.aspectRatio and
+-- A profile image's display aspect ratio is its file's imageAspectRatio, as imported files carry legacy visual.aspectRatio, and
 -- every reader of the slots reads it (file references contract (a)).
 UPDATE file SET content_metadata=content_metadata||jsonb_build_object('imageAspectRatio',sqlc.arg(aspect_ratio)::float8)
 WHERE id=sqlc.arg(file)::uuid;

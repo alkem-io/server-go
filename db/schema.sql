@@ -63,8 +63,8 @@ CREATE TYPE public.authz_relation AS ENUM (
 );
 
 -- Raw-role admission is an explicit subset of the SAME algebra enum.
--- Canonical CAR roles and retained source roles are admitted here. The importer
--- lowers recognized legacy source strings before this typed boundary.
+-- Canonical CAR roles and retained source roles are admitted here. The legacy import
+-- lowered recognized legacy source strings before this typed boundary.
 -- Labels = db/seed/rules-vocab/vocab-authz_credential_role.tsv.
 CREATE DOMAIN public.authz_credential_role AS public.authz_relation
   CHECK (VALUE IN (
@@ -1930,7 +1930,7 @@ END $$;
 
 -- The one role admission predicate, a role declared for the
 -- resource and its parent type; any actor kind may hold it. The holders trigger checks each
--- insert with it and the importer's final validation every credential it loaded.
+-- insert with it, as the legacy import's final validation checked every credential it loaded.
 CREATE FUNCTION public.credential_role_admitted(p_resource uuid,p_role public.authz_credential_role,p_actor_type public.authz_entity_type)
 RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,public AS $$
   SELECT CASE WHEN p_actor_type IS NULL THEN false ELSE EXISTS(

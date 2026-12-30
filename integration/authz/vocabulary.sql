@@ -33,8 +33,8 @@ CREATE TYPE public.authz_relation AS ENUM (
 );
 
 -- Raw-role admission is an explicit subset of the SAME algebra enum.
--- Canonical CAR roles and retained source roles are admitted here. The importer
--- lowers recognized legacy source strings before this typed boundary.
+-- Canonical CAR roles and retained source roles are admitted here. The legacy import
+-- lowered recognized legacy source strings before this typed boundary.
 CREATE DOMAIN public.authz_credential_role AS public.authz_relation
   CHECK (VALUE IN (
     'admin','associate','audit-reader','content-full-access','document-initializer','feature-beta-tester',

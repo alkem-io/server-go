@@ -32,7 +32,7 @@ func Message(raw []byte, origin string, visit func(uuid.UUID) uuid.UUID) []byte 
 		if json.Unmarshal(fields[name], &value) != nil {
 			continue
 		}
-		if updated := plainText(value, []string{origin}, false, rewrite); updated != value {
+		if updated := plainText(value, origin, rewrite); updated != value {
 			fields[name], _ = json.Marshal(updated)
 			changed = true
 		}
@@ -47,24 +47,17 @@ func Message(raw []byte, origin string, visit func(uuid.UUID) uuid.UUID) []byte 
 // Text walks Markdown destinations, URLs in prose and values in JSON text.
 // JSON key strings are structural and are never file references.
 func Text(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
-	return rewriteText(value, []string{origin}, false, func(locator Locator) string {
+	return rewriteText(value, origin, func(locator Locator) string {
 		return locator.Replace(visit(locator.ID))
 	})
 }
 
-// RewriteLegacyText canonicalizes managed URLs from an import source.
-func RewriteLegacyText(value string, origins []string, visit func(uuid.UUID) uuid.UUID) string {
-	return rewriteText(value, origins, true, func(locator Locator) string {
-		return locator.Canonical(visit(locator.ID))
-	})
-}
-
-func rewriteText(value string, origins []string, legacy bool, rewrite func(Locator) string) string {
+func rewriteText(value, origin string, rewrite func(Locator) string) string {
 	if !strings.Contains(value, "/") && !strings.ContainsAny(value, "%\\&") {
 		return value
 	}
 	if !json.Valid([]byte(value)) {
-		return plainText(value, origins, legacy, rewrite)
+		return plainText(value, origin, rewrite)
 	}
 	var result strings.Builder
 	var written int
@@ -75,7 +68,7 @@ func rewriteText(value string, origins []string, legacy bool, rewrite func(Locat
 		}
 		var decoded string
 		_ = json.Unmarshal([]byte(value[token[0]:token[1]]), &decoded)
-		updated := plainText(decoded, origins, legacy, rewrite)
+		updated := plainText(decoded, origin, rewrite)
 		if updated != decoded {
 			encoded, _ := json.Marshal(updated)
 			result.WriteString(value[written:token[0]])
@@ -86,7 +79,7 @@ func rewriteText(value string, origins []string, legacy bool, rewrite func(Locat
 	return finishText(&result, value, written)
 }
 
-func plainText(value string, origins []string, legacy bool, rewrite func(Locator) string) string {
+func plainText(value, origin string, rewrite func(Locator) string) string {
 	destinations := markdownDestinations(value)
 	starts := make([]int, 0, len(destinations))
 	for start := range destinations {
@@ -118,11 +111,8 @@ func plainText(value string, origins []string, legacy bool, rewrite func(Locator
 		if start < written || !startsURL(value, start) {
 			continue
 		}
-		if locator, ok := parse(value[start:end], origins, destination.markdown, legacy); ok {
+		if locator, ok := parse(value[start:end], origin, destination.markdown); ok {
 			if updated := rewrite(locator); updated != value[start:end] {
-				if legacy && updated == "" && destination.markdown {
-					start, end, updated = preserveMissingCaption(value, written, start, end)
-				}
 				result.WriteString(value[written:start])
 				result.WriteString(updated)
 				written = end
@@ -130,19 +120,6 @@ func plainText(value string, origins []string, legacy bool, rewrite func(Locator
 		}
 	}
 	return finishText(&result, value, written)
-}
-
-var inlineCaption = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\([ \t\r\n]*<?$`)
-var inlineClose = regexp.MustCompile(`^>?(?:[ \t\r\n]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t\r\n]*\)`)
-
-// Keep the caption of an inline link or image whose parsed destination was refused.
-func preserveMissingCaption(value string, written, start, end int) (int, int, string) {
-	caption := inlineCaption.FindStringSubmatchIndex(value[written:start])
-	closing := inlineClose.FindStringIndex(value[end:])
-	if caption != nil && closing != nil {
-		return written + caption[0], end + closing[1], value[written+caption[2] : written+caption[3]]
-	}
-	return start, end, ""
 }
 
 func finishText(result *strings.Builder, value string, written int) string {

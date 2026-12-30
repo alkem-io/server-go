@@ -56,7 +56,7 @@ def go_writers(root, queries):
         for path in sorted((root / directory).rglob('*.go')):
             relative = path.relative_to(root)
             if (path.name.endswith(('_test.go', '.gen.go', '_gen.go'))
-                    or {'sqlc', 'generated', 'testkit', 'importer', 'fileref', 'tools'} & set(relative.parts)):
+                    or {'sqlc', 'generated', 'testkit', 'fileref', 'tools'} & set(relative.parts)):
                 continue
             paths.append(str(path))
     result = subprocess.run(['go', 'run', './cmd/tools/check-file-reference-go'], cwd=ROOT, check=True,

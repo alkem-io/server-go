@@ -569,8 +569,8 @@ func createContentRoom(ctx context.Context, tx CreationTx, parent, author uuid.U
 }
 
 // AssignRole grants a role; an actor becoming an organisation's admin or owner also administers its account, as legacy
-// (S:domain/access/role-set/role.set.service.ts:831-846) and as the importer maps it (cmd/importer/actors/
-// credential_import.go:33): CREATE_SPACE there.
+// (S:domain/access/role-set/role.set.service.ts:831-846) and as the legacy import mapped it:
+// CREATE_SPACE there.
 func (s Creation) AssignRole(ctx context.Context, author, actor, resource uuid.UUID, role credential.Role) error {
 	return s.Repo.WithCreation(ctx, func(ctx context.Context, tx CreationTx) error {
 		account, held, err := tx.OrganizationAccount(ctx, resource, actor)

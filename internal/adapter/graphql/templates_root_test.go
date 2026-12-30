@@ -115,7 +115,7 @@ func newTemplatesFixture(t *testing.T, writes ...*templateApplyTrace) *templates
 		_, err = tx.Exec(ctx, `INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES($1,'subspace_default',$2)`, f.root, f.spaceTemplate)
 		require.NoError(t, err)
 		// a card on the template and on its body (the body's wins the banner); the pack template's body has none. Occurrence
-		// writes are not built yet (AKF05): the cards are planted as the importer stores them, in this test's database only.
+		// writes are not built yet (AKF05): the cards are planted as imported templates store them, in this test's database only.
 		for _, owner := range []uuid.UUID{f.spaceTemplate, f.body} {
 			hash := sha256.Sum256([]byte("card " + uuid.NewString()))
 			_, err = tx.Exec(ctx, `INSERT INTO blob(content_hash,name,size,committed) VALUES($1,gen_random_uuid()::text,4,true)`, hash[:])
