@@ -15,7 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// The file-repair page used to build each row's carrier columns into a JSON object in SQL (S27-NO-JSON-IN-DB); the test
+// The file-repair page used to build each row's carrier columns into a JSON object in SQL; the test
 // keeps that read as its oracle and requires the map Go builds from the columns to be the one it produced.
 
 func TestFileRepairPagesMatchTheBuiltObjectRead(t *testing.T) {

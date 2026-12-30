@@ -72,7 +72,7 @@ func TestMatrixRequestLimitIsRequiredWithoutAnEnableFlag(t *testing.T) {
 }
 
 // The sync reads' database slots run from half the pool, rounded up, to one less than it, or 1 for a pool of 1, and
-// default to the upper bound (user, 2026-12-29). A value outside the range stops startup and is never clamped.
+// default to the upper bound. A value outside the range stops startup and is never clamped.
 func TestMatrixSyncDBSlotsStayWithinThePool(t *testing.T) {
 	for _, tc := range []struct {
 		pool, lower, upper int

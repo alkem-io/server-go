@@ -66,8 +66,8 @@ func (g *slotGate) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) 
 }
 
 // Requests reading the conversation snapshot hold at most MATRIX_SYNC_DB_SLOTS database connections, one each, from
-// their admission to their answer (user, 2026-12-29: "even on busy system we have one connection available for
-// everything else"). A sync gives its slot back while it waits for news, so more syncs wait than there are slots. A
+// their admission to their answer, so even on a busy system one connection stays free for the rest of Core. A sync
+// gives its slot back while it waits for news, so more syncs wait than there are slots. A
 // woken burst wider than the slots reads a slot's worth at a time, a new sync's admission waits for a slot, and other
 // queries still get the connection left. A request waiting for a slot gives up only when it ends, and every woken sync
 // is served.

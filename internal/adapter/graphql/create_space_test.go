@@ -933,7 +933,7 @@ func TestCreateSpaceUsesBundledTutorialStagesOverHTTP(t *testing.T) {
 	}, got)
 }
 
-// The user, 2026-12-24 (#273): "a, and make inactive spaces count toward the limit". Whoever may create a top-level
+// Inactive spaces count toward the hosted-space limit (#273). Whoever may create a top-level
 // space may start it INACTIVE; it takes a hosted-space slot, and only ACCOUNT_LICENSE_MANAGE activates it later.
 func TestCreateInactiveSpaceOverHTTP(t *testing.T) {
 	t.Parallel()
