@@ -298,11 +298,25 @@ class AuthzSinglePathProbes(Fixture):
         for snapshot in ('worktree', 'index'):
             self.gates('authz-single-path', ok=True, snapshot=snapshot)
 
-    def test_a_migration_may_define_an_evaluator_function(self):
-        self.write('migrations/0002_media.up.sql', 'CREATE FUNCTION matrix_media_access(a uuid,m text[])\n'
-                   'RETURNS SETOF record AS $$ SELECT authz_evaluate(d, false) $$;\n')
+    def test_a_migration_repeating_a_schema_definition_calls_nothing(self):
+        definition = ('CREATE FUNCTION matrix_media_access(a uuid,m uuid[])\n'
+                      'RETURNS SETOF record AS $$ SELECT authz_evaluate(d, false) $$;\n'
+                      'REVOKE ALL ON FUNCTION matrix_media_access(uuid,uuid[]) FROM PUBLIC;\n')
+        self.write(SCHEMA, definition)
+        self.write('migrations/0002_media.up.sql', 'DROP FUNCTION matrix_media_access(uuid,text);\n' + definition)
         self.git('add', '-A')
         self.gates('authz-single-path', ok=True)
+
+    def test_a_migration_may_not_otherwise_call_the_evaluator(self):
+        self.write(SCHEMA, 'CREATE FUNCTION matrix_media_access(a uuid) RETURNS SETOF record AS $$ SELECT 1 $$;\n'
+                   'SELECT authz_evaluate(d, false);\n')
+        self.write('migrations/0002_media.up.sql', 'SELECT authz_evaluate(d, false);\n'
+                   'CREATE FUNCTION other() RETURNS SETOF record AS $$ SELECT authz_evaluate(d, false) $$;\n'
+                   'CREATE FUNCTION matrix_media_access(a uuid) RETURNS SETOF record AS $$ SELECT 2 $$;\n')
+        self.git('add', '-A')
+        out = self.gates('authz-single-path', ok=False)
+        for line in (1, 2, 3):
+            self.assertIn(f'migrations/0002_media.up.sql:{line}: calls the authorization evaluator', out)
 
     def test_sql_comments_do_not_count(self):
         self.write('queries/example.sql', '-- authz_evaluate(demands, false)\n'

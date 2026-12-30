@@ -331,6 +331,18 @@ def go_blanked(text):
     return ''.join(comments + [text[last:]]), ''.join(literals + [text[last:]])
 
 
+def schema_definitions_blanked(text, schema):
+    """A numbered migration changes an evaluator function by repeating db/schema.sql's definition: its CREATE FUNCTION,
+    GRANT and REVOKE statements that db/schema.sql holds verbatim, and its DROP FUNCTION statements, call nothing."""
+    defined = {s.text for s in sqlstmt.split(schema) if s.kind in ('create_function', 'grant')}
+    for s in sqlstmt.split(text):
+        if (s.kind in ('create_function', 'grant') and s.text in defined) or sqlstmt.is_id(s.toks[0], 'drop') \
+                and len(s.toks) > 1 and sqlstmt.is_id(s.toks[1], 'function'):
+            a, b = s.toks[0].pos, s.toks[-1].end
+            text = text[:a] + re.sub(r'[^\n]', ' ', text[a:b]) + text[b:]
+    return text
+
+
 def evaluator_calls():
     """Find evaluator calls in the tracked snapshot, apart from tests and Markdown."""
     where = ['--cached'] if g.INDEX else []
@@ -341,12 +353,12 @@ def evaluator_calls():
     calls = []
     for path in filter(None, r.stdout.decode('utf-8', 'surrogateescape').split('\0')):
         name = path.rsplit('/', 1)[-1]
-        # A numbered migration defines evaluator functions, as db/schema.sql does; it serves no request.
-        if name.endswith(('_test.go', '.md')) or (name.startswith('test_') and name.endswith('.py')) \
-                or MIGRATION_FILE.fullmatch(path):
+        if name.endswith(('_test.go', '.md')) or (name.startswith('test_') and name.endswith('.py')):
             continue
         text = g.head_text(path)
         sql_text, code = go_blanked(text) if name.endswith(('.go', '.c', '.h')) else (text, text)
+        if MIGRATION_FILE.fullmatch(path):
+            sql_text = schema_definitions_blanked(sql_text, g.head_text(g.SCHEMA) or '')
         sql_text = SQL_COMMENT.sub(lambda comment: re.sub(r'[^\n]', ' ', comment.group()), sql_text)
         found = list(EVALUATOR_SQL.finditer(sql_text))
         if name.endswith('.go'):
