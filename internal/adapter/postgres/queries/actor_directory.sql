@@ -1,7 +1,10 @@
 -- name: DirectoryActors :many
 -- Query.actors' ordinary directory: the asked kinds' actors in creation order (legacy
 -- rowId order), minus the declared directory listing exclusions (the kind's listing_exclusions, and a service
--- profile's service_profile_listing_exclusions), a display-name substring when terms is given. Each asked kind's gate is its
+-- profile's service_profile_listing_exclusions), and when terms is given those it meets as a substring, ignoring capitals: an
+-- actor's display name, an organization's URL name, contact email, domain or website (rule PAG-09). A match on one of the last
+-- three alone discloses it, so it stands only under that organization's READ_ORGANIZATION_DETAILS, the field's declared
+-- privilege, asked once for the set of such organizations (none when the set is empty). Each asked kind's gate is its
 -- declared `actors` field privilege at the platform (users READ_USERS, legacy usersPaginated, user.resolver.queries.ts:45-63);
 -- a kind declaring none has no gate. Each candidate's own READ_META decides it before the page boundary, in
 -- chunks of page_size doubling until the page is full or the candidates end (subtree.sql's list chunks), so a face the
@@ -25,15 +28,26 @@ WITH RECURSIVE asked AS MATERIALIZED (
  SELECT COALESCE(array_agg(c.entity_type) FILTER (WHERE 'directory'=ANY(c.listing_exclusions)),'{}') AS kinds,
   COALESCE(array_agg(c.entity_type) FILTER (WHERE 'directory'=ANY(c.service_profile_listing_exclusions)),'{}') AS service_kinds
  FROM entity_type_config c WHERE c.entity_type=ANY(sqlc.arg(types)::public.authz_entity_type[])
-), candidates AS MATERIALIZED (
- SELECT row_number() OVER (ORDER BY e.created_at,e.id) AS pos,e.id,e.created_at,e.parent_id,e.entity_type
- FROM entity e
+), matched AS MATERIALIZED (
+ -- named: no terms, or met in the display name or an organization's URL name; otherwise met in the detail fields alone
+ SELECT e.id,e.created_at,e.parent_id,e.entity_type,m.named
+ FROM entity e CROSS JOIN LATERAL (SELECT '%'||sqlc.narg(terms)::text||'%' AS pattern) s
+ CROSS JOIN LATERAL (SELECT s.pattern IS NULL OR EXISTS(SELECT FROM profile p WHERE p.entity_id=e.id AND p.display_name ILIKE s.pattern)
+  OR e.entity_type='organization' AND e.handle ILIKE s.pattern AS named) m
  WHERE (SELECT allowed FROM gate) AND e.entity_type=ANY(sqlc.arg(types)::public.authz_entity_type[])
   AND e.entity_type<>ALL((SELECT kinds FROM hidden)::public.authz_entity_type[]) AND NOT (e.entity_type=ANY((SELECT service_kinds FROM hidden)::public.authz_entity_type[])
    AND EXISTS(SELECT FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id AND t.namespace='core'
     AND t.name='service_profile' WHERE a.entity_id=e.id AND a.value='true'::jsonb))
-  AND (sqlc.narg(terms)::text IS NULL OR EXISTS(SELECT FROM profile p WHERE p.entity_id=e.id AND p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%'))
+  AND (m.named OR e.entity_type='organization' AND EXISTS(SELECT FROM organization o WHERE o.id=e.id
+   AND (o.contact_email ILIKE s.pattern OR o.domain ILIKE s.pattern OR o.website ILIKE s.pattern) OFFSET 0))
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR (e.created_at,e.id)>(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid))
+), detailed AS MATERIALIZED (
+ SELECT v.target FROM authz_evaluate(ARRAY(SELECT ROW(m.id,'READ_ORGANIZATION_DETAILS')::public.authz_demand FROM matched m
+  WHERE NOT m.named),false) v(target,privilege,allowed,proofs)
+ WHERE EXISTS(SELECT FROM matched m WHERE NOT m.named) AND v.allowed
+), candidates AS MATERIALIZED (
+ SELECT row_number() OVER (ORDER BY m.created_at,m.id) AS pos,m.id,m.created_at,m.parent_id,m.entity_type
+ FROM matched m WHERE m.named OR m.id IN (SELECT target FROM detailed)
 ), chunk(k,hi,found,pos) AS (
  -- the progress row (pos NULL) carries the decided span and the readable count; the readable candidates ride beside it
  SELECT 0,0::bigint,0::bigint,NULL::bigint
