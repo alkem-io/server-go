@@ -65,7 +65,10 @@ func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string
 		if err != nil {
 			return err
 		}
-		if err := bound.changeMatrixRoomRule(ctx, room, kind, tag, value); err != nil || !slices.Contains(app.MatrixNotificationTags, tag) {
+		if err := bound.changeMatrixRoomRule(ctx, room, kind, tag, value); err != nil {
+			return err
+		}
+		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{room}); err != nil || !slices.Contains(app.MatrixNotificationTags, tag) { // the reader's tags ride with the room
 			return err
 		}
 		// A notification level changes the reader's push rules and counts on every device.
@@ -101,6 +104,9 @@ func (s *Store) SetMatrixMarkedUnread(ctx context.Context, room uuid.UUID, value
 			return err
 		}
 		if err := bound.setMatrixPreference(ctx, "marked_unread", room.String(), value); err != nil {
+			return err
+		}
+		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{room}); err != nil { // the flag rides with the room
 			return err
 		}
 		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{

@@ -3694,6 +3694,7 @@ type Room struct {
 	LastMessageAt *time.Time
 	ProvisionedAt *time.Time
 	EntityType    AuthzEntityType
+	ChangeTx      pgtype.Uint64
 }
 
 type RoomAgent struct {

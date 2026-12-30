@@ -122,6 +122,14 @@ WITH old_locator AS (
  AND l.file_id IS DISTINCT FROM $2::uuid
 ), new_locator AS MATERIALIZED (
  SELECT uuidv7() AS id WHERE $2::uuid IS NOT NULL
+), marked AS (
+ UPDATE room r SET change_tx=pg_current_xact_id() FROM (
+  SELECT $1::uuid AS id
+  UNION
+  SELECT c.resource_id FROM credential c
+  WHERE c.actor_id=$1::uuid AND c.resource_type='room' AND c.role::text IN ('member','admin')
+ ) shown
+ WHERE r.id=shown.id AND r.kind IN ('direct','group')
 )
 INSERT INTO link(id,owner_entity_id,role,uri,file_id,created_by)
 SELECT id,$1::uuid,public.link_protocol_role('mxc_avatar'),'mxc://core/'||id,$2::uuid,bound_actor()
@@ -135,7 +143,8 @@ type SetProfileMatrixAvatarLocatorParams struct {
 	Previous uuid.UUID
 }
 
-// The ordinary slot writer calls this only for an owner projected in Matrix.
+// The ordinary slot writer calls this only for an owner projected in Matrix. A sync shows the owner's avatar, so the
+// owner, if a direct or group room, and the direct and group rooms where it holds a role are marked (#325).
 func (q *Queries) SetProfileMatrixAvatarLocator(ctx context.Context, arg SetProfileMatrixAvatarLocatorParams) error {
 	_, err := q.db.Exec(ctx, SetProfileMatrixAvatarLocator, arg.Owner, arg.File, arg.Previous)
 	return err

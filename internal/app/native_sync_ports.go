@@ -134,18 +134,24 @@ type ConversationSyncRead struct {
 	Preferences  bool
 	PresenceWait time.Duration
 	Room         *uuid.UUID
-	// ConversationRooms scopes the read to the reader's conversations plus these rooms. Matrix sync always sets it,
-	// and an empty slice reads the conversations alone. Nil reads the full readable projection.
+	// ConversationRooms scopes the read to the reader's conversations plus these rooms; an empty slice reads the
+	// conversations alone. A read without Room or ConversationRooms is refused: none projects the whole platform (#330).
 	ConversationRooms []uuid.UUID
 	Before            *int64
 	After             *int64 // Explicit forward history boundary for Room.
 	Limit             int
 	// DeliveredMembers has every room the device was served, with the members delivered in it.
 	DeliveredMembers map[uuid.UUID][]uuid.UUID
+	// DeliveredPeers has the joined members each served direct or group room had when it was last read.
+	DeliveredPeers map[uuid.UUID][]uuid.UUID
 	// SelectRooms receives the current authorized list before timelines are read
 	// and selects only this request's windows and explicit subscriptions.
 	SelectRooms func([]ConversationSyncRoom) map[uuid.UUID]ConversationSyncWindow
 	WatchRooms  func([]ConversationSyncRoom)
+	// KeepDelivered reads, of the rooms DeliveredMembers lists, only those with a row or a change mark Since does not
+	// show, besides the rooms not served yet and the named ones; it keeps the others as delivered (Reread, #325). It
+	// applies to a read scoped by ConversationRooms alone; any other read is a full one, refused when it names no scope.
+	KeepDelivered bool
 }
 
 type ConversationSyncWindow struct {
@@ -209,6 +215,9 @@ type ConversationSyncPage struct {
 	RoomFacts         *SyncRoomFacts
 	Left              []MessageRecord
 	Typing            map[uuid.UUID]json.RawMessage
+	// Reread lists the rooms a KeepDelivered read read again; nil after a full read. Rooms holds those first, with
+	// their room data, then the kept ones, with only their identity, direct peer and room account data.
+	Reread map[uuid.UUID]bool
 }
 
 // ConversationThreadRead selects roots by their newest thread reply.

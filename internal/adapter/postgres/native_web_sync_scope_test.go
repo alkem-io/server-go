@@ -10,6 +10,7 @@ import (
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -71,10 +72,8 @@ func TestNativeWebSyncScopesBeforeRoomAndTimelineReads(t *testing.T) {
 		}
 		return found
 	}
-	all := discover(nil)
-	require.Contains(t, all, forum, "standard sync includes readable hierarchy")
-	require.Contains(t, all, discussion)
-	require.NotContains(t, all, hidden)
+	_, err := store.ReadConversationSync(bound, app.ConversationSyncRead{Limit: 2})
+	require.ErrorIs(t, err, domain.ErrInvalid, "a sync read names its scope: none reads the whole readable projection (#330)")
 
 	conversations := discover([]uuid.UUID{})
 	require.Len(t, conversations, 2)
@@ -90,5 +89,5 @@ func TestNativeWebSyncScopesBeforeRoomAndTimelineReads(t *testing.T) {
 	require.Equal(t, conversations[group], extra[group])
 	require.NotContains(t, extra, hidden)
 	require.Len(t, extra[discussion].Timeline, 1)
-	require.JSONEq(t, string(all[discussion].Timeline[0].Payload), string(extra[discussion].Timeline[0].Payload))
+	require.JSONEq(t, string(discover([]uuid.UUID{discussion})[discussion].Timeline[0].Payload), string(extra[discussion].Timeline[0].Payload))
 }

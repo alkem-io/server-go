@@ -11,6 +11,25 @@ import (
 	"github.com/google/uuid"
 )
 
+const MarkRoomChanges = `-- name: MarkRoomChanges :exec
+UPDATE room r SET change_tx = pg_current_xact_id()
+FROM (
+  SELECT unnest($1::uuid[]) AS id
+  UNION
+  SELECT c.resource_id FROM credential c
+  WHERE c.actor_id = ANY($1::uuid[]) AND c.resource_type = 'room' AND c.role::text IN ('member', 'admin')
+) marked
+WHERE r.id = marked.id AND r.kind IN ('direct', 'group')
+`
+
+// A write that changes what a sync shows of a direct or group room without a message row marks the room in its own
+// transaction: each named entity that is such a room, and each such room where a named actor holds a role. A classic
+// sync reads again only the rooms with a row or a mark its position does not show (#325). The mark wakes no sync.
+func (q *Queries) MarkRoomChanges(ctx context.Context, entities []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, MarkRoomChanges, entities)
+	return err
+}
+
 const NativeMatrixPreferenceBinding = `-- name: NativeMatrixPreferenceBinding :one
 SELECT id FROM attribute_type
 WHERE namespace = 'native' AND kind = 'actor_state' AND name = $1::text
@@ -330,12 +349,7 @@ WITH joined AS MATERIALIZED (
 )
 SELECT r.id, r.is_conversation::boolean AS is_conversation,
        COALESCE(viewer.display_name, '')::text AS viewer_name,
-       COALESCE(CASE WHEN r.is_conversation AND r.kind = 'direct' THEN CASE
-         WHEN split_part(r.pair_key, ':', 1)::uuid = bound_actor()
-           THEN split_part(r.pair_key, ':', 2)::uuid
-         WHEN split_part(r.pair_key, ':', 2)::uuid = bound_actor()
-           THEN split_part(r.pair_key, ':', 1)::uuid
-       END END, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS direct_peer,
+       COALESCE(CASE WHEN r.is_conversation AND r.kind = 'direct' THEN r.pair_key END, '')::text AS pair_key,
        COALESCE(h.actor_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS hero_actor,
        COALESCE(hero.display_name, '')::text AS hero_name,
        COALESCE(h.others, 0)::bigint AS others,
@@ -366,7 +380,7 @@ type NativeSyncConversationRoomsRow struct {
 	ID             uuid.UUID
 	IsConversation bool
 	ViewerName     string
-	DirectPeer     uuid.UUID
+	PairKey        string
 	HeroActor      uuid.UUID
 	HeroName       string
 	Others         int64
@@ -387,12 +401,51 @@ func (q *Queries) NativeSyncConversationRooms(ctx context.Context, arg NativeSyn
 			&i.ID,
 			&i.IsConversation,
 			&i.ViewerName,
-			&i.DirectPeer,
+			&i.PairKey,
 			&i.HeroActor,
 			&i.HeroName,
 			&i.Others,
 			&i.Activity,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const NativeSyncConversationScope = `-- name: NativeSyncConversationScope :many
+SELECT DISTINCT r.id::uuid AS room_id, COALESCE(CASE WHEN r.kind = 'direct' THEN r.pair_key END, '')::text AS pair_key,
+       COALESCE(NOT pg_visible_in_snapshot(r.change_tx, $1::text::pg_snapshot), false)::boolean AS marked
+FROM credential c
+CROSS JOIN LATERAL (
+  SELECT r.id, r.kind, r.pair_key, r.change_tx FROM room r WHERE r.id = c.resource_id AND r.kind IN ('direct', 'group') OFFSET 0
+) r
+WHERE c.actor_id = bound_actor() AND c.resource_type = 'room' AND c.role::text IN ('member', 'admin')
+  AND (c.expires_at IS NULL OR c.expires_at > now())
+`
+
+type NativeSyncConversationScopeRow struct {
+	RoomID  uuid.UUID
+	PairKey string
+	Marked  bool
+}
+
+// The reader's direct and group rooms, from the live credentials the projection's conversation scope starts from, each
+// with a direct room's pair key and whether a change mark (MarkRoomChanges) is after the client's snapshot.
+func (q *Queries) NativeSyncConversationScope(ctx context.Context, previousSnapshot string) ([]NativeSyncConversationScopeRow, error) {
+	rows, err := q.db.Query(ctx, NativeSyncConversationScope, previousSnapshot)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NativeSyncConversationScopeRow
+	for rows.Next() {
+		var i NativeSyncConversationScopeRow
+		if err := rows.Scan(&i.RoomID, &i.PairKey, &i.Marked); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

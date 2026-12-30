@@ -219,6 +219,8 @@ func (c *conversationRoutes) sync(w http.ResponseWriter, r *http.Request) {
 		c.fail(w, "read Matrix delivery state", err)
 		return
 	}
+	// A continuing sync reads only the rooms changed after its position and keeps the others as delivered (#325).
+	req.KeepDelivered = req.DeliveredMembers != nil && query.Get("full_state") != "true"
 	wait, err := c.syncWait(query)
 	if err != nil {
 		WriteError(w, err)
@@ -279,7 +281,7 @@ func (c *conversationRoutes) classicDelivery(ctx context.Context, sess Session, 
 	if delivery.previous == nil {
 		req.Since = nil
 	} else {
-		req.DeliveredMembers = delivery.deliveredMembers(c.IDs)
+		req.DeliveredMembers, req.DeliveredPeers = delivery.deliveredMembers(c.IDs), delivery.peers
 	}
 	if c.Presence != nil {
 		delivery.presence = mode
@@ -347,6 +349,9 @@ func (c *conversationRoutes) hasClassicChanges(actor uuid.UUID, page app.Convers
 	probe := *delivery
 	probe.next.Rooms = nil
 	for _, room := range page.Rooms {
+		if page.Reread != nil && !page.Reread[room.ID] {
+			continue // kept as delivered: no row or change mark after the position
+		}
 		state, _, err := c.classicRoomState(actor, room, page.RoomFacts)
 		if err != nil {
 			return false, err
@@ -364,6 +369,10 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 	join := make(map[string]any, len(page.Rooms))
 	refresh := reset || r.URL.Query().Get("full_state") == "true"
 	for _, room := range page.Rooms {
+		if page.Reread != nil && !page.Reread[room.ID] {
+			c.keepRoom(join, room.ID, delivery, page.Typing[room.ID])
+			continue
+		}
 		timeline, err := c.syncTimeline(session.ActorID, room, reset)
 		if err != nil {
 			c.fail(w, "render conversation timeline", err)
@@ -406,6 +415,15 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 		}
 	}
 	WriteJSON(w, http.StatusOK, classicBody(next, join, leave, account, c.classicPresenceEvents(changed)))
+}
+
+// keepRoom carries the delivered state of a room this response did not read again; only its typists can have changed,
+// and then it sends them alone.
+func (c *conversationRoutes) keepRoom(join map[string]any, room uuid.UUID, delivery *syncDelivery, typing json.RawMessage) {
+	if typing = delivery.carry(room, typing); typing != nil {
+		join[c.IDs.Room(room)] = map[string]any{"timeline": map[string]any{"events": []any{}, "limited": false},
+			"state": map[string]any{"events": []any{}}, "ephemeral": map[string]any{"events": []any{typingEvent(typing)}}}
+	}
 }
 
 func (c *conversationRoutes) syncTimeline(actor uuid.UUID, room app.ConversationSyncRoom, reset bool) (map[string]any, error) {
@@ -523,6 +541,9 @@ func (c *conversationRoutes) joinedRoom(actor uuid.UUID, room app.ConversationSy
 	}
 	if delivery != nil {
 		events = delivery.changes(room.ID, events, refresh)
+		if facts != nil {
+			delivery.readPeers(room.ID, facts.Joined[room.ID])
+		}
 		if !refresh && len(events) == 0 && len(room.Timeline) == 0 && len(room.Markers) == 0 && !room.Limited {
 			return nil, nil
 		}
@@ -583,10 +604,14 @@ func (c *conversationRoutes) classicRoomState(actor uuid.UUID, room app.Conversa
 	return append(events, app.SyncStateEvent{Type: classicRoomMetadataKey, Content: raw}), body, nil
 }
 
+func typingEvent(typists json.RawMessage) map[string]any {
+	return map[string]any{"type": "m.typing", "content": typists}
+}
+
 func (c *conversationRoutes) addRoomMarkers(body map[string]any, marks []app.SyncStateRecord, account []any, typing json.RawMessage) error {
 	var ephemeral []any
 	if len(typing) != 0 {
-		ephemeral = append(ephemeral, map[string]any{"type": "m.typing", "content": typing})
+		ephemeral = append(ephemeral, typingEvent(typing))
 	}
 	render := eventRender{Envelopes: c.Envelopes}
 	for _, mark := range marks {

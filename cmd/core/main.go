@@ -281,6 +281,9 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	if err != nil {
 		return nil, logging.Diagnostic("initialize Matrix gateway").Annotate(err)
 	}
+	if cfg.Matrix.Sync.DBSlots < 1 {
+		return nil, logging.Diagnostic("MATRIX_SYNC_DB_SLOTS must be at least 1")
+	}
 	store = store.WithNativeRoster(postgres.ReadNativeRosterHolders)
 	callsEnabled := cfg.Matrix.Calling.LiveKitServiceURL != ""
 	store = store.WithMatrixCalls(callsEnabled)
@@ -357,6 +360,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	return &matrixRuntime{
 		search:  search,
 		gateway: gateway,
+		slots:   make(matrixclient.SyncSlots, cfg.Matrix.Sync.DBSlots),
 		routes:  routes,
 		peek:    wire.ConversationPeekRoutes(store),
 		public:  matrixDiscovery(cfg, wire.Calling, envelopes.IDs),

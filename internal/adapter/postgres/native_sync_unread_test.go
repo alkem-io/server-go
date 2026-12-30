@@ -156,7 +156,7 @@ func TestMatrixClassicUnreadUsesCurrentRoomAndThreadReceipts(t *testing.T) {
 	sliding := func() app.ConversationUnread {
 		t.Helper()
 		page, err := store.WithNativeRoster(ReadNativeRosterHolders).ReadConversationSync(conversationCreateActor(ctx, viewer),
-			app.ConversationSyncRead{SelectRooms: func([]app.ConversationSyncRoom) map[uuid.UUID]app.ConversationSyncWindow {
+			app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}, SelectRooms: func([]app.ConversationSyncRoom) map[uuid.UUID]app.ConversationSyncWindow {
 				return map[uuid.UUID]app.ConversationSyncWindow{room: {}}
 			}})
 		require.NoError(t, err)
