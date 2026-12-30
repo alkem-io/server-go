@@ -4,13 +4,92 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 var paintColor = regexp.MustCompile(`^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,24}|rgba?\([0-9.,% /]+\)|hsla?\([0-9.,% /]+\))$`)
+
+// svgNumber is a number as the rasterizer reads one, at the start of a length or among a viewBox's values.
+var svgNumber = regexp.MustCompile(`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`)
+
+// svgSize is a vector's raster size at scale 1 as the rasterizer derives it, read from the root without rendering: its width
+// and height in pixels, each defaulting to the viewBox's and a percentage taken of it, rounded up from float32. ok is false
+// when the root gives no positive size below 2^31 pixels a side; the rasterizer refuses the first case itself.
+func svgSize(src string) (size image.Point, ok bool) {
+	decoder := xml.NewDecoder(strings.NewReader(src))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return image.Point{}, false
+		}
+		root, isRoot := token.(xml.StartElement)
+		if !isRoot {
+			continue
+		}
+		attrs := map[string]string{}
+		for _, a := range root.Attr {
+			if a.Name.Space == "" {
+				attrs[a.Name.Local] = a.Value
+			}
+		}
+		var box [2]float64 // the viewBox's width and height, 0 when it has none
+		if v := svgNumber.FindAllString(attrs["viewBox"], 4); len(v) == 4 {
+			box[0], _ = strconv.ParseFloat(v[2], 64)
+			box[1], _ = strconv.ParseFloat(v[3], 64)
+			if !(box[0] > 0 && box[1] > 0) {
+				box = [2]float64{}
+			}
+		}
+		w, okW := svgLength(attrs["width"], box[0])
+		h, okH := svgLength(attrs["height"], box[1])
+		pw, ph := math.Ceil(float64(float32(w))), math.Ceil(float64(float32(h)))
+		if !okW || !okH || !(pw >= 1 && pw < 1<<31) || !(ph >= 1 && ph < 1<<31) {
+			return image.Point{}, false
+		}
+		return image.Pt(int(pw), int(ph)), true
+	}
+}
+
+// svgLength is a root length in pixels, with the rasterizer's units: CSS's 96 pixels an inch, a 16-pixel em, an unknown unit
+// read as pixels, and an absent length or a percentage taken of the viewBox side.
+func svgLength(value string, box float64) (float64, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return box, box > 0
+	}
+	loc := svgNumber.FindStringIndex(value)
+	if loc == nil || loc[0] != 0 {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(value[:loc[1]], 64)
+	if err != nil {
+		return 0, false
+	}
+	switch strings.TrimSpace(value[loc[1]:]) {
+	case "pt":
+		return v * 96 / 72, true
+	case "pc":
+		return v * 16, true
+	case "mm":
+		return v * 96 / 25.4, true
+	case "cm":
+		return v * 96 / 2.54, true
+	case "in":
+		return v * 96, true
+	case "em":
+		return v * 16, true
+	case "ex":
+		return v * 8, true
+	case "%":
+		return v / 100 * box, box > 0
+	}
+	return v, true
+}
 
 // XML parsing is intentionally stricter than browser input recovery.
 // Unsupported asset paint fails visibly before the renderer is called.
