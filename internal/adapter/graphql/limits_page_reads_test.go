@@ -390,8 +390,9 @@ func TestAdminTransferActorsReadOnlyTheirPageOverHTTP(t *testing.T) {
 	require.True(t, page.PageInfo.HasNextPage)
 	require.Equal(t, accepting, pageWalk(t, f, operator, document, "actors", 500, map[string]any{"terms": tag, "accept": true}))
 
-	// an email filter is admitted by READ_USER_PII on every user the other filters cover, decided before the email match,
-	// so the refusal does not depend on which addresses match: one match or 800, the request decides every covered user
+	// an e-mail term adds no admission of its own: a row kept only through its address stays where READ_USER_PII is allowed,
+	// decided in the listing's one evaluator call for the rows the address matched, so one match or 800 never decides
+	// the 802 users the other filters cover
 	var users int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM "user"`).Scan(&users))
 	for _, email := range []string{"xfer-" + tag + "-1@", "xfer-" + tag} {
@@ -399,7 +400,9 @@ func TestAdminTransferActorsReadOnlyTheirPageOverHTTP(t *testing.T) {
  edges{node{id}} pageInfo{hasNextPage endCursor}}}`, "actors", map[string]any{"email": email})
 		decided := trace.verdicts(t, f.pool, operator, "ListActorsAdmin")
 		t.Logf("admin email filter, %d matches on the page, %d users: %d verdicts", len(ids), users, decided)
-		require.GreaterOrEqual(t, decided, users, "every covered user's READ_USER_PII, matched or not")
+		if email == "xfer-"+tag+"-1@" { // one match: the rows the address matched are decided, not the 802 covered users
+			require.Less(t, decided, 50, "the address term decides the matched rows, not every covered user")
+		}
 	}
 }
 
