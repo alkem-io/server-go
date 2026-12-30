@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 func (s *Store) ReadMatrixPreferences(ctx context.Context) (map[string]json.RawMessage, error) {
@@ -308,6 +310,9 @@ func readSlidingRooms(ctx context.Context, bound *BoundStore, req app.Conversati
 			}
 		}
 	}
+	if err := readSlidingRoomDetails(ctx, bound, selected, page.Rooms); err != nil {
+		return err
+	}
 	page.Rooms = selected
 	changed, err := readChangedRooms(ctx, bound, page.Rooms, since)
 	if err != nil {
@@ -497,6 +502,9 @@ func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.C
 		}
 		return []app.ConversationSyncRoom{{ID: *req.Room}}, nil
 	}
+	if req.SelectRooms != nil {
+		return readSlidingListRooms(ctx, bound, req)
+	}
 	nodes, err := bound.ProjectedNodes(ctx, app.ProjectionQuery{
 		ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms,
 	})
@@ -513,7 +521,7 @@ func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.C
 		return nil, nil
 	}
 	states := app.ProjectedRoomStates(nodes, ids)
-	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids, Sliding: req.SelectRooms != nil})
+	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids})
 	if err != nil {
 		return nil, fmt.Errorf("read conversation summaries: %w", err)
 	}
@@ -531,6 +539,71 @@ func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.C
 		}
 	}
 	return out, nil
+}
+
+// readSlidingListRooms reads what the sliding lists filter, order and count: every eligible room, with only its
+// eligibility, room type, direct peer and activity. readSlidingRoomDetails reads the rest for the rooms selected.
+func readSlidingListRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead) ([]app.ConversationSyncRoom, error) {
+	if actor := app.VerdictActor(ctx); actor == uuid.Nil || actor == entity.AnonymousActorID {
+		return nil, domain.ErrForbidden
+	}
+	rows, err := bound.q.NativeSyncListRooms(ctx, sqlc.NativeSyncListRoomsParams{
+		Requested: req.ConversationRooms, SpaceTypes: bound.registry.matrixSpaceTypes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read sliding list rooms: %w", mapErr(err))
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	rooms := make([]app.ConversationSyncRoom, len(rows))
+	for i, row := range rows {
+		rooms[i] = app.ConversationSyncRoom{ID: row.ID, IsConversation: row.IsConversation, DirectPeer: row.DirectPeer,
+			Activity: row.Activity, State: app.RoomComputedState{IsSpace: row.IsSpace}}
+	}
+	return rooms, nil
+}
+
+// readSlidingRoomDetails reads the selected rooms' computed state and summary. A room's m.space.child edges name the
+// eligible rooms it is the collapsed parent of. A conversation sits under the messaging umbrella below no Matrix space,
+// so it is nobody's child: the graph is the selected rooms and the other eligible (named, subscribed or held) rooms.
+func readSlidingRoomDetails(ctx context.Context, bound *BoundStore, selected, eligible []app.ConversationSyncRoom) error {
+	if len(selected) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(selected))
+	index := make(map[uuid.UUID]int, len(selected))
+	for i, room := range selected {
+		ids[i], index[room.ID] = room.ID, i
+	}
+	graph := slices.Clone(ids)
+	for _, room := range eligible {
+		if !room.IsConversation {
+			graph = append(graph, room.ID)
+		}
+	}
+	slices.SortFunc(graph, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	nodes, err := bound.ProjectedNodes(ctx, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), IDs: slices.Compact(graph)})
+	if err != nil {
+		return err
+	}
+	states := app.ProjectedRoomStates(nodes, ids)
+	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids, Sliding: true})
+	if err != nil {
+		return fmt.Errorf("read conversation summaries: %w", err)
+	}
+	read := make(map[uuid.UUID]bool, len(selected))
+	for _, summary := range summaries {
+		room := &selected[index[summary.ID]]
+		if !read[summary.ID] {
+			read[summary.ID] = true
+			room.State, room.ViewerName, room.Others = states[summary.ID], summary.ViewerName, summary.Others
+		}
+		if summary.HeroActor != uuid.Nil {
+			room.Heroes = append(room.Heroes, app.ConversationHero{ActorID: summary.HeroActor, DisplayName: summary.HeroName})
+		}
+	}
+	return nil
 }
 
 func readConversationTimelines(ctx context.Context, bound *BoundStore, params sqlc.NativeSyncConversationTimelineParams,

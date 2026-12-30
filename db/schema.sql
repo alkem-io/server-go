@@ -2523,6 +2523,8 @@ CREATE INDEX idx_message_room_state ON message(scope_id,kind_id,state_key,origin
 -- A message's newest edit, reactions and redactions are read by (relation, kind), newest first.
 CREATE INDEX idx_message_relation ON message(relation_id,relation_kind,origin_server_ts) WHERE relation_id IS NOT NULL;
 CREATE INDEX idx_message_root ON message(reply_root_id,origin_server_ts) WHERE reply_root_id IS NOT NULL;
+-- A room's thread replies, newest first: the thread list walks them to its page, never the room's other messages (#237).
+CREATE INDEX idx_message_thread_reply ON message(scope_id,origin_server_ts) INCLUDE (reply_root_id) WHERE reply_root_id IS NOT NULL;
 CREATE INDEX idx_message_sender ON message(sender_id) WHERE sender_id IS NOT NULL;
 
 -- A Matrix read marker or receipt (#404): one row per room, reader, kind and category, moved forward in place by

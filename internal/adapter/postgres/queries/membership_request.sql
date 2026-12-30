@@ -346,34 +346,52 @@ WHERE CASE WHEN message_budget_usage.window_start<EXCLUDED.window_start THEN 0 E
 
 -- name: MembershipRequestsPage :many
 -- requests(resource | actor): the resource key keeps READ on the resource,
--- the actor key takes PLATFORM_USERS_ADMIN on the platform; under either, each request its own READ and READ_META on its
--- resource (the face the request answers with), in one evaluator call before the keyset page (newest first) and the
--- readable total. Offers are no request row here,
+-- the actor key takes PLATFORM_USERS_ADMIN on the platform, asked first; under either, each request its own READ and
+-- READ_META on its resource (the face the request answers with) decides it before the keyset page (newest first), in
+-- chunks of page_size doubling until the page is full or the requests end (actor_directory.sql's chunks), so a request
+-- the viewer may not read never takes a slot and only the span the page needs is decided; with_total (totalCount
+-- selected) decides every request for the cursor-free readable total. Offers are no request row here,
 -- so every state served is a RequestState value.
-WITH candidates AS MATERIALIZED (
- SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
- WHERE r.kind<>'membership_offer' AND (sqlc.narg(state)::text IS NULL OR r.state=sqlc.narg(state)::text)
-  AND (sqlc.narg(state)::text IS NOT NULL OR r.state NOT IN ('archived','cancelled'))
-  AND (re.parent_id=sqlc.narg(resource)::uuid OR r.actor_id=sqlc.narg(actor)::uuid)
-), allowed AS MATERIALIZED (
- SELECT d.target,d.privilege FROM authz_evaluate(ARRAY(
+WITH RECURSIVE gate AS MATERIALIZED (
+ SELECT EXISTS(SELECT FROM authz_evaluate(ARRAY(
    SELECT ROW(sqlc.narg(resource)::uuid,'READ')::public.authz_demand WHERE sqlc.narg(resource)::uuid IS NOT NULL
    UNION SELECT ROW(platform_id(),'PLATFORM_USERS_ADMIN')::public.authz_demand WHERE sqlc.narg(actor)::uuid IS NOT NULL
-   UNION SELECT ROW(c.id,'READ')::public.authz_demand FROM candidates c
-   UNION SELECT ROW(c.resource,'READ_META')::public.authz_demand FROM candidates c
-  ),false) AS d(target,privilege,allowed,proofs) WHERE d.allowed
-), readable AS MATERIALIZED (
- SELECT c.id,c.created_at FROM candidates c JOIN allowed a ON a.target=c.id AND a.privilege='READ'
- WHERE EXISTS(SELECT FROM allowed m WHERE m.target=c.resource AND m.privilege='READ_META')
-), gate AS (
- SELECT EXISTS(SELECT FROM allowed a WHERE (a.target=sqlc.narg(resource)::uuid AND a.privilege='READ')
-   OR (sqlc.narg(actor)::uuid IS NOT NULL AND a.target=platform_id() AND a.privilege='PLATFORM_USERS_ADMIN')) AS admitted
+  ),false) d(target,privilege,allowed,proofs) WHERE d.allowed) AS admitted
+), requests AS MATERIALIZED (
+ SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
+ WHERE (SELECT admitted FROM gate) AND r.kind<>'membership_offer' AND (sqlc.narg(state)::text IS NULL OR r.state=sqlc.narg(state)::text)
+  AND (sqlc.narg(state)::text IS NOT NULL OR r.state NOT IN ('archived','cancelled'))
+  AND (re.parent_id=sqlc.narg(resource)::uuid OR r.actor_id=sqlc.narg(actor)::uuid)
+), candidates AS MATERIALIZED (
+ SELECT row_number() OVER (ORDER BY r.created_at DESC,r.id DESC) AS pos,r.* FROM requests r
+ WHERE sqlc.narg(after_created)::timestamptz IS NULL OR (r.created_at,r.id)<(sqlc.narg(after_created)::timestamptz,sqlc.narg(after_id)::uuid)
+), chunk(k,hi,found,pos) AS (
+ -- the progress row (pos NULL) carries the decided span and the readable count; the readable requests ride beside it
+ SELECT 0,0::bigint,0::bigint,NULL::bigint
+ UNION ALL
+ SELECT w.k+1,w.hi+(sqlc.arg(page_size)::integer::bigint<<w.k),w.found+count(d.pos) OVER (),d.pos
+ FROM chunk w CROSS JOIN LATERAL (
+  SELECT NULL::bigint AS pos
+  UNION ALL
+  SELECT c.pos FROM (SELECT v.target,v.privilege,array_agg(v.target) FILTER (WHERE v.privilege='READ_META') OVER () AS faced
+   FROM authz_evaluate(ARRAY(SELECT DISTINCT q.demand FROM candidates c CROSS JOIN LATERAL (VALUES
+     (ROW(c.id,'READ')::public.authz_demand),(ROW(c.resource,'READ_META')::public.authz_demand)) q(demand)
+    WHERE c.pos>w.hi AND c.pos<=w.hi+(sqlc.arg(page_size)::integer::bigint<<w.k)),false) v(target,privilege,allowed,proofs)
+   WHERE v.allowed) a
+  JOIN candidates c ON c.id=a.target AND a.privilege='READ' AND c.pos>w.hi AND c.pos<=w.hi+(sqlc.arg(page_size)::integer::bigint<<w.k)
+  WHERE c.resource=ANY(a.faced)) d
+ WHERE w.pos IS NULL AND w.found<sqlc.arg(page_size)::integer::bigint AND w.hi<(SELECT count(*) FROM candidates)
 ), page AS (
- SELECT r.* FROM readable r CROSS JOIN gate WHERE gate.admitted AND (sqlc.narg(after_created)::timestamptz IS NULL
-  OR (r.created_at,r.id)<(sqlc.narg(after_created)::timestamptz,sqlc.narg(after_id)::uuid))
- ORDER BY r.created_at DESC,r.id DESC LIMIT sqlc.arg(page_size)::integer
+ SELECT c.id,c.created_at FROM chunk w JOIN candidates c ON c.pos=w.pos ORDER BY c.pos LIMIT sqlc.arg(page_size)::integer
+), total AS MATERIALIZED (
+ -- the cursor-free readable total by the chunks' rule, every request in one call; run only when with_total asks for it
+ SELECT count(*) AS n FROM (SELECT v.target,v.privilege,array_agg(v.target) FILTER (WHERE v.privilege='READ_META') OVER () AS faced
+   FROM authz_evaluate(ARRAY(SELECT DISTINCT q.demand FROM requests r CROSS JOIN LATERAL (VALUES
+    (ROW(r.id,'READ')::public.authz_demand),(ROW(r.resource,'READ_META')::public.authz_demand)) q(demand)),false) v(target,privilege,allowed,proofs)
+   WHERE v.allowed) a
+  JOIN requests r ON r.id=a.target AND a.privilege='READ' WHERE r.resource=ANY(a.faced)
 )
-SELECT gate.admitted::boolean AS admitted,(SELECT count(*) FROM readable)::int AS total,page.id
+SELECT gate.admitted::boolean AS admitted,(CASE WHEN sqlc.arg(with_total)::boolean THEN (SELECT n FROM total) ELSE 0 END)::int AS total,page.id
 FROM gate LEFT JOIN page ON true ORDER BY page.created_at DESC,page.id DESC;
 
 -- name: MembershipJoiningSpaces :many

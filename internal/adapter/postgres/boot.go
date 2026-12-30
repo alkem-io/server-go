@@ -16,7 +16,7 @@ import (
 func (s *Store) ReadTemplates(ctx context.Context, query app.TemplateQuery) (*app.TemplateSet, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (*app.TemplateSet, error) {
 		rows, err := bound.q.ReadTemplates(ctx, sqlc.ReadTemplatesParams{Scope: query.Scope, Kinds: query.Kinds, Terms: query.Terms,
-			Defaults: query.Defaults, AfterAt: query.AfterAt, AfterID: query.AfterID, Page: query.Page})
+			Defaults: query.Defaults, AfterAt: query.AfterAt, AfterID: query.AfterID, Page: query.Page, Total: query.Total})
 		if err != nil {
 			return nil, fmt.Errorf("templates: %w", mapErr(err))
 		}

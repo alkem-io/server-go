@@ -12,6 +12,47 @@ import (
 	"github.com/google/uuid"
 )
 
+const DirectoryActorKeys = `-- name: DirectoryActorKeys :many
+SELECT e.id FROM entity e
+WHERE e.id=ANY($1::uuid[]) AND ($2::text[] IS NULL OR e.entity_type::text=ANY($2::text[]))
+ AND ($3::timestamptz IS NULL OR (e.created_at,e.id)>($3::timestamptz,$4::uuid))
+ORDER BY e.created_at,e.id
+`
+
+type DirectoryActorKeysParams struct {
+	Ids     []uuid.UUID
+	Types   []string
+	AfterAt *time.Time
+	AfterID *uuid.UUID
+}
+
+// actors(filter.ids) above its page: the asked ids' creation keys after the cursor, in creation order, so the faces read
+// only the spans the page needs (actor_directory.go actorFacesByID); each face still decides its own row.
+func (q *Queries) DirectoryActorKeys(ctx context.Context, arg DirectoryActorKeysParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, DirectoryActorKeys,
+		arg.Ids,
+		arg.Types,
+		arg.AfterAt,
+		arg.AfterID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const DirectoryActors = `-- name: DirectoryActors :many
 WITH RECURSIVE asked AS MATERIALIZED (
  SELECT DISTINCT f.privilege FROM entity_type_config c CROSS JOIN LATERAL unnest(c.read_field_privileges) f(field,privilege)

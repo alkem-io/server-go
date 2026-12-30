@@ -43,6 +43,7 @@ type MembershipListInput struct {
 	// AfterUnpromoted is the cursor row's group in the promoted-first candidate lists
 	AfterUnpromoted *bool
 	Selection       SpaceSelection // the listed actors' face selection
+	Total           bool           // members' totalCount is selected: the roster statement also counts every holder
 }
 
 type MembershipMember struct {

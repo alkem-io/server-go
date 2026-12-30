@@ -299,6 +299,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 		Deliveries: store, RoomTags: store, Typing: typing,
 	}
 	hierarchy := &app.NativeHierarchyService{
+		Tree:       store,
 		Projection: &app.NativeProjectionService{Repository: store},
 		Membership: &app.NativeMembershipService{Repository: store},
 	}

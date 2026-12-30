@@ -19,7 +19,7 @@ func (s *Store) StorageFiles(ctx context.Context, query app.StorageQuery) (bool,
 		if err != nil || !readable {
 			return page{}, err
 		}
-		params := sqlc.StorageFilesParams{Resource: query.Resource, IncludeSubspaces: query.IncludeSubspaces, PageSize: query.Limit}
+		params := sqlc.StorageFilesParams{Resource: query.Resource, IncludeSubspaces: query.IncludeSubspaces, PageSize: query.Limit, Total: query.Total}
 		if query.After != nil {
 			params.AfterAt, params.AfterID = &query.After.At, &query.After.ID
 		}

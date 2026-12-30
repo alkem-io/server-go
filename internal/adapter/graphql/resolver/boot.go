@@ -649,8 +649,10 @@ func (r *queryResolver) Library(ctx context.Context, filter model.LibraryFilter,
 	if first != nil {
 		n = *first
 	}
-	query := app.TemplateQuery{Scope: filter.Scope, Kinds: templateKinds(filter.Kinds...), Terms: filter.Terms}
-	page, err := r.Svc.Boot.Templates(ctx, query, &n, after, spaceSelection(graphql.GetOperationContext(ctx), connectionNodes(ctx)...))
+	operation := graphql.GetOperationContext(ctx)
+	query := app.TemplateQuery{Scope: filter.Scope, Kinds: templateKinds(filter.Kinds...), Terms: filter.Terms,
+		Total: selectsField(operation, "totalCount", graphql.GetFieldContext(ctx).Field.Selections)}
+	page, err := r.Svc.Boot.Templates(ctx, query, &n, after, spaceSelection(operation, connectionNodes(ctx)...))
 	if err != nil {
 		return nil, err
 	}

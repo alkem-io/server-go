@@ -40,7 +40,7 @@ func TestActorAdminUnfilteredPage(t *testing.T) {
 	require.NoError(t, err)
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: operator.UserID, Effective: operator.UserID})
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
-	rows, total, err := store.ListActorsAdmin(ctx, app.ActorAdminFilter{Types: []app.AuthorizationEntityType{"user"}}, 1, nil)
+	rows, total, err := store.ListActorsAdmin(ctx, app.ActorAdminFilter{Types: []app.AuthorizationEntityType{"user"}, Total: true}, 1, nil)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.GreaterOrEqual(t, total, 2)

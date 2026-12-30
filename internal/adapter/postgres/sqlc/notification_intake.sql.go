@@ -386,11 +386,16 @@ WITH selectors AS MATERIALIZED (
     JOIN entity_type_config et ON et.entity_type=e.entity_type
     WHERE et.is_actor AND c.id IS DISTINCT FROM s.excluded AND NOT c.id=ANY(s.excluded_others)
       AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text) AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
+      AND ($3::uuid IS NULL OR e.id>$3::uuid)
 ), readable AS MATERIALIZED (
-    SELECT a.recipient_id,a.privilege
-    FROM (SELECT DISTINCT recipient_id,privilege FROM candidates) a
+    -- a preview's span is the first span readers after its cursor: candidates are decided in recipient order only until
+    -- the span's readers are found (the run condition on n stops the window); intake passes no span and decides them all
+    SELECT r.recipient_id,r.privilege FROM (
+    SELECT a.recipient_id,a.privilege,dense_rank() OVER (ORDER BY a.recipient_id) AS n
+    FROM (SELECT DISTINCT recipient_id,privilege FROM candidates ORDER BY recipient_id OFFSET 0) a
     WHERE (SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
-           ARRAY[ROW($3::uuid,a.privilege)::authz_demand],false) verdict)
+           ARRAY[ROW($4::uuid,a.privilege)::authz_demand],false) verdict)
+    ) r WHERE r.n<=COALESCE($5::int,2147483647)
 ), readers AS MATERIALIZED (
     SELECT DISTINCT recipient_id FROM readable
 ), push_counts AS MATERIALIZED (
@@ -421,7 +426,9 @@ ORDER BY c.recipient_id,t.name
 type NotificationRecipientDecisionsParams struct {
 	Selectors []byte
 	Privilege AuthzPrivilege
+	After     *uuid.UUID
 	SourceID  uuid.UUID
+	Span      *int32
 }
 
 type NotificationRecipientDecisionsRow struct {
@@ -438,7 +445,13 @@ type NotificationRecipientDecisionsRow struct {
 }
 
 func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg NotificationRecipientDecisionsParams) ([]NotificationRecipientDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.Selectors, arg.Privilege, arg.SourceID)
+	rows, err := q.db.Query(ctx, NotificationRecipientDecisions,
+		arg.Selectors,
+		arg.Privilege,
+		arg.After,
+		arg.SourceID,
+		arg.Span,
+	)
 	if err != nil {
 		return nil, err
 	}

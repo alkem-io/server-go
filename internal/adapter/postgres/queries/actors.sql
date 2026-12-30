@@ -16,12 +16,14 @@ SELECT EXISTS (
 -- The admin listing, each listed kind admitted by its declared
 -- admin_list_privilege. terms matches the display, first and last name; platform_role joins that role's live platform
 -- credentials, admitted by its declared holders_read_privilege alone, in place of the kinds' admin list privileges;
--- listed and search visibility select agents. One evaluator
--- call answers admission, READ_USER_PII on each windowed user and, when the transfer filter is asked,
--- TRANSFER_RESOURCE_ACCEPT on each candidate's account before paging, so a page of 20 stays 20. An email filter is
+-- listed and search visibility select agents. One evaluator call answers admission, another READ_USER_PII on each
+-- windowed user. The transfer filter decides each candidate by TRANSFER_RESOURCE_ACCEPT on its account before paging, in
+-- chunks of limit doubling until the page is full or the candidates end (actor_directory.sql's chunks), so a page of 20
+-- stays 20 and only the span the page needs is decided. An email filter is
 -- admitted by READ_USER_PII on every user the other filters cover, decided before the email match, so neither the
--- refusal nor the total depends on which addresses match.
-WITH requested AS MATERIALIZED (
+-- refusal nor the total depends on which addresses match. with_total (totalCount selected) counts the cursor-free matches,
+-- under the transfer filter by every match's account verdict.
+WITH RECURSIVE requested AS MATERIALIZED (
     SELECT r.entity_type,cfg.is_actor,cfg.admin_list_privilege,cfg.specialization_table
     FROM (SELECT DISTINCT unnest(sqlc.arg('types')::public.authz_entity_type[]) AS entity_type) r
     LEFT JOIN LATERAL (
@@ -76,33 +78,15 @@ WITH requested AS MATERIALIZED (
         OR c.first_name ILIKE '%'||sqlc.narg(name_or_email)::text||'%'
         OR c.last_name ILIKE '%'||sqlc.narg(name_or_email)::text||'%'
         OR c.email ILIKE '%'||sqlc.narg(name_or_email)::text||'%')
-), key_window AS MATERIALIZED (
-    -- With a transfer filter, evaluate the full match set before paging.
-    SELECT c.* FROM matched c
-    WHERE sqlc.narg('can_accept_transfer')::boolean IS NOT NULL OR sqlc.narg('after_handle')::text IS NULL
-           OR sqlc.narg('after_id')::uuid IS NULL OR (c.sort_created,c.sort_handle,c.id) >
-              (COALESCE(sqlc.narg(after_created)::timestamptz,'epoch'), sqlc.narg('after_handle')::text, sqlc.narg('after_id')::uuid)
-    ORDER BY c.sort_created,c.sort_handle,c.id LIMIT CASE WHEN sqlc.narg('can_accept_transfer')::boolean IS NULL THEN sqlc.arg('limit')::int END
-), windowed AS MATERIALIZED (
-    SELECT w.*,COALESCE(w.email,u.email) AS window_email
-    FROM key_window w
-    LEFT JOIN LATERAL (
-        SELECT email FROM "user" WHERE w.specialization_table='user' AND id=w.id AND w.email IS NULL LIMIT 1
-    ) u ON true
-), accounts AS MATERIALIZED (
-    SELECT w.id AS actor,a.id AS account FROM windowed w JOIN entity a ON a.parent_id=w.id AND a.id<>w.id AND a.entity_type='account'
-    WHERE sqlc.narg('can_accept_transfer')::boolean IS NOT NULL
 ), answers AS MATERIALIZED (
     SELECT result.* FROM public.authz_evaluate(ARRAY(
         SELECT ROW(d.target,d.privilege)::public.authz_demand FROM (
             SELECT platform_id() AS target,r.admin_list_privilege AS privilege
             FROM requested r WHERE r.is_actor AND r.admin_list_privilege IS NOT NULL AND sqlc.narg('platform_role')::text IS NULL
             UNION SELECT platform_id(),q.privilege FROM role_question q
-            UNION SELECT w.id,'READ_USER_PII'::public.authz_privilege FROM windowed w WHERE w.window_email IS NOT NULL
             UNION SELECT c.id,'READ_USER_PII'::public.authz_privilege FROM candidates c
             WHERE (sqlc.narg('email')::text IS NOT NULL OR NULLIF(sqlc.narg(name_or_email)::text,'') IS NOT NULL)
               AND c.email IS NOT NULL
-            UNION SELECT x.account,'TRANSFER_RESOURCE_ACCEPT'::public.authz_privilege FROM accounts x
         ) d ORDER BY d.target,d.privilege
     ),false) AS result(target,privilege,allowed,proofs)
 ), admission AS MATERIALIZED (
@@ -116,22 +100,57 @@ WITH requested AS MATERIALIZED (
       AND (sqlc.narg('email')::text IS NULL AND NULLIF(sqlc.narg(name_or_email)::text,'') IS NULL
         OR NOT EXISTS(SELECT FROM candidates c WHERE c.email IS NOT NULL AND NOT EXISTS(
         SELECT FROM answers a WHERE a.target=c.id AND a.privilege='READ_USER_PII' AND a.allowed))) AS admitted
-), passing AS MATERIALIZED (
-    SELECT w.* FROM windowed w WHERE sqlc.narg('can_accept_transfer')::boolean IS NULL
-        OR EXISTS(SELECT FROM accounts x JOIN answers a ON a.target=x.account AND a.privilege='TRANSFER_RESOURCE_ACCEPT' AND a.allowed
-            WHERE x.actor=w.id)=sqlc.narg('can_accept_transfer')::boolean
-), page_keys AS MATERIALIZED (
-    SELECT w.* FROM passing w CROSS JOIN admission a
-    WHERE a.admitted AND (sqlc.narg('can_accept_transfer')::boolean IS NULL OR sqlc.narg('after_handle')::text IS NULL
-        OR sqlc.narg('after_id')::uuid IS NULL OR (sort_created,sort_handle,id) >
+), ordered AS MATERIALIZED (
+    -- the transfer filter's admitted matches after the cursor, in page order
+    SELECT row_number() OVER (ORDER BY c.sort_created,c.sort_handle,c.id) AS pos,c.id FROM matched c CROSS JOIN admission a
+    WHERE a.admitted AND sqlc.narg('can_accept_transfer')::boolean IS NOT NULL AND (sqlc.narg('after_handle')::text IS NULL
+        OR sqlc.narg('after_id')::uuid IS NULL OR (c.sort_created,c.sort_handle,c.id) >
             (COALESCE(sqlc.narg(after_created)::timestamptz,'epoch'), sqlc.narg('after_handle')::text, sqlc.narg('after_id')::uuid))
+), chunk(k,hi,found,pos) AS (
+    -- the progress row (pos NULL) carries the decided span and the passing count; the passing matches ride beside it.
+    -- A match passes when whether one of its accounts accepts the transfer is the asked answer (no account accepts none).
+    SELECT 0,0::bigint,0::bigint,NULL::bigint
+    UNION ALL
+    SELECT w.k+1,w.hi+(sqlc.arg('limit')::int::bigint<<w.k),w.found+count(d.pos) OVER (),d.pos
+    FROM chunk w CROSS JOIN LATERAL (
+        SELECT NULL::bigint AS pos
+        UNION ALL
+        SELECT o.pos FROM ordered o LEFT JOIN (SELECT DISTINCT a.parent_id AS actor FROM public.authz_evaluate(ARRAY(
+            SELECT ROW(n.id,'TRANSFER_RESOURCE_ACCEPT')::public.authz_demand FROM ordered m
+            JOIN entity n ON n.parent_id=m.id AND n.id<>m.id AND n.entity_type='account'
+            WHERE m.pos>w.hi AND m.pos<=w.hi+(sqlc.arg('limit')::int::bigint<<w.k)),false) v(target,privilege,allowed,proofs)
+          JOIN entity a ON a.id=v.target WHERE v.allowed) x ON x.actor=o.id
+        WHERE o.pos>w.hi AND o.pos<=w.hi+(sqlc.arg('limit')::int::bigint<<w.k)
+          AND (x.actor IS NOT NULL)=sqlc.narg('can_accept_transfer')::boolean
+    ) d
+    WHERE w.pos IS NULL AND w.found<sqlc.arg('limit')::int AND w.hi<(SELECT count(*) FROM ordered)
+), key_window AS MATERIALIZED (
+    (SELECT c.* FROM matched c
+    WHERE sqlc.narg('can_accept_transfer')::boolean IS NULL AND (sqlc.narg('after_handle')::text IS NULL
+           OR sqlc.narg('after_id')::uuid IS NULL OR (c.sort_created,c.sort_handle,c.id) >
+              (COALESCE(sqlc.narg(after_created)::timestamptz,'epoch'), sqlc.narg('after_handle')::text, sqlc.narg('after_id')::uuid))
+    ORDER BY c.sort_created,c.sort_handle,c.id LIMIT sqlc.arg('limit')::int)
+    UNION ALL
+    (SELECT c.* FROM chunk w JOIN ordered o ON o.pos=w.pos JOIN matched c ON c.id=o.id
+    WHERE sqlc.narg('can_accept_transfer')::boolean IS NOT NULL ORDER BY o.pos LIMIT sqlc.arg('limit')::int)
+), windowed AS MATERIALIZED (
+    SELECT w.*,COALESCE(w.email,u.email) AS window_email
+    FROM key_window w
+    LEFT JOIN LATERAL (
+        SELECT email FROM "user" WHERE w.specialization_table='user' AND id=w.id AND w.email IS NULL LIMIT 1
+    ) u ON true
+), pii AS MATERIALIZED (
+    SELECT v.target FROM public.authz_evaluate(ARRAY(
+        SELECT ROW(w.id,'READ_USER_PII')::public.authz_demand FROM windowed w WHERE w.window_email IS NOT NULL ORDER BY w.id
+    ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+), page_keys AS MATERIALIZED (
+    SELECT w.* FROM windowed w CROSS JOIN admission a WHERE a.admitted
     ORDER BY sort_created,sort_handle,id LIMIT sqlc.arg('limit')::int
 ), page AS MATERIALIZED (
     SELECT c.id,c.entity_type,c.handle,c.created_at,
         COALESCE(c.display_name,p.display_name) AS display_name,
         COALESCE(c.tagline,p.tagline) AS tagline,COALESCE(c.description,p.description) AS description,
-        CASE WHEN EXISTS(SELECT FROM answers a WHERE a.target=c.id AND a.privilege='READ_USER_PII' AND a.allowed)
-             THEN c.window_email END::text AS email,
+        CASE WHEN c.id IN (SELECT target FROM pii) THEN c.window_email END::text AS email,
         COALESCE(c.verification_state,o.verification_state) AS verification_state,
         COALESCE(c.agent_kind,ag.kind::public.authz_entity_kind) AS agent_kind,c.sort_created,c.sort_handle
     FROM page_keys c
@@ -145,10 +164,18 @@ WITH requested AS MATERIALIZED (
     LEFT JOIN LATERAL (
         SELECT kind FROM agent WHERE c.specialization_table='agent' AND id=c.id AND c.agent_kind IS NULL LIMIT 1
     ) ag ON true
+), transfer_total AS MATERIALIZED (
+    -- the transfer filter's total: every match's account verdict in one call, run only when with_total asks for it
+    SELECT count(*) AS n FROM matched c LEFT JOIN (SELECT DISTINCT a.parent_id AS actor FROM public.authz_evaluate(ARRAY(
+        SELECT ROW(n.id,'TRANSFER_RESOURCE_ACCEPT')::public.authz_demand FROM matched m
+        JOIN entity n ON n.parent_id=m.id AND n.id<>m.id AND n.entity_type='account'),false) v(target,privilege,allowed,proofs)
+      JOIN entity a ON a.id=v.target WHERE v.allowed) x ON x.actor=c.id
+    WHERE (x.actor IS NOT NULL)=sqlc.narg('can_accept_transfer')::boolean
 )
 -- The control row distinguishes denied admission from an admitted empty page and carries the total, cursor-independent.
-SELECT a.admitted,(CASE WHEN NOT a.admitted THEN 0 WHEN sqlc.narg('can_accept_transfer')::boolean IS NULL THEN (SELECT count(*) FROM matched)
-  ELSE (SELECT count(*) FROM passing) END)::int AS total_count,
+SELECT a.admitted,(CASE WHEN NOT a.admitted OR NOT sqlc.arg(with_total)::boolean THEN 0
+  WHEN sqlc.narg('can_accept_transfer')::boolean IS NULL THEN (SELECT count(*) FROM matched)
+  ELSE (SELECT n FROM transfer_total) END)::int AS total_count,
   p.id,p.entity_type,p.handle,p.created_at,p.display_name,p.tagline,p.description,p.email,p.verification_state,p.agent_kind
 FROM admission a LEFT JOIN page p ON true ORDER BY p.sort_created,p.sort_handle,p.id;
 

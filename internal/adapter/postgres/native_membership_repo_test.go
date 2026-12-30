@@ -154,7 +154,7 @@ func TestNativePublicForumRosterFollowsLiveParticipationAndCurrentRead(t *testin
 			Renderer: matrixclient.SyncStates{IDs: ids, Computed: matrixclient.ComputedStateEvents{IDs: ids, Source: computed}}}
 	}}}
 	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens, Logger: zap.NewNop(), Sync: sync}
-	hierarchy := &app.NativeHierarchyService{Projection: store, Membership: service}
+	hierarchy := &app.NativeHierarchyService{Tree: store, Projection: store, Membership: service}
 	router := chi.NewRouter()
 	router.Route("/_matrix/client", func(r chi.Router) {
 		routes.HierarchyRoutes(hierarchy)(r)

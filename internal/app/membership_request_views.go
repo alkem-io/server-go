@@ -106,6 +106,7 @@ type RequestPageInput struct {
 	AfterCreated    *time.Time
 	AfterID         *uuid.UUID
 	Limit           int32
+	Total           bool // totalCount is selected: the page statement also decides every request for the readable total
 }
 
 type RequestPage struct {

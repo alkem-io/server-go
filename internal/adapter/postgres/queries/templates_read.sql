@@ -1,14 +1,16 @@
 -- name: ReadTemplates :many
--- The library's, a scope's and a scope's defaults' templates: the complete eligible set in one verdict
--- call with the scope's own READ and READ_META, then the page after the (created_at, id) cursor, newest first, and the
--- exact readable total; the page's values come from the shared reader by id. No scope is the public library: the
+-- The library's, a scope's and a scope's defaults' templates: the scope's own READ and READ_META, then the page after the
+-- (created_at, id) cursor, newest first, each candidate's READ deciding it before the page boundary in chunks of the page
+-- after the cursor doubling until the page is full or the candidates end, and the exact readable total only when asked
+-- (the total and a list without a page decide every candidate in one span); the page's values come from the shared
+-- reader by id. No scope is the public library: the
 -- templates of listed packs whose discovery scope is public; each term in the display name, the description or a tag
 -- (legacy library.service.ts:233-262,326-352 at 77fb57b60); an account scope, its packs' templates (the create
 -- dialog's account source); any other scope its own templates; defaults, the templates the scope's slots and stages name.
-WITH input AS MATERIALIZED (
+WITH RECURSIVE input AS MATERIALIZED (
  SELECT sqlc.narg(scope)::uuid AS scope,sqlc.narg(kinds)::text[]::public.authz_entity_kind[] AS kinds,sqlc.arg(terms)::text[] AS terms,
   sqlc.arg(defaults)::boolean AS defaults,sqlc.narg(after_at)::timestamptz AS after_at,sqlc.narg(after_id)::uuid AS after_id,
-  sqlc.narg(page)::integer AS page,
+  sqlc.narg(page)::integer AS page,sqlc.arg(total)::boolean AS total,
   COALESCE(a.entity_type='account',false) AS account,a.parent_id AS host
  FROM (SELECT sqlc.narg(scope)::uuid AS id) s LEFT JOIN LATERAL (
   SELECT e.entity_type,e.parent_id FROM entity e WHERE e.id=s.id OFFSET 0
@@ -69,18 +71,34 @@ WITH input AS MATERIALIZED (
 ), candidate AS MATERIALIZED (
  SELECT e.id,e.created_at FROM eligible e WHERE NOT EXISTS(SELECT FROM blocked b WHERE b.id=e.id)
 ), verdict AS MATERIALIZED (
- SELECT v.target,v.privilege FROM public.authz_evaluate(ARRAY(SELECT ROW(c.id,'READ')::public.authz_demand FROM candidate c
-   UNION ALL SELECT ROW(i.scope,x.privilege)::public.authz_demand FROM input i,unnest('{READ,READ_META}'::public.authz_privilege[]) x(privilege)
-   WHERE i.scope IS NOT NULL),false) v(target,privilege,allowed,proofs)
+ SELECT v.privilege FROM public.authz_evaluate(ARRAY(SELECT ROW(i.scope,x.privilege)::public.authz_demand
+  FROM input i,unnest('{READ,READ_META}'::public.authz_privilege[]) x(privilege) WHERE i.scope IS NOT NULL),false) v(target,privilege,allowed,proofs)
  WHERE v.allowed
+), ranked AS MATERIALIZED (
+ SELECT row_number() OVER (ORDER BY c.created_at DESC,c.id DESC) AS pos,c.id,c.created_at FROM candidate c
+), cut AS MATERIALIZED (
+ -- the candidates up to the cursor, and the first span: the page from the cursor, or every candidate from the start for
+ -- the total and for a list without a page
+ SELECT (SELECT count(*) FROM ranked c WHERE (c.created_at,c.id)>=(i.after_at,i.after_id)) AS after,
+  CASE WHEN i.total OR i.page IS NULL THEN (SELECT count(*) FROM ranked) ELSE i.page END::bigint AS size FROM input i
+), chunk(k,hi,found,pos) AS (
+ -- the progress row (pos NULL) carries the decided span and the readable count; the readable candidates ride beside it
+ SELECT 0,CASE WHEN i.total THEN 0 ELSE x.after END,0::bigint,NULL::bigint FROM cut x,input i
+ UNION ALL
+ SELECT w.k+1,w.hi+(x.size<<w.k),w.found+count(d.pos) OVER (),d.pos
+ FROM chunk w CROSS JOIN cut x CROSS JOIN LATERAL (
+  SELECT NULL::bigint AS pos
+  UNION ALL
+  SELECT c.pos FROM public.authz_evaluate(ARRAY(SELECT ROW(y.id,'READ')::public.authz_demand FROM ranked y
+   WHERE y.pos>w.hi AND y.pos<=w.hi+(x.size<<w.k)),false) v(target,privilege,allowed,proofs) JOIN ranked c ON c.id=v.target WHERE v.allowed) d
+ WHERE w.pos IS NULL AND w.found<x.size AND w.hi<(SELECT count(*) FROM ranked)
 ), readable AS MATERIALIZED (
- SELECT c.id,c.created_at FROM candidate c JOIN verdict v ON v.target=c.id AND v.privilege='READ'
+ SELECT c.id,c.created_at,c.pos FROM chunk w JOIN ranked c ON c.pos=w.pos
 ), ordered AS MATERIALIZED (
- SELECT r.id,r.created_at FROM readable r,input i WHERE i.after_id IS NULL OR (r.created_at,r.id)<(i.after_at,i.after_id)
- ORDER BY r.created_at DESC,r.id DESC LIMIT (SELECT i.page FROM input i)
+ SELECT r.id,r.created_at FROM readable r WHERE r.pos>(SELECT after FROM cut) ORDER BY r.pos LIMIT (SELECT i.page FROM input i)
 ), page AS MATERIALIZED (
- SELECT EXISTS(SELECT FROM input i JOIN verdict v ON v.target=i.scope AND v.privilege='READ') AS scope_read,
-  EXISTS(SELECT FROM input i JOIN verdict v ON v.target=i.scope) AS scope_face,(SELECT count(*) FROM readable) AS total,
+ SELECT EXISTS(SELECT FROM verdict v WHERE v.privilege='READ') AS scope_read,EXISTS(SELECT FROM verdict) AS scope_face,
+  CASE WHEN (SELECT i.total FROM input i) THEN (SELECT count(*) FROM readable) ELSE 0 END AS total,
   ARRAY(SELECT r.id FROM ordered r ORDER BY r.created_at DESC,r.id DESC)::uuid[] AS ids,
   ARRAY(SELECT r.created_at FROM ordered r ORDER BY r.created_at DESC,r.id DESC)::timestamptz[] AS created
 ), slots AS (

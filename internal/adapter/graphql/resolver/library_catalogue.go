@@ -19,7 +19,8 @@ func (r *queryResolver) libraryCatalogue(ctx context.Context, filter model.Libra
 		return nil, domain.ErrUnavailable
 	}
 	query := app.LibraryCatalogueQuery{EntityType: map[model.LibraryItemType]string{model.LibraryItemTypeInnovationPack: "innovation_pack",
-		model.LibraryItemTypeInnovationHub: "innovation_hub"}[filter.ItemType], Admin: admin, Terms: filter.Terms}
+		model.LibraryItemTypeInnovationHub: "innovation_hub"}[filter.ItemType], Admin: admin, Terms: filter.Terms,
+		Total: selectsField(graphql.GetOperationContext(ctx), "totalCount", graphql.GetFieldContext(ctx).Field.Selections)}
 	if !admin {
 		query.Account = filter.Scope
 	}

@@ -20,14 +20,15 @@ func (s *Store) MembershipMembers(ctx context.Context, input app.MembershipListI
 		if input.ActorType != nil {
 			actorType = sqlc.NullAuthzEntityType{AuthzEntityType: sqlc.AuthzEntityType(*input.ActorType), Valid: true}
 		}
-		return membershipActorPage(bound.q.GetMembershipActors(ctx, sqlc.GetMembershipActorsParams{
+		rows, err := bound.q.GetMembershipActors(ctx, sqlc.GetMembershipActorsParams{
 			Resource: input.Resource, Role: role, ActorType: actorType, Terms: input.Terms,
-			AfterID: input.AfterID, AfterName: input.AfterName, PageSize: input.First,
-		}))
+			AfterID: input.AfterID, AfterName: input.AfterName, PageSize: input.First, WithTotal: input.Total,
+		})
+		return membershipActorPage(rows, err, input.Total)
 	})
 }
 
-func membershipActorPage(rows []sqlc.GetMembershipActorsRow, queryErr error) (*app.MembershipList, error) {
+func membershipActorPage(rows []sqlc.GetMembershipActorsRow, queryErr error, withTotal bool) (*app.MembershipList, error) {
 	if queryErr != nil {
 		return nil, mapErr(queryErr)
 	}
@@ -36,8 +37,10 @@ func membershipActorPage(rows []sqlc.GetMembershipActorsRow, queryErr error) (*a
 		if !row.Allowed {
 			return nil, domain.ErrForbidden
 		}
-		total := int(row.Total)
-		page.Total = &total
+		if withTotal {
+			total := int(row.Total)
+			page.Total = &total
+		}
 		if row.ActorID == nil {
 			continue
 		}

@@ -82,7 +82,7 @@ func TestCardMessageTextProbesFollowPageAndSelection(t *testing.T) {
 		{"unread counts", nil, false, false, 100, 0, 0, nil, []string{"unread"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inbox.PageLimit, inbox.WithMessageText = tc.limit, tc.text
+			inbox.PageLimit, inbox.Span, inbox.WithMessageText = tc.limit, tc.limit, tc.text
 			inbox.WithMessageMediaKind, inbox.Space, inbox.States = tc.media, tc.space, tc.states
 			rows, err := q.NotificationInbox(ctx, inbox)
 			require.NoError(t, err)
@@ -143,27 +143,29 @@ func TestContactBodyProbesFollowPageAndSelection(t *testing.T) {
 	inbox := sqlc.NotificationInboxParams{
 		Recipient: user.UserID, InboxDays: 90, InboxCap: 100, ContactSource: "contact.message.v1", Privilege: "READ",
 	}
+	// the contact scopes are read for the span's rows only: a page's, every kept row's when unpaged, none past a filter
 	for _, tc := range []struct {
 		name       string
 		limit      *int32
 		categories []string
 		payload    bool
 		wantRows   int
+		wantScopes int
 		wantBodies int
 	}{
-		{"empty page with payload", new(int32(11)), []string{"platform"}, true, 0, 0},
-		{"page without payload", new(int32(11)), nil, false, 11, 0},
-		{"page with payload", new(int32(11)), nil, true, 11, 10},
-		{"count and mark eligibility", nil, nil, false, 100, 0},
+		{"empty page with payload", new(int32(11)), []string{"platform"}, true, 0, 0, 0},
+		{"page without payload", new(int32(11)), nil, false, 11, 11, 0},
+		{"page with payload", new(int32(11)), nil, true, 11, 11, 10},
+		{"count and mark eligibility", nil, nil, false, 100, 100, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inbox.PageLimit, inbox.Categories, inbox.WithPayload = tc.limit, tc.categories, tc.payload
+			inbox.PageLimit, inbox.Span, inbox.Categories, inbox.WithPayload = tc.limit, tc.limit, tc.categories, tc.payload
 			rows, err := q.NotificationInbox(ctx, inbox)
 			require.NoError(t, err)
 			require.Len(t, rows, tc.wantRows)
 			reads := probe.messageProbes()
 			t.Logf("contact scope probes %.0f, contact body probes %.0f", reads["contact_scope_message"], reads["contact_body_message"])
-			require.Equal(t, float64(100), reads["contact_scope_message"])
+			require.Equal(t, float64(tc.wantScopes), reads["contact_scope_message"])
 			require.Equal(t, float64(tc.wantBodies), reads["contact_body_message"])
 			for i, row := range rows {
 				require.Equal(t, i < tc.wantBodies, row.HasContact)
@@ -219,7 +221,7 @@ func TestNotificationInboxReadsEachPurposeOnce(t *testing.T) {
 		{"unpaged", nil, 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inbox.PageLimit = tc.limit
+			inbox.PageLimit, inbox.Span = tc.limit, tc.limit
 			rows, err := q.NotificationInbox(ctx, inbox)
 			require.NoError(t, err)
 			require.Len(t, rows, tc.wantRows)

@@ -412,4 +412,9 @@ List fields use Relay-style connections: `edges { node, cursor }`, `pageInfo { h
   are plain lists without a cursor, so they stop at 500.
 - A cursor is opaque and bound to the whole request and the acting identity; a cursor reused with different arguments or by another actor is invalid.
 - Pages are never short for authorization reasons: rows the caller may not see are skipped before the page is cut. If a walk would end before it can fill a page within its visit budget, the read is refused as unavailable rather than returning a partial page.
+- `spaceEvents`, `myTasks`, `library` (packs, hubs and templates) and `files` check access only for the rows the page needs.
+  The statement orders the candidates after the cursor and checks them in spans: first `first`+1 rows, then twice as many
+  as the span before, until the page is full or no candidates are left. A `totalCount` costs a check of every candidate,
+  so the statement runs it only when the request selects `totalCount`. It then checks all candidates in one span and cuts
+  the page from those results.
 - `Post.responses` is itself a connection, with filters for stage, lane and the caller's own responses and an `order` of `MANUAL`, `NEWEST`, `OLDEST` or `MOST_ACTIVE`.

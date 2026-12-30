@@ -33,6 +33,7 @@ type ActorAdminFilter struct {
 	OldestFirst                           bool
 	PlatformRole, DiscoveryScope          *string
 	HasAccount, Listed, CanAcceptTransfer *bool
+	Total                                 bool // totalCount is selected: the listing statement counts the cursor-free matches
 }
 
 // ActorAdminCursor keys ordinary admin results by handle and explicit admin pages by creation time.

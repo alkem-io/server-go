@@ -569,9 +569,11 @@ FROM entity e WHERE e.id=sqlc.arg(resource)::uuid;
 -- name: StorageFiles :many
 -- The Storage tab (files): the live files whose bucket an entity of the resource's scope owns (its subtree,
 -- a subspace's only when asked), each listed when the bound actor may read it or administers its bucket (the one file
--- verdict), in upload order after the cursor, with the listed total (one row without a file when the page is empty). A file
--- a document carries as its content or an attestation as its payload is not a user-facing file (legacy isUserFacingDocument,
--- storage.bucket.service.ts:749-757; deleteFile answers it absent).
+-- verdict, decided before the page boundary in chunks of page_size after the cursor doubling until the page is full or the
+-- files end; with the listed total asked, every file in one span), in upload order after the cursor, with the listed total
+-- only when asked (one row without a file when the page is empty). A file a document carries as its content or an
+-- attestation as its payload is not a user-facing file (legacy isUserFacingDocument, storage.bucket.service.ts:749-757;
+-- deleteFile answers it absent).
 WITH RECURSIVE scope AS (
  SELECT e.id FROM entity e WHERE e.id=sqlc.arg(resource)::uuid
  UNION ALL
@@ -581,25 +583,36 @@ WITH RECURSIVE scope AS (
  SELECT f.id,f.bucket_id,f.mime,f.size,f.name,f.created_by,f.created_at FROM scope s JOIN file f ON f.bucket_id=s.id
  WHERE NOT EXISTS(SELECT FROM document d WHERE d.content_file_id=f.id)
   AND NOT EXISTS(SELECT FROM attestation a WHERE a.payload_file_id=f.id)
-), access AS MATERIALIZED (
- SELECT a.id,a.can_read,a.can_read_upload_metadata,a.can_admin
- FROM public.file_access_set(bound_actor(),ARRAY(SELECT c.id FROM candidates c)) AS a(id,can_read,can_read_upload_metadata,can_admin)
-), listed AS MATERIALIZED (
- SELECT c.id,c.bucket_id,c.mime,c.size,c.name,c.created_by,c.created_at,a.can_read_upload_metadata,a.can_admin
- FROM candidates c JOIN access a ON a.id=c.id WHERE a.can_read OR a.can_admin
+), ranked AS MATERIALIZED (
+ SELECT row_number() OVER (ORDER BY c.created_at,c.id) AS pos,c.* FROM candidates c
+), cut AS MATERIALIZED (
+ -- the files up to the cursor, and the first span: page_size from the cursor, or every file from the start for the total
+ SELECT (SELECT count(*) FROM ranked r WHERE (r.created_at,r.id)<=(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid)) AS after,
+  CASE WHEN sqlc.arg(total)::boolean THEN (SELECT count(*) FROM ranked) ELSE sqlc.arg(page_size)::integer END::bigint AS size
+), chunk(k,hi,found,pos,can_name,can_admin) AS (
+ -- the progress row (pos NULL) carries the decided span and the listed count; the listed files ride beside it
+ SELECT 0,CASE WHEN sqlc.arg(total)::boolean THEN 0 ELSE x.after END,0::bigint,NULL::bigint,false,false FROM cut x
+ UNION ALL
+ SELECT w.k+1,w.hi+(x.size<<w.k),w.found+count(d.pos) OVER (),d.pos,d.can_name,d.can_admin
+ FROM chunk w CROSS JOIN cut x CROSS JOIN LATERAL (
+  SELECT NULL::bigint AS pos,false AS can_name,false AS can_admin
+  UNION ALL
+  SELECT r.pos,a.can_read_upload_metadata,a.can_admin FROM public.file_access_set(bound_actor(),ARRAY(SELECT y.id FROM ranked y
+   WHERE y.pos>w.hi AND y.pos<=w.hi+(x.size<<w.k))) AS a(id,can_read,can_read_upload_metadata,can_admin)
+  JOIN ranked r ON r.id=a.id WHERE a.can_read OR a.can_admin) d
+ WHERE w.pos IS NULL AND w.found<x.size AND w.hi<(SELECT count(*) FROM ranked)
 )
 SELECT (p.id IS NOT NULL)::boolean AS listed,COALESCE(p.id,'00000000-0000-0000-0000-000000000000')::uuid AS id,
  COALESCE(p.bucket_id,'00000000-0000-0000-0000-000000000000')::uuid AS bucket_id,COALESCE(p.mime,'')::text AS mime,
  COALESCE(p.size,0)::bigint AS size,COALESCE(p.name,'')::text AS name,p.created_by,
  COALESCE(p.created_at,'epoch')::timestamptz AS created_at,COALESCE(p.can_name,false)::boolean AS can_name,
  COALESCE(p.can_admin,false)::boolean AS can_admin,COALESCE(p.owner_managed,false)::boolean AS owner_managed,
- (SELECT count(*) FROM listed)::bigint AS total
+ CASE WHEN sqlc.arg(total)::boolean THEN (SELECT count(*) FROM chunk w WHERE w.pos IS NOT NULL) ELSE 0 END::bigint AS total
 FROM (SELECT 1) one LEFT JOIN LATERAL (
- SELECT l.id,l.bucket_id,l.mime,l.size,l.name,l.created_by,l.created_at,l.can_read_upload_metadata AS can_name,l.can_admin,
-  EXISTS(SELECT FROM message m WHERE m.media_file_id=l.id) AS owner_managed
- FROM listed l
- WHERE sqlc.narg(after_at)::timestamptz IS NULL OR (l.created_at,l.id)>(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid)
- ORDER BY l.created_at,l.id LIMIT sqlc.arg(page_size)::int
+ SELECT r.id,r.bucket_id,r.mime,r.size,r.name,r.created_by,r.created_at,w.can_name,w.can_admin,
+  EXISTS(SELECT FROM message m WHERE m.media_file_id=r.id) AS owner_managed
+ FROM chunk w JOIN ranked r ON r.pos=w.pos WHERE r.pos>(SELECT after FROM cut)
+ ORDER BY r.pos LIMIT sqlc.arg(page_size)::int
 ) p ON true
 ORDER BY p.created_at,p.id;
 

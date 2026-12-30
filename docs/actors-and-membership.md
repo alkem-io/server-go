@@ -196,6 +196,8 @@ Seeded roles on the main resource types:
 
 Reads: `members(resource, ...)` pages the holders, `rolePolicies(resource)` returns the limits and current holder counts per role and actor type, and `candidates(resource, role, entry)` lists the actors a role could be given to directly (`DIRECT`) or invited to (`INVITE`).
 
+`members` checks a holder's `READ_META` only for the holders its page needs: in name order after the cursor, first `first`+1 holders, then twice as many as the span before, until the page is full or no holders are left. A holder whose face the caller may not read never takes a slot. Its `totalCount` checks every holder, so the statement runs it only when the request selects `totalCount`.
+
 #### Organization role-limit errors
 
 Read the GraphQL error code from `extensions.code`. Each refusal also returns the lowercase role name in `extensions.role` and the numeric holder limit in `extensions.limit`. The table shows the default limits.
@@ -266,7 +268,7 @@ On spaces, the application form and membership preview use `READ_META`, the lega
 
 Acceptance grants the entry role, then each extra role. An extra role that cannot be granted is recorded in `withheld_roles` with a reason (`role_limits`, `standing_lost`, `self_offer`, `offerer_deleted`) and the acceptance still succeeds. On an organization the offered extra roles are granted only while the offering actor still holds `INVITE` on it (its admins and owners, and Support); otherwise they are withheld as `standing_lost`. On an organization, the admins' "invitation accepted" e-mail and in-app notice (`withheld_roles` in its payload) name each withheld role. The seeded rules give the accept privilege to the admins of the invited actor's account: a user for itself, an organization's admins and owners for the organization.
 
-`resendInvitation(id)` sends a pending email invitation again, under `INVITE` and a per recipient rate limit. `requests(resource | actor, state)` pages readable requests. By default, applications in `new`, `approving`, `approved` or `rejected` and invitations in `invited`, `accepting`, `accepted` or `rejected` remain visible. Archived and cancelled requests are omitted from both the page and the total. An explicit `state` selects that state under the same read permissions.
+`resendInvitation(id)` sends a pending email invitation again, under `INVITE` and a per recipient rate limit. `requests(resource | actor, state)` pages readable requests. By default, applications in `new`, `approving`, `approved` or `rejected` and invitations in `invited`, `accepting`, `accepted` or `rejected` remain visible. Archived and cancelled requests are omitted from both the page and the total. An explicit `state` selects that state under the same read permissions. Each request's `READ` and its resource's `READ_META` are checked in the same doubling spans as `members`, newest first, only for the requests the page needs; the total checks every request and runs only when `totalCount` is selected.
 
 Parking an applicant rejects and archives their pending application, preserving the row. Scrub clears the application's answers, email and message.
 
@@ -380,6 +382,8 @@ Administrative operations and the privilege each one checks:
 | `setPromotion(id, promote)` | `PLATFORM_PROMOTE_MANAGE` |
 | `mintApiKey` for an actor | `ACTOR_API_KEY_MINT` on that actor |
 | `auditEntries(...)` | `PLATFORM_AUDIT_READ` |
+
+The admin listing's `canAcceptTransfer` filter checks `TRANSFER_RESOURCE_ACCEPT` only on the accounts of the actors its page needs, in the same doubling spans as `members`; its `totalCount` checks every match's account and runs only when selected. `actors(filter: {ids})` faces a batch that fits its page at once; a larger batch is ordered by creation time and faced in those spans, so an actor whose face the caller may not read never takes a slot.
 
 Promotion is a boolean fact named `promote` on a space, an innovation pack or a virtual contributor (`PromotionService` in `internal/app/promotion.go`). Discovery listings show promoted items first. Every successful `setPromotion` call writes an audit entry, including a call that sets the value it already had. The `promote` field reads as null for a caller without the privilege.
 

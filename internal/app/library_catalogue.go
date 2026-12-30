@@ -12,12 +12,14 @@ import (
 )
 
 // LibraryCatalogueQuery is one innovation library page of packs or hubs: the public library, or with Admin the
-// platform admin list (013 F042), or an account's discovery-filtered packs; the terms and keyset after the cursor.
+// platform admin list (013 F042), or an account's discovery-filtered packs; the terms and keyset after the cursor, and
+// Total when the exact total is selected.
 type LibraryCatalogueQuery struct {
 	EntityType      string
 	Admin           bool
 	Account         *uuid.UUID
 	Terms           []string
+	Total           bool
 	AfterUnpromoted *bool
 	AfterAt         *time.Time
 	AfterID         *uuid.UUID

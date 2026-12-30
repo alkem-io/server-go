@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -51,6 +52,7 @@ type DirectoryPage struct {
 type ActorDirectory struct {
 	Repo interface {
 		DirectoryActors(ctx context.Context, query DirectoryQuery) (bool, []DirectoryCursor, error)
+		DirectoryActorKeys(ctx context.Context, ids []uuid.UUID, query DirectoryQuery) ([]uuid.UUID, error)
 		PlatformFieldReader
 	}
 	Reader       SubtreeRepository
@@ -106,34 +108,44 @@ func (d *ActorDirectory) Actors(ctx context.Context, ids []uuid.UUID, types []st
 	return page, nil
 }
 
+// actorFacesByID faces a batch that fits its page at once. A larger batch is ordered by its creation keys first and faced
+// in spans of the page size doubling until the page is full or the ids end, each face deciding its own row.
 func (d *ActorDirectory) actorFacesByID(ctx context.Context, ids []uuid.UUID, query DirectoryQuery, selection SpaceSelection) (*DirectoryPage, error) {
-	page := &DirectoryPage{HasPrevious: query.After != nil}
+	page := &DirectoryPage{HasPrevious: query.After != nil, Headers: BootDocument{}}
 	if len(ids) == 0 {
 		return page, nil
-	}
-	err := d.Reader.WithReadScope(ctx, func(ctx context.Context) (err error) {
-		page.Headers, err = faceBatch(ctx, d.Repo, d.Reader, nil, ids, selection)
-		return err
-	})
-	if err != nil {
-		return nil, err
 	}
 	compare := func(a, b DirectoryCursor) int {
 		return cmp.Or(a.At.Compare(b.At), slices.Compare(a.ID[:], b.ID[:]))
 	}
-	for _, id := range ids {
-		h := page.Headers.Actor(id)
-		if h == nil || !h.OwnIdentity && !h.FaceVisible() || query.Types != nil && !slices.Contains(query.Types, h.Type) {
-			continue
+	err := d.Reader.WithReadScope(ctx, func(ctx context.Context) (err error) {
+		if len(ids) >= int(query.Limit) {
+			if ids, err = d.Repo.DirectoryActorKeys(ctx, ids, query); err != nil {
+				return err
+			}
 		}
-		row := DirectoryCursor{At: h.CreatedAt, ID: id}
-		if query.After == nil || compare(row, *query.After) > 0 {
-			page.Rows = append(page.Rows, row)
+		for hi, span := 0, int(query.Limit); hi < len(ids) && len(page.Rows) < int(query.Limit); hi, span = hi+span, span*2 {
+			part := ids[hi:min(hi+span, len(ids))]
+			faces, err := faceBatch(ctx, d.Repo, d.Reader, nil, part, selection)
+			if err != nil {
+				return err
+			}
+			maps.Copy(page.Headers, faces)
+			for _, id := range part {
+				h := faces.Actor(id)
+				if h == nil || !h.OwnIdentity && !h.FaceVisible() || query.Types != nil && !slices.Contains(query.Types, h.Type) {
+					continue
+				}
+				if row := (DirectoryCursor{At: h.CreatedAt, ID: id}); query.After == nil || compare(row, *query.After) > 0 {
+					page.Rows = append(page.Rows, row)
+				}
+			}
 		}
-	}
-	slices.SortFunc(page.Rows, compare)
-	page.Rows = slices.Compact(page.Rows)
-	page.HasNext = len(page.Rows) >= int(query.Limit)
-	page.Rows = page.Rows[:min(len(page.Rows), int(query.Limit)-1)]
-	return page, nil
+		slices.SortFunc(page.Rows, compare)
+		page.Rows = slices.Compact(page.Rows)
+		page.HasNext = len(page.Rows) >= int(query.Limit)
+		page.Rows = page.Rows[:min(len(page.Rows), int(query.Limit)-1)]
+		return nil
+	})
+	return page, err
 }

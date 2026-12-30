@@ -5,7 +5,14 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
+
+var _ app.HierarchyTreeRepository = (*Store)(nil)
 
 // NativeHierarchy implements app.NativeHierarchyRepository over entity_subtree.
 func (s *Store) NativeHierarchy() *NativeHierarchyRepo { return &NativeHierarchyRepo{s: s} }
@@ -23,5 +30,58 @@ func (r *NativeHierarchyRepo) ProjectedDescendants(ctx context.Context, roots []
 			out[row.Root] = append(out[row.Root], row.ID)
 		}
 		return out, nil
+	})
+}
+
+// HierarchySpaces reads the root's frame as the bound actor sees it; an unreadable root has no row.
+func (s *Store) HierarchySpaces(ctx context.Context, actor, root uuid.UUID, anchor *uuid.UUID) ([]app.HierarchyNode, error) {
+	if bound := app.VerdictActor(ctx); bound == uuid.Nil || bound != actor {
+		return nil, domain.ErrForbidden
+	}
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.HierarchyNode, error) {
+		rows, err := bound.q.NativeHierarchySpaces(ctx, sqlc.NativeHierarchySpacesParams{
+			RootID: root, AnchorID: anchor, Anonymous: actor == entity.AnonymousActorID, SpaceTypes: bound.registry.matrixSpaceTypes,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read hierarchy spaces: %w", mapErr(err))
+		}
+		nodes := make([]app.HierarchyNode, len(rows))
+		for i, row := range rows {
+			nodes[i] = app.HierarchyNode{ID: row.ID, SpaceParent: row.SpaceParent, CreatedAt: row.CreatedAt, IsSpace: row.IsSpace,
+				IsRoot: row.IsRoot, Projected: row.Projected, Readable: row.Readable, Joined: row.Joined}
+		}
+		return nodes, nil
+	})
+}
+
+// HierarchyRooms reads one span of the groups' rooms with their visibility.
+func (s *Store) HierarchyRooms(ctx context.Context, query app.HierarchyRoomsQuery) ([]app.HierarchyNode, error) {
+	if bound := app.VerdictActor(ctx); bound == uuid.Nil || bound != query.ActorID || len(query.Groups) != len(query.Owners) {
+		return nil, domain.ErrForbidden
+	}
+	params := sqlc.NativeHierarchyRoomsParams{Groups: query.Groups, Owners: make([]int64, len(query.Owners))}
+	for i, owner := range query.Owners {
+		params.Owners[i] = int64(owner)
+	}
+	if after := query.After; after != nil {
+		owner := int64(after.Owner)
+		params.AfterOwner, params.AfterCreated, params.AfterID = &owner, &after.CreatedAt, &after.ID
+	}
+	if query.Limit > 0 {
+		span := int64(query.Limit)
+		params.Span = &span
+	}
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.HierarchyNode, error) {
+		params.SpaceTypes = bound.registry.matrixSpaceTypes
+		rows, err := bound.q.NativeHierarchyRooms(ctx, params)
+		if err != nil {
+			return nil, fmt.Errorf("read hierarchy rooms: %w", mapErr(err))
+		}
+		nodes := make([]app.HierarchyNode, len(rows))
+		for i, row := range rows {
+			nodes[i] = app.HierarchyNode{ID: row.ID, CreatedAt: row.CreatedAt, Owner: int(row.Owner), Projected: true,
+				Readable: row.Visible, Joined: row.Visible}
+		}
+		return nodes, nil
 	})
 }

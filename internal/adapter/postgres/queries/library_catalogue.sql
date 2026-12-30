@@ -3,9 +3,11 @@
 -- 202-223 at 77fb57b60): the listed ones whose discovery scope is public that the caller may READ, promoted first (the
 -- promote fact), then newest; with admin, the platform admin list: every one of the type, newest first,
 -- admitted by the type's declared admin list privilege on the platform (legacy
--- platform.admin.resolver.fields.ts:105-150). Each term in the display name, the description or a tag; the exact total and
--- the page after the (unpromoted, created_at, id) cursor. The page's values come from the shared reader by id.
-WITH gate AS MATERIALIZED (
+-- platform.admin.resolver.fields.ts:105-150). Each term in the display name, the description or a tag; the page after the
+-- (unpromoted, created_at, id) cursor, each candidate's verdict deciding it before the page boundary in chunks of the page
+-- after the cursor doubling until the page is full or the candidates end, and the exact total only when asked (every
+-- candidate decided in one span). The page's values come from the shared reader by id.
+WITH RECURSIVE gate AS MATERIALIZED (
  SELECT v.allowed FROM entity_type_config c,
   public.authz_evaluate(ARRAY[ROW(public.platform_id(),c.admin_list_privilege)::public.authz_demand],false) v(target,privilege,allowed,proofs)
  WHERE sqlc.arg(admin)::boolean AND c.entity_type=sqlc.arg(entity_type)::public.authz_entity_type
@@ -47,20 +49,33 @@ WITH gate AS MATERIALIZED (
    AND NOT EXISTS(SELECT FROM label l JOIN choice v ON v.id=l.value_id JOIN choice_set cs ON cs.id=v.choice_set_id
     JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='tags'
     WHERE l.entity_id=k.id AND v.value ILIKE '%'||term||'%'))
-), readable AS MATERIALIZED (
- SELECT c.id,c.created_at,c.unpromoted FROM candidate c WHERE sqlc.arg(admin)::boolean
- UNION ALL SELECT c.id,c.created_at,c.unpromoted FROM candidate c
- JOIN public.authz_evaluate(ARRAY(SELECT ROW(x.id,CASE WHEN sqlc.narg(account)::uuid IS NULL THEN 'READ' ELSE 'READ_META' END
-  )::public.authz_demand FROM candidate x WHERE NOT sqlc.arg(admin)::boolean),false)
-  v(target,privilege,allowed,proofs) ON v.target=c.id AND v.allowed
+), ranked AS MATERIALIZED (
+ SELECT row_number() OVER (ORDER BY c.unpromoted,c.created_at DESC,c.id DESC) AS pos,c.id,c.created_at,c.unpromoted FROM candidate c
+), cut AS MATERIALIZED (
+ -- the candidates up to the cursor, and the first span: the page from the cursor, or every candidate from the start for the total
+ SELECT (SELECT count(*) FROM ranked c WHERE sqlc.narg(after_id)::uuid IS NOT NULL AND NOT (c.unpromoted>sqlc.narg(after_unpromoted)::boolean
+   OR c.unpromoted=sqlc.narg(after_unpromoted)::boolean AND (c.created_at,c.id)<(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid))) AS after,
+  CASE WHEN sqlc.arg(total)::boolean THEN (SELECT count(*) FROM ranked) ELSE sqlc.arg(page)::integer END::bigint AS size
+), chunk(k,hi,found,pos) AS (
+ -- the progress row (pos NULL) carries the decided span and the readable count; the admin list's rows need no verdict
+ SELECT 0,CASE WHEN sqlc.arg(total)::boolean THEN 0 ELSE x.after END,0::bigint,NULL::bigint FROM cut x
+ UNION ALL
+ SELECT w.k+1,w.hi+(x.size<<w.k),w.found+count(d.pos) OVER (),d.pos
+ FROM chunk w CROSS JOIN cut x CROSS JOIN LATERAL (
+  SELECT NULL::bigint AS pos
+  UNION ALL
+  SELECT c.pos FROM ranked c WHERE sqlc.arg(admin)::boolean AND c.pos>w.hi AND c.pos<=w.hi+(x.size<<w.k)
+  UNION ALL
+  SELECT c.pos FROM public.authz_evaluate(ARRAY(SELECT ROW(y.id,CASE WHEN sqlc.narg(account)::uuid IS NULL THEN 'READ' ELSE 'READ_META' END
+   )::public.authz_demand FROM ranked y WHERE NOT sqlc.arg(admin)::boolean AND y.pos>w.hi AND y.pos<=w.hi+(x.size<<w.k)),false)
+   v(target,privilege,allowed,proofs) JOIN ranked c ON c.id=v.target WHERE v.allowed) d
+ WHERE w.pos IS NULL AND w.found<x.size AND w.hi<(SELECT count(*) FROM ranked)
 ), page AS MATERIALIZED (
- SELECT r.id,r.created_at,r.unpromoted FROM readable r
- WHERE sqlc.narg(after_id)::uuid IS NULL OR r.unpromoted>sqlc.narg(after_unpromoted)::boolean
-  OR r.unpromoted=sqlc.narg(after_unpromoted)::boolean AND (r.created_at,r.id)<(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid)
- ORDER BY r.unpromoted,r.created_at DESC,r.id DESC LIMIT sqlc.arg(page)::integer
+ SELECT c.id,c.created_at,c.unpromoted FROM chunk w JOIN ranked c ON c.pos=w.pos WHERE c.pos>(SELECT after FROM cut)
+ ORDER BY c.pos LIMIT sqlc.arg(page)::integer
 )
 SELECT COALESCE((SELECT allowed FROM gate),NOT sqlc.arg(admin)::boolean)::boolean AS admitted,
- (SELECT count(*) FROM readable)::integer AS total,
+ CASE WHEN sqlc.arg(total)::boolean THEN (SELECT count(*) FROM chunk w WHERE w.pos IS NOT NULL) ELSE 0 END::integer AS total,
  ARRAY(SELECT p.id FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::uuid[] AS ids,
  ARRAY(SELECT p.created_at FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::timestamptz[] AS created,
  ARRAY(SELECT p.unpromoted FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::boolean[] AS unpromoted;

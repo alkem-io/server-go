@@ -396,12 +396,12 @@ func (t *membershipTx) RetireRequestGrants(ctx context.Context, request uuid.UUI
 	return err
 }
 
-// MembershipRequestsPage reads one keyed page of the requests the caller may READ under its key, the readable total and
-// the key's admission.
+// MembershipRequestsPage reads one keyed page of the requests the caller may READ under its key, the key's admission and,
+// when in.Total asks for it, the readable total.
 func (s *Store) MembershipRequestsPage(ctx context.Context, in app.RequestPageInput) (bool, int, []uuid.UUID, error) {
 	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.MembershipRequestsPageRow, error) {
 		return bound.q.MembershipRequestsPage(ctx, sqlc.MembershipRequestsPageParams{State: in.State, Resource: in.Resource, Actor: in.Actor,
-			AfterCreated: in.AfterCreated, AfterID: in.AfterID, PageSize: in.Limit})
+			AfterCreated: in.AfterCreated, AfterID: in.AfterID, PageSize: in.Limit, WithTotal: in.Total})
 	})
 	if err != nil || len(rows) == 0 {
 		return false, 0, nil, mapErr(err)

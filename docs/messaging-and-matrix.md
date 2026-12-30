@@ -42,6 +42,15 @@ Matrix clients see a tree of spaces and rooms. The server computes that tree fro
 
 The projection query is `internal/adapter/postgres/queries/native_projection.sql`. Hierarchy, room state and search read this graph room by room under the reader's current `READ`; sync serves only the reader's conversations and the rooms the client names (see [Sync](#sync)).
 
+`GET /v1/rooms/{roomId}/hierarchy` serves the tree below a root breadth first, each space's children in creation order, at most 500 rooms a page (a larger `limit` gets 500 and a `next_batch`). A page reads only what it serves (`internal/adapter/postgres/queries/native_hierarchy.sql`):
+
+- **Frame.** One statement reads the root and the Matrix spaces below it, each with the nearest space above it, and asks `READ` for those alone. A space the reader cannot see is skipped: its rooms and subspaces hang under the nearest visible space above it.
+- **Rooms.** The next page continues from its anchor, the last room served, level by level. A level's rooms are read for its parents from the anchor's position on, in hierarchy order, and cut to a span before any verdict: `READ` is asked for the span alone. When the span holds rooms the reader cannot see, the next span is twice as long. A room the reader cannot read takes no slot.
+- **Children.** A space on the page lists every visible child in its `children_state`, so its children are read in full once, and the page is served from that list when it continues into them.
+- **Rows.** Names, topics and avatars come from the projection of the served rooms alone; the membership verdict is read for them and their listed children.
+
+An anchor that is no longer a visible room of the hierarchy, or now lies below `max_depth`, is refused with `400 M_INVALID_PARAM` and the client starts again.
+
 ## Participants
 
 Who is in a room depends on the kind of room.
@@ -192,6 +201,12 @@ Only `mxc://` URIs of the configured server are accepted. A room's storage bucke
 
 `GET /rooms/{roomId}/messages` pages a room's timeline in either direction, at most 1,000 events per page. The companion routes return a single event, an event with its surrounding context, the relations of an event (up to three levels deep), and a room's thread roots ordered by latest reply.
 
+The relation and thread routes read only the page they serve, at most 500 events. A larger `limit` gets 500 events and a `next_batch`.
+
+- **Relations.** Each requested relation type is read from its own index, starting at the `from` position and stopping at the page: thread replies by their root, annotations and edits by their target and type. This covers one level (`recurse` absent or false) and `recurse=true` limited to `m.thread`. A thread root is always a top-level message, so the deeper levels hold only annotations and edits.
+- **Recursion with annotations or edits.** `recurse=true` that also asks for annotations or edits still reads the event's whole relation tree, up to three levels. An annotation can target the oldest reply at any time, so the newest ones can be found only through every node above them.
+- **Threads.** The list walks the room's thread replies newest first in their own index (`idx_message_thread_reply`), starting at the `from` position. It keeps a reply when that reply is its root's newest unredacted reply, and stops when the page is full. The room's other messages are never read. With `include=participated`, the walk skips roots the reader took no part in and goes on until the page is full.
+
 Pagination tokens are opaque envelopes signed with an HMAC key (`MATRIX_SYNC_TOKEN_KEY`). A history token is bound to the actor and the room it was issued for and is rejected anywhere else. Every page is authorized again at read time; holding a token grants nothing.
 
 ### Message search
@@ -224,6 +239,8 @@ Every session, the platform web client's and a bearer client's alike, syncs one 
 - The position (`next_batch`, `pos`) records the named rooms. A request naming a different set starts again from an initial sync instead of reporting rooms as left.
 - Sliding subscriptions are not recorded. When a subscription ends, the connection keeps the room it was sent: the room leaves the lists and gets no further updates until it is subscribed or named again. A removal is sent only when the reader loses access.
 - `GET /v3/joined_rooms`, the `m.direct` account data and a message search without a room filter cover the conversations alone. Reads of a room by ID (history, events, relations, state, hierarchy, a search filtered to rooms) are not limited by the set; each is authorized on its own.
+
+A sliding list's `ranges` are windows over the set, newest activity first, the room ID breaking ties. A list's `count` covers every room of the set that matches its filters, `m.direct` names every direct room, and a long poll wakes on every room, so one statement (`NativeSyncListRooms`, `internal/adapter/postgres/queries/native_sync_list.sql`) reads each room of the set with only what the lists need: the `READ` verdict and the joined rule, the room type, the direct peer and the latest timeline activity. Lists are filtered, ordered and windowed from those rows. Everything else is read for the rooms inside the windows and the subscriptions alone: the projection (name, topic, avatar, space edges), heroes and summaries, timelines, read markers, rosters and unread counts. A window has no maximum: a range has no continuation, so a shorter answer would lose rooms for good.
 
 The sync position is a PostgreSQL snapshot, not a counter. Each response's `next_batch` seals the database's system identifier, its recovery timeline and `pg_current_snapshot()`. The next request returns the messages whose writing transaction (`message.tx`) was not visible in that snapshot. This is why each message records its `xid8`: a transaction that commits late is still delivered, because visibility, not insertion order, decides what is new. If the token comes from a different database cluster or timeline, the server answers with a full state reset instead of an incremental page.
 

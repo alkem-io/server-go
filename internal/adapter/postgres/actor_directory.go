@@ -33,6 +33,18 @@ func (s *Store) DirectoryActors(ctx context.Context, query app.DirectoryQuery) (
 	return rows[0].Allowed, page, nil
 }
 
+// DirectoryActorKeys orders an ID batch above its page by creation key after the cursor (actors(filter.ids)).
+func (s *Store) DirectoryActorKeys(ctx context.Context, ids []uuid.UUID, query app.DirectoryQuery) ([]uuid.UUID, error) {
+	params := sqlc.DirectoryActorKeysParams{Ids: ids, Types: query.Types}
+	if query.After != nil {
+		params.AfterAt, params.AfterID = &query.After.At, &query.After.ID
+	}
+	keys, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]uuid.UUID, error) {
+		return bound.q.DirectoryActorKeys(ctx, params)
+	})
+	return keys, mapErr(err)
+}
+
 func (s *Store) RoomMentionCandidates(ctx context.Context, room uuid.UUID, prefix string, after *app.DirectoryCursor, limit int32) (bool, []app.RoomMentionCandidate, error) {
 	params := sqlc.RoomMentionCandidatesParams{
 		Room: room, Prefix: prefix, PageSize: limit, ActorKinds: s.deployment.Matrix.MentionableActorKinds,

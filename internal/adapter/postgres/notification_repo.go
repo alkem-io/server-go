@@ -107,7 +107,7 @@ type notificationDraft struct {
 	app.NotificationDelivery
 }
 
-func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.OutboxEvent, origin string, occurredAt time.Time, fixedEmail bool, purposeFilter string) ([]sqlc.NotificationRecipientDecisionsRow, map[uuid.UUID]notificationPurposePlan, error) {
+func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.OutboxEvent, origin string, occurredAt time.Time, fixedEmail bool, purposeFilter string, span *recipientSpan) ([]sqlc.NotificationRecipientDecisionsRow, map[uuid.UUID]notificationPurposePlan, error) {
 	purposes, err := s.q.NotificationEventPurposes(ctx, event.Kind)
 	if err != nil {
 		return nil, nil, err
@@ -155,8 +155,10 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	}
 	selectorsJSON, _ := json.Marshal(selectors)
 	rows, err := s.q.NotificationRecipientDecisions(ctx, sqlc.NotificationRecipientDecisionsParams{
+		After: span.After, Span: span.Limit,
 		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
 	})
+	span.read(rows)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -300,7 +302,7 @@ func (s *BoundStore) projectNotifications(ctx context.Context, source sqlc.Begin
 	}
 	event := kind.OutboxEvent{Kind: source.Kind, AggregateID: source.AggregateID, Payload: payload}
 	route := kind.NotificationEmailForSource(event.Kind)
-	rows, plans, err := s.notificationDecisions(ctx, event, origin, source.CreatedAt, route != nil, "")
+	rows, plans, err := s.notificationDecisions(ctx, event, origin, source.CreatedAt, route != nil, "", &recipientSpan{})
 	var fixed []kind.FixedEmailDraft
 	if err == nil && route != nil {
 		fixed, err = route(ctx, event, source.ID, source.CreatedAt, origin, s, s.notificationFaces)
@@ -760,13 +762,33 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 	return err
 }
 
+// notificationInbox reads a page in spans of the kept rows after the cursor, the first as long as the page and each next
+// twice the last, after the last row read, until the page holds its rows or the kept rows end: only the rows a page
+// needs are source-checked, and a row the reader may not read never takes a slot. An unpaged read is one span of all.
 func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]sqlc.NotificationInboxRow, error) {
-	rows, err := s.q.NotificationInbox(ctx, sqlc.NotificationInboxParams{
+	params := sqlc.NotificationInboxParams{
 		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()), ContactSource: kind.ContactNotificationSourceKind,
-		PageLimit: query.Limit, Categories: query.Categories, States: query.States, Space: query.Space, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
+		PageLimit: query.Limit, Span: query.Limit, Categories: query.Categories, States: query.States, Space: query.Space, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
 		WithMessageMediaKind: query.MessageMediaKind, WithPayload: query.Payload,
-	})
-	return rows, mapErr(err)
+	}
+	var page []sqlc.NotificationInboxRow
+	for {
+		rows, err := s.q.NotificationInbox(ctx, params)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		for _, row := range rows {
+			if row.Listed && (query.Limit == nil || len(page) < int(*query.Limit)) {
+				page = append(page, row)
+			}
+		}
+		if params.Span == nil || len(rows) < int(*params.Span) || len(page) == int(*query.Limit) {
+			return page, nil
+		}
+		last := rows[len(rows)-1]
+		need := *query.Limit - int32(len(page)) // #nosec G115 -- the page holds fewer rows than its int32 size here.
+		params.AfterCreated, params.AfterID, params.PageLimit, params.Span = &last.CreatedAt, &last.ID, &need, new(*params.Span*2)
+	}
 }
 
 func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]app.NotificationRow, error) {

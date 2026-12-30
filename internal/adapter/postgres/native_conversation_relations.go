@@ -46,18 +46,26 @@ func (s *Store) ReadConversationRelations(ctx context.Context, req app.Conversat
 		if len(req.Kinds) == 0 {
 			return nil, nil
 		}
-		rows, err := b.q.NativeSyncEventRelations(ctx, sqlc.NativeSyncEventRelationsParams{
-			RoomID: req.Room, EventID: req.Event, Depth: min(max(req.Depth, 1), app.MaxRelationDepth),
-			Forward: req.Forward, FromTs: req.From, Kinds: req.Kinds, PageSize: size,
-		})
-		if err != nil {
-			return nil, err
+		var picks []conversationEventEdge
+		depth := min(max(req.Depth, 1), app.MaxRelationDepth)
+		// A thread root is a top-level message, so below the first level there are only annotations and edits.
+		if depth > 1 && slices.ContainsFunc(req.Kinds, func(kind string) bool { return kind != "thread" }) {
+			rows, err := b.q.NativeSyncEventRelationTree(ctx, sqlc.NativeSyncEventRelationTreeParams{
+				RoomID: req.Room, EventID: req.Event, Depth: depth,
+				Forward: req.Forward, FromTs: req.From, Kinds: req.Kinds, PageSize: size,
+			})
+			for _, row := range rows {
+				picks = append(picks, conversationEventEdge{id: row.ID, position: row.OriginServerTs})
+			}
+			return picks, err
 		}
-		picks := make([]conversationEventEdge, 0, len(rows))
+		rows, err := b.q.NativeSyncEventRelations(ctx, sqlc.NativeSyncEventRelationsParams{
+			RoomID: req.Room, EventID: req.Event, Forward: req.Forward, FromTs: req.From, Kinds: req.Kinds, PageSize: size,
+		})
 		for _, row := range rows {
 			picks = append(picks, conversationEventEdge{id: row.ID, position: row.OriginServerTs})
 		}
-		return picks, nil
+		return picks, err
 	})
 }
 

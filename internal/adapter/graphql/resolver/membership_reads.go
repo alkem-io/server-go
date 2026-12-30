@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 
+	"github.com/99designs/gqlgen/graphql"
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
@@ -11,7 +12,9 @@ import (
 )
 
 func (r *queryResolver) Members(ctx context.Context, resource uuid.UUID, role *string, actorType *string, terms *string, first *int, after *string) (*model.MemberConnection, error) {
-	page, err := r.Svc.Membership.Members(ctx, app.MembershipListInput{Resource: resource, Role: role, ActorType: actorType, Terms: terms}, firstOr(first), after, actorPageSelection(ctx, "edges", "node", "actor"))
+	input := app.MembershipListInput{Resource: resource, Role: role, ActorType: actorType, Terms: terms,
+		Total: selectsField(graphql.GetOperationContext(ctx), "totalCount", graphql.GetFieldContext(ctx).Field.Selections)}
+	page, err := r.Svc.Membership.Members(ctx, input, firstOr(first), after, actorPageSelection(ctx, "edges", "node", "actor"))
 	if err != nil {
 		return nil, err
 	}

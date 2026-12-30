@@ -15,7 +15,8 @@ import (
 func (s *Store) ReadLibraryCatalogue(ctx context.Context, query app.LibraryCatalogueQuery) (int, []app.LibraryItem, error) {
 	row, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (sqlc.ReadLibraryCatalogueRow, error) {
 		return bound.q.ReadLibraryCatalogue(ctx, sqlc.ReadLibraryCatalogueParams{Admin: query.Admin, EntityType: sqlc.AuthzEntityType(query.EntityType),
-			Account: query.Account, Terms: query.Terms, AfterUnpromoted: query.AfterUnpromoted, AfterAt: query.AfterAt, AfterID: query.AfterID, Page: query.Page})
+			Account: query.Account, Terms: query.Terms, AfterUnpromoted: query.AfterUnpromoted, AfterAt: query.AfterAt, AfterID: query.AfterID, Page: query.Page,
+			Total: query.Total})
 	})
 	if err == nil && !row.Admitted { // the admin list without the type's declared list privilege: no rows, no count
 		return 0, nil, domain.ErrForbidden

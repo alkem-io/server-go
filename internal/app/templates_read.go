@@ -177,17 +177,18 @@ func connectTemplateFaces(headers BootDocument, ids []uuid.UUID, faces map[uuid.
 
 // TemplateQuery selects the library's, a scope's or a scope's defaults' templates: no scope is the
 // public library, an account scope its packs' templates, another scope its own; Defaults reads the scope's slots instead.
+// Total counts a page's exact readable total when it is selected.
 type TemplateQuery struct {
-	Scope        *uuid.UUID
-	Kinds, Terms []string
-	Defaults     bool
-	AfterAt      *time.Time
-	AfterID      *uuid.UUID
-	Page         *int32
+	Scope           *uuid.UUID
+	Kinds, Terms    []string
+	Defaults, Total bool
+	AfterAt         *time.Time
+	AfterID         *uuid.UUID
+	Page            *int32
 }
 
-// TemplateSet is one statement's verdicts over the complete eligible set: the scope's own READ and face, the exact
-// readable total, the readable page after the cursor, newest first, and, for defaults, each slot with its readable template.
+// TemplateSet is one statement's verdicts: the scope's own READ and face, the exact readable total when asked, the readable
+// page after the cursor, newest first, and, for defaults, each slot with its readable template.
 type TemplateSet struct {
 	ScopeRead, ScopeFace bool
 	Total                int

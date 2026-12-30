@@ -1,11 +1,9 @@
 package postgres
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -39,25 +37,59 @@ func (r *notificationRepo) NotificationPreview(ctx context.Context, event kind.O
 		if !allowed {
 			return nil, domain.ErrNotFound
 		}
-		rows, plans, err := bound.notificationDecisions(ctx, event, origin, time.Now(), false, purpose)
-		switch {
-		case errors.Is(err, domain.ErrKindUnbound):
-			return nil, domain.ErrInvalid
-		case errors.Is(err, kind.ErrNotificationSourceRemoved), errors.Is(err, kind.ErrNotificationSenderErased):
-			return nil, nil
-		case err != nil:
-			return nil, err
+		// The recipients are decided in spans of those after the cursor that read the source, the first as many as the
+		// page and each next twice the last, until the page's recipients survive the channel choice or none is left.
+		span, now := &recipientSpan{After: &after, Limit: new(int32(limit))}, time.Now() // #nosec G115 -- limit is a clamped page size.
+		var recipients []app.NotificationPreviewRecipient
+		for {
+			rows, plans, err := bound.notificationDecisions(ctx, event, origin, now, false, purpose, span)
+			switch {
+			case errors.Is(err, domain.ErrKindUnbound):
+				return nil, domain.ErrInvalid
+			case errors.Is(err, kind.ErrNotificationSourceRemoved), errors.Is(err, kind.ErrNotificationSenderErased):
+				return nil, nil
+			case err != nil:
+				return nil, err
+			}
+			recipients = append(recipients, previewRecipients(rows, plans, purpose, limit-len(recipients))...)
+			if len(recipients) == limit || !span.more {
+				return recipients, nil
+			}
+			*span.Limit *= 2
 		}
-		return previewRecipients(rows, plans, purpose, after, limit), nil
 	})
 }
 
-func previewRecipients(rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan, purpose string, after uuid.UUID, limit int) []app.NotificationPreviewRecipient {
+// recipientSpan narrows a decision read to the first Limit recipients after After that read the source, in UUID order.
+// read moves After to the last recipient the read returned, before muting drops any, and keeps whether they filled the
+// span, so more may follow. The zero span is every recipient (intake).
+type recipientSpan struct {
+	After *uuid.UUID
+	Limit *int32
+	more  bool
+}
+
+func (s *recipientSpan) read(rows []sqlc.NotificationRecipientDecisionsRow) {
+	if s.Limit == nil || len(rows) == 0 {
+		s.more = false
+		return
+	}
+	var found int32
+	for i, row := range rows {
+		if i == 0 || row.RecipientID != rows[i-1].RecipientID {
+			found++
+		}
+	}
+	last := rows[len(rows)-1].RecipientID // muting deletes rows in place
+	s.After, s.more = &last, found == *s.Limit
+}
+
+func previewRecipients(rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan, purpose string, limit int) []app.NotificationPreviewRecipient {
 	// Intake already returns UUID-ordered rows. A recipient's purposes must be
 	// considered together, including immediate notices that supersede a digest,
 	// before the requested purpose narrows what is left.
-	start := sort.Search(len(rows), func(i int) bool { return bytes.Compare(rows[i].RecipientID[:], after[:]) > 0 })
-	recipients := make([]app.NotificationPreviewRecipient, 0, min(limit, len(rows)-start))
+	start := 0
+	recipients := make([]app.NotificationPreviewRecipient, 0, min(limit, len(rows)))
 	for len(recipients) < limit && start < len(rows) {
 		id := rows[start].RecipientID
 		end := start + 1

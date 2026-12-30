@@ -83,18 +83,18 @@ func (q *Queries) ReadHubDetails(ctx context.Context, arg ReadHubDetailsParams) 
 }
 
 const ReadLibraryCatalogue = `-- name: ReadLibraryCatalogue :one
-WITH gate AS MATERIALIZED (
+WITH RECURSIVE gate AS MATERIALIZED (
  SELECT v.allowed FROM entity_type_config c,
   public.authz_evaluate(ARRAY[ROW(public.platform_id(),c.admin_list_privilege)::public.authz_demand],false) v(target,privilege,allowed,proofs)
- WHERE $1::boolean AND c.entity_type=$2::public.authz_entity_type
+ WHERE $1::boolean AND c.entity_type=$3::public.authz_entity_type
 ), host AS MATERIALIZED (
  SELECT a.id, a.parent_id=bound_actor() OR EXISTS(
   SELECT FROM credential c WHERE c.actor_id=bound_actor() AND c.resource_id=a.parent_id AND c.resource_type='organization'
    AND c.role::public.authz_relation IN ('associate','admin','owner') AND (c.expires_at IS NULL OR c.expires_at>now())) AS associated
- FROM entity a WHERE a.id=$3::uuid AND a.entity_type='account'
+ FROM entity a WHERE a.id=$4::uuid AND a.entity_type='account'
 ), keys AS MATERIALIZED (
  SELECT e.id,e.created_at,e.entity_type,false AS associated FROM entity e
- WHERE $3::uuid IS NULL AND e.entity_type=$2::public.authz_entity_type
+ WHERE $4::uuid IS NULL AND e.entity_type=$3::public.authz_entity_type
   AND (NOT $1::boolean OR (SELECT allowed FROM gate))
  UNION ALL
  SELECT e.id,e.created_at,e.entity_type,a.associated FROM host a
@@ -107,8 +107,8 @@ WITH gate AS MATERIALIZED (
  WHERE h.id=ANY(ARRAY(SELECT k.id FROM keys k WHERE k.entity_type='innovation_hub'))
 ), visible AS MATERIALIZED (
  SELECT k.id,k.created_at FROM keys k JOIN discovery d ON d.id=k.id
- WHERE ($3::uuid IS NULL AND ($1::boolean OR d.listed AND d.discovery_scope='public'))
-    OR ($3::uuid IS NOT NULL AND (d.discovery_scope='public' OR d.discovery_scope='own_organization' AND k.associated))
+ WHERE ($4::uuid IS NULL AND ($1::boolean OR d.listed AND d.discovery_scope='public'))
+    OR ($4::uuid IS NOT NULL AND (d.discovery_scope='public' OR d.discovery_scope='own_organization' AND k.associated))
 ), promotion AS MATERIALIZED (
  SELECT f.entity_id FROM entity_fact f
  WHERE NOT $1::boolean AND f.fact_id='promote' AND (f.value).boolean_value
@@ -120,25 +120,38 @@ WITH gate AS MATERIALIZED (
 ), candidate AS MATERIALIZED (
  SELECT k.id,k.created_at,NOT $1::boolean AND promote.entity_id IS NULL AS unpromoted
  FROM visible k JOIN profiles pr ON pr.entity_id=k.id LEFT JOIN promotion promote ON promote.entity_id=k.id
- WHERE NOT EXISTS(SELECT FROM unnest($4::text[]) term
+ WHERE NOT EXISTS(SELECT FROM unnest($5::text[]) term
   WHERE pr.display_name NOT ILIKE '%'||term||'%' AND COALESCE(pr.description,'') NOT ILIKE '%'||term||'%'
    AND NOT EXISTS(SELECT FROM label l JOIN choice v ON v.id=l.value_id JOIN choice_set cs ON cs.id=v.choice_set_id
     JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='tags'
     WHERE l.entity_id=k.id AND v.value ILIKE '%'||term||'%'))
-), readable AS MATERIALIZED (
- SELECT c.id,c.created_at,c.unpromoted FROM candidate c WHERE $1::boolean
- UNION ALL SELECT c.id,c.created_at,c.unpromoted FROM candidate c
- JOIN public.authz_evaluate(ARRAY(SELECT ROW(x.id,CASE WHEN $3::uuid IS NULL THEN 'READ' ELSE 'READ_META' END
-  )::public.authz_demand FROM candidate x WHERE NOT $1::boolean),false)
-  v(target,privilege,allowed,proofs) ON v.target=c.id AND v.allowed
+), ranked AS MATERIALIZED (
+ SELECT row_number() OVER (ORDER BY c.unpromoted,c.created_at DESC,c.id DESC) AS pos,c.id,c.created_at,c.unpromoted FROM candidate c
+), cut AS MATERIALIZED (
+ -- the candidates up to the cursor, and the first span: the page from the cursor, or every candidate from the start for the total
+ SELECT (SELECT count(*) FROM ranked c WHERE $6::uuid IS NOT NULL AND NOT (c.unpromoted>$7::boolean
+   OR c.unpromoted=$7::boolean AND (c.created_at,c.id)<($8::timestamptz,$6::uuid))) AS after,
+  CASE WHEN $2::boolean THEN (SELECT count(*) FROM ranked) ELSE $9::integer END::bigint AS size
+), chunk(k,hi,found,pos) AS (
+ -- the progress row (pos NULL) carries the decided span and the readable count; the admin list's rows need no verdict
+ SELECT 0,CASE WHEN $2::boolean THEN 0 ELSE x.after END,0::bigint,NULL::bigint FROM cut x
+ UNION ALL
+ SELECT w.k+1,w.hi+(x.size<<w.k),w.found+count(d.pos) OVER (),d.pos
+ FROM chunk w CROSS JOIN cut x CROSS JOIN LATERAL (
+  SELECT NULL::bigint AS pos
+  UNION ALL
+  SELECT c.pos FROM ranked c WHERE $1::boolean AND c.pos>w.hi AND c.pos<=w.hi+(x.size<<w.k)
+  UNION ALL
+  SELECT c.pos FROM public.authz_evaluate(ARRAY(SELECT ROW(y.id,CASE WHEN $4::uuid IS NULL THEN 'READ' ELSE 'READ_META' END
+   )::public.authz_demand FROM ranked y WHERE NOT $1::boolean AND y.pos>w.hi AND y.pos<=w.hi+(x.size<<w.k)),false)
+   v(target,privilege,allowed,proofs) JOIN ranked c ON c.id=v.target WHERE v.allowed) d
+ WHERE w.pos IS NULL AND w.found<x.size AND w.hi<(SELECT count(*) FROM ranked)
 ), page AS MATERIALIZED (
- SELECT r.id,r.created_at,r.unpromoted FROM readable r
- WHERE $5::uuid IS NULL OR r.unpromoted>$6::boolean
-  OR r.unpromoted=$6::boolean AND (r.created_at,r.id)<($7::timestamptz,$5::uuid)
- ORDER BY r.unpromoted,r.created_at DESC,r.id DESC LIMIT $8::integer
+ SELECT c.id,c.created_at,c.unpromoted FROM chunk w JOIN ranked c ON c.pos=w.pos WHERE c.pos>(SELECT after FROM cut)
+ ORDER BY c.pos LIMIT $9::integer
 )
 SELECT COALESCE((SELECT allowed FROM gate),NOT $1::boolean)::boolean AS admitted,
- (SELECT count(*) FROM readable)::integer AS total,
+ CASE WHEN $2::boolean THEN (SELECT count(*) FROM chunk w WHERE w.pos IS NOT NULL) ELSE 0 END::integer AS total,
  ARRAY(SELECT p.id FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::uuid[] AS ids,
  ARRAY(SELECT p.created_at FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::timestamptz[] AS created,
  ARRAY(SELECT p.unpromoted FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::boolean[] AS unpromoted
@@ -146,6 +159,7 @@ SELECT COALESCE((SELECT allowed FROM gate),NOT $1::boolean)::boolean AS admitted
 
 type ReadLibraryCatalogueParams struct {
 	Admin           bool
+	Total           bool
 	EntityType      AuthzEntityType
 	Account         *uuid.UUID
 	Terms           []string
@@ -167,11 +181,14 @@ type ReadLibraryCatalogueRow struct {
 // 202-223 at 77fb57b60): the listed ones whose discovery scope is public that the caller may READ, promoted first (the
 // promote fact), then newest; with admin, the platform admin list: every one of the type, newest first,
 // admitted by the type's declared admin list privilege on the platform (legacy
-// platform.admin.resolver.fields.ts:105-150). Each term in the display name, the description or a tag; the exact total and
-// the page after the (unpromoted, created_at, id) cursor. The page's values come from the shared reader by id.
+// platform.admin.resolver.fields.ts:105-150). Each term in the display name, the description or a tag; the page after the
+// (unpromoted, created_at, id) cursor, each candidate's verdict deciding it before the page boundary in chunks of the page
+// after the cursor doubling until the page is full or the candidates end, and the exact total only when asked (every
+// candidate decided in one span). The page's values come from the shared reader by id.
 func (q *Queries) ReadLibraryCatalogue(ctx context.Context, arg ReadLibraryCatalogueParams) (ReadLibraryCatalogueRow, error) {
 	row := q.db.QueryRow(ctx, ReadLibraryCatalogue,
 		arg.Admin,
+		arg.Total,
 		arg.EntityType,
 		arg.Account,
 		arg.Terms,

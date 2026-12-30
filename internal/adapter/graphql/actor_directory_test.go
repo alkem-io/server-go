@@ -107,11 +107,16 @@ func TestActorFacesByIDOverHTTP(t *testing.T) {
 			require.Equal(t, reads, trace.reads.Load())
 			require.Zero(t, result.Extensions.SQL)
 		} else {
+			// a batch above its page reads its ids' creation keys first; these pages fill from their first span
+			keys := 0
+			if first != 0 && len(ids) > first {
+				keys = 1
+			}
 			require.Equal(t, reads+1, trace.reads.Load(), "one ReadSubtreePage for the entire ID list")
 			if reads == 0 {
-				require.Contains(t, []int{2, 3}, result.Extensions.SQL, "allow the cold connection's codec load")
+				require.Contains(t, []int{2 + keys, 3 + keys}, result.Extensions.SQL, "allow the cold connection's codec load")
 			} else {
-				require.Equal(t, 2, result.Extensions.SQL, "one bind and one reader")
+				require.Equal(t, 2+keys, result.Extensions.SQL, "one bind, the keys above a page and one reader")
 			}
 			require.Equal(t, 2, result.Extensions.Controls)
 		}

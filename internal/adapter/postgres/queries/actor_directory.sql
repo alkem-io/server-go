@@ -59,3 +59,11 @@ WITH RECURSIVE asked AS MATERIALIZED (
 )
 SELECT g.allowed::boolean AS allowed,x.id,x.created_at FROM gate g LEFT JOIN page x ON g.allowed
 ORDER BY x.created_at,x.id;
+
+-- name: DirectoryActorKeys :many
+-- actors(filter.ids) above its page: the asked ids' creation keys after the cursor, in creation order, so the faces read
+-- only the spans the page needs (actor_directory.go actorFacesByID); each face still decides its own row.
+SELECT e.id FROM entity e
+WHERE e.id=ANY(sqlc.arg(ids)::uuid[]) AND (sqlc.narg(types)::text[] IS NULL OR e.entity_type::text=ANY(sqlc.narg(types)::text[]))
+ AND (sqlc.narg(after_at)::timestamptz IS NULL OR (e.created_at,e.id)>(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid))
+ORDER BY e.created_at,e.id;

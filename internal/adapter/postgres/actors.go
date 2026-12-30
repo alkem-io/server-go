@@ -20,7 +20,7 @@ func (s *Store) ListActorsAdmin(ctx context.Context, filter app.ActorAdminFilter
 			Types: types, Terms: filter.Terms, Email: filter.Email, Verification: filter.Verification, Status: filter.Status,
 			PlatformRole: filter.PlatformRole, DiscoveryScope: filter.DiscoveryScope, HasAccount: filter.HasAccount,
 			Listed: filter.Listed, CanAcceptTransfer: filter.CanAcceptTransfer,
-			OldestFirst: filter.OldestFirst, NameOrEmail: filter.NameOrEmail,
+			OldestFirst: filter.OldestFirst, NameOrEmail: filter.NameOrEmail, WithTotal: filter.Total,
 			Limit: int32(first), //nolint:gosec // the app requests at most 101 rows, including its next-page sentinel
 		}
 		if after != nil {

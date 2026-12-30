@@ -12,12 +12,13 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-// StorageQuery is one Storage tab page: the resource's scope, the rows after the cursor and the page size plus one.
+// StorageQuery is one Storage tab page: the resource's scope, the rows after the cursor, the page size plus one and
+// whether the listed total is selected.
 type StorageQuery struct {
-	Resource         uuid.UUID
-	IncludeSubspaces bool
-	After            *StorageCursor
-	Limit            int32
+	Resource                uuid.UUID
+	IncludeSubspaces, Total bool
+	After                   *StorageCursor
+	Limit                   int32
 }
 
 // StorageCursor is a listed file's place in upload order, and its opaque cursor.
@@ -42,8 +43,8 @@ type StorageRow struct {
 }
 
 type StorageRepository interface {
-	// StorageFiles is false when the resource is absent or the bound actor may not READ it; else one page of listed files and
-	// the listed total.
+	// StorageFiles is false when the resource is absent or the bound actor may not READ it; else one page of listed files and,
+	// when asked, the listed total.
 	StorageFiles(ctx context.Context, query StorageQuery) (bool, []StorageRow, int, error)
 }
 
@@ -74,12 +75,12 @@ type FileStorageService struct {
 	Repository StorageRepository
 }
 
-func (s *FileStorageService) Files(ctx context.Context, resource uuid.UUID, includeSubspaces bool, first int, after *string) (*StoragePage, error) {
+func (s *FileStorageService) Files(ctx context.Context, resource uuid.UUID, includeSubspaces, counted bool, first int, after *string) (*StoragePage, error) {
 	limit, err := clampPage(&first, filesPageLimit)
 	if err != nil {
 		return nil, err
 	}
-	query := StorageQuery{Resource: resource, IncludeSubspaces: includeSubspaces, Limit: limit}
+	query := StorageQuery{Resource: resource, IncludeSubspaces: includeSubspaces, Total: counted, Limit: limit}
 	if after != nil {
 		var cursor StorageCursor
 		raw, err := base64.RawURLEncoding.DecodeString(*after)
