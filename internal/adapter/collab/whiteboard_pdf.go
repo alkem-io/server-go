@@ -29,15 +29,15 @@ func (c *WhiteboardEditor) MemoHTML(ctx context.Context, id uuid.UUID) ([]byte, 
 	return io.ReadAll(body)
 }
 
-// currentRead is one of collab's current-content reads: 404 is ErrNotFound, 422 legacy's refusal with its message, any other answer
-// or a transport failure UNAVAILABLE.
+// currentRead is one of collab's current-content reads, ended by its caller's context: 404 is ErrNotFound, 422 legacy's refusal with
+// its message, any other answer or a transport failure UNAVAILABLE.
 func (c *WhiteboardEditor) currentRead(ctx context.Context, path string) (io.ReadCloser, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.origin+path, nil)
 	if err != nil {
 		return nil, err
 	}
 	logging.ForwardCorrelation(request)
-	response, err := c.client.Do(request)
+	response, err := c.reads.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w: %w", path, domain.ErrUnavailable, err)
 	}

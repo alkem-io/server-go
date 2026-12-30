@@ -1,4 +1,4 @@
-{{template "face_declarations.sql.tmpl" .}}), selected_can_rules AS MATERIALIZED (
+{{$card := or (eq . "cards") (eq . "inbox")}}{{template "face_declarations.sql.tmpl" .}}), selected_can_rules AS MATERIALIZED (
  -- Match only requested rules before expanding their operands.
  SELECT c.entity_type,c.rule,
   'Node'=ANY((c.rule).contexts) AND (c.rule).name::text=ANY(i.can) AS node_selected,
@@ -23,8 +23,8 @@
    WHEN 'comments' THEN cr.targets[array_position(cr.owners,p.id)]
   END AS target,r.any_of
  FROM input i,(SELECT s.id,s.root,s.entity_type,false AS actor FROM shown s
-  UNION ALL SELECT f.id,{{if ne . "cards"}}COALESCE(c.root,parent.root){{else}}c.root{{end}},f.entity_type,f.ref='actor' FROM refs f LEFT JOIN chain c ON c.id=f.id
-{{if ne . "cards"}}  LEFT JOIN shown parent ON f.ref='child' AND parent.id=f.link
+  UNION ALL SELECT f.id,{{if not $card}}COALESCE(c.root,parent.root){{else}}c.root{{end}},f.entity_type,f.ref='actor' FROM refs f LEFT JOIN chain c ON c.id=f.id
+{{if not $card}}  LEFT JOIN shown parent ON f.ref='child' AND parent.id=f.link
 {{end}}  WHERE NOT EXISTS(SELECT FROM shown s WHERE s.id=f.id)) p JOIN type_rule r ON r.entity_type=p.entity_type
   AND CASE WHEN p.actor THEN r.actor_selected ELSE r.node_selected END
  -- the comments rooms, read once per statement as owner and target arrays, never scanned per operand row

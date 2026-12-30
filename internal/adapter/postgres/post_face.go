@@ -35,12 +35,8 @@ func (s *Store) PostFaces(ctx context.Context, rows []app.PostFaceRow, fields []
 		params = append(params, input)
 		groups[row.ID] = group
 	}
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return nil, err
-	}
 	result, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ReadPostFaceRow, error) {
-		return bound.readPostFaces(ctx, rows, raw, fields, readUsers)
+		return bound.readPostFaces(ctx, params, fields, readUsers)
 	})
 	if err != nil {
 		return nil, err
@@ -67,8 +63,17 @@ func (s *Store) PostFaces(ctx context.Context, rows []app.PostFaceRow, fields []
 	return values, nil
 }
 
-func (s *BoundStore) readPostFaces(ctx context.Context, rows []app.PostFaceRow, raw []byte, fields []string, readUsers *bool) ([]sqlc.ReadPostFaceRow, error) {
-	if slices.ContainsFunc(rows, func(row app.PostFaceRow) bool {
+func (s *BoundStore) readPostFaces(ctx context.Context, rows []postFaceInput, fields []string, readUsers *bool) ([]sqlc.ReadPostFaceRow, error) {
+	if cards := heldCardFaces(ctx); cards != nil {
+		if held, served, err := cards.postFaces(rows, fields, readUsers); served {
+			return held, err
+		}
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(rows, func(row postFaceInput) bool {
 		return slices.Contains(row.Allowed, "content") &&
 			(row.ContentKind == "" || row.ContentKind == "contributors" || row.ContentKind == "spaces")
 	}) {
@@ -219,31 +224,24 @@ func (s *Store) DocumentFaces(ctx context.Context, rows []app.PostFaceRow, read 
 	if len(rows) == 0 {
 		return map[uuid.UUID]*app.DocumentFace{}, nil
 	}
-	type documentInput struct {
-		app.PostFaceRow
-		Tiers map[string]string `json:"tiers,omitempty"`
-	}
-	policy := s.registry.fieldPolicy["document"]
 	input := make([]documentInput, 0, len(rows))
 	for _, row := range rows {
 		next := documentInput{PostFaceRow: row}
 		if row.ContentDocument {
-			next.Tiers = make(map[string]string, len(row.Allowed))
-			for _, field := range row.Allowed {
-				// The content child's own READ is always required, so the
-				// READ_META-only alternative cannot open a masked field.
-				if tier, _ := policy.ReadFieldTiers(field); tier != "" {
-					next.Tiers[field] = tier
-				}
-			}
+			next.Tiers = s.documentTiers(row.Allowed)
 		}
 		input = append(input, next)
 	}
-	raw, err := json.Marshal(input)
-	if err != nil {
-		return nil, err
-	}
 	result, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (documentFaceRead, error) {
+		if cards := heldCardFaces(ctx); cards != nil {
+			if held, served, err := cards.documentFaces(input, read); served {
+				return held, err
+			}
+		}
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return documentFaceRead{}, err
+		}
 		return readDocumentFaces(ctx, bound, raw, read)
 	})
 	if err != nil {
@@ -287,6 +285,44 @@ func (s *Store) DocumentFaces(ctx context.Context, rows []app.PostFaceRow, read 
 	return faces, invalid
 }
 
+type documentInput struct {
+	app.PostFaceRow
+	Tiers map[string]string `json:"tiers,omitempty"`
+}
+
+// documentTiers are a content document's selected fields with their declared tiers. The content child's own READ is always
+// required, so the READ_META-only alternative cannot open a masked field.
+func (s *Store) documentTiers(fields []string) map[string]string {
+	policy := s.registry.fieldPolicy["document"]
+	tiers := make(map[string]string, len(fields))
+	for _, field := range fields {
+		if tier, _ := policy.ReadFieldTiers(field); tier != "" {
+			tiers[field] = tier
+		}
+	}
+	return tiers
+}
+
+// documentCanPrivileges are the privileges a document batch decides for its selected can flags, and the signing privilege
+// when can.sign is selected.
+func documentCanPrivileges(read app.DocumentFaceRead) ([]string, *string) {
+	var privileges []string
+	if !slices.Contains(read.CanFields, "privileges") {
+		// Read also supplies the document field guard, including when can.read was not selected.
+		privileges = []string{app.DocumentCanPrivilege("read")}
+		for _, field := range read.CanFields {
+			if privilege := app.DocumentCanPrivilege(field); privilege != "" && !slices.Contains(privileges, privilege) {
+				privileges = append(privileges, privilege)
+			}
+		}
+	}
+	if !slices.Contains(read.CanFields, "sign") {
+		return privileges, nil
+	}
+	sign := app.DocumentCanPrivilege("sign")
+	return privileges, &sign
+}
+
 func documentCreator(id uuid.UUID) *uuid.UUID {
 	if id == uuid.Nil {
 		return nil
@@ -302,19 +338,7 @@ type documentFaceRead struct {
 // readDocumentFaces reads the faces and, for the documents whose attestations they allow, their valid ones, newest first.
 func readDocumentFaces(ctx context.Context, bound *BoundStore, selection []byte, read app.DocumentFaceRead) (documentFaceRead, error) {
 	params := sqlc.ReadDocumentFacesParams{Selection: selection, VersionsKeep: bound.deployment.Documents.VersionsKeep}
-	if !slices.Contains(read.CanFields, "privileges") {
-		// Read also supplies the document field guard, including when can.read was not selected.
-		params.CanPrivileges = []string{app.DocumentCanPrivilege("read")}
-		for _, field := range read.CanFields {
-			if privilege := app.DocumentCanPrivilege(field); privilege != "" && !slices.Contains(params.CanPrivileges, privilege) {
-				params.CanPrivileges = append(params.CanPrivileges, privilege)
-			}
-		}
-	}
-	if slices.Contains(read.CanFields, "sign") {
-		privilege := app.DocumentCanPrivilege("sign")
-		params.SignPrivilege = &privilege
-	}
+	params.CanPrivileges, params.SignPrivilege = documentCanPrivileges(read)
 	faces, err := bound.q.ReadDocumentFaces(ctx, params)
 	var attested []uuid.UUID
 	for _, row := range faces {

@@ -3,13 +3,18 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -294,4 +299,60 @@ func (p *cardMessagePlan) assertMessageProbes(t *testing.T, wantReads, wantEdits
 	t.Logf("message probes %.0f, edit probes %.0f", messages, edits)
 	require.Equal(t, float64(wantReads), messages)
 	require.Equal(t, float64(wantEdits), edits)
+}
+
+// The card statement reads an inbox page and the cards of its first rows only (#467): the over-fetched row tells whether a
+// next page exists and its reference is not faced, and the first rows' post faces come with the page. The package's plan
+// audit checks the statement's executed and generic plans.
+func TestNotificationCardsFaceOnlyTheFirstRowsReferences(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	user := createTestUser(t, ctx, pool, "inbox-cards", "inbox-cards@example.test")
+	var space uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'inbox-cards','Inbox cards',$1,$2,$3)`,
+		activityFacts, user.AccountID, user.UserID).Scan(&space))
+	posts := make([]uuid.UUID, 3)
+	for i := range posts {
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) VALUES(
+ create_entity_with_profile('post',$1,NULL,'Inbox card post',p_created_by=>$2),'text') RETURNING id`, space, user.UserID).Scan(&posts[i]))
+	}
+	// newest first: two cards, a row naming no reference, and the over-fetched row of a three-card page
+	for i, refs := range []string{
+		fmt.Sprintf(`{"actors":[%q],"spaces":[%q],"posts":[%q]}`, user.UserID, space, posts[0]),
+		fmt.Sprintf(`{"actors":[%q],"spaces":[%q],"posts":[%q]}`, user.UserID, space, posts[1]), `{}`,
+		fmt.Sprintf(`{"posts":[%q]}`, posts[2]),
+	} {
+		_, err := pool.Exec(ctx, `INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,created_at)
+		 SELECT uuidv7(),$1,$2::bigint,id,jsonb_build_object('refs',$3::jsonb),now()-$2::int*interval '1 minute'
+		 FROM attribute_type WHERE namespace='core' AND kind='notification' AND name='mention'`, user.UserID, i+1, refs)
+		require.NoError(t, err)
+	}
+	store := registeredStore(t, pgscope.New(pool))
+	card := app.SpaceSelection{Fields: []string{"id", "url", "about", "displayName", "can", "content", "docType", "engine", "contentKind"},
+		Can: []string{"read", "edit"}, ActorFields: []string{"id"}, Parents: true, ReferencePaths: []string{"about.displayName", "can.read"},
+		CommentRoom: &app.SpaceSelection{Fields: []string{"id"}}, PostFields: app.PostReadFields{Content: true,
+			Selected: []string{"url", "about", "can", "content"}, DocumentFields: []string{"id", "docType", "engine", "can"}, PollVotes: true,
+			ContributorRefsOnly: true, PostCan: []string{"read"}, DocumentCan: []string{"read", "edit"}}}
+	read := app.NotificationCardRead{Selection: card, PostFields: []string{"about", "can", "content"},
+		DocumentFields: []string{"id", "docType", "engine", "can"}, Documents: app.DocumentFaceRead{CanFields: []string{"read", "edit"}}}
+	limit := int32(4)
+	var page *app.NotificationCardPage
+	var held *cardFaceRows
+	bound := app.WithActor(ctx, app.ActorContext{Requester: user.UserID, Effective: user.UserID})
+	require.NoError(t, store.WithReadScope(bound, func(ctx context.Context) error {
+		var err error
+		page, err = store.Notifications().NotificationCards(ctx, user.UserID, app.NotificationInboxQuery{Limit: &limit}, read)
+		held = heldCardFaces(ctx)
+		return err
+	}))
+	require.NotNil(t, page, "the card inbox's selection is inside the card envelope")
+	require.Len(t, page.Rows, 4, "the page holds its first rows and the over-fetched one")
+	for _, id := range []uuid.UUID{user.UserID, space, posts[0], posts[1]} {
+		require.Contains(t, page.Listing.Headers, id, "a first row's reference is faced")
+	}
+	require.NotContains(t, page.Listing.Headers, posts[2], "the over-fetched row's reference is not faced")
+	require.NotNil(t, held)
+	require.ElementsMatch(t, []uuid.UUID{posts[0], posts[1]}, slices.Collect(maps.Keys(held.allowed)),
+		"the first rows' readable posts come with their post faces")
 }

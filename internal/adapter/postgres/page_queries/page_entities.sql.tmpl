@@ -1,4 +1,4 @@
-{{define "live_page_leads"}} -- the page spaces' live lead credentials, read once for the lead references and each card's lead ids
+{{$card := or (eq . "cards") (eq . "inbox")}}{{define "live_page_leads"}} -- the page spaces' live lead credentials, read once for the lead references and each card's lead ids
  SELECT c.resource_id,c.actor_id FROM (SELECT c.resource_id,c.actor_id FROM credential c
    WHERE c.resource_id=ANY(ARRAY(SELECT p.id FROM {{.}} p)) AND c.role::public.authz_relation='lead'
     AND (c.expires_at IS NULL OR c.expires_at>now()) OFFSET 0) c
@@ -24,7 +24,7 @@
     p.id=sqlc.narg(root)::uuid OR (p.entity_type='knowledge_base' AND p.link=sqlc.narg(root)::uuid))
   {{- else}}p.id=sqlc.narg(root)::uuid{{end}}
     AND 'privileges'=ANY(sqlc.arg(fields)::text[]) AND 'can.privileges'=ANY(sqlc.arg(can)::text[])
-{{if ne . "cards"}}), lead AS MATERIALIZED (
+{{if not $card}}), lead AS MATERIALIZED (
 {{if eq . "navigation"}} SELECT l.* FROM lead_candidates l
  WHERE l.resource_id=ANY(ARRAY(SELECT b.id FROM base b))
 {{else}}{{template "live_page_leads" "base"}}{{end}}{{end}}

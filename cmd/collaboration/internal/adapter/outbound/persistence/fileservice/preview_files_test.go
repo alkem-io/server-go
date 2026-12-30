@@ -1,11 +1,13 @@
 package fileservice
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -81,4 +83,35 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 	require.Equal(t, []string{"image/jpeg", "scaled"}, []string{served, string(raw)}, "the size level's bytes as the file service serves them")
 	_, _, err = files.ReadPreviewAsset(t.Context(), row.ContentHash, "image/bmp", "card", 3)
 	require.ErrorIs(t, err, port.ErrPreviewFileTooLarge, "an answer above the read bound is told apart from a transport failure")
+}
+
+// TestPreviewReadEndsWithItsCallerNotATimer reads a level through a client whose fixed timer
+// has already run out, as a cold level outlives any such timer: the read still answers, and
+// it stops when its caller's context ends.
+func TestPreviewReadEndsWithItsCallerNotATimer(t *testing.T) {
+	hash := strings.Repeat("b", 64)
+	started := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("size") == "screen" {
+			close(started)
+			<-r.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, "scaled")
+	}))
+	defer server.Close()
+	expired := server.Client()
+	expired.Timeout = time.Nanosecond
+	files, err := NewPreviewFiles(Config{BaseURL: server.URL, HTTPClient: expired})
+	require.NoError(t, err)
+	_, raw, err := files.ReadPreviewAsset(t.Context(), hash, "image/jpeg", "card", 16<<20)
+	require.NoError(t, err, "the passed client's timer bounds no preview-file call")
+	require.Equal(t, "scaled", string(raw))
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		<-started
+		cancel()
+	}()
+	_, _, err = files.ReadPreviewAsset(ctx, hash, "image/jpeg", "screen", 16<<20)
+	require.ErrorIs(t, err, context.Canceled, "a waiting read stops with its caller")
 }

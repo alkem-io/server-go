@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -32,10 +31,13 @@ func NewPreviewFiles(cfg Config) (port.PreviewFiles, error) {
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("preview file-service needs a trusted HTTP base URL")
 	}
-	client := http.Client{Timeout: 5 * time.Second}
+	var client http.Client
 	if cfg.HTTPClient != nil {
 		client = *cfg.HTTPClient
 	}
+	// A cold size level is made while its reader waits, and a large photo takes longer than a
+	// fixed timer allows; each call ends with its caller's context instead.
+	client.Timeout = 0
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &previewFiles{base: base, client: &client, actor: cfg.Actor}, nil
 }

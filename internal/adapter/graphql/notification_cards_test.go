@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -263,29 +264,30 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	require.Len(t, firstThree, 3)
 	require.Equal(t, threeCards, wholePage, "the same statements for 3 cards and for 17, one batched read per kind of content")
 	var plain struct{ Notifications json.RawMessage }
+	_ = capture.statements()
 	without := f.do(t, f.member, `query($first:Int!){notifications(first:$first){edges{node{id type}}}}`, map[string]any{"first": 20})
 	require.Empty(t, without.Errors)
 	require.NoError(t, json.Unmarshal(without.Data["notifications"], &plain.Notifications))
 	require.Positive(t, without.Extensions.SQLQueries)
-	require.Less(t, without.Extensions.SQLQueries, wholePage, "an unselected reference reads nothing beyond the inbox")
+	require.Equal(t, []string{"NotificationInbox"}, capture.statements(), "an unselected reference reads nothing beyond the inbox")
+	require.Equal(t, without.Extensions.SQLQueries, wholePage, "the cards' faces ride in the page's own statement")
 
-	// the card page reads ReadCardFaces, which answers as ReadKeyedFaces (TestKeyedCardFacesAnswerAsTheKeyedRead); a card
-	// selecting a field outside the card envelope reads ReadKeyedFaces
+	// the card page reads its page and its cards' faces in one statement (#467), which answers as the generic path
+	// (TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind); a card selecting a field outside the card envelope
+	// reads ReadKeyedFaces after the page
 	_ = capture.take("ReadKeyedFaces")
 	_ = capture.statements()
 	read(f.member, 20)
-	// the card inbox request the Pi measured (#419 fields, first:20) runs the inbox, the card face read and one read per kind
-	// of content, and no other named statement
-	require.Equal(t, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPlainPostFace"}, capture.statements(),
-		"the measured card inbox request keeps its statements")
-	require.True(t, capture.take("ReadCardFaces"), "the card page reads the card face read")
+	// the card inbox request the Pi measured (#419 fields, first:20) runs the card statement and no other named statement
+	require.Equal(t, []string{"NotificationCards"}, capture.statements(), "the measured card inbox request is one statement")
+	require.True(t, capture.take("NotificationCards"), "the card page reads the card statement")
 	require.False(t, capture.take("ReadKeyedFaces"), "the card page reads no ReadKeyedFaces")
 	tagged := strings.Replace(notificationCardsDocument, "space{id url about{displayName}}", "space{id url about{displayName} tags}", 1)
 	require.NotEqual(t, notificationCardsDocument, tagged)
 	response := f.do(t, f.member, tagged, map[string]any{"first": 20})
 	require.Empty(t, response.Errors, "%+v", response.Errors)
 	require.True(t, capture.take("ReadKeyedFaces"), "a card selecting a field outside the card envelope reads ReadKeyedFaces")
-	require.False(t, capture.take("ReadCardFaces"), "a card selecting a field outside the card envelope reads no card face read")
+	require.False(t, capture.take("NotificationCards"), "a card selecting a field outside the card envelope reads no card statement")
 
 	// the root's budget covers the page that selects all three references
 	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
@@ -296,4 +298,123 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 		require.Empty(t, timed.Errors)
 	}
 	testkit.AssertBudget(t, notificationCardsDocument, "a page of 17 inbox cards with actor, space and subject", samples)
+}
+
+// genericInbox is the inbox repository without its card statement: a card selection reads its faces after the page.
+type genericInbox struct{ app.NotificationRepository }
+
+func (genericInbox) NotificationCards(context.Context, uuid.UUID, app.NotificationInboxQuery, app.NotificationCardRead) (*app.NotificationCardPage, error) {
+	return nil, nil
+}
+
+// The card statement answers every card as the generic path does (#467): a page whose subjects are posts of every content
+// kind, a document post, a poll the viewer voted on, a form's response (its form faced only for the response's url), a post
+// in a space the member cannot read and a notification naming no refs, read by the member and by the space's admin.
+// The card path runs one named statement; the generic one reads the inbox, then the keyed faces and the post and document
+// faces.
+func TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	ctx := t.Context()
+	post := func(parent uuid.UUID, handle, kind string) (id uuid.UUID) {
+		// an event is dated (post_check) and a form takes responses
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,starts_on,response_kind)
+		 SELECT create_entity_with_profile('post',$1,$2,$2,NULL,NULL,$3),$4::text::authz_entity_kind,
+		  CASE WHEN $4::text='event' THEN current_date END,CASE WHEN $4::text='form' THEN 'form_response'::authz_entity_kind END RETURNING id`,
+			parent, handle, f.admin, kind).Scan(&id))
+		return id
+	}
+	kinds := []string{"text", "link", "cta", "gallery", "event", "contributors", "spaces", "form", "task_board", "poll", "document"}
+	subjects := make([]uuid.UUID, 0, len(kinds)+2) // and a form's response and a hidden space's post
+	for _, kind := range kinds {
+		subjects = append(subjects, post(f.space, strings.ReplaceAll(kind, "_", "-")+"-card", kind))
+	}
+	form, poll, holder := subjects[7], subjects[9], subjects[10]
+	response := post(form, "form-response-card", "form_response")
+	_, err := f.pool.Exec(ctx, `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
+	 SELECT $1,id,'[{"questionID":"q1","prompt":"Why?","type":"short_text","text":"Because"}]',$2 FROM attribute_type
+	 WHERE namespace='core' AND name='form_answers'`, response, f.admin)
+	require.NoError(t, err)
+	subjects = append(subjects, response)
+	var set, option uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice_set(attribute_type_id,owner_entity_id,name,settings)
+	 SELECT a.id,$1,'default','{"question":"Which?"}' FROM attribute_type a WHERE a.namespace='core' AND a.name='poll_option' RETURNING id`, poll).Scan(&set))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice(choice_set_id,value,sort_order,created_by) SELECT $1,'Yes',0,$2 RETURNING id`, set, f.admin).Scan(&option))
+	_, err = f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id) VALUES($1,$2,$3),($1,$2,$4)`, poll, option, f.admin, f.member)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `INSERT INTO document(id,doc_type,role)
+	 SELECT create_entity_with_profile('document',$1,NULL,'document-card-body',NULL,NULL,$2,'excalidraw'),'excalidraw','content'`, holder, f.admin)
+	require.NoError(t, err)
+	var hidden uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Hidden cards',$2::jsonb,$3,$4)`,
+		"hidden-"+uuid.NewString()[:12], spaceWriteFacts, f.hostAccount, f.admin).Scan(&hidden))
+	subjects = append(subjects, post(hidden, "hidden-card", "text"))
+	now := time.Now().UTC()
+	for i, subject := range append(subjects, uuid.Nil) {
+		refs := `{}`
+		if subject != uuid.Nil {
+			refs = fmt.Sprintf(`{"actors":[%q],"spaces":[%q],"posts":[%q]}`, f.admin, f.space, subject)
+		}
+		for _, recipient := range []uuid.UUID{f.member, f.admin} {
+			_, err := f.pool.Exec(ctx, `INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,state,created_at)
+			 SELECT $1,$2,$3,id,$4::jsonb,'unread',$5 FROM attribute_type WHERE namespace='core' AND name='mention'`,
+				uuid.New(), recipient, i+1, fmt.Sprintf(`{"refs":%s}`, refs), now.Add(-time.Duration(i)*time.Second))
+			require.NoError(t, err)
+		}
+	}
+
+	cfg := f.pool.Config().Copy()
+	capture := &statementCapture{seen: map[string]bool{}}
+	cfg.ConnConfig.Tracer = capture
+	traced, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(traced.Close)
+	source := pgscope.New(traced)
+	store := postgres.NewStore(source, deploymentconfig.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	reader := &app.SubtreeService{Repository: store, Faces: store, Accounts: store}
+	handler := func(repo app.NotificationRepository) http.Handler {
+		return graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(), Resolvers: &resolver.Resolver{
+			Svc: &app.Services{Subtree: reader, Notifications: &app.NotificationService{Repo: repo, Reader: reader}}}}), true, false)
+	}
+	cards, generic := handler(store.Notifications()), handler(genericInbox{store.Notifications()})
+	read := func(caller uuid.UUID, with http.Handler) (json.RawMessage, []string) {
+		f.handler = with
+		_ = capture.statements()
+		response := f.do(t, caller, notificationCardsDocument, map[string]any{"first": 20})
+		require.Empty(t, response.Errors, "%+v", response.Errors)
+		return response.Data["notifications"], capture.statements()
+	}
+	read(f.member, cards) // the first request of a handler loads its lazily read declarations
+	read(f.member, generic)
+	for _, caller := range []uuid.UUID{f.member, f.admin} {
+		got, statements := read(caller, cards)
+		require.Equal(t, []string{"NotificationCards"}, statements, "the card page is one statement")
+		want, statements := read(caller, generic)
+		require.Subset(t, statements, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPostFace"},
+			"the generic path reads the faces after the page, the full post read for contributors and spaces posts")
+		require.JSONEq(t, string(want), string(got), "the card statement answers as the generic path")
+		var page struct {
+			Edges []struct{ Node notificationCard }
+		}
+		require.NoError(t, json.Unmarshal(got, &page))
+		require.Len(t, page.Edges, len(subjects)+1)
+		if caller == f.admin { // the author of every post: the comparison covers the arms the two paths read differently
+			shown := map[uuid.UUID]json.RawMessage{}
+			for _, edge := range page.Edges {
+				if edge.Node.Subject != nil {
+					shown[edge.Node.Subject.ID] = edge.Node.Subject.Content
+				}
+			}
+			for _, id := range []uuid.UUID{subjects[5], subjects[6], form, response, poll, holder} {
+				require.Contains(t, shown, id, "the contributors, spaces, form, response, poll and document cards are shown")
+			}
+			// the card selects no response field; its content still resolves, which needs the answers the face read carries
+			require.JSONEq(t, `{}`, string(shown[response]), "the form's response resolves its content")
+			require.Contains(t, string(shown[poll]), `"myVotes"`, "the poll carries the viewer's votes")
+			require.Contains(t, string(shown[holder]), `"EXCALIDRAW"`, "the document card carries its document")
+		}
+	}
 }
