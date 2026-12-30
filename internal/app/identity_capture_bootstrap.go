@@ -149,7 +149,7 @@ func (s *IdentityCaptureService) projectKnownIdentity(ctx context.Context, bindi
 		if current.ParkedMode != "" {
 			return nil
 		}
-		return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, hint == nil)
+		return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) { return observed, nil }, hint)
 	})
 }
 

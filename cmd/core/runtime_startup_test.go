@@ -294,7 +294,7 @@ func runtimeStartupCaptureBackendLoss(t *testing.T, client *http.Client, address
 	runtimeStartupRequest(t, client, endpoint, nil, "", space, entity.AnonymousActorID, false)
 	logs, err := os.ReadFile(logPath) // #nosec G304 -- reads Core's private test log held by this fixture.
 	require.NoError(t, err)
-	require.Contains(t, string(logs), "Kratos capture database interrupted, retrying")
+	require.Contains(t, string(logs), "identity capture interrupted, retrying")
 	require.Contains(t, string(logs), "PostgreSQL SQLSTATE 57P01")
 }
 
@@ -574,31 +574,15 @@ func runtimeStartupRegistration(t *testing.T, pool *pgxpool.Pool, provider *test
 
 	identityID := register(http.StatusOK, first, last).Identity.ID
 	require.NotEqual(t, uuid.Nil, identityID)
-	var actor uuid.UUID
-	require.EventuallyWithT(t, func(check *assert.CollectT) {
-		var terms bool
-		var facts, settings, accountRoles int
-		err := pool.QueryRow(t.Context(), `SELECT b.actor_id,u.terms,
- (SELECT count(*) FROM outbox f WHERE f.aggregate_id=b.actor_id AND f.kind='identity.registered.v1'),
- (SELECT count(*) FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
-   WHERE a.entity_id=b.actor_id AND t.namespace='core' AND t.name='user_settings'),
- (SELECT count(DISTINCT c.role::text) FROM entity account JOIN credential c ON c.resource_id=account.id
-   WHERE account.parent_id=b.actor_id AND account.entity_type='account' AND c.actor_id=b.actor_id
-     AND c.role::text IN ('owner','admin'))
- FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
- WHERE b.provider='kratos' AND b.external_id=($1::uuid)::text AND b.state='bound' AND u.email=$2`,
-			identityID, email).Scan(&actor, &terms, &facts, &settings, &accountRoles)
-		require.NoError(check, err)
-		require.NotEqual(check, uuid.Nil, actor)
-		require.True(check, terms)
-		require.Equal(check, 1, facts)
-		require.Zero(check, settings, "a new member stores no copy of default settings")
-		require.Equal(check, 2, accountRoles, "the signup owns and administers its account")
+	require.Eventually(t, func() bool {
 		var pending int
-		err = provider.Owner.QueryRow(t.Context(), `SELECT count(*) FROM kratos_outbox WHERE identity_id=$1`, identityID).Scan(&pending)
-		require.NoError(check, err)
-		require.Zero(check, pending)
-	}, 20*time.Second, 30*time.Millisecond, "the mounted Core worker provisions the provider signup once and acknowledges its hints")
+		err := provider.Owner.QueryRow(t.Context(), `SELECT count(*) FROM kratos_outbox WHERE identity_id=$1`, identityID).Scan(&pending)
+		return err == nil && pending == 0
+	}, 20*time.Second, 30*time.Millisecond)
+	var unverified int
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM "user" WHERE email=$2)+
+ (SELECT count(*) FROM identity_binding WHERE provider='kratos' AND external_id=($1::uuid)::text)`, identityID, email).Scan(&unverified))
+	require.Zero(t, unverified, "a password sign-up becomes a user only when its address is verified")
 
 	login := func(expected int) uuid.UUID {
 		t.Helper()
@@ -616,34 +600,37 @@ func runtimeStartupRegistration(t *testing.T, pool *pgxpool.Pool, provider *test
 			fmt.Sprintf(`{"method":"password","password":%q,"identifier":%q,"csrf_token":%q}`, password, email, csrf), expected, &response)
 		return response.Session.Identity.ID
 	}
-	verify := func() {
-		t.Helper()
-		var flow struct {
-			ID uuid.UUID `json:"id"`
-		}
-		request(&native, http.MethodGet, "/self-service/verification/api", "", http.StatusOK, &flow)
-		require.NotEqual(t, uuid.Nil, flow.ID)
-		var sent struct {
-			State string `json:"state"`
-		}
-		request(&native, http.MethodPost, "/self-service/verification?flow="+flow.ID.String(),
-			fmt.Sprintf(`{"method":"link","email":%q}`, email), http.StatusOK, &sent)
-		require.Equal(t, "sent_email", sent.State)
-		verification := runtimeStartupVerification(t, provider.MailURL, email, flow.ID)
-		var verified struct {
-			State string `json:"state"`
-		}
-		request(&native, http.MethodPost, "/self-service/verification?flow="+url.QueryEscape(verification.Get("flow")),
-			fmt.Sprintf(`{"method":"link","token":%q}`, verification.Get("token")), http.StatusOK, &verified)
-		require.Equal(t, "passed_challenge", verified.State)
-	}
+	verify := func() { verifyKratosEmail(t, provider, email) }
 	require.Equal(t, uuid.Nil, login(http.StatusForbidden))
-	waitForClaimDelivery(t, actor, "identity.registered.v1")
-	var unverifiedClaim bool
-	require.NoError(t, pool.QueryRow(t.Context(),
-		`SELECT profile_created FROM membership_request WHERE id=$1`, invitations.pending).Scan(&unverifiedClaim))
-	require.False(t, unverifiedClaim, "registration with an unverified address leaves the invitation pending")
 	verify()
+	var actor uuid.UUID
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		var terms bool
+		var facts, verifiedFacts, settings, accountRoles int
+		err := pool.QueryRow(t.Context(), `SELECT b.actor_id,u.terms,
+ (SELECT count(*) FROM outbox f WHERE f.aggregate_id=b.actor_id AND f.kind='identity.registered.v1'),
+ (SELECT count(*) FROM outbox f WHERE f.aggregate_id=b.actor_id AND f.kind='identity.email_verified.v1' AND (f.payload->>'became_verified')::boolean),
+ (SELECT count(*) FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+   WHERE a.entity_id=b.actor_id AND t.namespace='core' AND t.name='user_settings'),
+ (SELECT count(DISTINCT c.role::text) FROM entity account JOIN credential c ON c.resource_id=account.id
+   WHERE account.parent_id=b.actor_id AND account.entity_type='account' AND c.actor_id=b.actor_id
+     AND c.role::text IN ('owner','admin'))
+ FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
+ WHERE b.provider='kratos' AND b.external_id=($1::uuid)::text AND b.state='bound' AND u.email=$2`,
+			identityID, email).Scan(&actor, &terms, &facts, &verifiedFacts, &settings, &accountRoles)
+		require.NoError(check, err)
+		require.NotEqual(check, uuid.Nil, actor)
+		require.True(check, terms)
+		require.Equal(check, 1, facts)
+		require.Equal(check, 1, verifiedFacts, "the welcome follows the verification that created the user")
+		require.Zero(check, settings, "a new member stores no copy of default settings")
+		require.Equal(check, 2, accountRoles, "the signup owns and administers its account")
+		var pending int
+		err = provider.Owner.QueryRow(t.Context(), `SELECT count(*) FROM kratos_outbox WHERE identity_id=$1`, identityID).Scan(&pending)
+		require.NoError(check, err)
+		require.Zero(check, pending)
+	}, 20*time.Second, 30*time.Millisecond, "the mounted Core worker provisions the verified signup once and acknowledges its hints")
+
 	require.Equal(t, identityID, login(http.StatusOK))
 	var settings kratosBrowserFlow
 	request(client, http.MethodGet, "/self-service/settings/browser", "", http.StatusOK, &settings)
@@ -739,6 +726,40 @@ func requireKratosNameLimit(t *testing.T, nodes []kratosValidationNode, field, l
 		}
 	}
 	t.Fatalf("Kratos did not return the length error on %s", field)
+}
+
+// verifyKratosEmail completes Kratos's link verification of email through its native API and the fixture's mail.
+func verifyKratosEmail(t *testing.T, provider *testkit.KratosCaptureFixture, email string) {
+	t.Helper()
+	public, err := url.Parse(provider.PublicURL)
+	require.NoError(t, err)
+	public.Host = net.JoinHostPort("localhost", public.Port())
+	request := func(method, endpoint, body string, result any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, public.String()+endpoint, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, resp.Body.Close()) }()
+		require.Equal(t, http.StatusOK, resp.StatusCode, "%s %s", method, endpoint)
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(result))
+	}
+	var flow struct {
+		ID uuid.UUID `json:"id"`
+	}
+	request(http.MethodGet, "/self-service/verification/api", "", &flow)
+	require.NotEqual(t, uuid.Nil, flow.ID)
+	var state struct {
+		State string `json:"state"`
+	}
+	request(http.MethodPost, "/self-service/verification?flow="+flow.ID.String(), fmt.Sprintf(`{"method":"link","email":%q}`, email), &state)
+	require.Equal(t, "sent_email", state.State)
+	verification := runtimeStartupVerification(t, provider.MailURL, email, flow.ID)
+	request(http.MethodPost, "/self-service/verification?flow="+url.QueryEscape(verification.Get("flow")),
+		fmt.Sprintf(`{"method":"link","token":%q}`, verification.Get("token")), &state)
+	require.Equal(t, "passed_challenge", state.State)
 }
 
 func runtimeStartupVerification(t *testing.T, mailURL, email string, flow uuid.UUID) url.Values {
@@ -1369,30 +1390,6 @@ func (f signupInvitations) check(t *testing.T, pool *pgxpool.Pool, actor uuid.UU
 	return invitation
 }
 
-func waitForClaimDelivery(t *testing.T, actor uuid.UUID, fact string) {
-	t.Helper()
-	brokerURL := config.IntegrationNATSURL()
-	require.NotEmpty(t, brokerURL, "NATS_URL required")
-	conn, err := natsgo.Connect(brokerURL)
-	require.NoError(t, err)
-	defer conn.Close()
-	js, err := jetstream.New(conn)
-	require.NoError(t, err)
-	ctx := t.Context()
-	stream, err := js.Stream(ctx, natsadapter.StreamName)
-	require.NoError(t, err)
-	consumer, err := stream.Consumer(ctx, "invitation_claim")
-	require.NoError(t, err)
-	subject := "alkemio." + fact + "." + actor.String()
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		message, err := stream.GetLastMsgForSubject(ctx, subject)
-		require.NoError(c, err)
-		info, err := consumer.Info(ctx)
-		require.NoError(c, err)
-		require.GreaterOrEqual(c, info.AckFloor.Stream, message.Sequence)
-	}, 15*time.Second, 50*time.Millisecond)
-}
-
 func acceptSignupInvitation(t *testing.T, pool *pgxpool.Pool, client *http.Client, coreURL string, invitation, actor, space uuid.UUID) {
 	t.Helper()
 	ctx := t.Context()
@@ -1424,7 +1421,8 @@ func verifiedSignupProviderAddress(t *testing.T, admin string, identityID uuid.U
 	method, endpoint, media := http.MethodPost, admin+"/admin/identities", "application/json"
 	addresses := fmt.Sprintf(`[{"value":%q,"via":"email","verified":true,"status":"completed"}]`, email)
 	body := fmt.Sprintf(`{"schema_id":"default","state":"active","traits":{"email":%q,"accepted_terms":true,
-		"name":{"first":"Verified","last":"Signup"}},"verifiable_addresses":%s}`, email, addresses)
+		"name":{"first":"Verified","last":"Signup"}},"verifiable_addresses":%s,
+		"credentials":{"oidc":{"config":{"providers":[{"provider":"github","subject":%q}]}}}}`, email, addresses, email)
 	want := http.StatusCreated
 	if identityID != uuid.Nil {
 		method, endpoint, media = http.MethodPatch, endpoint+"/"+identityID.String(), "application/json-patch+json"

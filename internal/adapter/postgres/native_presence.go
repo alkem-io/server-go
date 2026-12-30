@@ -67,7 +67,7 @@ func (s *Store) SetMatrixPresence(ctx context.Context, mode, text string, wait t
 				return domain.ErrConflict
 			}
 		}
-		return bound.q.NotifyMatrixPresence(ctx)
+		return nil
 	})
 }
 

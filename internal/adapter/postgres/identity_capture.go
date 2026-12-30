@@ -27,6 +27,7 @@ type identityCaptureTx struct {
 	binding    app.IdentityCaptureBinding
 	projection app.IdentityProjection
 	live       bool
+	read       sqlc.IdentityCaptureReadRow // the binding as stored when the transaction began
 }
 
 func (s *Store) IdentityCaptureBindings(ctx context.Context) ([]app.IdentityCaptureBinding, error) {
@@ -69,28 +70,14 @@ func (s *Store) WithIdentityCaptureWrite(ctx context.Context, external uuid.UUID
 			if row.PasswordCursor.Valid {
 				projection.PasswordCredentialUpdatedAt = &row.PasswordCursor.Time
 			}
-			return fn(ctx, &identityCaptureTx{store: bound, binding: binding, projection: projection, live: row.EntityType == sqlc.AuthzEntityTypeUser})
+			return fn(ctx, &identityCaptureTx{store: bound, binding: binding, projection: projection, live: row.EntityType == sqlc.AuthzEntityTypeUser,
+				read: row})
 		})
 	}))
 }
 
 func (t *identityCaptureTx) CaptureBinding(context.Context) (app.IdentityCaptureBinding, error) {
 	return t.binding, nil
-}
-
-func (t *identityCaptureTx) RecordIdentityObservation(ctx context.Context, entry *audit.Write, event kind.OutboxEvent) error {
-	payload, err := admitAudit(ctx, t.store.q, entry, entry.Outcome)
-	if err != nil {
-		return err
-	}
-	actor := app.ActingIdentity{Requester: t.binding.ActorID, Effective: t.binding.ActorID}
-	if err := insertAudit(ctx, t.store.q, entry, actor, payload, &entry.ID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // The provider retried the same hook.
-		}
-		return err
-	}
-	return t.Enqueue(ctx, []kind.OutboxEvent{event})
 }
 
 func (t *identityCaptureTx) ReconcileIdentityBinding(ctx context.Context, present bool, contributor uuid.UUID) error {
@@ -228,17 +215,21 @@ func (t *transaction) parkFromProvider(ctx context.Context, id uuid.UUID, state 
 	return false, err
 }
 
-func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(context.Context) (*identity.Identity, error), initial bool) error {
+func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(context.Context) (*identity.Identity, error), hint *app.IdentityCaptureHint) error {
 	if !t.live || t.binding.State == "deleted" {
 		return domain.ErrInvalid
 	}
+	// Only a binding's first projection is initial: a later walk, such as migration 0055's, records the facts of any
+	// change still pending, where an initial projection would take it as the baseline and drop its fact.
+	initial := hint == nil && !t.read.Projected
 	var methods, providers []string
 	err := (app.IdentityProjector{}).ProjectLocked(ctx, t, func(ctx context.Context) (*identity.Identity, error) {
 		observed, err := read(ctx)
 		if err != nil || observed == nil {
 			return observed, err
 		}
-		methods, err = normalizedIdentityMethods(observed.CredentialTypes, "password", "oidc", "passkey")
+		methods, err = normalizedIdentityMethods(observed.CredentialTypes, "password", "oidc", "passkey",
+			string(identity.SecondFactorTOTP), string(identity.SecondFactorWebAuthn), string(identity.SecondFactorRecovery))
 		if err != nil {
 			return nil, err
 		}
@@ -251,14 +242,63 @@ func (t *identityCaptureTx) ProjectIdentity(ctx context.Context, read func(conte
 	if err != nil {
 		return err
 	}
-	matched, err := t.store.q.IdentityCaptureApplyMethods(ctx, sqlc.IdentityCaptureApplyMethodsParams{
+	cursor, entries, events, err := t.secondFactorNotices(hint)
+	if err != nil {
+		return err
+	}
+	applied, err := t.store.q.IdentityCaptureApplyMethods(ctx, sqlc.IdentityCaptureApplyMethodsParams{
 		ExternalID: t.binding.IdentityID, ActorID: t.binding.ActorID, ExpectedState: t.binding.State,
-		CredentialTypes: methods, OidcProviders: providers,
+		CredentialTypes: methods, OidcProviders: providers, CaptureCursor: cursor,
+		ReadCredentialTypes: t.read.CredentialTypes, ReadOidcProviders: t.read.OidcProviders,
+		ReadCaptureCursor: t.read.CaptureCursor,
 	})
-	if err == nil && !matched {
+	if err != nil {
+		return mapErr(err)
+	}
+	if applied == 0 {
 		return domain.ErrConflict
 	}
-	return mapErr(err)
+	return t.recordObservation(ctx, entries, events)
+}
+
+// secondFactorNotices is what the person is told of the batch's second-factor changes, each from the capture notices of
+// the Kratos transaction that made it, whatever path that was, and the capture cursor after them. Each notice is told
+// once: the cursor is the last one told, and Kratos writes an identity's credentials after locking its row, so their
+// notices are numbered in the order they commit. The walk reads no notice and keeps the cursor.
+func (t *identityCaptureTx) secondFactorNotices(hint *app.IdentityCaptureHint) (*int64, []*audit.Write, []kind.OutboxEvent, error) {
+	cursor := t.read.CaptureCursor
+	if hint == nil {
+		return cursor, nil, nil, nil
+	}
+	var entries []*audit.Write
+	var events []kind.OutboxEvent
+	for _, change := range hint.SecondFactors {
+		if cursor != nil && change.Last <= *cursor {
+			continue
+		}
+		told, facts, err := app.SecondFactorChange(t.binding.ActorID, change.Before, change.After, change.At)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		entries, events, cursor = append(entries, told...), append(events, facts...), &change.Last
+	}
+	return cursor, entries, events, nil
+}
+
+// recordObservation writes what the platform observed at the provider, as the core service actor, with its facts.
+func (t *identityCaptureTx) recordObservation(ctx context.Context, entries []*audit.Write, events []kind.OutboxEvent) error {
+	if len(entries) > 0 {
+		core, err := t.store.ServiceActor(ctx, "core")
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := appendAudit(ctx, t.store.q, entry, app.ActingIdentity{Requester: core, Effective: core}); err != nil {
+				return err
+			}
+		}
+	}
+	return t.Enqueue(ctx, events)
 }
 
 func normalizedIdentityMethods(values []string, allowed ...string) ([]string, error) {

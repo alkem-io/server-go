@@ -91,7 +91,7 @@ func TestNativeSyncAssemblesBoundedHeroesAndRelationBundles(t *testing.T) {
 	t.Cleanup(traced.Close)
 	read := registeredStore(t, pgscope.New(traced))
 	trace.names = nil
-	page, err := read.ReadConversationSync(viewerCtx, app.ConversationSyncRead{Limit: 20})
+	page, err := read.ReadConversationSync(viewerCtx, app.ConversationSyncRead{Limit: 20, ConversationRooms: []uuid.UUID{}})
 	require.NoError(t, err)
 	rooms := make(map[uuid.UUID]app.ConversationSyncRoom)
 	for _, room := range page.Rooms {

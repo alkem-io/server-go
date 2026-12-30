@@ -49,6 +49,19 @@ func TestCapture(t *testing.T) {
 	require.NoError(t, db.QueryRow(ctx, `SELECT value FROM kratos_capture_state WHERE key='installed_at'`).Scan(&same))
 	require.Equal(t, installed, same)
 
+	t.Run("a v1 install gains the change columns in place and keeps its pending notices", func(t *testing.T) {
+		execSQL(t, db, `ALTER TABLE kratos_outbox DROP COLUMN tx, DROP COLUMN credential_type, DROP COLUMN old_created_at,
+ DROP COLUMN new_created_at, DROP COLUMN old_keys, DROP COLUMN new_keys`)
+		execSQL(t, db, `INSERT INTO kratos_outbox(identity_id,source,op) VALUES ($1,'identities','UPDATE')`, uuid.New())
+		require.ErrorContains(t, run(ctx, []string{"verify"}, io.Discard), "capture table columns")
+		require.Equal(t, "repaired install", invoke("install"))
+		var pending int
+		require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM kratos_outbox WHERE tx IS NOT NULL AND credential_type IS NULL`).Scan(&pending))
+		require.Equal(t, 1, pending)
+		require.Equal(t, "verified", invoke("verify"))
+		execSQL(t, db, `DELETE FROM kratos_outbox`)
+	})
+
 	t.Run("admin API captured", func(t *testing.T) {
 		identity := apiIdentity(t, admin, http.MethodPost, "/admin/identities", `{"schema_id":"default","traits":{"email":"capture@example.test","accepted_terms":true,"name":{"first":"Capture","last":"Fixture"}},"credentials":{"password":{"config":{"password":"correct horse battery staple"}}}}`)
 		id := identity["id"].(string)

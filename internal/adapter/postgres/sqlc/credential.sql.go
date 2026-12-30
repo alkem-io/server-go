@@ -71,8 +71,17 @@ WITH granted AS (
  SET expires_at=EXCLUDED.expires_at, issued_by=EXCLUDED.issued_by, granted_via=EXCLUDED.granted_via
  WHERE credential.expires_at<=now()
  RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
+), agency AS MATERIALIZED (
+ -- The roles through which a user holds another holder's grants: those that act for it (credential_allowed_role.acts_for).
+ SELECT r.resource_type, r.role::public.authz_relation AS role FROM credential_allowed_role r
+ WHERE r.acts_for AND r.resource_type = ANY(ARRAY(SELECT g.actor_type FROM granted g WHERE g.actor_type <> 'user'))
 ), notified AS MATERIALIZED (
- SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
+ -- A user's grant wakes that user's syncs; another holder's wakes the syncs of the users who hold a role acting for it.
+ SELECT pg_notify('native_stream', g.actor_id::text) FROM granted g WHERE g.actor_type = 'user'
+ UNION ALL
+ SELECT pg_notify('native_stream', h.actor_id::text) FROM granted g
+ JOIN credential h ON h.resource_id = g.actor_id AND h.actor_type = 'user' AND (h.expires_at IS NULL OR h.expires_at > now())
+ WHERE g.actor_type <> 'user' AND (h.resource_type, h.role::public.authz_relation) IN (SELECT a.resource_type, a.role FROM agency a)
 )
 SELECT id, actor_id, role, resource_id, resource_type, issued_by, expires_at, created_at FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified)
@@ -122,24 +131,19 @@ func (q *Queries) GrantCredential(ctx context.Context, arg GrantCredentialParams
 }
 
 const ReadActorAdmission = `-- name: ReadActorAdmission :many
-WITH binding AS MATERIALIZED (
-  SELECT b.actor_id,b.sessions_not_before,b.platform_sessions_not_before,u.email,u.email_verified
-  FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
-  WHERE b.provider='kratos' AND b.external_id=$2::uuid::text AND b.state<>'deleted'
-), subject AS MATERIALIZED (
-  SELECT COALESCE($3::uuid,(SELECT actor_id FROM binding)) AS actor_id
-), admitted AS MATERIALIZED (
-  SELECT s.actor_id FROM subject s
+WITH admitted AS MATERIALIZED (
+  SELECT $2::uuid AS actor_id
   WHERE CASE
-    WHEN NOT $4::boolean THEN true
-    WHEN $2::uuid IS NULL OR EXISTS (
-      SELECT FROM binding
-      WHERE binding.actor_id=s.actor_id
-        AND (binding.sessions_not_before IS NULL
-          OR $5::bigint>floor(EXTRACT(epoch FROM binding.sessions_not_before)))
-        AND (binding.platform_sessions_not_before IS NULL
-          OR $6::timestamptz>binding.platform_sessions_not_before)
-    ) THEN s.actor_id<>'00000000-0000-0000-0000-000000000008'::uuid AND actor_active(s.actor_id)
+    WHEN NOT $3::boolean THEN true
+    WHEN $4::uuid IS NULL OR EXISTS (
+      SELECT FROM identity_binding b
+      WHERE b.provider='kratos' AND b.external_id=$4::uuid::text AND b.state<>'deleted'
+        AND b.actor_id=$2::uuid
+        AND (b.sessions_not_before IS NULL
+          OR $5::bigint>floor(EXTRACT(epoch FROM b.sessions_not_before)))
+        AND (b.platform_sessions_not_before IS NULL
+          OR $6::timestamptz>b.platform_sessions_not_before)
+    ) THEN $2::uuid<>'00000000-0000-0000-0000-000000000008'::uuid AND actor_active($2::uuid)
     ELSE false
   END
 ), declared AS MATERIALIZED (
@@ -165,44 +169,37 @@ WITH binding AS MATERIALIZED (
   LEFT JOIN entity_attribute setting ON setting.attribute_type_id=target.attribute_type_id AND setting.entity_id=target.resource_id
   WHERE setting.entity_id IS NOT NULL OR (target.resource_id<>$1::uuid AND target.default_required)
 )
-SELECT s.actor_id::uuid AS actor_id,(a.actor_id IS NOT NULL)::boolean AS admitted,
-  COALESCE(b.email,'')::text AS email,COALESCE(b.email_verified,false)::boolean AS email_verified,
-  (r.resource_id IS NOT NULL)::boolean AS has_setting,
+SELECT (r.resource_id IS NOT NULL)::boolean AS has_setting,
   COALESCE(r.resource_id=$1::uuid,false)::boolean AS platform,
   r.value,COALESCE(r.default_required,false)::boolean AS default_required
-FROM subject s LEFT JOIN binding b ON b.actor_id=s.actor_id LEFT JOIN admitted a ON true LEFT JOIN rules r ON true
-WHERE s.actor_id IS NOT NULL
+FROM admitted a LEFT JOIN rules r ON true
 `
 
 type ReadActorAdmissionParams struct {
 	PlatformID       uuid.UUID
-	AuthenticationID *uuid.UUID
-	ActorID          *uuid.UUID
+	ActorID          uuid.UUID
 	VerifyActor      bool
+	AuthenticationID *uuid.UUID
 	IssuedAtSeconds  *int64
 	SignedInAt       *time.Time
 	ReadRules        bool
 }
 
 type ReadActorAdmissionRow struct {
-	ActorID         uuid.UUID
-	Admitted        bool
-	Email           string
-	EmailVerified   bool
 	HasSetting      bool
 	Platform        bool
 	Value           []byte
 	DefaultRequired bool
 }
 
-// A session that needs a second-factor rule reads it only after the same statement admits its actor. Without an actor the
-// statement admits the authentication's linked user and returns its projected address, or no row when it is linked to none.
+// A session that needs a second-factor rule reads it only after the same statement admits its actor. The binding is
+// read by its key for the sign-in cutoffs only; the actor is the session's.
 func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmissionParams) ([]ReadActorAdmissionRow, error) {
 	rows, err := q.db.Query(ctx, ReadActorAdmission,
 		arg.PlatformID,
-		arg.AuthenticationID,
 		arg.ActorID,
 		arg.VerifyActor,
+		arg.AuthenticationID,
 		arg.IssuedAtSeconds,
 		arg.SignedInAt,
 		arg.ReadRules,
@@ -215,10 +212,6 @@ func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmission
 	for rows.Next() {
 		var i ReadActorAdmissionRow
 		if err := rows.Scan(
-			&i.ActorID,
-			&i.Admitted,
-			&i.Email,
-			&i.EmailVerified,
 			&i.HasSetting,
 			&i.Platform,
 			&i.Value,
@@ -234,13 +227,57 @@ func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmission
 	return items, nil
 }
 
+const ReadLinkedAdmission = `-- name: ReadLinkedAdmission :one
+SELECT b.actor_id::uuid AS actor_id,u.email,u.email_verified,
+  COALESCE((b.sessions_not_before IS NULL OR $1::bigint>floor(EXTRACT(epoch FROM b.sessions_not_before)))
+    AND (b.platform_sessions_not_before IS NULL OR $2::timestamptz>b.platform_sessions_not_before)
+    AND b.actor_id<>'00000000-0000-0000-0000-000000000008'::uuid AND actor_active(b.actor_id),false)::boolean AS admitted
+FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
+WHERE b.provider='kratos' AND b.external_id=$3::uuid::text AND b.state<>'deleted'
+`
+
+type ReadLinkedAdmissionParams struct {
+	IssuedAtSeconds  *int64
+	SignedInAt       *time.Time
+	AuthenticationID uuid.UUID
+}
+
+type ReadLinkedAdmissionRow struct {
+	ActorID       uuid.UUID
+	Email         string
+	EmailVerified bool
+	Admitted      bool
+}
+
+// Admits the authentication's linked user in the statement that finds it and returns its projected address; no row
+// when the authentication is linked to no user.
+// An unknown sign-in instant does not pass a cutoff.
+func (q *Queries) ReadLinkedAdmission(ctx context.Context, arg ReadLinkedAdmissionParams) (ReadLinkedAdmissionRow, error) {
+	row := q.db.QueryRow(ctx, ReadLinkedAdmission, arg.IssuedAtSeconds, arg.SignedInAt, arg.AuthenticationID)
+	var i ReadLinkedAdmissionRow
+	err := row.Scan(
+		&i.ActorID,
+		&i.Email,
+		&i.EmailVerified,
+		&i.Admitted,
+	)
+	return i, err
+}
+
 const RefreshSubspaceInviter = `-- name: RefreshSubspaceInviter :exec
 WITH refreshed AS (
  UPDATE credential SET issued_by=$1::uuid,granted_via=$2::uuid,
   expires_at=$3::timestamptz
  WHERE id=$4::uuid RETURNING actor_id,actor_type
+), agency AS MATERIALIZED ( -- as in GrantCredential: the roles that act for a non-user holder
+ SELECT a.resource_type, a.role::public.authz_relation AS role FROM credential_allowed_role a
+ WHERE a.acts_for AND a.resource_type = ANY(ARRAY(SELECT r.actor_type FROM refreshed r WHERE r.actor_type <> 'user'))
 )
-SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM refreshed
+SELECT pg_notify('native_stream', r.actor_id::text) FROM refreshed r WHERE r.actor_type = 'user'
+UNION ALL
+SELECT pg_notify('native_stream', h.actor_id::text) FROM refreshed r
+JOIN credential h ON h.resource_id = r.actor_id AND h.actor_type = 'user' AND (h.expires_at IS NULL OR h.expires_at > now())
+WHERE r.actor_type <> 'user' AND (h.resource_type, h.role::public.authz_relation) IN (SELECT a.resource_type, a.role FROM agency a)
 `
 
 type RefreshSubspaceInviterParams struct {

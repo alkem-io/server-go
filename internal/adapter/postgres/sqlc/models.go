@@ -3323,6 +3323,7 @@ type IdentityBinding struct {
 	CredentialTypes           []string
 	OidcProviders             []string
 	Machine                   AuthzLifecycleMachine
+	CaptureCursor             *int64
 }
 
 type Implication struct {
@@ -3691,6 +3692,7 @@ type Room struct {
 	LastMessageAt *time.Time
 	ProvisionedAt *time.Time
 	EntityType    AuthzEntityType
+	ChangeTx      pgtype.Uint64
 }
 
 type RoomAgent struct {

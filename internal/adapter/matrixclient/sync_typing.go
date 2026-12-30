@@ -18,7 +18,17 @@ const typingEventType = "m.typing"
 // waitForSync reports whether the wait timed out and whether the snapshot must be read again: a wake for typing
 // alone, or the expiry of a typist the last read showed, leaves it current. A timeout leaves the last read as the
 // answer unless a wake is still pending when it fires; then one more read of the snapshot and the typists answers.
+// The request gives its sync slot back for the wait and takes it again before it reads.
 func waitForSync(ctx context.Context, wake <-chan bool, timeout, typistExpiry <-chan time.Time) (timedOut, reread bool, err error) {
+	slot, _ := ctx.Value(heldSlotKey{}).(*heldSlot)
+	slot.give()
+	if timedOut, reread, err = awaitSync(ctx, wake, timeout, typistExpiry); err != nil {
+		return false, false, err
+	}
+	return timedOut, reread, slot.take(ctx)
+}
+
+func awaitSync(ctx context.Context, wake <-chan bool, timeout, typistExpiry <-chan time.Time) (timedOut, reread bool, err error) {
 	select {
 	case <-ctx.Done():
 		return false, false, ctx.Err()
