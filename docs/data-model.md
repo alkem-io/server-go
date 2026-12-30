@@ -87,7 +87,7 @@ are in `db/seed/types/entity_type_allowed_hierarchy.tsv`:
 
 A few consequences of these rows:
 
-- A root space is a child of the platform. Who hosts it is the column `space.account_id`, not its parent. The
+- A root space, also called a top-level space, is a child of the platform. Who hosts it is the column `space.account_id`, not its parent. The
   deferred constraint trigger `space_hosting` requires `account_id` on a root space and forbids it on a nested
   one and on a space in a template's body.
 - An account is a child of the user or organization that owns it (one account per owner, by the unique index

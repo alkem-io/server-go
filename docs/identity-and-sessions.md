@@ -35,7 +35,7 @@ Each provider is a JSON profile in `deploy/dev/kratos/oidc/` with a Jsonnet clai
 
 ### Login attempt limiting
 
-The gateway routes `POST /ory/kratos/public/self-service/login` to core rather than to Kratos. Core counts the attempt in Redis by login identifier and by client address, then proxies the request to Kratos (`cmd/core/identity_login_backoff.go`, `internal/app/identity_service_backoff.go`). Each counter lasts 120 seconds from its first attempt. More than 10 attempts for an identifier or more than 20 from an address are refused with the remaining wait time. A Kratos web hook after a successful password login (`deploy/dev/kratos/hooks.json`) calls core's private listener at `/internal/kratos/login-backoff/after-login` to reset the counters; the hook carries no key or token. When the counters cannot be reached, the attempt goes to Kratos unchanged.
+The gateway routes `POST /ory/kratos/public/self-service/login` to core rather than to Kratos. Core counts the attempt in Redis by login identifier and by client address, then proxies the request to Kratos (`cmd/core/identity_login_backoff.go`, `internal/app/identity_service_backoff.go`). Each counter lasts 120 seconds from its first attempt. More than 10 attempts for an identifier or more than 20 from an address are refused with the remaining wait time. A Kratos web hook after a successful password login (`deploy/dev/kratos/hooks.json`) calls core's internal listener at `/internal/kratos/login-backoff/after-login` to reset the counters; the hook carries no key or token. When the counters cannot be reached, the attempt goes to Kratos unchanged.
 
 The same hook file requires a verified address before a password or passkey login completes.
 
@@ -217,13 +217,13 @@ The gateway authenticates each request once and forwards the result. Services be
 | Listener | Address | Serves |
 |---|---|---|
 | Public | `PORT` (default 8080) | Session and OIDC endpoints, `/api/private/graphql` and `/graphql` behind the admission chain, GraphiQL for signed-in users, MCP, the Kratos login proxy, token revocation, the offer exchange, the calendar export, Matrix discovery and sign-in, health. Any path under `/internal/` answers `404`. |
-| Private | `CORE_INTERNAL_ADDRESS` (default `:8443`) | The ForwardAuth endpoints, the forwarded GraphQL mount, the Matrix mount, the Kratos login hook and the calls of the platform's own services (file and entity verdicts, collaboration file references, Matrix media checks, live-access rechecks, virtual contributor invocation input, metrics). Cleartext HTTP/1.1 and HTTP/2. |
+| Internal | `CORE_INTERNAL_ADDRESS` (default `:8443`) | The ForwardAuth endpoints, the forwarded GraphQL mount, the Matrix mount, the Kratos login hook and the calls of the platform's own services (file and entity verdicts, collaboration file references, Matrix media checks, live-access rechecks, virtual contributor invocation input, metrics). Cleartext HTTP/1.1 and HTTP/2. |
 
-Both listeners answer `503` until startup has finished. The private listener does not authenticate its callers: the gateway's ForwardAuth calls, Kratos's hook and the platform's own services' calls carry no service key, token or certificate.
+Both listeners answer `503` until startup has finished. The internal listener does not authenticate its callers: the gateway's ForwardAuth calls, Kratos's hook and the platform's own services' calls carry no service key, token or certificate.
 
 ### ForwardAuth endpoints
 
-Registered in `cmd/core/identity_forward_auth.go` and `cmd/core/matrix_gateway.go`, all on the private listener.
+Registered in `cmd/core/identity_forward_auth.go` and `cmd/core/matrix_gateway.go`, all on the internal listener.
 
 | Endpoint | Admission | Success | Header returned to the gateway |
 |---|---|---|---|
@@ -243,8 +243,8 @@ For each identity-bearing route the gateway first blanks the forwarded header on
 
 | Public path | ForwardAuth | Forwarded to | Credentials removed before forwarding |
 |---|---|---|---|
-| `/api/private/graphql`, `/graphql` | `/internal/forward-auth/app` | Core private listener, `/internal/app/graphql` | |
-| `/_matrix/client/…`, except discovery, registration, `versions`, `auth_metadata` and login | `/internal/forward-auth/matrix` | Core private listener | `Cookie` |
+| `/api/private/graphql`, `/graphql` | `/internal/forward-auth/app` | Core internal listener, `/internal/app/graphql` | |
+| `/_matrix/client/…`, except discovery, registration, `versions`, `auth_metadata` and login | `/internal/forward-auth/matrix` | Core internal listener | `Cookie` |
 | `/collab/…` | `/internal/forward-auth` | `cmd/collaboration` | |
 | File downloads (`GET`/`HEAD` under `/api/files/`), document PDF | `/internal/forward-auth` | `cmd/file` | `Cookie`, `Authorization` |
 | `/wopi/token`, `/wopi/files/{id}/lock-status` | `/internal/forward-auth` | `cmd/file` | `Cookie` |
@@ -262,11 +262,11 @@ Routes with no ForwardAuth are either unauthenticated by nature (sign-in and pro
 
 ### Deployment contract
 
-The forwarded headers are assertions, not credentials: they are not signed, and the private listeners do not authenticate their callers. The services are built to run behind the gateway on a private network. A deployment must therefore ensure that:
+The forwarded headers are assertions, not credentials: they are not signed, and the internal listeners do not authenticate their callers. The services are built to run behind the gateway on a private network. A deployment must therefore ensure that:
 
-- only the gateway and the platform's own services can reach core's private listener, `cmd/file` and `cmd/collaboration`;
+- only the gateway and the platform's own services can reach core's internal listener, `cmd/file` and `cmd/collaboration`;
 - every public route to those services passes through a gateway chain that clears the forwarded header and then calls ForwardAuth, as `deploy/dev/traefik.yml` does;
-- Kratos and Hydra reach core's hook endpoints over the same private network: Kratos's login hook on the private listener, Hydra's token hook on the public listener without passing the gateway.
+- Kratos and Hydra reach core's hook endpoints over the same private network: Kratos's login hook on the internal listener, Hydra's token hook on the public listener without passing the gateway.
 
 Client addresses follow the same rule. Core believes `X-Forwarded-For` only when the TCP peer is inside `TRUSTED_PROXY_CIDRS`, and examines at most `TRUSTED_PROXY_MAX_HOPS` entries from the right. With no trusted proxy configured the forwarded address is ignored and the client is the TCP peer.
 
@@ -431,14 +431,14 @@ These durations must be positive whole seconds.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `8080` | Public listener. |
-| `CORE_INTERNAL_ADDRESS` | `:8443` | Private listener. |
+| `CORE_INTERNAL_ADDRESS` | `:8443` | Internal listener. |
 | `TRUSTED_PROXY_CIDRS` | unset | Networks of the proxies whose forwarded client address core believes. |
 | `TRUSTED_PROXY_MAX_HOPS` | none | Required with `TRUSTED_PROXY_CIDRS`; rejected without it. |
 | `IDENTITY_CAPTURE_POLL_INTERVAL` | none, required | Poll interval of identity capture. `alkemio.yml` sets `1s`. |
 | `KRATOS_CAPTURE_DATABASE_URL` | none, required | Kratos database, read by core's identity capture. Environment only. |
 | `KRATOS_DATABASE_URL` | none, required | Kratos database, used by `cmd/kratos-capture`. Environment only. |
 
-`cmd/collaboration` reads `AUTH_MODE`, `AUTH_TOKEN_HEADER` and `AUTH_SERVICE_URL` (core's private listener) in `cmd/collaboration/internal/config/`.
+`cmd/collaboration` reads `AUTH_MODE`, `AUTH_TOKEN_HEADER` and `AUTH_SERVICE_URL` (core's internal listener) in `cmd/collaboration/internal/config/`.
 
 ### Development files
 
@@ -453,4 +453,4 @@ These durations must be positive whole seconds.
 | `deploy/poc/kratos-entrypoint.sh` | The Kratos container's entrypoint: provider list, migrate, capture install and verify, serve. |
 | `deploy/local/` | A self-contained stack with the web client; `compose.host.yml` with `run-core.sh` runs core on the host. |
 
-In the host-run stacks (`make dev-up`, and `deploy/local` with `compose.host.yml`), core runs on the developer host with its default private listener `:8443`; the development host is treated as trusted. The gateway reaches core's public listener on its port at `host.docker.internal` and its private listener at `host.docker.internal:8443`; Kratos's login hook reaches the private listener as `core-internal:8443`, and Hydra's token hook calls core's public listener directly. The development gateway serves plain HTTP only and refuses every TLS handshake (`tls.options.default.sniStrict` with no certificate), so an `https://` URL fails at once instead of being answered with a default certificate. How to start these stacks is in [development.md](development.md#starting-a-local-stack).
+In the host-run stacks (`make dev-up`, and `deploy/local` with `compose.host.yml`), core runs on the developer host with its default internal listener `:8443`; the development host is treated as trusted. The gateway reaches core's public listener on its port at `host.docker.internal` and its internal listener at `host.docker.internal:8443`; Kratos's login hook reaches the internal listener as `core-internal:8443`, and Hydra's token hook calls core's public listener directly. The development gateway serves plain HTTP only and refuses every TLS handshake (`tls.options.default.sniStrict` with no certificate), so an `https://` URL fails at once instead of being answered with a default certificate. How to start these stacks is in [development.md](development.md#starting-a-local-stack).

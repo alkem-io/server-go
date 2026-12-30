@@ -55,8 +55,10 @@ Core listens on two ports:
 - an **internal listener** (`CORE_INTERNAL_ADDRESS`, default `:8443`) that speaks HTTP/1.1
   and cleartext HTTP/2. It carries the gateway admission endpoints, the forwarded GraphQL
   and Matrix routes, Matrix media, the verdict endpoints the other services call
-  (`/internal/authz/file`, `/internal/authz/entity`, `/internal/authz/live-access`), and
-  `/metrics`. The public router answers `404` for every `/internal/*` path.
+  (`/internal/authz/file`, `/internal/authz/entity`, `/internal/authz/live-access`), the
+  Kratos login hook, the other services' calls and `/metrics`. The public router answers `404`
+  for every `/internal/*` path. [Identity and sessions](identity-and-sessions.md#cores-two-listeners)
+  lists every route on both listeners.
 
 Both listeners answer `503` until startup has finished building the application and
 registering its consumers.
@@ -171,7 +173,7 @@ Connections are configured in `internal/config/config.go`: JIT is off, plans are
 that PostgreSQL enforces on every transaction (`transaction_timeout`). Core refuses to start
 when the server does not apply these settings (`cmd/core/boot.go`).
 
-Core also uses `LISTEN`/`NOTIFY` on one declared channel, `native_stream`
+In the Alkemio database Core uses `LISTEN`/`NOTIFY` on one declared channel, `native_stream`
 (`internal/adapter/postgres/scope/listen.go`). A notification names a room or an actor, and
 each process holds one listening connection and wakes only the waiting Matrix syncs that
 key concerns ([Messaging and Matrix](messaging-and-matrix.md)).
@@ -267,8 +269,8 @@ discovery) go to Core's public listener without ForwardAuth.
   resolvers in `resolver/`, which delegate to application services in `internal/app/`. The
   services call ports implemented by the PostgreSQL adapter. Reads are shaped around whole
   pages: `subtree`, `walk`, `node` and `resolve` return a page's data in few round trips.
-  List fields are Relay connections paged by keyset; a page reads one row more than it
-  returns to answer `hasNextPage`. Subscriptions run over the same endpoint.
+  List fields are Relay connections paged by keyset ([Spaces and content](spaces-and-content.md#connections)
+  has the rules and each list's bound). Subscriptions run over the same endpoint.
 - **Matrix.** `internal/adapter/matrixclient/` implements the client-server routes (sync,
   sliding sync, send, room state, read markers, typing, presence, devices, media, calls) on
   top of the same application services and the same message rows. There is no separate

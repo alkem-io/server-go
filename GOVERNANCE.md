@@ -81,11 +81,9 @@ generator produces. See [Code generators](docs/development.md#code-generators).
 
 - `db/schema.sql` and `db/seed/` describe the resulting schema and declarations. `make gen-migration` refreshes
   their generated seed and bootstrap catalogue.
-- A schema or declaration change adds the next numbered up migration, `migrations/NNNN_name.up.sql`, one above
-  `develop`'s latest version. The released-migrations gate refuses a change to a migration that a stable
-  release (`vX.Y.Z` tag) already contains, the removal of an up migration, and a number that collides with or
-  leaves a gap after `develop`'s latest. The migrator commits each version's SQL, schema fingerprint and
-  version row together.
+- A schema or declaration change adds the next numbered up migration, `migrations/NNNN_name.up.sql`. Migrations
+  in a stable release are frozen; the numbering rules and the released-migrations gate are described in
+  [Append-only migrations](docs/development.md#append-only-migrations).
 - `make schema-check` applies the migration chain to disposable PostgreSQL, compares the result with
   `db/schema.sql` and `db/seed/`, and runs `db/guard-checks.sql`.
 

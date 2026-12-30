@@ -399,11 +399,11 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
 | `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |
 | `postgres-image` | On `develop` only: publishes the CI image of PostgreSQL with the native extension, tagged with the Git tree of `integration/authz/native/`. Other jobs pull it and build it themselves only when the pull fails (`scripts/ci/native-postgres.sh`). |
-| `ci-ok` | Fails when any job above, the advisory `sonarqube` and `trivy` aside, failed or was cancelled. The one check to require in branch protection. |
+| `ci-ok` | Fails when any job above, the advisory `sonarqube` and `trivy` aside, failed or was cancelled. `develop`'s required checks are listed in [GOVERNANCE.md](../GOVERNANCE.md#pull-requests). |
 | `nightly-issue` | After a failed nightly run, opens the issue "The nightly CI run on develop failed" or comments on it while it is open. |
 
 `lint`, `test` and `vips` start together with `gates`, `schema` and `drift`; `build-image` waits for the last three.
-Draft pull requests skip `lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+Draft pull requests skip `lint`, `test`, `coverage` (and so `sonarqube`), `vips` and `build-image`. The Go version comes from `go.mod` in every job.
 
 Every pull request starts CI, so the required checks always report. `tools/gates/docs_only.py` keeps the heavy steps
 off for a pull request that changes only Markdown, files under `docs/`, workflows other than `ci.yml`, or
@@ -424,8 +424,8 @@ Every job has a time limit.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Pushes five images tagged with the commit SHA to the Scaleway registry and rolls out Core, File and Collaboration. Manual runs select dev, test or sandbox. |
-| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the Scaleway registry. |
+| `build-push-deploy.yml` | push to `develop`, or manual | Pushes five images tagged with the commit SHA to the project's container registry (Scaleway) and rolls out Core, File and Collaboration. Manual runs select dev, test or sandbox. |
+| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the project's container registry. |
 | `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs the workflow file as it is in the pull request and checks out no code. |
 | `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, kratos-capture). |
 | `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |
