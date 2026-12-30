@@ -25,7 +25,7 @@ The storage tables are in section 3 of `db/schema.sql`; `document` and `access_t
 | `blob_replica` | The replication ledger: one row per blob and target, `pending`, `present` or `failed`. |
 | `document` | An editable document: its type, its current content file and its preview file. |
 | `access_tokens` | WOPI access tokens issued by the file container. |
-| `attestation` | A signature on a document, including a pending signing attempt. |
+| `attestation` | A signed statement about an entity, of a kind declared as an `attestation` row in `trust`. This page covers document signatures (`trust.content_signature`), including a pending signing attempt; a virtual contributor's model card (`trust.agent_model_card`) is read from the same table. |
 
 ### Files, buckets and references are not entities
 
