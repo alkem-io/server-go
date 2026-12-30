@@ -131,8 +131,9 @@ func (p chunkPlan) uses(index string) bool {
 	return false
 }
 
-// generic is the plan the server runs for the statement: its pools plan every statement generically
-// (plan_cache_mode=force_generic_plan), while EXPLAIN ANALYZE of a statement with bound values plans it for those values.
+// generic is the statement's generic plan, the kind the server's pools run (plan_cache_mode=force_generic_plan), made with
+// sequential scans disabled as the plan guard makes it: on a fixture's small tables a whole read can cost less, so the
+// check is that the statement can walk its index; the EXPLAIN ANALYZE replays bound the rows it reads.
 func (c *chunkTrace) generic(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, statement string) chunkPlan {
 	t.Helper()
 	c.mu.Lock()
@@ -143,11 +144,12 @@ func (c *chunkTrace) generic(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID, 
 	require.NoError(t, err)
 	defer conn.Release()
 	results, err := conn.Conn().PgConn().Exec(t.Context(), "BEGIN; SELECT set_config('app.actor','"+actor.String()+"',true),set_config('app.requester','"+
-		actor.String()+"',true); SET LOCAL plan_cache_mode=force_generic_plan; EXPLAIN (GENERIC_PLAN, FORMAT JSON) "+runs[0].SQL+"; ROLLBACK").ReadAll()
+		actor.String()+"',true); SET LOCAL plan_cache_mode=force_generic_plan; SET LOCAL enable_seqscan=off; EXPLAIN (GENERIC_PLAN, FORMAT JSON) "+
+		runs[0].SQL+"; ROLLBACK").ReadAll()
 	require.NoError(t, err)
-	require.Len(t, results, 5)
+	require.Len(t, results, 6)
 	var plan []struct{ Plan chunkPlan }
-	require.NoError(t, json.Unmarshal(results[3].Rows[0][0], &plan))
+	require.NoError(t, json.Unmarshal(results[4].Rows[0][0], &plan))
 	return plan[0].Plan
 }
 
@@ -393,6 +395,11 @@ func TestStorageFilesDecideOnlyTheirPageOverHTTP(t *testing.T) {
 	 SELECT entity_bucket($1),b.content_hash,'image/png',4,'chunk-'||n||'.png',CASE WHEN n%3=0 THEN $2::uuid ELSE $3::uuid END,
 	  timestamptz '2031-01-01 00:00Z'+n*interval '1 minute','{"format":"png","format_version":1}' FROM b,generate_series(1,900) n`, f.space, f.admin, f.member)
 	require.NoError(t, err)
+	// as many uploads in each subspace's bucket, outside the scope, interleaved in time: a bucket holds a share of the files
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO file(bucket_id,content_hash,mime,size,name,created_by,created_at,content_metadata)
+	 SELECT entity_bucket(s),f.content_hash,f.mime,f.size,f.name,f.created_by,f.created_at,f.content_metadata
+	 FROM unnest($2::uuid[]) s,file f WHERE f.bucket_id=entity_bucket($1)`, f.space, []uuid.UUID{f.first, f.second, f.third})
+	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(), `VACUUM ANALYZE file`) // the state autovacuum keeps after such an insert
 	require.NoError(t, err)
 	var buckets int // the space's buckets without its subspaces: the space's own and its rooms'
@@ -420,7 +427,7 @@ func TestStorageFilesDecideOnlyTheirPageOverHTTP(t *testing.T) {
 		page = read(actor, false, 50, after)
 		require.Zero(t, trace.decided(t, f.pool, actor, "StorageScope", "file_access_set"), "no total, no scope-wide verdict")
 		plans := trace.plans(t, f.pool, actor, "StorageFilesRound")
-		require.True(t, trace.generic(t, f.pool, actor, "StorageFilesRound").uses("idx_file_bucket"), "the plan the server runs reads idx_file_bucket")
+		require.True(t, trace.generic(t, f.pool, actor, "StorageFilesRound").uses("idx_file_bucket"), "the generic plan walks idx_file_bucket")
 		for _, plan := range plans {
 			verdicts += plan.rows("file_access_set")
 		}
@@ -522,7 +529,7 @@ func TestLibraryDecidesOnlyItsPageOverHTTP(t *testing.T) {
 				page = read(false, 50, after)
 				require.Zero(t, trace.count("ReadLibraryCatalogueTotal"), "no total, no count")
 				plans := trace.plans(t, f.pool, f.stranger.Requester, list.statement)
-				require.True(t, trace.generic(t, f.pool, f.stranger.Requester, list.statement).uses(list.index), "the plan the server runs reads %s", list.index)
+				require.True(t, trace.generic(t, f.pool, f.stranger.Requester, list.statement).uses(list.index), "the generic plan walks %s", list.index)
 				for _, plan := range plans {
 					demands += plan.rows("authz_evaluate")
 					promoted, loops := plan.scanned("idx_entity_fact_promoted") // the promoted part and the rest's promote probe
