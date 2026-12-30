@@ -44,13 +44,15 @@ WHERE id=(SELECT c.id FROM choice c
 DELETE FROM choice WHERE choice_set_id=sqlc.arg(set_id)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ReorderWriteChoices :exec
+-- A subspace's sidebars belong to ranks: position k takes the sidebar of the phase at rank k as this statement reads the set,
+-- so a reorder committed after the caller read the phases still leaves each rank its own sidebar.
 UPDATE choice c SET sort_order=(o.position-1)::integer,
- settings=CASE WHEN source.id IS NULL THEN c.settings WHEN source.settings->'sidebar' IS NULL THEN c.settings-'sidebar'
-               ELSE jsonb_set(c.settings,'{sidebar}',source.settings->'sidebar') END
-FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY o(id,position)
-LEFT JOIN choice source ON source.id=(sqlc.narg(sidebar_sources)::uuid[])[o.position] AND source.choice_set_id=sqlc.arg(set_id)::uuid
+ settings=CASE WHEN NOT sqlc.arg(subspace)::boolean THEN c.settings WHEN o.sidebar IS NULL THEN c.settings-'sidebar'
+               ELSE jsonb_set(c.settings,'{sidebar}',o.sidebar) END
+FROM ROWS FROM(unnest(sqlc.arg(ids)::uuid[]),unnest((SELECT array_agg(r.settings->'sidebar' ORDER BY r.sort_order,r.id) FROM choice r
+  WHERE sqlc.arg(subspace)::boolean AND r.choice_set_id=sqlc.arg(set_id)::uuid))) WITH ORDINALITY o(id,sidebar,position)
 WHERE c.id=o.id AND c.choice_set_id=sqlc.arg(set_id)::uuid
- AND (c.sort_order<>(o.position-1) OR (source.id IS NOT NULL AND c.settings->'sidebar' IS DISTINCT FROM source.settings->'sidebar'));
+ AND (c.sort_order<>(o.position-1) OR (sqlc.arg(subspace)::boolean AND c.settings->'sidebar' IS DISTINCT FROM o.sidebar));
 
 -- name: ReflowStagePosts :many
 WITH changed AS (

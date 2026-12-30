@@ -53,9 +53,9 @@ func repairPlan(carrier fileref.Carrier) fileRepairPlan {
 }
 
 func (p fileRepairPlan) page(ctx context.Context, b *BoundStore, after fileRepairCursor) ([]fileRepairRow, error) {
-	values := make([]string, 0, 2*len(p.carrier.Columns))
+	values := make([]string, 0, len(p.carrier.Columns))
 	for _, name := range p.carrier.Columns {
-		values = append(values, "'"+name+"',c."+pgx.Identifier{name}.Sanitize()+"::text")
+		values = append(values, "c."+pgx.Identifier{name}.Sanitize()+"::text")
 	}
 	rangeKey := p.keyColumn
 	afterKey := "$1::uuid"
@@ -65,16 +65,24 @@ func (p fileRepairPlan) page(ctx context.Context, b *BoundStore, after fileRepai
 		rangeKey, afterKey, order = "("+p.keyColumn+","+p.secondaryColumn+")", "($1::uuid,$2::uuid)", p.keyColumn+","+p.secondaryColumn
 		args = append(args, after.secondary)
 	}
-	query := "SELECT " + p.keyColumn + "," + p.secondaryColumn + ",COALESCE(" + p.ownerColumn + ",platform_id()),jsonb_build_object(" +
-		strings.Join(values, ",") + ")," + p.channelSQL + " FROM " + pgx.Identifier{p.carrier.Table}.Sanitize() + " c" +
+	query := "SELECT " + p.keyColumn + "," + p.secondaryColumn + ",COALESCE(" + p.ownerColumn + ",platform_id())," + p.channelSQL + "," +
+		strings.Join(values, ",") + " FROM " + pgx.Identifier{p.carrier.Table}.Sanitize() + " c" +
 		p.joinSQL + " WHERE " + rangeKey + ">" + afterKey + " ORDER BY " + order + " LIMIT 100"
 	rows, err := b.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (fileRepairRow, error) {
-		var result fileRepairRow
-		err := row.Scan(&result.id, &result.secondary, &result.owner, &result.values, &result.channel)
+		result := fileRepairRow{values: make(map[string]*string, len(p.carrier.Columns))}
+		columns := make([]*string, len(p.carrier.Columns))
+		targets := append(make([]any, 0, 4+len(columns)), &result.id, &result.secondary, &result.owner, &result.channel)
+		for i := range columns {
+			targets = append(targets, &columns[i])
+		}
+		err := row.Scan(targets...)
+		for i, name := range p.carrier.Columns {
+			result.values[name] = columns[i]
+		}
 		return result, err
 	})
 }
