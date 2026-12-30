@@ -666,7 +666,7 @@ func TestUpdateTemplateBodyHandleLimitOverHTTP(t *testing.T) {
 	f.refused(t, f.do(t, f.stranger, rename, map[string]any{"id": body(f.template)}), "VALIDATION")
 }
 
-// A subspace's handle keeps its 3 to 28 characters through updateActor as through updateSpace (FC-LEGACY-INPUT-LENGTHS),
+// A subspace's handle keeps its 3 to 28 characters through updateActor as through updateSpace, as legacy's input lengths,
 // and a handle-only updateActor writes the space's updated_at.
 func TestSubspaceHandleLimitOnBothEditsOverHTTP(t *testing.T) {
 	t.Parallel()

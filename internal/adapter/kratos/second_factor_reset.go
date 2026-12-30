@@ -17,7 +17,7 @@ import (
 )
 
 // RemoveSecondFactors removes TOTP, the recovery codes and the WebAuthn keys in one admin PATCH, so Kratos stores the
-// reset as one change and the capture tells the person once (the user, 2026-12-29). Every WebAuthn key is a second
+// reset as one change and the capture tells the person once. Every WebAuthn key is a second
 // factor: Kratos runs WebAuthn with passwordless: false (deploy/dev/kratos/kratos.yml and the deployed values, as legacy's
 // 29f3090c8 .build/ory/kratos/kratos.yml:71-75), passkeys are their own method, which the PATCH leaves alone, and the
 // anonymized production copy holds no passwordless WebAuthn key. A WebAuthn credential without a key, the schema's

@@ -14,8 +14,10 @@ deploy/local/update.sh                                                    # firs
 deploy/local/seed-test-data.sh                                            # then the test data
 ```
 
-`update.sh --reset` replaces the database only when the new schema refuses the existing one; otherwise it keeps
-the data. Use it when a pull changed the schema, and seed again if it did replace the database.
+`update.sh` migrates the existing database forward and keeps its data. `update.sh --reset` acts only when the
+migrator refuses the database (a fingerprint mismatch, for example after a branch's migration changed), and then
+removes **every** volume of the stack (the databases, stored files, NATS and the search index) and starts fresh;
+seed again after that.
 
 Run the seed command after every fresh database. It is safe to run again: accounts, roles and members that
 exist are kept.
@@ -53,12 +55,14 @@ Every account's password is `DEV_ACCOUNT_PASSWORD` in `deploy/dev/dev.env`. The 
 
 ## Calling the APIs yourself
 
-- GraphQL is at `/graphql`; `/api/private/graphql` is the same endpoint. It reads the platform session cookie only: a Kratos API-flow token is treated as
-  anonymous. Log in with the Kratos **browser** flow and a cookie jar, then follow
-  `/api/auth/oidc/login?return_to=/` with the same jar. `login` in the script does exactly this.
+- GraphQL is at `/graphql`; `/api/private/graphql` is the same handler. It accepts the platform session cookie
+  or a Hydra access token as `Authorization: Bearer`; a bearer that does not verify is refused (`401`), and a
+  request with neither is anonymous. For the cookie, log in with the Kratos **browser** flow and a cookie jar,
+  then follow `/api/auth/oidc/login?returnTo=/` with the same jar. `login` in the script does exactly this.
 - A refusal reads `not found` when the caller may not see the target and `forbidden` when it may see it but
   not act on it. Neither means the id is wrong.
-- The private endpoint answers introspection; GraphiQL at `/api/private/graphiql` needs a signed-in session; the public endpoint refuses introspection. The schema is also in `internal/adapter/graphql/schema/*.graphql`.
+- Both paths answer introspection. GraphiQL at `/api/private/graphiql` needs a signed-in session. There is no
+  public GraphQL endpoint: a request the gateway forwards under `/api/public` gets `501`. The schema is also in `internal/adapter/graphql/schema/*.graphql`.
 - Matrix routes (`/_matrix/client/v3/…`) use the same cookie plus the header `X-Alkemio-Client: web`. The rooms
   of a space are entities below it:
   walk `entity.parent_id` from the space and join `room`.
