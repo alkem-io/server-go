@@ -270,16 +270,18 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(without.Data["notifications"], &plain.Notifications))
 	require.Positive(t, without.Extensions.SQLQueries)
 	require.Equal(t, []string{"NotificationInbox"}, capture.statements(), "an unselected reference reads nothing beyond the inbox")
-	require.Equal(t, without.Extensions.SQLQueries, wholePage, "the cards' faces ride in the page's own statement")
+	require.Less(t, without.Extensions.SQLQueries, wholePage, "an unselected reference reads nothing beyond the inbox")
 
-	// the card page reads its page and its cards' faces in one statement (#467), which answers as the generic path
-	// (TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind); a card selecting a field outside the card envelope
-	// reads ReadKeyedFaces after the page
+	// the card page reads its page and its cards' faces in one statement (#467), then one read per kind of content, and
+	// answers as the generic path (TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind); a card selecting a field
+	// outside the card envelope reads ReadKeyedFaces after the page
 	_ = capture.take("ReadKeyedFaces")
 	_ = capture.statements()
 	read(f.member, 20)
-	// the card inbox request the Pi measured (#419 fields, first:20) runs the card statement and no other named statement
-	require.Equal(t, []string{"NotificationCards"}, capture.statements(), "the measured card inbox request is one statement")
+	// the card inbox request the Pi measured (#419 fields, first:20) runs the card statement and one read per kind of content,
+	// and no other named statement
+	require.Equal(t, []string{"NotificationCards", "ReadDocumentFaces", "ReadPlainPostFace"}, capture.statements(),
+		"the measured card inbox request reads its page and faces in one statement")
 	require.True(t, capture.take("NotificationCards"), "the card page reads the card statement")
 	require.False(t, capture.take("ReadKeyedFaces"), "the card page reads no ReadKeyedFaces")
 	tagged := strings.Replace(notificationCardsDocument, "space{id url about{displayName}}", "space{id url about{displayName} tags}", 1)
@@ -303,15 +305,15 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 // genericInbox is the inbox repository without its card statement: a card selection reads its faces after the page.
 type genericInbox struct{ app.NotificationRepository }
 
-func (genericInbox) NotificationCards(context.Context, uuid.UUID, app.NotificationInboxQuery, app.NotificationCardRead) (*app.NotificationCardPage, error) {
+func (genericInbox) NotificationCards(context.Context, uuid.UUID, app.NotificationInboxQuery, app.SpaceSelection) (*app.NotificationCardPage, error) {
 	return nil, nil
 }
 
 // The card statement answers every card as the generic path does (#467): a page whose subjects are posts of every content
 // kind, a document post, a poll the viewer voted on, a form's response (its form faced only for the response's url), a post
 // in a space the member cannot read and a notification naming no refs, read by the member and by the space's admin.
-// The card path runs one named statement; the generic one reads the inbox, then the keyed faces and the post and document
-// faces.
+// The card path reads its page and faces in one statement, and then the generic path's own post and document reads: the
+// verdicts it returns decide in Go which fields each post shows, as they do after the generic path's inbox and face reads.
 func TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
@@ -391,10 +393,12 @@ func TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind(t *testing.T) {
 	read(f.member, generic)
 	for _, caller := range []uuid.UUID{f.member, f.admin} {
 		got, statements := read(caller, cards)
-		require.Equal(t, []string{"NotificationCards"}, statements, "the card page is one statement")
-		want, statements := read(caller, generic)
-		require.Subset(t, statements, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPostFace"},
+		want, genericStatements := read(caller, generic)
+		require.Subset(t, genericStatements, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPostFace"},
 			"the generic path reads the faces after the page, the full post read for contributors and spaces posts")
+		content := slices.DeleteFunc(slices.Clone(genericStatements), func(name string) bool { return name == "NotificationInbox" || name == "ReadCardFaces" })
+		require.Equal(t, slices.Sorted(slices.Values(append(content, "NotificationCards"))), statements,
+			"the card page reads its page and faces in one statement, then the generic path's post and document reads")
 		require.JSONEq(t, string(want), string(got), "the card statement answers as the generic path")
 		var page struct {
 			Edges []struct{ Node notificationCard }

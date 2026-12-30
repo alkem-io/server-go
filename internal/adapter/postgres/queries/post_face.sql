@@ -2,13 +2,13 @@
 -- name: ReadPostFace :many
 -- The post faces of rows already admitted by the page, with the field verdicts the page stamped.
 -- One evaluator batch decides response readability, selected transitions and actor visibility.
-WITH post_input AS MATERIALIZED (
+WITH input AS MATERIALIZED (
  SELECT (i.item->>'id')::uuid AS id,ARRAY(SELECT jsonb_array_elements_text(i.item->'fields')) AS allowed,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'contributor_types')) AS contributor_types,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'poll_options')::uuid) AS poll_options,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'loaded_links')::uuid) AS loaded_links
  FROM jsonb_array_elements(sqlc.arg(selection)::jsonb) AS i(item)
-), post_want AS MATERIALIZED (
+), want AS MATERIALIZED (
  SELECT ARRAY['responseKind','responsePolicy','responseDefaults','commentsEnabled','links','parentPost','status','publishedAt',
    'updatedAt','availableEvents','responseCount','reactions']&&f AS post,
   'reactors'=ANY(f) AS reactors,'pollVoters'=ANY(f) AS poll_voters,'reactionAllowed'=ANY(f) AS reaction_allowed,ARRAY['content']&&f AS content,
@@ -24,16 +24,16 @@ WITH post_input AS MATERIALIZED (
   CASE WHEN 'commentsEnabled'=ANY(i.allowed) THEN
    (COALESCE((SELECT f.value FROM entity_fact f WHERE f.entity_id=i.id AND f.fact_id='comments_enabled'),
     (SELECT t.default_value FROM fact_type t WHERE t.entity_type='post' AND t.fact_id='comments_enabled'))).boolean_value END AS comments_enabled
- FROM post_input i
+ FROM input i
   CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.updated_at FROM entity e WHERE e.id=i.id OFFSET 0) e
  LEFT JOIN LATERAL (SELECT p.* FROM post p WHERE p.id=i.id AND e.entity_type='post'
-  AND (SELECT w.post OR w.content FROM post_want w) OFFSET 0) p ON true
+  AND (SELECT w.post OR w.content FROM want w) OFFSET 0) p ON true
 ), platform_read_users AS MATERIALIZED (
  SELECT COALESCE(sqlc.narg(read_users)::boolean,(SELECT v.allowed FROM public.authz_evaluate(
   ARRAY[ROW(platform_id(),'READ_USERS')::public.authz_demand],false) v),false) AS allowed
  WHERE sqlc.narg(read_users)::boolean IS NOT NULL
- OR EXISTS(SELECT FROM row r WHERE ((SELECT reactors FROM post_want) AND 'reactions'=ANY(r.allowed))
-  OR ((SELECT poll_voters FROM post_want) AND r.content_kind='poll' AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
+ OR EXISTS(SELECT FROM row r CROSS JOIN want w WHERE (w.reactors AND 'reactions'=ANY(r.allowed))
+  OR (w.poll_voters AND r.content_kind='poll' AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
 ), gallery_item_read AS MATERIALIZED (
  SELECT g.id,g.owner_entity_id,g.file_id,g.alt,g.sort_order
  FROM row r
@@ -49,10 +49,10 @@ WITH post_input AS MATERIALIZED (
  WHERE cardinality(x.ids)>0 AND v.can_read
 ), child_post AS MATERIALIZED (
  -- a post's responses, each counted only under the reader's own READ
- SELECT c.id,p.id AS parent,cp.content_kind::text AS content_kind,c.created_by FROM row p
+ SELECT c.id,p.id AS parent,cp.content_kind::text AS content_kind,c.created_by FROM want w,row p
   CROSS JOIN LATERAL (SELECT c.id,c.created_by FROM entity c WHERE c.parent_id=p.id AND c.entity_type='post' AND c.id<>p.id OFFSET 0) c
   CROSS JOIN LATERAL (SELECT cp.content_kind FROM post cp WHERE cp.id=c.id OFFSET 0) cp
- WHERE (SELECT responses FROM post_want) AND p.post_id IS NOT NULL AND
+ WHERE w.responses AND p.post_id IS NOT NULL AND
  ('responseCount'=ANY(p.allowed) OR ('content'=ANY(p.allowed) AND p.content_kind='form'))
 ), collection_selection AS MATERIALIZED (
  SELECT r.id FROM row r
@@ -134,27 +134,27 @@ WITH post_input AS MATERIALIZED (
  FROM spaces_target t
  WHERE ((SELECT r.accounts FROM spaces_root r))[array_position((SELECT r.ids FROM spaces_root r),t.id)]
   =((SELECT r.accounts FROM spaces_root r))[array_position((SELECT r.ids FROM spaces_root r),t.host)]
-), post_demand AS (
+), demand AS (
  SELECT c.id AS target,'READ'::public.authz_privilege AS privilege FROM child_post c
- UNION SELECT s.id,t.privilege FROM row s
-  JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=s.state AND t.privilege IS NOT NULL WHERE (SELECT events FROM post_want)
+ UNION SELECT s.id,t.privilege FROM want w,row s
+  JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=s.state AND t.privilege IS NOT NULL WHERE w.events
  UNION SELECT c.actor_id,'READ_META'::public.authz_privilege FROM contributor_candidate c
  UNION SELECT i.id,'READ'::public.authz_privilege FROM spaces_item i WHERE i.custom
  UNION SELECT c.id,'UPDATE'::public.authz_privilege FROM collection_selection c
-), post_verdict AS MATERIALIZED (
+), verdict AS MATERIALIZED (
  -- a batch with nothing to decide (no response, transition, contributor or space to check) asks the evaluator nothing
- SELECT v.* FROM (SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM post_demand d
+ SELECT v.* FROM (SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d
   ORDER BY d.target,d.privilege) AS list) d,public.authz_evaluate(d.list,false) AS v(target,privilege,allowed,proofs)
  WHERE cardinality(d.list)>0
 ), editable_selection AS MATERIALIZED (
  SELECT c.id,COALESCE(array_agg(x.id ORDER BY x.sort_order,x.id) FILTER(WHERE x.id IS NOT NULL),ARRAY[]::uuid[]) AS ids
  FROM collection_selection c LEFT JOIN collection_refs x ON x.post=c.id
- WHERE c.id IN (SELECT v.target FROM post_verdict v WHERE v.privilege='UPDATE' AND v.allowed)
+ WHERE c.id IN (SELECT v.target FROM verdict v WHERE v.privilege='UPDATE' AND v.allowed)
  GROUP BY c.id
 ), contributor_visible AS MATERIALIZED (
  -- Keep the verdict set as a hashed subplan. Pulling it up as a join rescanned the set for each candidate.
  SELECT c.* FROM contributor_candidate c WHERE (c.actor_id IN (
-  SELECT v.target FROM post_verdict v WHERE v.privilege='READ_META' AND v.allowed)) IS TRUE
+  SELECT v.target FROM verdict v WHERE v.privilege='READ_META' AND v.allowed)) IS TRUE
 ), contributor_entries AS MATERIALIZED (
  SELECT c.* FROM contributor_visible c WHERE c.entries
 ), contributor_profiles AS MATERIALIZED (
@@ -186,6 +186,10 @@ WITH post_input AS MATERIALIZED (
  SELECT array_agg(k.kind ORDER BY k.kind) AS kinds,array_agg(k.options#>>'{content,role}' ORDER BY k.kind) AS roles
  FROM post_kind k WHERE k.kind=ANY(ARRAY(SELECT DISTINCT r.content_kind FROM row r
   WHERE 'content'=ANY(r.allowed) AND r.content_kind IS NOT NULL))
+), form_readers AS MATERIALIZED (
+ SELECT f.entity_id,(f.value).string_value AS audience
+ FROM entity_fact f WHERE f.fact_id='response_readers' AND f.entity_id=ANY(ARRAY(
+  SELECT r.id FROM row r WHERE r.content_kind='form' AND 'responsePolicy'=ANY(r.allowed)))
 ), post_base AS MATERIALIZED (
  -- Attach scalar and contributor values once per post, before emitting the related rows.
  SELECT r.*,fr.audience AS response_readers,parent.id AS parent_post_id,
@@ -194,13 +198,12 @@ WITH post_input AS MATERIALIZED (
   pr.display_name AS event_title,pr.description AS event_description,pr.location AS event_location,
   cf.ids AS contributor_ids,cf.actor_types AS contributor_actor_types,cf.leads AS contributor_leads,
   cf.joined AS contributor_joined,cc.types AS count_types,cc.totals AS contributor_totals,
-  (SELECT post FROM post_want) AND r.post_id IS NOT NULL AS has_post,
-  (SELECT reactors FROM post_want) AND 'reactions'=ANY(r.allowed) AND COALESCE((SELECT allowed FROM platform_read_users),false) AS reaction_actors,
-  COALESCE((SELECT poll_voters FROM post_want) AND r.content_kind='poll' AND 'content'=ANY(r.allowed)
+  w.post AND r.post_id IS NOT NULL AS has_post,
+  w.reactors AND 'reactions'=ANY(r.allowed) AND COALESCE((SELECT allowed FROM platform_read_users),false) AS reaction_actors,
+  COALESCE(w.poll_voters AND r.content_kind='poll' AND 'content'=ANY(r.allowed)
    AND (SELECT allowed FROM platform_read_users),false) AS poll_voter_actors
- FROM row r
- LEFT JOIN LATERAL (SELECT (f.value).string_value AS audience FROM entity_fact f
-  WHERE r.content_kind='form' AND 'responsePolicy'=ANY(r.allowed) AND f.entity_id=r.id AND f.fact_id='response_readers' OFFSET 0) fr ON true
+ FROM want w CROSS JOIN row r
+ LEFT JOIN form_readers fr ON fr.entity_id=r.id
  LEFT JOIN contributor_faces cf ON cf.post=r.id
  LEFT JOIN contributor_counts cc ON cc.id=r.id
  LEFT JOIN LATERAL (SELECT p.display_name,p.description,p.location FROM profile p
@@ -237,11 +240,11 @@ WITH post_input AS MATERIALIZED (
  SELECT r.id,'transition',NULL,NULL,t.event,NULL,NULL,NULL,false,false,NULL,NULL,NULL
  FROM row r JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=r.state
  WHERE 'availableEvents'=ANY(r.allowed)
- AND (t.control='read' OR (t.control='privilege' AND ((r.id,t.privilege) IN (SELECT v.target,v.privilege FROM post_verdict v WHERE v.allowed)) IS TRUE))
+ AND (t.control='read' OR (t.control='privilege' AND ((r.id,t.privilege) IN (SELECT v.target,v.privilege FROM verdict v WHERE v.allowed)) IS TRUE))
  UNION ALL
  SELECT c.parent,'response',c.id,NULL,c.content_kind,NULL,NULL,NULL,
   COALESCE(v.allowed,false),COALESCE(c.created_by=bound_actor(),false),NULL,NULL,NULL
- FROM child_post c LEFT JOIN post_verdict v ON v.target=c.id AND v.privilege='READ'
+ FROM child_post c LEFT JOIN verdict v ON v.target=c.id AND v.privilege='READ'
  WHERE v.allowed OR (c.content_kind='form_response' AND c.created_by=bound_actor())
  UNION ALL
  SELECT g.owner_entity_id,'gallery',x.id,g.id,x.mime,g.alt,g.sort_order,x.size,false,false,NULL,NULL,NULL
@@ -249,7 +252,7 @@ WITH post_input AS MATERIALIZED (
  UNION ALL
  -- A withheld CUSTOM space keeps no id; it only raises hasHiddenSpaces.
  SELECT s.post,'space',CASE WHEN readable THEN s.id END,NULL,NULL,NULL,s.position,NULL,readable,false,NULL,NULL,NULL
- FROM spaces_item s CROSS JOIN LATERAL (SELECT NOT s.custom OR (s.id IN (SELECT v.target FROM post_verdict v
+ FROM spaces_item s CROSS JOIN LATERAL (SELECT NOT s.custom OR (s.id IN (SELECT v.target FROM verdict v
   WHERE v.privilege='READ' AND v.allowed)) IS TRUE AS readable) v
  UNION ALL
  SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,false,COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
@@ -270,7 +273,7 @@ WITH post_input AS MATERIALIZED (
  LEFT JOIN label l ON l.entity_id=c.post AND l.value_id=c.id AND l.actor_id IS NOT NULL
  CROSS JOIN (SELECT COALESCE((SELECT allowed FROM platform_read_users),false) AS allowed) permission
  WHERE c.post IS NOT NULL AND c.id IS NOT NULL
- AND ((SELECT reaction_allowed FROM post_want) OR l.actor_id IS NOT NULL)
+ AND ((SELECT reaction_allowed FROM want) OR l.actor_id IS NOT NULL)
 )
 SELECT r.id::uuid AS id,r.has_post::boolean AS has_post,COALESCE(r.content_kind::text,'')::text AS content_kind,r.response_kind,
  CASE WHEN item.kind='base' THEN r.response_policy END::jsonb AS response_policy,
@@ -299,13 +302,13 @@ FROM post_base r JOIN item ON item.owner=r.id LEFT JOIN editable_selection es ON
 -- name: ReadPlainPostFace :many
 -- The post faces of rows already admitted by the page, with the field verdicts the page stamped.
 -- One evaluator batch decides response readability, selected transitions and actor visibility.
-WITH post_input AS MATERIALIZED (
+WITH input AS MATERIALIZED (
  SELECT (i.item->>'id')::uuid AS id,ARRAY(SELECT jsonb_array_elements_text(i.item->'fields')) AS allowed,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'contributor_types')) AS contributor_types,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'poll_options')::uuid) AS poll_options,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'loaded_links')::uuid) AS loaded_links
  FROM jsonb_array_elements(sqlc.arg(selection)::jsonb) AS i(item)
-), post_want AS MATERIALIZED (
+), want AS MATERIALIZED (
  SELECT ARRAY['responseKind','responsePolicy','responseDefaults','commentsEnabled','links','parentPost','status','publishedAt',
    'updatedAt','availableEvents','responseCount','reactions']&&f AS post,
   'reactors'=ANY(f) AS reactors,'pollVoters'=ANY(f) AS poll_voters,'reactionAllowed'=ANY(f) AS reaction_allowed,ARRAY['content']&&f AS content,
@@ -321,16 +324,16 @@ WITH post_input AS MATERIALIZED (
   CASE WHEN 'commentsEnabled'=ANY(i.allowed) THEN
    (COALESCE((SELECT f.value FROM entity_fact f WHERE f.entity_id=i.id AND f.fact_id='comments_enabled'),
     (SELECT t.default_value FROM fact_type t WHERE t.entity_type='post' AND t.fact_id='comments_enabled'))).boolean_value END AS comments_enabled
- FROM post_input i
+ FROM input i
   CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.updated_at FROM entity e WHERE e.id=i.id OFFSET 0) e
  LEFT JOIN LATERAL (SELECT p.* FROM post p WHERE p.id=i.id AND e.entity_type='post'
-  AND (SELECT w.post OR w.content FROM post_want w) OFFSET 0) p ON true
+  AND (SELECT w.post OR w.content FROM want w) OFFSET 0) p ON true
 ), platform_read_users AS MATERIALIZED (
  SELECT COALESCE(sqlc.narg(read_users)::boolean,(SELECT v.allowed FROM public.authz_evaluate(
   ARRAY[ROW(platform_id(),'READ_USERS')::public.authz_demand],false) v),false) AS allowed
  WHERE sqlc.narg(read_users)::boolean IS NOT NULL
- OR EXISTS(SELECT FROM row r WHERE ((SELECT reactors FROM post_want) AND 'reactions'=ANY(r.allowed))
-  OR ((SELECT poll_voters FROM post_want) AND r.content_kind='poll' AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
+ OR EXISTS(SELECT FROM row r CROSS JOIN want w WHERE (w.reactors AND 'reactions'=ANY(r.allowed))
+  OR (w.poll_voters AND r.content_kind='poll' AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
 ), gallery_item_read AS MATERIALIZED (
  SELECT g.id,g.owner_entity_id,g.file_id,g.alt,g.sort_order
  FROM row r
@@ -346,18 +349,18 @@ WITH post_input AS MATERIALIZED (
  WHERE cardinality(x.ids)>0 AND v.can_read
 ), child_post AS MATERIALIZED (
  -- a post's responses, each counted only under the reader's own READ
- SELECT c.id,p.id AS parent,cp.content_kind::text AS content_kind,c.created_by FROM row p
+ SELECT c.id,p.id AS parent,cp.content_kind::text AS content_kind,c.created_by FROM want w,row p
   CROSS JOIN LATERAL (SELECT c.id,c.created_by FROM entity c WHERE c.parent_id=p.id AND c.entity_type='post' AND c.id<>p.id OFFSET 0) c
   CROSS JOIN LATERAL (SELECT cp.content_kind FROM post cp WHERE cp.id=c.id OFFSET 0) cp
- WHERE (SELECT responses FROM post_want) AND p.post_id IS NOT NULL AND
+ WHERE w.responses AND p.post_id IS NOT NULL AND
  ('responseCount'=ANY(p.allowed) OR ('content'=ANY(p.allowed) AND p.content_kind='form'))
-), post_demand AS (
+), demand AS (
  SELECT c.id AS target,'READ'::public.authz_privilege AS privilege FROM child_post c
- UNION SELECT s.id,t.privilege FROM row s
-  JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=s.state AND t.privilege IS NOT NULL WHERE (SELECT events FROM post_want)
-), post_verdict AS MATERIALIZED (
+ UNION SELECT s.id,t.privilege FROM want w,row s
+  JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=s.state AND t.privilege IS NOT NULL WHERE w.events
+), verdict AS MATERIALIZED (
  -- a batch with nothing to decide (no response, transition, contributor or space to check) asks the evaluator nothing
- SELECT v.* FROM (SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM post_demand d
+ SELECT v.* FROM (SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d
   ORDER BY d.target,d.privilege) AS list) d,public.authz_evaluate(d.list,false) AS v(target,privilege,allowed,proofs)
  WHERE cardinality(d.list)>0
 ), post_content_roles AS MATERIALIZED (
@@ -365,6 +368,10 @@ WITH post_input AS MATERIALIZED (
  SELECT array_agg(k.kind ORDER BY k.kind) AS kinds,array_agg(k.options#>>'{content,role}' ORDER BY k.kind) AS roles
  FROM post_kind k WHERE k.kind=ANY(ARRAY(SELECT DISTINCT r.content_kind FROM row r
   WHERE 'content'=ANY(r.allowed) AND r.content_kind IS NOT NULL))
+), form_readers AS MATERIALIZED (
+ SELECT f.entity_id,(f.value).string_value AS audience
+ FROM entity_fact f WHERE f.fact_id='response_readers' AND f.entity_id=ANY(ARRAY(
+  SELECT r.id FROM row r WHERE r.content_kind='form' AND 'responsePolicy'=ANY(r.allowed)))
 ), post_base AS MATERIALIZED (
  -- Attach scalar and contributor values once per post, before emitting the related rows.
  SELECT r.*,fr.audience AS response_readers,parent.id AS parent_post_id,
@@ -373,13 +380,12 @@ WITH post_input AS MATERIALIZED (
   pr.display_name AS event_title,pr.description AS event_description,pr.location AS event_location,
   NULL::uuid[] AS contributor_ids,NULL::text[] AS contributor_actor_types,NULL::boolean[] AS contributor_leads,
   NULL::date[] AS contributor_joined,NULL::text[] AS count_types,NULL::bigint[] AS contributor_totals,
-  (SELECT post FROM post_want) AND r.post_id IS NOT NULL AS has_post,
-  (SELECT reactors FROM post_want) AND 'reactions'=ANY(r.allowed) AND COALESCE((SELECT allowed FROM platform_read_users),false) AS reaction_actors,
-  COALESCE((SELECT poll_voters FROM post_want) AND r.content_kind='poll' AND 'content'=ANY(r.allowed)
+  w.post AND r.post_id IS NOT NULL AS has_post,
+  w.reactors AND 'reactions'=ANY(r.allowed) AND COALESCE((SELECT allowed FROM platform_read_users),false) AS reaction_actors,
+  COALESCE(w.poll_voters AND r.content_kind='poll' AND 'content'=ANY(r.allowed)
    AND (SELECT allowed FROM platform_read_users),false) AS poll_voter_actors
- FROM row r
- LEFT JOIN LATERAL (SELECT (f.value).string_value AS audience FROM entity_fact f
-  WHERE r.content_kind='form' AND 'responsePolicy'=ANY(r.allowed) AND f.entity_id=r.id AND f.fact_id='response_readers' OFFSET 0) fr ON true
+ FROM want w CROSS JOIN row r
+ LEFT JOIN form_readers fr ON fr.entity_id=r.id
  LEFT JOIN LATERAL (SELECT p.display_name,p.description,p.location FROM profile p
   WHERE r.content_kind='event' AND 'content'=ANY(r.allowed) AND p.entity_id=r.id OFFSET 0) pr ON true
  LEFT JOIN entity parent ON parent.id=r.parent_id AND parent.entity_type='post' AND 'parentPost'=ANY(r.allowed)
@@ -414,11 +420,11 @@ WITH post_input AS MATERIALIZED (
  SELECT r.id,'transition',NULL,NULL,t.event,NULL,NULL,NULL,false,false,NULL,NULL,NULL
  FROM row r JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=r.state
  WHERE 'availableEvents'=ANY(r.allowed)
- AND (t.control='read' OR (t.control='privilege' AND ((r.id,t.privilege) IN (SELECT v.target,v.privilege FROM post_verdict v WHERE v.allowed)) IS TRUE))
+ AND (t.control='read' OR (t.control='privilege' AND ((r.id,t.privilege) IN (SELECT v.target,v.privilege FROM verdict v WHERE v.allowed)) IS TRUE))
  UNION ALL
  SELECT c.parent,'response',c.id,NULL,c.content_kind,NULL,NULL,NULL,
   COALESCE(v.allowed,false),COALESCE(c.created_by=bound_actor(),false),NULL,NULL,NULL
- FROM child_post c LEFT JOIN post_verdict v ON v.target=c.id AND v.privilege='READ'
+ FROM child_post c LEFT JOIN verdict v ON v.target=c.id AND v.privilege='READ'
  WHERE v.allowed OR (c.content_kind='form_response' AND c.created_by=bound_actor())
  UNION ALL
  SELECT g.owner_entity_id,'gallery',x.id,g.id,x.mime,g.alt,g.sort_order,x.size,false,false,NULL,NULL,NULL
@@ -442,7 +448,7 @@ WITH post_input AS MATERIALIZED (
  LEFT JOIN label l ON l.entity_id=c.post AND l.value_id=c.id AND l.actor_id IS NOT NULL
  CROSS JOIN (SELECT COALESCE((SELECT allowed FROM platform_read_users),false) AS allowed) permission
  WHERE c.post IS NOT NULL AND c.id IS NOT NULL
- AND ((SELECT reaction_allowed FROM post_want) OR l.actor_id IS NOT NULL)
+ AND ((SELECT reaction_allowed FROM want) OR l.actor_id IS NOT NULL)
 )
 SELECT r.id::uuid AS id,r.has_post::boolean AS has_post,COALESCE(r.content_kind::text,'')::text AS content_kind,r.response_kind,
  CASE WHEN item.kind='base' THEN r.response_policy END::jsonb AS response_policy,
@@ -471,13 +477,13 @@ FROM post_base r JOIN item ON item.owner=r.id;
 -- name: ReadDocumentFaces :many
 -- Direct document IDs already carry the tree verdicts. Content owners are admitted posts.
 -- Resolve their stored document children and decide those fields in this keyed batch.
-WITH document_input AS MATERIALIZED (
+WITH input AS MATERIALIZED (
  SELECT (i.item->>'id')::uuid AS id,ARRAY(SELECT jsonb_array_elements_text(i.item->'fields')) AS allowed,
   COALESCE((i.item->>'content_owner')::boolean,false) AS content_owner,i.item->'tiers' AS tiers
  FROM jsonb_array_elements(sqlc.arg(selection)::jsonb) AS i(item)
 ), content AS MATERIALIZED (
  SELECT d.id,e.parent_id AS owner,e.handle,o.tiers
- FROM document_input o
+ FROM input o
  CROSS JOIN LATERAL (SELECT e.id,e.parent_id,e.handle FROM entity e
   WHERE o.content_owner AND e.parent_id=o.id AND e.entity_type='document' OFFSET 0) e
  JOIN document d ON d.id=e.id AND d.role='content'
@@ -485,12 +491,12 @@ WITH document_input AS MATERIALIZED (
  SELECT c.id,f.field,f.tier::public.authz_privilege AS privilege
  FROM content c CROSS JOIN LATERAL jsonb_each_text(c.tiers) f(field,tier)
 ), direct AS MATERIALIZED (
- SELECT i.id,i.allowed FROM document_input i WHERE NOT i.content_owner
+ SELECT i.id,i.allowed FROM input i WHERE NOT i.content_owner
 ), operation AS MATERIALIZED (
  SELECT privilege FROM public.grant_rule WHERE sqlc.narg(can_privileges)::text[] IS NULL
  UNION SELECT output FROM public.implication WHERE sqlc.narg(can_privileges)::text[] IS NULL
  UNION SELECT unnest(sqlc.narg(can_privileges)::text[])::public.authz_privilege
-), document_demands AS MATERIALIZED (
+), demands AS MATERIALIZED (
  SELECT ARRAY(
   SELECT ROW(i.id,o.privilege)::public.authz_demand FROM (
    SELECT id FROM direct WHERE 'can'=ANY(allowed)
@@ -499,11 +505,11 @@ WITH document_input AS MATERIALIZED (
   UNION SELECT ROW(c.id,'READ'::public.authz_privilege)::public.authz_demand FROM content c
   UNION SELECT ROW(n.id,n.privilege)::public.authz_demand FROM needed n
  ) AS list
-), document_verdict AS MATERIALIZED (
+), verdict AS MATERIALIZED (
  -- Fold field answers once for the batch. A document may select several fields under one privilege.
  SELECT v.target,array_agg(DISTINCT v.privilege::text) AS held,
   COALESCE(array_agg(n.field) FILTER(WHERE n.field IS NOT NULL),'{}') AS fields
- FROM document_demands d CROSS JOIN LATERAL public.authz_evaluate(d.list,false) v(target,privilege,allowed,proofs)
+ FROM demands d CROSS JOIN LATERAL public.authz_evaluate(d.list,false) v(target,privilege,allowed,proofs)
  LEFT JOIN needed n ON n.id=v.target AND n.privilege=v.privilege
  WHERE cardinality(d.list)>0 AND v.allowed
  GROUP BY v.target
@@ -516,7 +522,7 @@ WITH document_input AS MATERIALIZED (
   UNION ALL
   SELECT c.id,c.owner,c.handle,NULL::text[] FROM content c
   WHERE (c.id IN (SELECT d.id FROM direct d)) IS NOT TRUE
- ) i FULL JOIN document_verdict v ON v.target=i.id
+ ) i FULL JOIN verdict v ON v.target=i.id
 ), requested AS MATERIALIZED (
  SELECT v.* FROM joined_verdict v WHERE v.id IS NOT NULL AND (v.parent IS NULL OR 'READ'=ANY(v.held))
 ), signable AS MATERIALIZED (

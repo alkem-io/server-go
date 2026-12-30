@@ -761,269 +761,8 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
 FROM input i LEFT JOIN status s ON true LEFT JOIN output l ON true LEFT JOIN archived_of ar ON ar.id=l.id
 
 ORDER BY l.rank NULLS LAST,l.id
-), post_input AS MATERIALIZED (
- -- the card read's posts the reader may READ, each with the fields its tier allows and, when votes are asked, its sets'
- -- choices: the input the card's assembly gives the post face. The post face tests only post face field names, and every
- -- selected one is a requested post field (selectedFaceFields), so the card's allowed fields serve as the post's. One
- -- grouped pass reads the faces and their choice carriers together.
- SELECT v.id,max(v.allowed) AS allowed,'{}'::text[] AS contributor_types,
-  COALESCE(array_agg(v.choice) FILTER (WHERE v.choice IS NOT NULL),'{}') AS poll_options,'{}'::uuid[] AS loaded_links
- FROM (SELECT f.id,f.allowed_fields AS allowed,NULL::uuid AS choice FROM card_face f WHERE f.entity_type='post' AND 'READ'=ANY(f.privileges)
-  UNION ALL SELECT m.meta_owner,NULL,m.meta_item FROM card_face m
-  WHERE m.meta_carrier='choice' AND 'pollVotes'=ANY($58::text[])) v
- GROUP BY v.id HAVING bool_or(v.allowed IS NOT NULL)
-), post_want AS MATERIALIZED (
- SELECT ARRAY['responseKind','responsePolicy','responseDefaults','commentsEnabled','links','parentPost','status','publishedAt',
-   'updatedAt','availableEvents','responseCount','reactions']&&f AS post,
-  'reactors'=ANY(f) AS reactors,'pollVoters'=ANY(f) AS poll_voters,'reactionAllowed'=ANY(f) AS reaction_allowed,ARRAY['content']&&f AS content,
-  ARRAY['responseCount','content']&&f AS responses,ARRAY['availableEvents']&&f AS events
- FROM (SELECT $58::text[] AS f) x
-), row AS MATERIALIZED (
- -- Each input reads its post and selected facts once, before any related-item output.
- SELECT i.id,i.allowed,i.contributor_types,i.poll_options,i.loaded_links,e.entity_type,e.parent_id,e.updated_at,
-  p.id AS post_id,p.content_kind,p.response_kind,p.published_at,p.starts_at,p.ends_at,p.starts_on,p.ends_on,p.timezone,p.roll_up,
-  p.response_policy,p.response_defaults,p.settings,
-  CASE WHEN i.allowed&&ARRAY['status','availableEvents'] AND e.entity_type='post' THEN
-   (SELECT (s.value).string_value FROM entity_fact s WHERE s.entity_id=i.id AND s.fact_id='draft_filter') END AS state,
-  CASE WHEN 'commentsEnabled'=ANY(i.allowed) THEN
-   (COALESCE((SELECT f.value FROM entity_fact f WHERE f.entity_id=i.id AND f.fact_id='comments_enabled'),
-    (SELECT t.default_value FROM fact_type t WHERE t.entity_type='post' AND t.fact_id='comments_enabled'))).boolean_value END AS comments_enabled
- FROM post_input i
-  CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.updated_at FROM entity e WHERE e.id=i.id OFFSET 0) e
- LEFT JOIN LATERAL (SELECT p.id, p.stage_id, p.content_kind, p.response_kind, p.response_policy, p.response_defaults, p.sort_order, p.published_at, p.published_by, p.starts_at, p.ends_at, p.starts_on, p.ends_on, p.timezone, p.due_at, p.location, p.roll_up, p.origin_template_id, p.origin_captured_at, p.settings, p.updated_at, p.entity_type FROM post p WHERE p.id=i.id AND e.entity_type='post'
-  AND (SELECT w.post OR w.content FROM post_want w) OFFSET 0) p ON true
-), platform_read_users AS MATERIALIZED (
- SELECT COALESCE($59::boolean,(SELECT v.allowed FROM public.authz_evaluate(
-  ARRAY[ROW(platform_id(),'READ_USERS')::public.authz_demand],false) v),false) AS allowed
- WHERE $59::boolean IS NOT NULL
- OR EXISTS(SELECT FROM row r WHERE ((SELECT reactors FROM post_want) AND 'reactions'=ANY(r.allowed))
-  OR ((SELECT poll_voters FROM post_want) AND r.content_kind='poll' AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
-), gallery_item_read AS MATERIALIZED (
- SELECT g.id,g.owner_entity_id,g.file_id,g.alt,g.sort_order
- FROM row r
- CROSS JOIN LATERAL (SELECT g.id,g.owner_entity_id,g.file_id,g.alt,g.sort_order
-   FROM gallery_item g WHERE g.owner_entity_id=r.id OFFSET 0) g
- WHERE r.content_kind='gallery' AND 'content'=ANY(r.allowed)
-), gallery_file_read AS MATERIALIZED (
- SELECT f.id,f.mime,f.size
- FROM (SELECT ARRAY(SELECT DISTINCT g.file_id FROM gallery_item_read g) AS ids) x
- CROSS JOIN LATERAL public.file_read_set(bound_actor(),x.ids) v(id,can_read)
- -- The admitted gallery files are a small key set; do not scan unrelated files.
- CROSS JOIN LATERAL (SELECT f.id,f.mime,f.size FROM file f WHERE f.id=v.id OFFSET 0) f
- WHERE cardinality(x.ids)>0 AND v.can_read
-), child_post AS MATERIALIZED (
- -- a post's responses, each counted only under the reader's own READ
- SELECT c.id,p.id AS parent,cp.content_kind::text AS content_kind,c.created_by FROM row p
-  CROSS JOIN LATERAL (SELECT c.id,c.created_by FROM entity c WHERE c.parent_id=p.id AND c.entity_type='post' AND c.id<>p.id OFFSET 0) c
-  CROSS JOIN LATERAL (SELECT cp.content_kind FROM post cp WHERE cp.id=c.id OFFSET 0) cp
- WHERE (SELECT responses FROM post_want) AND p.post_id IS NOT NULL AND
- ('responseCount'=ANY(p.allowed) OR ('content'=ANY(p.allowed) AND p.content_kind='form'))
-), post_demand AS (
- SELECT c.id AS target,'READ'::public.authz_privilege AS privilege FROM child_post c
- UNION SELECT s.id,t.privilege FROM row s
-  JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=s.state AND t.privilege IS NOT NULL WHERE (SELECT events FROM post_want)
-), post_verdict AS MATERIALIZED (
- -- a batch with nothing to decide (no response, transition, contributor or space to check) asks the evaluator nothing
- SELECT v.target, v.privilege, v.allowed, v.proofs FROM (SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM post_demand d
-  ORDER BY d.target,d.privilege) AS list) d,public.authz_evaluate(d.list,false) AS v(target,privilege,allowed,proofs)
- WHERE cardinality(d.list)>0
-), post_content_roles AS MATERIALIZED (
- -- Resolve the selected declarations once, even when several posts use the same kind.
- SELECT array_agg(k.kind ORDER BY k.kind) AS kinds,array_agg(k.options#>>'{content,role}' ORDER BY k.kind) AS roles
- FROM post_kind k WHERE k.kind=ANY(ARRAY(SELECT DISTINCT r.content_kind FROM row r
-  WHERE 'content'=ANY(r.allowed) AND r.content_kind IS NOT NULL))
-), post_base AS MATERIALIZED (
- -- Attach scalar and contributor values once per post, before emitting the related rows.
- SELECT r.id, r.allowed, r.contributor_types, r.poll_options, r.loaded_links, r.entity_type, r.parent_id, r.updated_at, r.post_id, r.content_kind, r.response_kind, r.published_at, r.starts_at, r.ends_at, r.starts_on, r.ends_on, r.timezone, r.roll_up, r.response_policy, r.response_defaults, r.settings, r.state, r.comments_enabled,fr.audience AS response_readers,parent.id AS parent_post_id,
-  CASE WHEN 'content'=ANY(r.allowed) THEN
-   ((SELECT roles FROM post_content_roles))[array_position((SELECT kinds FROM post_content_roles),r.content_kind)] END AS link_role,
-  pr.display_name AS event_title,pr.description AS event_description,pr.location AS event_location,
-  NULL::uuid[] AS contributor_ids,NULL::text[] AS contributor_actor_types,NULL::boolean[] AS contributor_leads,
-  NULL::date[] AS contributor_joined,NULL::text[] AS count_types,NULL::bigint[] AS contributor_totals,
-  (SELECT post FROM post_want) AND r.post_id IS NOT NULL AS has_post,
-  (SELECT reactors FROM post_want) AND 'reactions'=ANY(r.allowed) AND COALESCE((SELECT allowed FROM platform_read_users),false) AS reaction_actors,
-  COALESCE((SELECT poll_voters FROM post_want) AND r.content_kind='poll' AND 'content'=ANY(r.allowed)
-   AND (SELECT allowed FROM platform_read_users),false) AS poll_voter_actors
- FROM row r
- LEFT JOIN LATERAL (SELECT (f.value).string_value AS audience FROM entity_fact f
-  WHERE r.content_kind='form' AND 'responsePolicy'=ANY(r.allowed) AND f.entity_id=r.id AND f.fact_id='response_readers' OFFSET 0) fr ON true
- LEFT JOIN LATERAL (SELECT p.display_name,p.description,p.location FROM profile p
-  WHERE r.content_kind='event' AND 'content'=ANY(r.allowed) AND p.entity_id=r.id OFFSET 0) pr ON true
- LEFT JOIN entity parent ON parent.id=r.parent_id AND parent.entity_type='post' AND 'parentPost'=ANY(r.allowed)
-), reaction_post AS MATERIALIZED (
- SELECT r.id FROM row r WHERE 'reactions'=ANY(r.allowed) AND r.post_id IS NOT NULL
-), reaction_platform AS MATERIALIZED (
- SELECT platform_id() AS id WHERE EXISTS(SELECT FROM reaction_post)
-), reaction_choice AS MATERIALIZED (
- -- Shared vocabulary choices are read only once, even when every post uses them.
- SELECT cs.owner_entity_id,c.id,c.value,c.sort_order FROM choice_set cs
- JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='reaction'
- CROSS JOIN LATERAL (SELECT c.id,c.value,c.sort_order FROM choice c WHERE c.choice_set_id=cs.id OFFSET 0) c
- WHERE cs.owner_entity_id IS NOT NULL AND COALESCE(cs.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)
-  =ANY(ARRAY(SELECT id FROM reaction_post UNION ALL SELECT id FROM reaction_platform))
-), reaction_item AS MATERIALIZED (
- -- Join the two sets before discarding unmatched posts and choices.
- SELECT r.id AS post,c.id,c.value,c.sort_order
- FROM (SELECT p.id,unnest(ARRAY[p.id,(SELECT id FROM reaction_platform)]) AS owner FROM reaction_post p) r
- FULL JOIN reaction_choice c ON c.owner_entity_id=r.owner
-), item AS MATERIALIZED (
- -- Each arm reads its own rows as a batch. UNION ALL keeps related items from multiplying one another.
- SELECT r.id AS owner,'base'::text AS kind,NULL::uuid AS id,NULL::uuid AS actor,NULL::text AS value,
-  NULL::text AS description,NULL::integer AS sort_order,NULL::bigint AS file_size,
-  false AS readable,false AS mine,NULL::timestamptz AS reacted_at,NULL::text AS uri,NULL::text AS title
- FROM row r
- UNION ALL
- SELECT r.id,'link',l.id,NULL,a.name,l.description,l.sort_order,NULL,false,false,NULL,l.uri,l.title
- FROM row r CROSS JOIN LATERAL (SELECT l.admitted_tx, l.id, l.owner_entity_id, l.role, l.role_family, l.uri, l.title, l.description, l.file_id, l.sort_order, l.created_by, l.created_at FROM link l WHERE l.owner_entity_id=r.id OFFSET 0) l
- JOIN attribute_type a ON a.id=l.role AND (a.link_behavior).user_visible
- WHERE 'links'=ANY(r.allowed) AND l.id<>ALL(r.loaded_links)
- UNION ALL
- SELECT r.id,'transition',NULL,NULL,t.event,NULL,NULL,NULL,false,false,NULL,NULL,NULL
- FROM row r JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=r.state
- WHERE 'availableEvents'=ANY(r.allowed)
- AND (t.control='read' OR (t.control='privilege' AND ((r.id,t.privilege) IN (SELECT v.target,v.privilege FROM post_verdict v WHERE v.allowed)) IS TRUE))
- UNION ALL
- SELECT c.parent,'response',c.id,NULL,c.content_kind,NULL,NULL,NULL,
-  COALESCE(v.allowed,false),COALESCE(c.created_by=bound_actor(),false),NULL,NULL,NULL
- FROM child_post c LEFT JOIN post_verdict v ON v.target=c.id AND v.privilege='READ'
- WHERE v.allowed OR (c.content_kind='form_response' AND c.created_by=bound_actor())
- UNION ALL
- SELECT g.owner_entity_id,'gallery',x.id,g.id,x.mime,g.alt,g.sort_order,x.size,false,false,NULL,NULL,NULL
- FROM gallery_item_read g JOIN gallery_file_read x ON x.id=g.file_id
- UNION ALL
- SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,false,COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
- FROM row r CROSS JOIN LATERAL (SELECT l.value_id,l.actor_id FROM label l
-  WHERE l.entity_id=r.id AND l.value_id=ANY(r.poll_options) AND 'content'=ANY(r.allowed) OFFSET 0) l
- UNION ALL
- SELECT r.id,'event_type',c.id,NULL,c.value,NULL,NULL,NULL,false,false,NULL,NULL,NULL
- FROM row r CROSS JOIN LATERAL (
-  SELECT c.id,c.value FROM label l
-  JOIN choice c ON c.id=l.value_id JOIN choice_set s ON s.id=c.choice_set_id
-  WHERE l.entity_id=r.id AND 'content'=ANY(r.allowed) AND r.content_kind='event'
-   AND s.attribute_type_id=(SELECT id FROM attribute_type WHERE namespace='core' AND name='event_type') OFFSET 0
- ) c
- UNION ALL
- SELECT c.post,'reaction',c.id,CASE WHEN permission.allowed THEN l.actor_id END,c.value,NULL,c.sort_order,NULL,
-  false,COALESCE(l.actor_id=bound_actor(),false),l.created_at,NULL,NULL
- FROM reaction_item c
- LEFT JOIN label l ON l.entity_id=c.post AND l.value_id=c.id AND l.actor_id IS NOT NULL
- CROSS JOIN (SELECT COALESCE((SELECT allowed FROM platform_read_users),false) AS allowed) permission
- WHERE c.post IS NOT NULL AND c.id IS NOT NULL
- AND ((SELECT reaction_allowed FROM post_want) OR l.actor_id IS NOT NULL)
-)
-, post_face AS (
-SELECT r.id::uuid AS id,r.has_post::boolean AS has_post,COALESCE(r.content_kind::text,'')::text AS content_kind,r.response_kind,
- CASE WHEN item.kind='base' THEN r.response_policy END::jsonb AS response_policy,
- COALESCE(CASE WHEN item.kind='base' THEN r.response_readers END,'')::text AS response_readers,
- CASE WHEN item.kind='base' THEN r.response_defaults END::jsonb AS response_defaults,
- CASE WHEN item.kind='base' THEN r.settings END::jsonb AS post_settings,
- COALESCE(r.comments_enabled,false)::boolean AS comments_enabled,
- r.parent_post_id,COALESCE(r.state,'')::text AS post_status,r.published_at,r.updated_at,
- COALESCE(r.link_role,'')::text AS content_link_role,r.starts_at,r.ends_at,r.starts_on,r.ends_on,r.timezone,COALESCE(r.roll_up,false)::boolean AS roll_up,
- COALESCE(r.event_title,'')::text AS event_title,r.event_description,r.event_location,
- COALESCE((SELECT allowed FROM platform_read_users),false)::boolean AS read_users,
- EXISTS(SELECT FROM platform_read_users)::boolean AS read_users_known,
- item.kind AS item_kind,item.id AS item_id,item.actor AS item_actor,item.value AS item_value,
- item.description AS item_description,item.sort_order AS item_sort_order,item.uri AS item_uri,item.title AS item_title,
- item.file_size AS item_file_size,item.readable AS item_readable,item.mine AS item_mine,item.reacted_at AS item_reacted_at,
- NULL::uuid[] AS selected_ids,
- CASE WHEN item.kind='base' THEN r.contributor_ids END::uuid[] AS contributor_ids,
- CASE WHEN item.kind='base' THEN r.contributor_actor_types END::text[] AS contributor_actor_types,
- CASE WHEN item.kind='base' THEN r.contributor_leads END::boolean[] AS contributor_leads,
- CASE WHEN item.kind='base' THEN r.contributor_joined END::date[] AS contributor_joined,
- CASE WHEN item.kind='base' THEN r.count_types END::text[] AS contributor_types,
- CASE WHEN item.kind='base' THEN r.contributor_totals END::bigint[] AS contributor_totals,
- r.reaction_actors::boolean AS reaction_actors,r.poll_voter_actors::boolean AS poll_voter_actors
-FROM post_base r JOIN item ON item.owner=r.id
-), document_input AS MATERIALIZED (
- -- the content owners of the card read: its posts the reader may READ whose tier allows content and whose content kind it
- -- read (a post faced only for a url has none), each asking the document fields and declared tiers the card selects
- SELECT f.id,$60::text[] AS allowed,true AS content_owner,$61::jsonb AS tiers
- FROM card_face f WHERE f.entity_type='post' AND 'READ'=ANY(f.privileges) AND 'content'=ANY(f.allowed_fields)
-  AND f.content_kind IS NOT NULL
-), content AS MATERIALIZED (
- SELECT d.id,e.parent_id AS owner,e.handle,o.tiers
- FROM document_input o
- CROSS JOIN LATERAL (SELECT e.id,e.parent_id,e.handle FROM entity e
-  WHERE o.content_owner AND e.parent_id=o.id AND e.entity_type='document' OFFSET 0) e
- JOIN document d ON d.id=e.id AND d.role='content'
-), needed AS MATERIALIZED (
- SELECT c.id,f.field,f.tier::public.authz_privilege AS privilege
- FROM content c CROSS JOIN LATERAL jsonb_each_text(c.tiers) f(field,tier)
-), direct AS MATERIALIZED (
- SELECT i.id,i.allowed FROM document_input i WHERE NOT i.content_owner
-), operation AS MATERIALIZED (
- SELECT privilege FROM public.grant_rule WHERE $62::text[] IS NULL
- UNION SELECT output FROM public.implication WHERE $62::text[] IS NULL
- UNION SELECT unnest($62::text[])::public.authz_privilege
-), document_demands AS MATERIALIZED (
- SELECT ARRAY(
-  SELECT ROW(i.id,o.privilege)::public.authz_demand FROM (
-   SELECT id FROM direct WHERE 'can'=ANY(allowed)
-   UNION SELECT id FROM needed WHERE field='can'
-  ) i,operation o
-  UNION SELECT ROW(c.id,'READ'::public.authz_privilege)::public.authz_demand FROM content c
-  UNION SELECT ROW(n.id,n.privilege)::public.authz_demand FROM needed n
- ) AS list
-), document_verdict AS MATERIALIZED (
- -- Fold field answers once for the batch. A document may select several fields under one privilege.
- SELECT v.target,array_agg(DISTINCT v.privilege::text) AS held,
-  COALESCE(array_agg(n.field) FILTER(WHERE n.field IS NOT NULL),'{}') AS fields
- FROM document_demands d CROSS JOIN LATERAL public.authz_evaluate(d.list,false) v(target,privilege,allowed,proofs)
- LEFT JOIN needed n ON n.id=v.target AND n.privilege=v.privilege
- WHERE cardinality(d.list)>0 AND v.allowed
- GROUP BY v.target
-), joined_verdict AS MATERIALIZED (
- -- Keep input-only rows until direct and content reads apply their different admission rules.
- -- The full join prevents a generic plan from rescanning the entire verdict set per document.
- SELECT i.id,i.parent,i.handle,COALESCE(i.allowed,v.fields) AS allowed,v.held
- FROM (
-  SELECT d.id,NULL::uuid AS parent,NULL::text AS handle,d.allowed FROM direct d
-  UNION ALL
-  SELECT c.id,c.owner,c.handle,NULL::text[] FROM content c
-  WHERE (c.id IN (SELECT d.id FROM direct d)) IS NOT TRUE
- ) i FULL JOIN document_verdict v ON v.target=i.id
-), requested AS MATERIALIZED (
- SELECT v.id, v.parent, v.handle, v.allowed, v.held FROM joined_verdict v WHERE v.id IS NOT NULL AND (v.parent IS NULL OR 'READ'=ANY(v.held))
-), signable AS MATERIALIZED (
- -- can.sign selected: the documents the viewer may CONTRIBUTE to, with their spaces
- SELECT r.id,entity_space(r.id) AS space FROM requested r
- WHERE $63::text=ANY(r.held) AND 'can'=ANY(r.allowed) AND NOT authoring(r.id) -- a template's body is no subject
-), space_signing AS MATERIALIZED (
- -- each distinct space's entitlements, read once for the batch
- SELECT s.space,se.entitlement FROM (SELECT DISTINCT space FROM signable) s CROSS JOIN LATERAL space_entitlements(s.space) se(entitlement,quantity)
-), document_config AS MATERIALIZED (
- -- Every document row has entity_type='document'; reuse its configuration across the requested faces.
- SELECT options FROM entity_type_config WHERE entity_type='document'
-)
-, document_face AS (
-SELECT d.id::uuid AS id,d.parent,COALESCE(CASE WHEN 'url'=ANY(d.allowed) THEN d.handle END,'')::text AS handle,d.doc_type::text AS doc_type,d.role,d.updated_at,d.content_version,d.draft_expires_at,d.allowed::text[] AS allowed,
- COALESCE((SELECT e.created_by FROM entity e WHERE e.id=d.id AND 'createdBy'=ANY(d.allowed)),'00000000-0000-0000-0000-000000000000')::uuid AS created_by,
- (SELECT a.value FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
-  WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings' AND 'previewSettings'=ANY(d.allowed))::jsonb AS preview_settings,
- -- Reuse the same registry row for the engine; an undeclared type still raises AKP03.
- CASE WHEN 'engine'=ANY(d.allowed) THEN
-  COALESCE(cfg.options#>>ARRAY['document_types',d.doc_type::text,'engine'],public.document_engine(d.doc_type))
-  ELSE '' END::text AS engine,
- COALESCE((SELECT (x.value).string_value FROM entity_fact x
-  WHERE x.entity_id=d.id AND x.fact_id='content_update' AND 'updatePolicy'=ANY(d.allowed)),'')::text AS update_policy,
- COALESCE((cfg.options#>>ARRAY['document_types',d.doc_type::text,'writable'])::boolean,false)::boolean AS writable,
- EXISTS(SELECT FROM signable g JOIN space_signing e ON e.space=g.space
-  WHERE g.id=d.id AND e.entitlement=cfg.options#>>ARRAY['document_types',d.doc_type::text,'signing_entitlement'])::boolean AS signing_entitled,
- CASE WHEN 'can'=ANY(d.allowed) THEN COALESCE(d.held,'{}')
-  WHEN d.parent IS NOT NULL THEN ARRAY['READ'] ELSE '{}' END::text[] AS privileges,CASE WHEN 'versions'=ANY(d.allowed) THEN $64::bigint ELSE -1 END::bigint AS keep,
- cf.id AS content_file_id,cf.mime AS content_file_mime,cf.size AS content_file_size,
- pf.id AS preview_id,pf.mime AS preview_mime,pf.size AS preview_size
-FROM document_config cfg CROSS JOIN LATERAL (
- SELECT d.content_admitted_tx, d.id, d.doc_type, d.role, d.content_file_id, d.preview_file_id, d.content_version, d.snapshot_version, d.settings, d.draft_expires_at, d.sort_order, d.wopi_lock, d.wopi_lock_expires_at, d.wopi_lock_acquired_at, d.updated_at, d.entity_type, d.preview_retry_at,i.parent,i.handle,i.allowed,i.held
- FROM requested i CROSS JOIN LATERAL (SELECT d.content_admitted_tx, d.id, d.doc_type, d.role, d.content_file_id, d.preview_file_id, d.content_version, d.snapshot_version, d.settings, d.draft_expires_at, d.sort_order, d.wopi_lock, d.wopi_lock_expires_at, d.wopi_lock_acquired_at, d.updated_at, d.entity_type, d.preview_retry_at FROM document d WHERE d.id=i.id OFFSET 0) d
- WHERE cfg.options IS NOT NULL OFFSET 0
-) d
-LEFT JOIN file cf ON cf.id=d.content_file_id AND 'contentFile'=ANY(d.allowed)
-LEFT JOIN file pf ON pf.id=d.preview_file_id AND 'preview'=ANY(d.allowed)
 )
 SELECT x.slot::bigint AS slot,(n.n_slot IS NOT NULL)::boolean AS has_notification,(f.face_slot IS NOT NULL)::boolean AS has_face,
- (p.p_slot IS NOT NULL)::boolean AS has_post_face,(d.d_slot IS NOT NULL)::boolean AS has_document_face,
  COALESCE(n.id,'00000000-0000-0000-0000-000000000000'::uuid) AS notification_id,COALESCE(n.type,''::text) AS notification_type,COALESCE(n.category,''::text) AS notification_category,n.payload AS notification_payload,
  COALESCE(n.state,''::text) AS notification_state,COALESCE(n.created_at,'epoch'::timestamptz) AS notified_at,n.read_at AS notification_read_at,COALESCE(n.contact_body,''::text) AS contact_body,
  COALESCE(n.has_contact,false) AS has_contact,COALESCE(n.message_text,''::text) AS message_text,COALESCE(n.has_message_text,false) AS has_message_text,COALESCE(n.message_media_type,''::text) AS message_media_type,
@@ -1040,31 +779,10 @@ SELECT x.slot::bigint AS slot,(n.n_slot IS NOT NULL)::boolean AS has_notificatio
  f.subspace_invites,f.guidelines,f.application_form,f.parent_rights_policy,f.last_participated_at,f.meta_owner,COALESCE(f.meta_carrier,''::text) AS meta_carrier,f.meta_key,
  f.meta_item,f.meta_order,f.meta_value,f.meta_text,f.meta_detail,f.meta_uri,f.meta_file_id,f.meta_file_mime,
  f.meta_file_size,COALESCE(f.room_kind,''::text) AS room_kind,COALESCE(f.room_message_count,0::integer) AS room_message_count,f.room_last_message_at,f.promote,f.tags,f.profile_names,f.profile_values,
- COALESCE(f.archived,false) AS archived,f.subspace_sidebar_phase,f.subspace_sidebar,
- COALESCE(p.id,'00000000-0000-0000-0000-000000000000'::uuid) AS post_id,COALESCE(p.has_post,false) AS post_has_post,COALESCE(p.content_kind,''::text) AS post_content_kind,p.response_kind AS post_response_kind,
- p.response_policy AS post_response_policy,COALESCE(p.response_readers,''::text) AS post_response_readers,p.response_defaults AS post_response_defaults,p.post_settings AS post_post_settings,
- COALESCE(p.comments_enabled,false) AS post_comments_enabled,p.parent_post_id AS post_parent_post_id,COALESCE(p.post_status,''::text) AS post_post_status,p.published_at AS post_published_at,
- COALESCE(p.updated_at,'epoch'::timestamptz) AS post_updated_at,COALESCE(p.content_link_role,''::text) AS post_content_link_role,p.starts_at AS post_starts_at,p.ends_at AS post_ends_at,
- p.starts_on AS post_starts_on,p.ends_on AS post_ends_on,p.timezone AS post_timezone,COALESCE(p.roll_up,false) AS post_roll_up,
- COALESCE(p.event_title,''::text) AS post_event_title,p.event_description AS post_event_description,p.event_location AS post_event_location,COALESCE(p.read_users,false) AS post_read_users,
- COALESCE(p.read_users_known,false) AS post_read_users_known,COALESCE(p.item_kind,''::text) AS post_item_kind,p.item_id AS post_item_id,p.item_actor AS post_item_actor,
- p.item_value AS post_item_value,p.item_description AS post_item_description,p.item_sort_order AS post_item_sort_order,p.item_uri AS post_item_uri,
- p.item_title AS post_item_title,p.item_file_size AS post_item_file_size,COALESCE(p.item_readable,false) AS post_item_readable,COALESCE(p.item_mine,false) AS post_item_mine,
- p.item_reacted_at AS post_item_reacted_at,p.selected_ids AS post_selected_ids,p.contributor_ids AS post_contributor_ids,p.contributor_actor_types AS post_contributor_actor_types,
- p.contributor_leads AS post_contributor_leads,p.contributor_joined AS post_contributor_joined,p.contributor_types AS post_contributor_types,p.contributor_totals AS post_contributor_totals,
- COALESCE(p.reaction_actors,false) AS post_reaction_actors,COALESCE(p.poll_voter_actors,false) AS post_poll_voter_actors,
- COALESCE(d.id,'00000000-0000-0000-0000-000000000000'::uuid) AS document_id,d.parent AS document_parent,COALESCE(d.handle,''::text) AS document_handle,COALESCE(d.doc_type,''::text) AS document_doc_type,
- COALESCE(d.role,''::text) AS document_role,COALESCE(d.updated_at,'epoch'::timestamptz) AS document_updated_at,COALESCE(d.content_version,0::bigint) AS document_content_version,d.draft_expires_at AS document_draft_expires_at,
- d.allowed AS document_allowed,COALESCE(d.created_by,'00000000-0000-0000-0000-000000000000'::uuid) AS document_created_by,d.preview_settings AS document_preview_settings,COALESCE(d.engine,''::text) AS document_engine,
- COALESCE(d.update_policy,''::text) AS document_update_policy,COALESCE(d.writable,false) AS document_writable,COALESCE(d.signing_entitled,false) AS document_signing_entitled,d.privileges AS document_privileges,
- COALESCE(d.keep,0::bigint) AS document_keep,d.content_file_id AS document_content_file_id,d.content_file_mime AS document_content_file_mime,d.content_file_size AS document_content_file_size,
- d.preview_id AS document_preview_id,d.preview_mime AS document_preview_mime,d.preview_size AS document_preview_size
-FROM generate_series(1,GREATEST((SELECT count(*) FROM page_row),(SELECT count(*) FROM card_face),
- (SELECT count(*) FROM post_face),(SELECT count(*) FROM document_face))) x(slot)
+ COALESCE(f.archived,false) AS archived,f.subspace_sidebar_phase,f.subspace_sidebar
+FROM generate_series(1,GREATEST((SELECT count(*) FROM page_row),(SELECT count(*) FROM card_face))) x(slot)
 LEFT JOIN (SELECT n.id, n.type, n.category, n.payload, n.state, n.created_at, n.read_at, n.contact_body, n.has_contact, n.message_text, n.has_message_text, n.message_media_type, n.message_filename,row_number() OVER (ORDER BY n.created_at DESC,n.id DESC) AS n_slot FROM page_row n) n ON n.n_slot=x.slot
 LEFT JOIN (SELECT f.filters_valid, f.cursor_valid, f.root_visible, f.ended, f.order_name, f.rank, f.id, f.link, f.held, f.entity_type, f.ref, f.handle, f.created_at, f.display_name, f.tagline, f.profile_description, f.profile_location, f.avatar_file_id, f.avatar_alt, f.banner_file_id, f.banner_alt, f.banner_wide_file_id, f.banner_wide_alt, f.card_file_id, f.card_alt, f.banner_metadata, f.privileges, f.allowed_fields, f.can_known, f.can_true, f.status, f.depth, f.is_content_public, f.pinned, f.sort_order, f.member_count, f.own_roles, f.lead_ids, f.url_parts, f.url_root, f.locator_depth, f.settings, f.host_id, f.total, f.undeclared_fields, f.masked_leaves, f.handle_policy, f.template_ready, f.meta_flags, f.home_id, f.avatar_locator, f.first_name, f.last_name, f.email, f.phone, f.child_admitted, f.template_kind, f.body_id, f.provider_id, f.content_kind, f.stage_id, f.stage_name, f.activity_score, f.entitlements, f.video_call_room, f.video_call_base, f.allow_callouts, f.allow_guests, f.allow_platform_support_as_admin, f.allow_subspaces, f.inherit_membership, f.membership_policy, f.subspace_invites, f.guidelines, f.application_form, f.parent_rights_policy, f.last_participated_at, f.meta_owner, f.meta_carrier, f.meta_key, f.meta_item, f.meta_order, f.meta_value, f.meta_text, f.meta_detail, f.meta_uri, f.meta_file_id, f.meta_file_mime, f.meta_file_size, f.room_kind, f.room_message_count, f.room_last_message_at, f.promote, f.tags, f.profile_names, f.profile_values, f.archived, f.subspace_sidebar_phase, f.subspace_sidebar,row_number() OVER () AS face_slot FROM card_face f) f ON f.face_slot=x.slot
-LEFT JOIN (SELECT p.id, p.has_post, p.content_kind, p.response_kind, p.response_policy, p.response_readers, p.response_defaults, p.post_settings, p.comments_enabled, p.parent_post_id, p.post_status, p.published_at, p.updated_at, p.content_link_role, p.starts_at, p.ends_at, p.starts_on, p.ends_on, p.timezone, p.roll_up, p.event_title, p.event_description, p.event_location, p.read_users, p.read_users_known, p.item_kind, p.item_id, p.item_actor, p.item_value, p.item_description, p.item_sort_order, p.item_uri, p.item_title, p.item_file_size, p.item_readable, p.item_mine, p.item_reacted_at, p.selected_ids, p.contributor_ids, p.contributor_actor_types, p.contributor_leads, p.contributor_joined, p.contributor_types, p.contributor_totals, p.reaction_actors, p.poll_voter_actors,row_number() OVER () AS p_slot FROM post_face p) p ON p.p_slot=x.slot
-LEFT JOIN (SELECT d.id, d.parent, d.handle, d.doc_type, d.role, d.updated_at, d.content_version, d.draft_expires_at, d.allowed, d.created_by, d.preview_settings, d.engine, d.update_policy, d.writable, d.signing_entitled, d.privileges, d.keep, d.content_file_id, d.content_file_mime, d.content_file_size, d.preview_id, d.preview_mime, d.preview_size,row_number() OVER () AS d_slot FROM document_face d) d ON d.d_slot=x.slot
 ORDER BY x.slot
 `
 
@@ -1126,21 +844,12 @@ type NotificationCardsParams struct {
 	MetaSections           []uuid.UUID
 	MetaChoices            []uuid.UUID
 	MetaLinks              []uuid.UUID
-	PostFields             []string
-	ReadUsers              *bool
-	DocumentFields         []string
-	DocumentTiers          []byte
-	CanPrivileges          []string
-	SignPrivilege          *string
-	VersionsKeep           int64
 }
 
 type NotificationCardsRow struct {
 	Slot                        int64
 	HasNotification             bool
 	HasFace                     bool
-	HasPostFace                 bool
-	HasDocumentFace             bool
 	NotificationID              uuid.UUID
 	NotificationType            string
 	NotificationCategory        string
@@ -1253,88 +962,16 @@ type NotificationCardsRow struct {
 	Archived                    bool
 	SubspaceSidebarPhase        *bool
 	SubspaceSidebar             []byte
-	PostID                      uuid.UUID
-	PostHasPost                 bool
-	PostContentKind             string
-	PostResponseKind            NullAuthzEntityKind
-	PostResponsePolicy          []byte
-	PostResponseReaders         string
-	PostResponseDefaults        []byte
-	PostPostSettings            []byte
-	PostCommentsEnabled         bool
-	PostParentPostID            *uuid.UUID
-	PostPostStatus              string
-	PostPublishedAt             *time.Time
-	PostUpdatedAt               time.Time
-	PostContentLinkRole         string
-	PostStartsAt                *time.Time
-	PostEndsAt                  *time.Time
-	PostStartsOn                pgtype.Date
-	PostEndsOn                  pgtype.Date
-	PostTimezone                *string
-	PostRollUp                  bool
-	PostEventTitle              string
-	PostEventDescription        *string
-	PostEventLocation           []byte
-	PostReadUsers               bool
-	PostReadUsersKnown          bool
-	PostItemKind                string
-	PostItemID                  *uuid.UUID
-	PostItemActor               *uuid.UUID
-	PostItemValue               *string
-	PostItemDescription         *string
-	PostItemSortOrder           *int32
-	PostItemUri                 *string
-	PostItemTitle               *string
-	PostItemFileSize            *int64
-	PostItemReadable            bool
-	PostItemMine                bool
-	PostItemReactedAt           *time.Time
-	PostSelectedIds             []uuid.UUID
-	PostContributorIds          []uuid.UUID
-	PostContributorActorTypes   []string
-	PostContributorLeads        []bool
-	PostContributorJoined       []pgtype.Date
-	PostContributorTypes        []string
-	PostContributorTotals       []int64
-	PostReactionActors          bool
-	PostPollVoterActors         bool
-	DocumentID                  uuid.UUID
-	DocumentParent              *uuid.UUID
-	DocumentHandle              string
-	DocumentDocType             string
-	DocumentRole                string
-	DocumentUpdatedAt           time.Time
-	DocumentContentVersion      int64
-	DocumentDraftExpiresAt      *time.Time
-	DocumentAllowed             []string
-	DocumentCreatedBy           uuid.UUID
-	DocumentPreviewSettings     []byte
-	DocumentEngine              string
-	DocumentUpdatePolicy        string
-	DocumentWritable            bool
-	DocumentSigningEntitled     bool
-	DocumentPrivileges          []string
-	DocumentKeep                int64
-	DocumentContentFileID       *uuid.UUID
-	DocumentContentFileMime     *string
-	DocumentContentFileSize     *int64
-	DocumentPreviewID           *uuid.UUID
-	DocumentPreviewMime         *string
-	DocumentPreviewSize         *int64
 }
 
-// The card inbox (#467): an inbox page and every face its first rows' cards can show, in the read's opening statement.
+// The card inbox (#467): an inbox page and the faces of its first rows' references, in the read's opening statement.
 // Verdicts are asked in the order they depend on each other, each set once for the page: the rows' sources decide the
-// page; the faces of its first rows' references come next (an actor's identity at READ_META, a source verdict taken
-// from the page); then what the reader may see of the content of the posts it may READ (a form's responses, the
-// content documents). Each part keeps its own columns, and slot pairs the i-th row of every part for transport.
+// page, then the faces ask theirs (an actor's identity at READ_META, a source verdict taken from the page). The posts'
+// content follows in its own statements, once Go has decided from these verdicts which fields each post shows. The
+// page and the faces keep their own columns, and slot pairs the i-th row of each for transport.
 // Route and explicit-key reads do not need a cursor, list candidates or a subtree walk.
 // read's declaration rows carry only the columns it reads (declaration_columns).
 // read's declaration rows carry only the columns it reads (declaration_columns).
-// The post faces of rows already admitted by the page, with the field verdicts the page stamped.
-// One evaluator batch decides response readability, selected transitions and actor visibility.
-// The single config row drives the batch. Small generic-plan batches stay on the document primary key.
 func (q *Queries) NotificationCards(ctx context.Context, arg NotificationCardsParams) ([]NotificationCardsRow, error) {
 	rows, err := q.db.Query(ctx, NotificationCards,
 		arg.Recipient,
@@ -1394,13 +1031,6 @@ func (q *Queries) NotificationCards(ctx context.Context, arg NotificationCardsPa
 		arg.MetaSections,
 		arg.MetaChoices,
 		arg.MetaLinks,
-		arg.PostFields,
-		arg.ReadUsers,
-		arg.DocumentFields,
-		arg.DocumentTiers,
-		arg.CanPrivileges,
-		arg.SignPrivilege,
-		arg.VersionsKeep,
 	)
 	if err != nil {
 		return nil, err
@@ -1413,8 +1043,6 @@ func (q *Queries) NotificationCards(ctx context.Context, arg NotificationCardsPa
 			&i.Slot,
 			&i.HasNotification,
 			&i.HasFace,
-			&i.HasPostFace,
-			&i.HasDocumentFace,
 			&i.NotificationID,
 			&i.NotificationType,
 			&i.NotificationCategory,
@@ -1527,75 +1155,6 @@ func (q *Queries) NotificationCards(ctx context.Context, arg NotificationCardsPa
 			&i.Archived,
 			&i.SubspaceSidebarPhase,
 			&i.SubspaceSidebar,
-			&i.PostID,
-			&i.PostHasPost,
-			&i.PostContentKind,
-			&i.PostResponseKind,
-			&i.PostResponsePolicy,
-			&i.PostResponseReaders,
-			&i.PostResponseDefaults,
-			&i.PostPostSettings,
-			&i.PostCommentsEnabled,
-			&i.PostParentPostID,
-			&i.PostPostStatus,
-			&i.PostPublishedAt,
-			&i.PostUpdatedAt,
-			&i.PostContentLinkRole,
-			&i.PostStartsAt,
-			&i.PostEndsAt,
-			&i.PostStartsOn,
-			&i.PostEndsOn,
-			&i.PostTimezone,
-			&i.PostRollUp,
-			&i.PostEventTitle,
-			&i.PostEventDescription,
-			&i.PostEventLocation,
-			&i.PostReadUsers,
-			&i.PostReadUsersKnown,
-			&i.PostItemKind,
-			&i.PostItemID,
-			&i.PostItemActor,
-			&i.PostItemValue,
-			&i.PostItemDescription,
-			&i.PostItemSortOrder,
-			&i.PostItemUri,
-			&i.PostItemTitle,
-			&i.PostItemFileSize,
-			&i.PostItemReadable,
-			&i.PostItemMine,
-			&i.PostItemReactedAt,
-			&i.PostSelectedIds,
-			&i.PostContributorIds,
-			&i.PostContributorActorTypes,
-			&i.PostContributorLeads,
-			&i.PostContributorJoined,
-			&i.PostContributorTypes,
-			&i.PostContributorTotals,
-			&i.PostReactionActors,
-			&i.PostPollVoterActors,
-			&i.DocumentID,
-			&i.DocumentParent,
-			&i.DocumentHandle,
-			&i.DocumentDocType,
-			&i.DocumentRole,
-			&i.DocumentUpdatedAt,
-			&i.DocumentContentVersion,
-			&i.DocumentDraftExpiresAt,
-			&i.DocumentAllowed,
-			&i.DocumentCreatedBy,
-			&i.DocumentPreviewSettings,
-			&i.DocumentEngine,
-			&i.DocumentUpdatePolicy,
-			&i.DocumentWritable,
-			&i.DocumentSigningEntitled,
-			&i.DocumentPrivileges,
-			&i.DocumentKeep,
-			&i.DocumentContentFileID,
-			&i.DocumentContentFileMime,
-			&i.DocumentContentFileSize,
-			&i.DocumentPreviewID,
-			&i.DocumentPreviewMime,
-			&i.DocumentPreviewSize,
 		); err != nil {
 			return nil, err
 		}

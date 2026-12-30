@@ -28,10 +28,8 @@ func (s *Store) WithQueryRead(ctx context.Context, read func(context.Context) er
 
 // WithReadScope runs a request's reads in one READ ONLY REPEATABLE READ snapshot, which takes no lock and cannot fail on
 // serialization: its page, views and faces agree.
-// The scope also holds a card statement's post and document faces for its later face reads (cardFaceRows).
 func (s *Store) WithReadScope(ctx context.Context, read func(context.Context) error) error {
 	return s.WithReadTransactionOptions(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, scoped *BoundStore) error {
-		ctx = context.WithValue(ctx, cardFacesKey{}, &cardFaceRows{})
 		return withStandingBatch(context.WithValue(ctx, readScopeKey{}, readScope{source: s.source, store: scoped}), scoped, read)
 	})
 }

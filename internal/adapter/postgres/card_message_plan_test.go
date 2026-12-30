@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -301,9 +299,9 @@ func (p *cardMessagePlan) assertMessageProbes(t *testing.T, wantReads, wantEdits
 	require.Equal(t, float64(wantEdits), edits)
 }
 
-// The card statement reads an inbox page and the cards of its first rows only (#467): the over-fetched row tells whether a
-// next page exists and its reference is not faced, and the first rows' post faces come with the page. The package's plan
-// audit checks the statement's executed and generic plans.
+// The card statement reads an inbox page and the faces of its first rows' references only (#467): the over-fetched row
+// tells whether a next page exists and its reference is not faced. The package's plan audit checks the statement's executed
+// and generic plans.
 func TestNotificationCardsFaceOnlyTheFirstRowsReferences(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -334,16 +332,12 @@ func TestNotificationCardsFaceOnlyTheFirstRowsReferences(t *testing.T) {
 		CommentRoom: &app.SpaceSelection{Fields: []string{"id"}}, PostFields: app.PostReadFields{Content: true,
 			Selected: []string{"url", "about", "can", "content"}, DocumentFields: []string{"id", "docType", "engine", "can"}, PollVotes: true,
 			ContributorRefsOnly: true, PostCan: []string{"read"}, DocumentCan: []string{"read", "edit"}}}
-	read := app.NotificationCardRead{Selection: card, PostFields: []string{"about", "can", "content"},
-		DocumentFields: []string{"id", "docType", "engine", "can"}, Documents: app.DocumentFaceRead{CanFields: []string{"read", "edit"}}}
 	limit := int32(4)
 	var page *app.NotificationCardPage
-	var held *cardFaceRows
 	bound := app.WithActor(ctx, app.ActorContext{Requester: user.UserID, Effective: user.UserID})
 	require.NoError(t, store.WithReadScope(bound, func(ctx context.Context) error {
 		var err error
-		page, err = store.Notifications().NotificationCards(ctx, user.UserID, app.NotificationInboxQuery{Limit: &limit}, read)
-		held = heldCardFaces(ctx)
+		page, err = store.Notifications().NotificationCards(ctx, user.UserID, app.NotificationInboxQuery{Limit: &limit}, card)
 		return err
 	}))
 	require.NotNil(t, page, "the card inbox's selection is inside the card envelope")
@@ -352,7 +346,4 @@ func TestNotificationCardsFaceOnlyTheFirstRowsReferences(t *testing.T) {
 		require.Contains(t, page.Listing.Headers, id, "a first row's reference is faced")
 	}
 	require.NotContains(t, page.Listing.Headers, posts[2], "the over-fetched row's reference is not faced")
-	require.NotNil(t, held)
-	require.ElementsMatch(t, []uuid.UUID{posts[0], posts[1]}, slices.Collect(maps.Keys(held.allowed)),
-		"the first rows' readable posts come with their post faces")
 }
