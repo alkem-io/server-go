@@ -46,9 +46,7 @@ func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string
 		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{room}); err != nil || tag != app.MatrixMutedTag { // the reader's tags ride with the room
 			return err
 		}
-		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
-			RoomID: app.VerdictActor(ctx), WakeChannel: pgscope.NativeStreamChannel,
-		})
+		return bound.wakeOwnSyncs(ctx)
 	})
 }
 
@@ -83,9 +81,14 @@ func (s *Store) SetMatrixMarkedUnread(ctx context.Context, room uuid.UUID, value
 		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{room}); err != nil { // the flag rides with the room
 			return err
 		}
-		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
-			RoomID: app.VerdictActor(ctx), WakeChannel: pgscope.NativeStreamChannel,
-		})
+		return bound.wakeOwnSyncs(ctx)
+	})
+}
+
+// wakeOwnSyncs wakes the acting reader's own waiting syncs on commit, and nobody else's.
+func (s *BoundStore) wakeOwnSyncs(ctx context.Context) error {
+	return s.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
+		RoomID: app.VerdictActor(ctx), WakeChannel: pgscope.NativeStreamChannel,
 	})
 }
 

@@ -236,9 +236,9 @@ func TestNativeSyncReadsAndWakesUnderDatabaseOutage(t *testing.T) {
 	assert.ErrorIs(t, runCtx.Err(), context.DeadlineExceeded, "it retried until shutdown rather than exiting early")
 }
 
-// A presence or show-online change wakes no sync, neither the actor's own nor a peer's: it goes out with the next
-// response something else brings, or at the long-poll timeout.
-func TestPresenceChangesWakeNoSync(t *testing.T) {
+// A presence or show-online change wakes the actor's own syncs, whose clients wait for it to come back, and no peer's:
+// a peer gets it with the next response something else brings, or at the long-poll timeout.
+func TestPresenceChangesWakeOnlyTheActorsSyncs(t *testing.T) {
 	pool, _, _ := matrixDeliveryFixture(t, deploymentconfig.DefaultCorePolicy())
 	store := registeredStore(t, pgscope.New(pool))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -266,12 +266,15 @@ func TestPresenceChangesWakeNoSync(t *testing.T) {
 	actorCtx := app.WithMessageIdentity(app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor}),
 		app.MessageIdentity{DeviceID: "presence-device", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
 	require.NoError(t, store.SetMatrixPresence(actorCtx, "online", "In a workshop", time.Second))
+	awaitWake(t, own, "a new status message wakes the actor's own sync")
 	require.NoError(t, store.SetMatrixPreference(actorCtx, "chat_presence", []byte(`{"show_online":false}`)))
+	awaitWake(t, own, "a show-online change wakes the actor's own sync")
+	require.NoError(t, store.SetMatrixPreference(actorCtx, "breadcrumbs", []byte(`{"recent_rooms":[]}`)))
 	// Notifications reach the listener in commit order, so once the probe's arrives, any hint of the writes has too.
 	_, err := pool.Exec(ctx, `SELECT pg_notify('native_stream', $1::text)`, probeRoom.String())
 	require.NoError(t, err)
-	awaitWake(t, probe, "the probe hint committed after the presence writes")
-	require.Empty(t, own, "a presence change wakes not even the actor's own sync")
+	awaitWake(t, probe, "the probe hint committed after the writes")
+	require.Empty(t, own, "another preference wakes no sync")
 	require.Empty(t, peers, "a presence change wakes no peer's sync")
 }
 
