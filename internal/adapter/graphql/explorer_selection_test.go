@@ -8,9 +8,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/99designs/gqlgen/graphql"
+	"github.com/99designs/gqlgen/graphql/executor"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"github.com/vektah/gqlparser/v2/ast"
 
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
@@ -106,7 +109,7 @@ func TestDesignedNodeRootHTTPReachesReaderAndPreservesRefusal(t *testing.T) {
 	require.Equal(t, "FORBIDDEN", result.Errors[0].Extensions["code"])
 }
 
-// The public configuration is read-only, so its four documents share one database.
+// The public configuration is read-only, so its five documents share one database.
 func TestPublicConfigOverHTTP(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -114,6 +117,79 @@ func TestPublicConfigOverHTTP(t *testing.T) {
 	t.Run("assistant choices", func(t *testing.T) { publicConfigAssistantChoices(t, pool) })
 	t.Run("declared AI engines", func(t *testing.T) { publicConfigAIEngines(t, pool) })
 	t.Run("notification catalogue", func(t *testing.T) { publicConfigNotificationCatalogue(t, pool) })
+	t.Run("deferred fields", func(t *testing.T) { publicConfigDeferredFields(t, pool) })
+}
+
+// An object builds its @defer group only for a deferred field. Each deferred field still arrives in its own payload
+// under its label and object path, and an invalid non-null field nulls that label's payload.
+func publicConfigDeferredFields(t *testing.T, pool *pgxpool.Pool) {
+	configuration, err := app.NewPublicConfig(t.Context(), postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), configTestOptions())
+	require.NoError(t, err)
+	exec := executor.New(generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{Svc: &app.Services{Config: configuration}}, Directives: resolver.Directives()}))
+	run := func(query string) []*graphql.Response {
+		ctx := graphql.StartOperationTrace(t.Context())
+		operation, errs := exec.CreateOperationContext(ctx, &graphql.RawParams{Query: query})
+		require.Empty(t, errs)
+		next, ctx := exec.DispatchOperation(ctx, operation)
+		var responses []*graphql.Response
+		for response := next(ctx); response != nil; response = next(ctx) {
+			responses = append(responses, response)
+		}
+		return responses
+	}
+	type kinds struct {
+		Config struct {
+			NotificationKinds []struct{ Type, Timing json.RawMessage }
+		}
+	}
+	decode := func(response *graphql.Response) kinds {
+		var data kinds
+		require.NoError(t, json.Unmarshal(response.Data, &data))
+		return data
+	}
+	plain := run(`{config{notificationKinds{type timing:debounce(channel:"email"){quiet max}}}}`)
+	require.Len(t, plain, 1)
+	require.Nil(t, plain[0].HasNext)
+	whole := decode(plain[0]).Config.NotificationKinds
+	require.Len(t, whole, 50)
+
+	deferred := run(`{config{notificationKinds{type ... @defer(label:"timing"){timing:debounce(channel:"email"){quiet max}}}}}`)
+	require.Len(t, deferred, 1+len(whole))
+	require.True(t, *deferred[0].HasNext)
+	initial := decode(deferred[0]).Config.NotificationKinds
+	require.Len(t, initial, len(whole), "the initial response keeps every kind's type")
+	for i, kind := range initial {
+		require.JSONEq(t, string(whole[i].Type), string(kind.Type))
+		require.Equal(t, "null", string(kind.Timing))
+	}
+	// each payload names one kind's object path, every kind exactly once
+	pathIndex := func(payload *graphql.Response, seen map[int]bool) int {
+		require.Len(t, payload.Path, 3)
+		require.Equal(t, ast.Path{ast.PathName("config"), ast.PathName("notificationKinds")}, payload.Path[:2])
+		index := int(payload.Path[2].(ast.PathIndex))
+		require.Less(t, index, len(whole))
+		require.False(t, seen[index])
+		seen[index] = true
+		return index
+	}
+	seen := map[int]bool{}
+	for i, payload := range deferred[1:] {
+		require.Equal(t, "timing", payload.Label)
+		index := pathIndex(payload, seen)
+		require.JSONEq(t, `{"timing":`+string(whole[index].Timing)+`}`, string(payload.Data))
+		require.Empty(t, payload.Errors)
+		require.Equal(t, i < len(whole)-1, *payload.HasNext)
+	}
+
+	invalid := run(`{config{notificationKinds{type ... @defer(label:"bad"){debounce(channel:"sms"){quiet}}}}}`)
+	require.Len(t, invalid, 1+len(whole))
+	failed := map[int]bool{}
+	for _, payload := range invalid[1:] {
+		require.Equal(t, "bad", payload.Label)
+		pathIndex(payload, failed)
+		require.Equal(t, "null", string(payload.Data))
+		require.NotEmpty(t, payload.Errors)
+	}
 }
 
 func publicConfigLegalLinks(t *testing.T, pool *pgxpool.Pool) {

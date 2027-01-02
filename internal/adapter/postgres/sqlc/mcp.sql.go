@@ -12,73 +12,48 @@ import (
 	"github.com/google/uuid"
 )
 
-const ListMCPCommunities = `-- name: ListMCPCommunities :many
-SELECT DISTINCT ON (c.resource_id) c.resource_id AS id,c.role::text AS role
-FROM credential c
-WHERE c.actor_id=bound_actor() AND c.resource_type=$1::authz_entity_type
- AND (c.expires_at IS NULL OR c.expires_at>now())
-ORDER BY c.resource_id,c.created_at,c.id
-`
-
-type ListMCPCommunitiesRow struct {
-	ID   uuid.UUID
-	Role string
-}
-
-// Starts with live credentials, including space admins and leads without a member credential.
-func (q *Queries) ListMCPCommunities(ctx context.Context, spaceType AuthzEntityType) ([]ListMCPCommunitiesRow, error) {
-	rows, err := q.db.Query(ctx, ListMCPCommunities, spaceType)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMCPCommunitiesRow
-	for rows.Next() {
-		var i ListMCPCommunitiesRow
-		if err := rows.Scan(&i.ID, &i.Role); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const ListMCPCommunityActivity = `-- name: ListMCPCommunityActivity :many
 WITH roots AS (
- SELECT id,($5::timestamptz[])[ord] AS after_at,($6::bigint[])[ord] AS after_row
- FROM unnest($7::uuid[]) WITH ORDINALITY r(id,ord)
+ SELECT id,($1::timestamptz[])[ord] AS after_at,($2::bigint[])[ord] AS after_row
+ FROM unnest($3::uuid[]) WITH ORDINALITY r(id,ord)
 ), scopes AS (
- SELECT s.root_id,($8::uuid[])[s.ord] AS id
- FROM unnest($9::uuid[]) WITH ORDINALITY s(root_id,ord)
+ SELECT s.root_id,($4::uuid[])[s.ord] AS id
+ FROM unnest($5::uuid[]) WITH ORDINALITY s(root_id,ord)
+), newest AS (
+ SELECT r.id AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload,
+  row_number() OVER (PARTITION BY r.id ORDER BY a.created_at DESC,a.row_id DESC) AS position
+ FROM scopes s JOIN roots r ON r.id=s.root_id
+ CROSS JOIN LATERAL (
+  SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload FROM activity a
+  WHERE a.scope_id=s.id AND a.visibility AND a.created_at>=$6::timestamptz
+   AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
+   AND (r.after_at IS NULL OR (a.created_at,a.row_id)<(r.after_at,r.after_row))
+  ORDER BY a.created_at DESC,a.row_id DESC LIMIT $8::integer
+ ) a
+), page AS MATERIALIZED (
+ SELECT root_id, row_id, id, type, actor_id, subject_id, created_at, payload, position FROM newest WHERE position<=$8::integer
+), excerpts AS MATERIALIZED (
+ -- the page rows' excerpt messages by their keys, only when excerpts are asked
+ SELECT DISTINCT m.id,m.scope_id FROM page a
+ CROSS JOIN LATERAL (SELECT m.id,m.scope_id FROM message m
+  WHERE $9::bool AND m.id=(a.payload->>'message_id')::uuid OFFSET 0) m
 )
-SELECT r.id::uuid AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,
+SELECT a.root_id::uuid AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,
        m.scope_id AS message_room_id,m.id AS message_id
-FROM roots r
-CROSS JOIN LATERAL (
- SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
- FROM scopes s JOIN activity a ON a.scope_id=s.id
- WHERE s.root_id=r.id AND a.visibility AND a.created_at>=$1::timestamptz
-  AND ($2::text[] IS NULL OR a.type=ANY($2::text[]))
-  AND (r.after_at IS NULL OR (a.created_at,a.row_id)<(r.after_at,r.after_row))
- ORDER BY a.created_at DESC,a.row_id DESC LIMIT $3::integer
-) a
-LEFT JOIN message m ON $4::bool AND m.id=(a.payload->>'message_id')::uuid
-ORDER BY r.id,a.created_at DESC,a.row_id DESC
+FROM page a LEFT JOIN excerpts m ON m.id=(a.payload->>'message_id')::uuid
+ORDER BY a.root_id,a.created_at DESC,a.row_id DESC
 `
 
 type ListMCPCommunityActivityParams struct {
-	Since        time.Time
-	Types        []string
-	PerRoot      int32
-	WithExcerpts bool
 	AfterAt      []time.Time
 	AfterRow     []int64
 	Roots        []uuid.UUID
 	ScopeIds     []uuid.UUID
 	ScopeRoots   []uuid.UUID
+	Since        time.Time
+	Types        []string
+	PerRoot      int32
+	WithExcerpts bool
 }
 
 type ListMCPCommunityActivityRow struct {
@@ -93,18 +68,20 @@ type ListMCPCommunityActivityRow struct {
 	MessageID     *uuid.UUID
 }
 
-// The admitted scope pairs apply to both equally sized windows.
+// The admitted scope pairs apply to both equally sized windows. Each pair is read once: its scope's newest per_root rows
+// below its root's cursor, from the scope index, then ranked within the root, so a busy scope costs the page, not its
+// window, and no root reads another's pairs.
 func (q *Queries) ListMCPCommunityActivity(ctx context.Context, arg ListMCPCommunityActivityParams) ([]ListMCPCommunityActivityRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPCommunityActivity,
-		arg.Since,
-		arg.Types,
-		arg.PerRoot,
-		arg.WithExcerpts,
 		arg.AfterAt,
 		arg.AfterRow,
 		arg.Roots,
 		arg.ScopeIds,
 		arg.ScopeRoots,
+		arg.Since,
+		arg.Types,
+		arg.PerRoot,
+		arg.WithExcerpts,
 	)
 	if err != nil {
 		return nil, err
@@ -124,6 +101,67 @@ func (q *Queries) ListMCPCommunityActivity(ctx context.Context, arg ListMCPCommu
 			&i.MessageRoomID,
 			&i.MessageID,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ListMCPCommunityScopes = `-- name: ListMCPCommunityScopes :many
+WITH RECURSIVE roots AS MATERIALIZED (
+ SELECT DISTINCT ON (c.resource_id) c.resource_id AS id,c.role::text AS role
+ FROM credential c
+ WHERE c.actor_id=bound_actor() AND c.resource_type=$1::authz_entity_type
+  AND (c.expires_at IS NULL OR c.expires_at>now())
+  AND ($2::uuid[] IS NULL OR c.resource_id=ANY($2::uuid[]))
+ ORDER BY c.resource_id,c.created_at,c.id
+), scopes AS MATERIALIZED (
+ SELECT r.id AS root_id,e.id FROM roots r JOIN entity e ON e.id=r.id AND e.entity_type=$1::authz_entity_type
+ UNION ALL
+ SELECT s.root_id,c.id FROM scopes s CROSS JOIN LATERAL (
+  SELECT id FROM entity WHERE entity_type=$1::authz_entity_type AND parent_id=s.id AND id<>parent_id OFFSET 0) c
+), readable AS MATERIALIZED (
+ SELECT v.target FROM public.authz_evaluate(ARRAY(
+  SELECT DISTINCT ROW(s.id,$3::authz_privilege)::public.authz_demand FROM scopes s WHERE s.id<>s.root_id
+ ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+)
+SELECT r.id::uuid AS root_id,r.role,s.id::uuid AS scope_id FROM roots r JOIN scopes s ON s.root_id=r.id
+LEFT JOIN readable v ON v.target=s.id -- one verdict per distinct subspace
+WHERE s.id=r.id OR v.target IS NOT NULL
+ORDER BY r.id,s.id
+`
+
+type ListMCPCommunityScopesParams struct {
+	SpaceType     AuthzEntityType
+	Communities   []uuid.UUID
+	ReadPrivilege AuthzPrivilege
+}
+
+type ListMCPCommunityScopesRow struct {
+	RootID  uuid.UUID
+	Role    string
+	ScopeID uuid.UUID
+}
+
+// The caller's communities and their readable activity scopes in one read (#54). The communities are the live space
+// credentials, including space admins and leads without a member credential; a continuation names those it still pages.
+// Each community and its subspaces are walked through space nodes only (the self-parented platform stops a walk), and
+// every subspace, a community that is another's subspace included, takes its READ verdict in one distinct batch. A
+// community's own scope rides on its own READ, which the page statement decides.
+func (q *Queries) ListMCPCommunityScopes(ctx context.Context, arg ListMCPCommunityScopesParams) ([]ListMCPCommunityScopesRow, error) {
+	rows, err := q.db.Query(ctx, ListMCPCommunityScopes, arg.SpaceType, arg.Communities, arg.ReadPrivilege)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMCPCommunityScopesRow
+	for rows.Next() {
+		var i ListMCPCommunityScopesRow
+		if err := rows.Scan(&i.RootID, &i.Role, &i.ScopeID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -214,55 +252,6 @@ func (q *Queries) ListMCPContributionCandidates(ctx context.Context, arg ListMCP
 			&i.Kind,
 			&i.HasComments,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const ListMCPReadableActivityScopes = `-- name: ListMCPReadableActivityScopes :many
-WITH RECURSIVE roots AS MATERIALIZED (SELECT unnest($1::uuid[]) AS id), scopes AS MATERIALIZED (
- -- each root and its subspaces, walked through space nodes only; the self-parented platform stops it
- SELECT r.id AS root_id,e.id FROM roots r JOIN entity e ON e.id=r.id AND e.entity_type=$2::authz_entity_type
- UNION ALL
- SELECT s.root_id,c.id FROM scopes s CROSS JOIN LATERAL (
-  SELECT id FROM entity WHERE entity_type=$2::authz_entity_type AND parent_id=s.id AND id<>parent_id OFFSET 0) c
-), readable AS MATERIALIZED (
- SELECT v.target FROM public.authz_evaluate(ARRAY(
-  SELECT DISTINCT ROW(s.id,$3::authz_privilege)::public.authz_demand FROM scopes s
-  WHERE NOT EXISTS(SELECT FROM roots r WHERE r.id=s.id)
- ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
-)
-SELECT s.root_id::uuid AS root_id,s.id::uuid AS scope_id FROM scopes s
-WHERE EXISTS(SELECT FROM roots r WHERE r.id=s.id) OR EXISTS(SELECT FROM readable v WHERE v.target=s.id)
-`
-
-type ListMCPReadableActivityScopesParams struct {
-	Roots         []uuid.UUID
-	SpaceType     AuthzEntityType
-	ReadPrivilege AuthzPrivilege
-}
-
-type ListMCPReadableActivityScopesRow struct {
-	RootID  uuid.UUID
-	ScopeID uuid.UUID
-}
-
-// Deal with overlapping communities in one distinct descendant verdict batch.
-func (q *Queries) ListMCPReadableActivityScopes(ctx context.Context, arg ListMCPReadableActivityScopesParams) ([]ListMCPReadableActivityScopesRow, error) {
-	rows, err := q.db.Query(ctx, ListMCPReadableActivityScopes, arg.Roots, arg.SpaceType, arg.ReadPrivilege)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMCPReadableActivityScopesRow
-	for rows.Next() {
-		var i ListMCPReadableActivityScopesRow
-		if err := rows.Scan(&i.RootID, &i.ScopeID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
