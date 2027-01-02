@@ -422,9 +422,9 @@ func newOIDCHarness(t *testing.T) *oidcHarness {
 	r.Use(middleware.NewClientIP(config.Proxy{}).Middleware) // as in production: the first middleware derives the client address
 	require.NoError(t, Routes(context.Background(), r, Deps{
 		SecondFactorWays:   zeroSecondFactorWays,
-		SecondFactorStatus: noSecondFactorRequirement,
-		OIDC:               config.OIDC{IssuerURL: op.srv.URL, ClientID: "alkemio-web-go", RedirectURI: "http://core.test/api/auth/oidc/callback", HTTPTimeout: time.Second},
-		Logger:             logger, OIDCProvider: svc, PreAuthKey: key32(),
+		SecondFactorStatus: noSecondFactorRequirement, WakeActorSyncs: noSyncWake,
+		OIDC:   config.OIDC{IssuerURL: op.srv.URL, ClientID: "alkemio-web-go", RedirectURI: "http://core.test/api/auth/oidc/callback", HTTPTimeout: time.Second},
+		Logger: logger, OIDCProvider: svc, PreAuthKey: key32(),
 		Matrix:  config.Matrix{ServerName: "alkemio.example", PublicHomeserverURL: "https://alkemio.example", MaxRequestBytes: 65536},
 		Session: &middleware.SessionConfig{Store: newMemStore(), CookieName: "alkemio_session", Key: mustDecode(key32()), IdleTTL: time.Hour},
 	}))

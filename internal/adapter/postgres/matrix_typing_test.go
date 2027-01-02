@@ -32,6 +32,10 @@ func (typingSessionAbsent) Resolve(context.Context, *http.Request) app.SessionRe
 
 func (typingSessionAbsent) ApplyRenewal(http.ResponseWriter, app.SessionRenewal) {}
 
+func (typingSessionAbsent) Recheck(context.Context, string) app.SessionResolution {
+	return app.SessionResolution{State: app.SessionAbsent}
+}
+
 func TestMatrixTypingUsesCurrentSendAuthorityAndSharedExpiry(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -41,12 +41,12 @@ func newTTLHarness(t *testing.T, idle, absolute, guestIdle time.Duration) *bffHa
 	r := chi.NewRouter()
 	deps := Deps{
 		SecondFactorWays:   zeroSecondFactorWays,
-		SecondFactorStatus: noSecondFactorRequirement,
-		Session:            sc,
-		OIDC:               config.OIDC{IssuerURL: op.srv.URL, ClientID: clientID, RedirectURI: "http://localhost:3000/api/auth/oidc/callback", RefreshLeewayS: 30, HTTPTimeout: time.Second},
-		PreAuthKey:         key32(),
-		AbsoluteTTL:        absolute,
-		Logger:             zap.NewNop(),
+		SecondFactorStatus: noSecondFactorRequirement, WakeActorSyncs: noSyncWake,
+		Session:     sc,
+		OIDC:        config.OIDC{IssuerURL: op.srv.URL, ClientID: clientID, RedirectURI: "http://localhost:3000/api/auth/oidc/callback", RefreshLeewayS: 30, HTTPTimeout: time.Second},
+		PreAuthKey:  key32(),
+		AbsoluteTTL: absolute,
+		Logger:      zap.NewNop(),
 	}
 	if err := Routes(context.Background(), r, deps); err != nil {
 		t.Fatalf("routes: %v", err)

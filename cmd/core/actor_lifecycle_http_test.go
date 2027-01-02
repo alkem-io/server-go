@@ -772,6 +772,7 @@ func TestActorLifecycleRequiresNewProviderAuthentication(t *testing.T) {
 		AppHandoffs:        handoffs,
 		SecondFactorWays:   provider.kratos.SecondFactorWays,
 		SecondFactorStatus: (&app.ActorResolver{Actors: f.store}).SecondFactorRequirement,
+		WakeActorSyncs:     f.store.WakeActorSyncs,
 		PreAuthKey:         strings.Repeat("cc", 32), AbsoluteTTL: time.Hour, Logger: zap.NewNop(), Matrix: cfg.Matrix}))
 	router.Get(gatewayAppAuth, middleware.ForwardAuth(buildAuthConfig(ctx, cfg, f.store, cookies), zap.NewNop()).ServeHTTP)
 	core.Start()

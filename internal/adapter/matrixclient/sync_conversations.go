@@ -278,7 +278,7 @@ func (c *conversationRoutes) classicDelivery(ctx context.Context, sess Session, 
 	if err != nil {
 		return nil, err
 	}
-	if delivery.previous == nil {
+	if !delivery.resumed {
 		req.Since = nil
 	} else {
 		req.DeliveredMembers, req.DeliveredPeers = delivery.deliveredMembers(c.IDs), delivery.peers
@@ -294,7 +294,7 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 	wait time.Duration, delivery *syncDelivery, prior conversationCursor,
 ) (app.ConversationSyncPage, error) {
 	var page app.ConversationSyncPage
-	err := c.pollSync(ctx, sess.ActorID, &req, wait, func(ctx context.Context, reread, final bool) (bool, time.Time, error) {
+	err := c.pollSync(ctx, sess.ActorID, &req, wait, nil, func(ctx context.Context, reread, final bool) (bool, time.Time, error) {
 		var typistsUntil time.Time
 		var err error
 		page, typistsUntil, err = c.readClassicPage(ctx, req, page, reread)

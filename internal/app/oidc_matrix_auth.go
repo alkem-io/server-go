@@ -27,6 +27,7 @@ type HydraIntrospection struct {
 	ClientID string `json:"client_id"`
 	Scope    string `json:"scope"`
 	TokenUse string `json:"token_use"`
+	Exp      int64  `json:"exp"`
 }
 
 // MatrixPrincipal is a verified Matrix caller: the requester/effective pair, the one device bound into the token's grant, the
@@ -40,6 +41,7 @@ type MatrixPrincipal struct {
 	Subject          uuid.UUID
 	ConsentRequestID uuid.UUID
 	AuthenticatedAt  int64
+	ExpiresAt        int64 // the access token's expiry in Unix seconds, zero when the provider names none
 }
 
 // DeviceGrantWriter is the provider's side of core/matrix_device: claim at consent before the provider accepts,
@@ -157,7 +159,7 @@ func (s *OIDCProvider) devicePrincipal(ctx context.Context, in *HydraIntrospecti
 		return nil, err
 	}
 	return &MatrixPrincipal{RequesterID: actor, EffectiveID: actor, DeviceID: device, ClientID: in.ClientID, Subject: in.Subject,
-		ConsentRequestID: in.Ext.ConsentRequestID, AuthenticatedAt: in.Ext.AuthenticatedAt}, nil
+		ConsentRequestID: in.Ext.ConsentRequestID, AuthenticatedAt: in.Ext.AuthenticatedAt, ExpiresAt: in.Exp}, nil
 }
 
 // device returns the one device a device-bound grant carries, when the granted set is exactly one this rule gives.

@@ -58,7 +58,7 @@ func newMatrixAccountHarness(t *testing.T) *matrixAccountHarness {
 	actor := &app.ActorResolver{Actors: h.store}
 	op := newStubOP(t)
 	d := Deps{
-		SecondFactorWays: zeroSecondFactorWays, SecondFactorStatus: noSecondFactorRequirement, PreAuthKey: key32(),
+		SecondFactorWays: zeroSecondFactorWays, SecondFactorStatus: noSecondFactorRequirement, WakeActorSyncs: noSyncWake, PreAuthKey: key32(),
 		OIDC: config.OIDC{IssuerURL: op.srv.URL, ClientID: "alkemio-web-go",
 			RedirectURI: matrixAccountTestOrigin + "/api/auth/oidc/callback", HTTPTimeout: time.Second},
 		Matrix: config.Matrix{ServerName: "matrix.test", PublicHomeserverURL: matrixAccountTestOrigin,

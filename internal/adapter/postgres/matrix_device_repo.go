@@ -95,14 +95,18 @@ func (r *DeviceGrantRepo) PromoteDeviceGrant(ctx context.Context, g app.DeviceGr
 	})
 }
 
-// MarkDeviceGrantRevoked commits the confirmed revocation and removes its public key in one transaction.
+// MarkDeviceGrantRevoked commits the confirmed revocation and removes its public key in one transaction, which wakes the
+// actor's syncs, so a stream of the device checks its admission at once (#22).
 func (r *DeviceGrantRepo) MarkDeviceGrantRevoked(ctx context.Context, g app.DeviceGrant) error {
 	return mapErr(r.s.source.PlatformWrite(ctx, r.s.transactionBound, func(ctx context.Context, view *pgscope.View) error {
 		q := r.s.BindView(view).q
 		if err := setDeviceGrantState(ctx, q, g, app.DeviceGrantRevoked); err != nil {
 			return err
 		}
-		return q.DeleteNativeMatrixDevicePublicKey(ctx, sqlc.DeleteNativeMatrixDevicePublicKeyParams{Actor: g.EffectiveID, Device: g.DeviceID})
+		if err := q.DeleteNativeMatrixDevicePublicKey(ctx, sqlc.DeleteNativeMatrixDevicePublicKeyParams{Actor: g.EffectiveID, Device: g.DeviceID}); err != nil {
+			return err
+		}
+		return q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{RoomID: g.EffectiveID, WakeChannel: pgscope.NativeStreamChannel})
 	}))
 }
 

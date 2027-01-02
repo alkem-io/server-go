@@ -38,8 +38,8 @@ func TestOfferGuestUpgradeCallbackPreservesSessionDuringReadOutage(t *testing.T)
 	router := chi.NewRouter()
 	require.NoError(t, Routes(ctx, router, Deps{
 		SecondFactorWays:   zeroSecondFactorWays,
-		SecondFactorStatus: noSecondFactorRequirement,
-		Session:            sc, Offers: &app.OfferService{Sessions: sessions}, PreAuthKey: key32(), AbsoluteTTL: time.Hour,
+		SecondFactorStatus: noSecondFactorRequirement, WakeActorSyncs: noSyncWake,
+		Session: sc, Offers: &app.OfferService{Sessions: sessions}, PreAuthKey: key32(), AbsoluteTTL: time.Hour,
 		OIDC:   config.OIDC{IssuerURL: op.srv.URL, ClientID: op.clientID, RedirectURI: "http://localhost:3000/api/auth/oidc/callback", HTTPTimeout: 5 * time.Second},
 		Logger: zap.New(core),
 	}))

@@ -18,9 +18,10 @@ import (
 )
 
 type platformResolverWitness struct {
-	result app.SessionResolution
-	calls  int
-	renew  []app.SessionRenewal
+	result   app.SessionResolution
+	calls    int
+	rechecks int
+	renew    []app.SessionRenewal
 }
 
 func (r *platformResolverWitness) Resolve(context.Context, *http.Request) app.SessionResolution {
@@ -30,6 +31,11 @@ func (r *platformResolverWitness) Resolve(context.Context, *http.Request) app.Se
 
 func (r *platformResolverWitness) ApplyRenewal(_ http.ResponseWriter, renewal app.SessionRenewal) {
 	r.renew = append(r.renew, renewal)
+}
+
+func (r *platformResolverWitness) Recheck(context.Context, string) app.SessionResolution {
+	r.rechecks++
+	return r.result
 }
 
 type platformDevicesWitness struct {

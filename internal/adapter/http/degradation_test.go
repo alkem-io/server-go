@@ -51,12 +51,12 @@ func TestRedisDegradation(t *testing.T) {
 	r := chi.NewRouter()
 	deps := Deps{
 		SecondFactorWays:   zeroSecondFactorWays,
-		SecondFactorStatus: noSecondFactorRequirement,
-		Session:            sc,
-		OIDC:               config.OIDC{IssuerURL: op.srv.URL, ClientID: clientID, RedirectURI: "http://localhost:3000/api/auth/oidc/callback", RefreshLeewayS: 30, HTTPTimeout: time.Second},
-		PreAuthKey:         key32(),
-		AbsoluteTTL:        time.Hour,
-		Logger:             zap.NewNop(),
+		SecondFactorStatus: noSecondFactorRequirement, WakeActorSyncs: noSyncWake,
+		Session:     sc,
+		OIDC:        config.OIDC{IssuerURL: op.srv.URL, ClientID: clientID, RedirectURI: "http://localhost:3000/api/auth/oidc/callback", RefreshLeewayS: 30, HTTPTimeout: time.Second},
+		PreAuthKey:  key32(),
+		AbsoluteTTL: time.Hour,
+		Logger:      zap.NewNop(),
 	}
 	if err := Routes(context.Background(), r, deps); err != nil {
 		t.Fatalf("routes: %v", err)
@@ -117,7 +117,7 @@ func TestIDTokenHintLogging(t *testing.T) {
 	router := chi.NewRouter()
 	router.Use(logging.HTTP(logger, false))
 	require.NoError(t, Routes(t.Context(), router, Deps{
-		SecondFactorWays: zeroSecondFactorWays, SecondFactorStatus: noSecondFactorRequirement,
+		SecondFactorWays: zeroSecondFactorWays, SecondFactorStatus: noSecondFactorRequirement, WakeActorSyncs: noSyncWake,
 		Session: sc, OIDC: config.OIDC{IssuerURL: op.srv.URL, ClientID: "alkemio-web-go",
 			RedirectURI: "http://localhost:3000/api/auth/oidc/callback", HTTPTimeout: time.Second},
 		PreAuthKey: key32(), AbsoluteTTL: time.Hour, Logger: logger,

@@ -21,6 +21,19 @@ import (
 type matrixDeliveryStore interface {
 	ReadMatrixDelivery(context.Context, uuid.UUID) ([]byte, time.Time, error)
 	SaveMatrixDelivery(ctx context.Context, key, replaces uuid.UUID, previous, value []byte) (bool, error)
+	// WakeActorSyncs wakes every waiting sync and stream of the actor, on every Core, once committed (#22).
+	WakeActorSyncs(ctx context.Context, actor uuid.UUID) error
+	// ReleaseMatrixDeliveryStream removes an ended stream's claim from its connection's record, if it still holds it.
+	ReleaseMatrixDeliveryStream(ctx context.Context, key, stream uuid.UUID) error
+}
+
+// connectionNamespace keys the record of a sliding connection that names itself (#22).
+var connectionNamespace = uuid.MustParse("5c1e0c52-7a57-4d0c-9d3e-1f6a3b2c4e71")
+
+// connectionKey is the one record key of a device's sliding connection: every start, stream and live change of it
+// meets there.
+func connectionKey(device, conn string) uuid.UUID {
+	return uuid.NewSHA1(connectionNamespace, []byte(device+"\x00"+conn))
 }
 
 // classicRoomMetadataKey is an internal delivery key, never a Matrix event type.
@@ -54,6 +67,8 @@ type deliveredConnection struct {
 	Device   string          `json:"device"`
 	ConnID   syncConnection  `json:"client_conn_id"`
 	Rooms    []deliveredRoom `json:"rooms"`
+	// Epoch is minted by each fresh start of a connection with a fixed record, so no earlier position matches it (#22).
+	Epoch uuid.UUID `json:"epoch,omitzero"`
 }
 
 type expiringDelivery struct {
@@ -61,6 +76,10 @@ type expiringDelivery struct {
 	ExpiresAtUnix int64            `json:"expires_at_unix,omitempty"`
 	PreviousRooms *[]deliveredRoom `json:"previous_rooms,omitempty"`
 	Presence      string           `json:"presence,omitempty"`
+	// Stream is the generation of the stream serving the connection, and Selection the lists and room subscriptions it
+	// reads, which a live change replaces (#22). Neither is part of a position.
+	Stream    uuid.UUID       `json:"stream,omitzero"`
+	Selection json.RawMessage `json:"selection,omitempty"`
 }
 
 type syncDelivery struct {
@@ -77,8 +96,11 @@ type syncDelivery struct {
 	oldExpiry int64
 	refreshAt time.Time
 	skipSave  bool
+	resumed   bool // the position matched the record: a continuing read
 
-	presence, oldPresence string
+	presence, oldPresence   string
+	stream, oldStream       uuid.UUID
+	selection, oldSelection json.RawMessage
 
 	baselineRooms *[]deliveredRoom
 	previousRooms *[]deliveredRoom
@@ -88,7 +110,11 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 	d := &syncDelivery{store: store, next: deliveredConnection{
 		Protocol: protocol, Device: device, ConnID: connID, Rooms: []deliveredRoom{},
 	}}
-	key := position.Delivery
+	key, fixed := position.Delivery, protocol == slidingPosition && connID != ""
+	if fixed {
+		// A sliding connection that names itself keeps one record, whatever its position: two starts of it meet there (#22).
+		key = connectionKey(device, string(connID))
+	}
 	if key != uuid.Nil {
 		raw, refreshAt, err := store.ReadMatrixDelivery(ctx, key)
 		if err != nil {
@@ -99,37 +125,55 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 			if err := json.Unmarshal(raw, &old); err != nil {
 				return nil, fmt.Errorf("decode Matrix delivery state: %w", err)
 			}
+			if fixed { // a fresh start replaces the record where it is
+				d.id, d.previous, d.refreshAt = key, raw, refreshAt
+			}
+			d.oldPresence, d.oldStream, d.oldSelection = old.Presence, old.Stream, canonicalSelection(old.Selection)
 			if old.Protocol == protocol && old.Device == device && old.ConnID == connID {
-				latest, _ := json.Marshal(old.deliveredConnection) // the fixed delivery fields always encode
-				latestHash := deliveryHash(latest)
-				matchedHash := latestHash
-				if protocol == slidingPosition && matchedHash != position.DeliveryHash && old.PreviousRooms != nil {
-					old.Rooms = *old.PreviousRooms
-					prior, _ := json.Marshal(old.deliveredConnection)
-					matchedHash = deliveryHash(prior)
-				}
-				if matchedHash == position.DeliveryHash {
-					d.id, d.previous = key, raw
-					d.oldHash, d.oldExpiry, d.refreshAt = latestHash, old.ExpiresAtUnix, refreshAt
-					d.oldPresence = old.Presence
-					if protocol == slidingPosition {
-						d.baselineRooms, d.previousRooms = &old.Rooms, old.PreviousRooms
-					}
-					d.old = make(map[uuid.UUID][]deliveredKey, len(old.Rooms))
-					d.rooms = make(map[uuid.UUID]deliveredRoom, len(old.Rooms))
-					d.peers = make(map[uuid.UUID][]uuid.UUID, len(old.Rooms))
-					for _, room := range old.Rooms {
-						d.old[room.ID], d.rooms[room.ID], d.peers[room.ID] = room.Keys, room, room.Peers
-					}
+				if position.Delivery == key && d.resume(key, raw, refreshAt, position, old) {
 					return d, nil
 				}
-				d.replaces = key
+				if !fixed {
+					d.replaces = key
+				}
 			}
 		}
+	}
+	if fixed {
+		d.id, d.next.Epoch = key, uuid.New()
+		return d, nil
 	}
 	fresh, err := uuid.NewRandom()
 	d.id = fresh
 	return d, err
+}
+
+// resume continues from the record when the position names what it holds.
+func (d *syncDelivery) resume(key uuid.UUID, raw []byte, refreshAt time.Time, position conversationCursor, old expiringDelivery) bool {
+	latest, _ := json.Marshal(old.deliveredConnection) // the fixed delivery fields always encode
+	latestHash := deliveryHash(latest)
+	matchedHash := latestHash
+	if old.Protocol == slidingPosition && matchedHash != position.DeliveryHash && old.PreviousRooms != nil {
+		old.Rooms = *old.PreviousRooms
+		prior, _ := json.Marshal(old.deliveredConnection)
+		matchedHash = deliveryHash(prior)
+	}
+	if matchedHash != position.DeliveryHash {
+		return false
+	}
+	d.id, d.previous, d.resumed = key, raw, true
+	d.oldHash, d.oldExpiry, d.refreshAt = latestHash, old.ExpiresAtUnix, refreshAt
+	d.next.Epoch = old.Epoch
+	if old.Protocol == slidingPosition {
+		d.baselineRooms, d.previousRooms = &old.Rooms, old.PreviousRooms
+	}
+	d.old = make(map[uuid.UUID][]deliveredKey, len(old.Rooms))
+	d.rooms = make(map[uuid.UUID]deliveredRoom, len(old.Rooms))
+	d.peers = make(map[uuid.UUID][]uuid.UUID, len(old.Rooms))
+	for _, room := range old.Rooms {
+		d.old[room.ID], d.rooms[room.ID], d.peers[room.ID] = room.Keys, room, room.Peers
+	}
+	return true
 }
 
 func (d *syncDelivery) deliveredMembers(ids MatrixIDs) map[uuid.UUID][]uuid.UUID {
@@ -291,10 +335,10 @@ func (d *syncDelivery) seal(ctx context.Context, tokens *SyncTokens, typ string,
 			expiry = session.AbsoluteExpiresAt.Unix()
 		}
 		unchanged := d.oldHash == position.DeliveryHash
-		samePresence := d.presence == d.oldPresence
-		d.skipSave = unchanged && expiry == d.oldExpiry && samePresence && time.Now().Before(d.refreshAt)
+		same := expiry == d.oldExpiry && d.presence == d.oldPresence && d.stream == d.oldStream && bytes.Equal(d.selection, d.oldSelection)
+		d.skipSave = unchanged && same && time.Now().Before(d.refreshAt)
 		d.value = nil
-		if !d.skipSave && (!unchanged || expiry != d.oldExpiry || !samePresence) {
+		if !d.skipSave && (!unchanged || !same) {
 			d.value = d.deliveryValue(raw, expiry, unchanged)
 		}
 	}
@@ -307,10 +351,11 @@ func (d *syncDelivery) deliveryValue(raw []byte, expiry int64, unchanged bool) [
 		// The client sent this position, so it can resume here if the new response is lost.
 		previous = d.baselineRooms
 	}
-	if expiry == 0 && previous == nil && d.presence == "" {
+	if expiry == 0 && previous == nil && d.presence == "" && d.stream == uuid.Nil {
 		return raw
 	}
-	raw, _ = json.Marshal(expiringDelivery{deliveredConnection: d.next, ExpiresAtUnix: expiry, PreviousRooms: previous, Presence: d.presence})
+	raw, _ = json.Marshal(expiringDelivery{deliveredConnection: d.next, ExpiresAtUnix: expiry, PreviousRooms: previous, Presence: d.presence,
+		Stream: d.stream, Selection: d.selection})
 	return raw
 }
 

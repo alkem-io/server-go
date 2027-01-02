@@ -145,6 +145,42 @@ func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, struct{}{})
 }
 
+// readmit verifies a stream's bearer again as authenticate does, naming the check that refused it (#22).
+func (a *Auth) readmit(ctx context.Context, r *http.Request, sess Session) (time.Time, error) {
+	token, err := accessToken(r)
+	if err != nil {
+		return time.Time{}, streamSignedOut{"logout"}
+	}
+	p, err := a.Provider.Authenticate(ctx, token)
+	switch {
+	case errors.Is(err, app.ErrUnauthenticated):
+		return time.Time{}, streamSignedOut{"logout"}
+	case err != nil:
+		return time.Time{}, a.providerError(ctx, err)
+	case p.EffectiveID != sess.ActorID || p.DeviceID != sess.DeviceID:
+		return time.Time{}, streamSignedOut{"logout"}
+	}
+	if _, err := a.actorContext(ctx, p); err != nil {
+		return time.Time{}, refusedAs(err, "parked")
+	}
+	if err := a.requireLiveGrant(ctx, *p); err != nil {
+		return time.Time{}, refusedAs(err, "revoked")
+	}
+	if p.ExpiresAt == 0 {
+		return time.Time{}, nil
+	}
+	return time.Unix(p.ExpiresAt, 0), nil
+}
+
+// refusedAs is a refused admission step as a stream's sign-out reason; a step that did not complete stays an error.
+func refusedAs(err error, reason string) error {
+	var refused *Error
+	if errors.As(err, &refused) && refused.Code == "M_UNKNOWN_TOKEN" {
+		return streamSignedOut{reason}
+	}
+	return err
+}
+
 func (a *Auth) requireLiveGrant(ctx context.Context, p app.MatrixPrincipal) error {
 	identity, _ := app.MessageIdentityFrom(ctx)
 	ref := app.DeviceGrantRef{ClientID: p.ClientID, ConsentRequestID: p.ConsentRequestID}

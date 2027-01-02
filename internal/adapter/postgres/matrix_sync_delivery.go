@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -51,7 +52,8 @@ func (s *Store) SaveMatrixDelivery(ctx context.Context, key, replaces uuid.UUID,
 		}
 		if previous == nil {
 			changed, err := bound.q.CreateMatrixDelivery(ctx, sqlc.CreateMatrixDeliveryParams{
-				Kind: purpose, Key: key, Replaces: replaces, Value: value,
+				Kind: purpose, Key: key, Replaces: replaces, Value: value, IdleSeconds: idle.Seconds(),
+				ResumeSeconds: app.MatrixDeliveryResume.Seconds(),
 			})
 			return changed != 0, err
 		}
@@ -61,6 +63,31 @@ func (s *Store) SaveMatrixDelivery(ctx context.Context, key, replaces uuid.UUID,
 		})
 		return changed != 0, err
 	})
+}
+
+// ReleaseMatrixDeliveryStream removes an ended stream's claim from its connection's live record while the record still
+// holds it (#22), in one statement.
+func (s *Store) ReleaseMatrixDeliveryStream(ctx context.Context, key, stream uuid.UUID) error {
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		purpose, idle, err := matrixDeliveryPolicy(ctx, bound)
+		if err != nil {
+			return err
+		}
+		return bound.q.ReleaseMatrixDeliveryStream(ctx, sqlc.ReleaseMatrixDeliveryStreamParams{
+			Purpose: purpose, DeliveryKey: key, Stream: stream, IdleSeconds: idle.Seconds(),
+			ResumeSeconds: app.MatrixDeliveryResume.Seconds(),
+		})
+	})
+}
+
+// WakeActorSyncs wakes every waiting sync and stream of the actor, on every Core, once committed (#22): a stream that
+// took another stream's connection or was changed, or a sign-out the actor's streams must see at once.
+func (s *Store) WakeActorSyncs(ctx context.Context, actor uuid.UUID) error {
+	return mapErr(s.source.PlatformWrite(ctx, s.transactionBound, func(ctx context.Context, view *pgscope.View) error {
+		return s.BindView(view).q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
+			RoomID: actor, WakeChannel: pgscope.NativeStreamChannel,
+		})
+	}))
 }
 
 func (s *Store) SweepMatrixDelivery(ctx context.Context) (int64, error) {

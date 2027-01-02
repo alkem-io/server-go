@@ -64,6 +64,7 @@ func TestSecondFactorCoverageOnMountedGatewayAndStatus(t *testing.T) {
 		OIDC:               config.OIDC{IssuerURL: issuer + "/", ClientID: "alkemio-web-go", RedirectURI: "http://localhost:3000/api/auth/oidc/callback", HTTPTimeout: 5 * time.Second},
 		SecondFactorWays:   func(context.Context, uuid.UUID) (int, error) { return 0, nil },
 		SecondFactorStatus: (&app.ActorResolver{Actors: f.store}).SecondFactorRequirement,
+		WakeActorSyncs:     f.store.WakeActorSyncs,
 	})
 	require.NoError(t, err)
 	auth := buildAuthConfig(ctx, &config.Config{}, f.store, cookies)

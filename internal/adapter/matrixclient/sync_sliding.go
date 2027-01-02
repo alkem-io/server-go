@@ -65,32 +65,40 @@ type slidingRoutes struct {
 func (s *SyncRoutes) Sliding(r chi.Router, reader ConversationReader, wakes app.StreamWakes, typing app.SyncTyping) {
 	sliding := slidingRoutes{conversationRoutes: conversationRoutes{SyncRoutes: s, reader: reader, wakes: wakes}, typing: typing}
 	r.Post(slidingSyncPath, sliding.sync)
+	r.Post(syncStreamPath, sliding.stream)
+	r.Put(syncStreamPath+"/{connID}", sliding.change)
 }
 
-func (s *slidingRoutes) sync(w http.ResponseWriter, r *http.Request) {
+// parse reads a sliding request body, POST sliding sync's and the stream's alike (#22).
+func (s *slidingRoutes) parse(w http.ResponseWriter, r *http.Request) (Session, *slidingSelection, string, bool) {
 	sess, ok := s.session(w, r)
 	if !ok {
-		return
+		return sess, nil, "", false
 	}
 	raw, err := readSendBody(w, r, s.MaxRequestBytes)
 	if err != nil {
 		WriteError(w, err)
-		return
+		return sess, nil, "", false
 	}
 	var wire *slidingRequest
 	if err := json.Unmarshal(raw, &wire); err != nil || wire == nil {
 		WriteError(w, BadJSON("invalid sliding sync request"))
-		return
+		return sess, nil, "", false
 	}
-
 	mode, err := syncPresenceMode(r.URL.Query(), wire.SetPresence)
-	if err != nil {
-		WriteError(w, err)
-		return
+	if err == nil {
+		var selection *slidingSelection
+		if selection, err = wire.request(s.IDs); err == nil {
+			return sess, selection, mode, true
+		}
 	}
-	body, err := wire.request(s.IDs)
-	if err != nil {
-		WriteError(w, err)
+	WriteError(w, err)
+	return sess, nil, "", false
+}
+
+func (s *slidingRoutes) sync(w http.ResponseWriter, r *http.Request) {
+	sess, body, mode, ok := s.parse(w, r)
+	if !ok {
 		return
 	}
 	wait, err := s.syncWait(r.URL.Query())
@@ -172,6 +180,7 @@ type slidingSelection struct {
 	eligibleConversations []app.ConversationSyncRoom
 	selected              map[uuid.UUID]slidingRoomConfig
 	windows               map[string]app.SyncListWindow
+	sticky                bool // a stream's: the connection keeps its subscriptions, so a held room it did not select is dropped
 }
 
 func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *syncDelivery, ids MatrixIDs) map[uuid.UUID]app.ConversationSyncWindow {
@@ -242,10 +251,35 @@ func (c slidingRoomConfig) fullRoster() bool {
 		!slices.ContainsFunc(c.RequiredState, func(pair []string) bool { return pair[0] == "m.room.member" && pair[1] == "$LAZY" })
 }
 
+// slidingPoll is one sliding read's state: its request, selection and delivery record at its position, and the page it
+// read last with what that page rendered.
+type slidingPoll struct {
+	req               app.ConversationSyncRead
+	selection         *slidingSelection
+	delivery          *syncDelivery
+	prior             conversationCursor
+	page              app.ConversationSyncPage
+	rooms, extensions map[string]any
+	changed           bool
+}
+
 // read answers one sliding batch after the position token, waiting up to wait for news. It knows no transport: a POST
-// passes its query's pos and timeout, and it is the same read whatever delivers the batch (#22).
+// passes its query's pos and timeout; the stream runs the same prepare and poll (#22).
 func (s *slidingRoutes) read(ctx context.Context, sess Session, selection *slidingSelection, mode, token string, wait time.Duration,
 ) (map[string]any, error) {
+	p, err := s.prepare(ctx, sess, selection, mode, token, nil)
+	if err == nil {
+		err = s.pollSliding(ctx, sess, p, wait, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.respond(ctx, sess, p.page, p.selection, p.delivery, p.prior, p.rooms, p.extensions)
+}
+
+// prepare opens a read at the position token: the delivery record it continues, the selection and the request.
+func (s *slidingRoutes) prepare(ctx context.Context, sess Session, selection *slidingSelection, mode, token string, stream *syncStream,
+) (*slidingPoll, error) {
 	var cursor conversationCursor
 	if token != "" && (s.Tokens.open(token, slidingPosition, &cursor) != nil || cursor.Snapshot == "" || cursor.Delivery == uuid.Nil) {
 		return nil, unknownSlidingPosition()
@@ -259,6 +293,9 @@ func (s *slidingRoutes) read(ctx context.Context, sess Session, selection *slidi
 		return nil, err
 	}
 	delivery.presence = mode
+	if selection, err = stream.adopt(delivery, selection, s.IDs); err != nil {
+		return nil, err
+	}
 	// The read also covers the rooms this connection already holds, so a dropped subscription is not taken for lost access.
 	rooms := append(make([]uuid.UUID, 0, len(selection.named)+len(selection.subscriptions)+len(delivery.old)), selection.named...)
 	rooms = slices.AppendSeq(slices.AppendSeq(rooms, maps.Keys(selection.subscriptions)), maps.Keys(delivery.old))
@@ -274,41 +311,58 @@ func (s *slidingRoutes) read(ctx context.Context, sess Session, selection *slidi
 		KeepDelivered: true, DeliveredPeers: delivery.peers,
 	}
 	req.SnapshotOnly = len(selection.lists) == 0 && len(selection.subscriptions) == 0 && len(delivery.old) == 0 && !req.Preferences
+	stream.watchOwnRooms(&req)
 	if token != "" {
-		if delivery.previous == nil {
+		if !delivery.resumed {
 			return nil, unknownSlidingPosition()
 		}
 		req.Since = &cursor.ConversationSnapshot
 	}
-	return s.pollSliding(ctx, sess, req, selection, delivery, wait, cursor)
+	return &slidingPoll{req: req, selection: selection, delivery: delivery, prior: cursor}, nil
 }
 
 func unknownSlidingPosition() *Error {
 	return &Error{Status: http.StatusBadRequest, Code: "M_UNKNOWN_POS", Message: "unknown position"}
 }
 
-func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.ConversationSyncRead,
-	selection *slidingSelection, delivery *syncDelivery, wait time.Duration, prior conversationCursor,
-) (map[string]any, error) {
-	var page app.ConversationSyncPage
-	var rooms, extensions map[string]any
-	err := s.pollSync(ctx, sess.ActorID, &req, wait, func(ctx context.Context, reread, _ bool) (changed bool, typistsUntil time.Time, err error) {
-		if reread { // a typing-only wake renders the snapshot already read with the current typists
-			if page, err = s.reader.ReadConversationSync(ctx, req); err != nil {
-				return false, typistsUntil, err
+// otherClusterPosition is a position of another database cluster or timeline, which the stream resets as "cluster".
+var otherClusterPosition = &Error{Status: http.StatusBadRequest, Code: "M_UNKNOWN_POS", Message: "position from another cluster"}
+
+// pollSliding waits in the shared loop until a step finds news. A stream stays in it for its life: before every step
+// after its opening it checks its admission and its record, and each step delivers its own batch (#22).
+func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, p *slidingPoll, wait time.Duration, stream *syncStream) error {
+	opening := true
+	return s.pollSync(ctx, sess.ActorID, &p.req, wait, stream, func(ctx context.Context, reread, final bool) (bool, time.Time, error) {
+		if stream != nil && !opening {
+			moved, err := stream.recheck(ctx, s, sess, p)
+			if err != nil {
+				return false, time.Time{}, err
 			}
-			if req.Since != nil && !page.Next.SameCluster(req.Since) {
-				return false, typistsUntil, unknownSlidingPosition()
-			}
+			reread = reread || moved
 		}
-		delivery.next.Rooms = delivery.next.Rooms[:0]
-		rooms, extensions, typistsUntil, changed, err = s.render(ctx, sess, page, selection, delivery, prior.AccountAcks)
-		return changed, typistsUntil, err
+		opening = false
+		typistsUntil, err := s.step(ctx, sess, p, reread)
+		if stream == nil || err != nil {
+			return p.changed, typistsUntil, err
+		}
+		return false, typistsUntil, stream.deliver(ctx, s, sess, p, final)
 	})
-	if err != nil {
-		return nil, err
+}
+
+// step reads the position's news, from the database again when reread and otherwise only the typists, and renders it. A
+// typing-only wake renders the snapshot already read with the current typists.
+func (s *slidingRoutes) step(ctx context.Context, sess Session, p *slidingPoll, reread bool) (typistsUntil time.Time, err error) {
+	if reread {
+		if p.page, err = s.reader.ReadConversationSync(ctx, p.req); err != nil {
+			return typistsUntil, err
+		}
+		if p.req.Since != nil && !p.page.Next.SameCluster(p.req.Since) {
+			return typistsUntil, otherClusterPosition
+		}
 	}
-	return s.respond(ctx, sess, page, selection, delivery, prior, rooms, extensions)
+	p.delivery.next.Rooms = p.delivery.next.Rooms[:0]
+	p.rooms, p.extensions, typistsUntil, p.changed, err = s.render(ctx, sess, p.page, p.selection, p.delivery, p.prior.AccountAcks)
+	return typistsUntil, err
 }
 
 // render also names the earliest expiry among the typists it shows, when the wait ends to drop that typist.
@@ -548,7 +602,9 @@ func (s *slidingRoutes) removals(sess Session, left []app.MessageRecord, rooms m
 	renderer := eventRender{Envelopes: s.Envelopes, now: time.Now()}
 	for id, keys := range delivery.old {
 		if selection.eligible[id] {
-			if _, selected := selection.selected[id]; !selected {
+			// A POST carries a held room it did not select, for clients whose subscriptions are sticky; a stream keeps its
+			// subscriptions itself, so it drops the room and stops reading and watching it (#22).
+			if _, selected := selection.selected[id]; !selected && !selection.sticky {
 				delivery.next.Rooms = append(delivery.next.Rooms, deliveredRoom{ID: id, Keys: keys})
 			}
 			continue

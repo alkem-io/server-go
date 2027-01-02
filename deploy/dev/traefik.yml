@@ -42,6 +42,15 @@ http:
       priority: 100
       middlewares: [clear-correlation, matrix-clear-context, matrix-wire-version, matrix-identity, matrix-strip-cookie]
       service: core-private
+    # the live sync stream (#22): the matrix router with no read timeout, since the entry point's 60 s default cuts an
+    # HTTP/1.1 response still streaming at 60 s; every other route keeps it
+    matrix-stream:
+      rule: 'Path(`/_matrix/client/unstable/io.alkemio.sync_stream`) || PathPrefix(`/_matrix/client/unstable/io.alkemio.sync_stream/`)'
+      priority: 150
+      middlewares: [clear-correlation, matrix-clear-context, matrix-wire-version, matrix-identity, matrix-strip-cookie]
+      service: core-private
+      respondingTimeouts:
+        readTimeout: 0s
     matrix-options:
       rule: 'Method(`OPTIONS`) && (PathPrefix(`/_matrix/client/`) || Path(`/_matrix/media/v3/upload`) || Path(`/_matrix/media/r0/upload`))'
       priority: 210
