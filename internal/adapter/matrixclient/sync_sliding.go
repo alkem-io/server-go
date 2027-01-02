@@ -335,7 +335,9 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 		if account := selection.request.Extensions["account_data"]; !account.Enabled || !selection.includes(account, room.ID, s.IDs) {
 			room.TagData, room.MarkedUnread = nil, nil
 		}
-		reread := page.Reread != nil // a continuing read renders only the rooms it read again
+		// A continuing read reads a conversation again only for a row or a mark after the position. A named room outside that
+		// scope, such as a subscribed forum, is read on every poll, so it is sent only when it changed.
+		reread := page.Reread != nil && room.IsConversation
 		roomView, err := s.room(sess, room, page.RoomFacts, selection.selected[room.ID], delivery, typists[room.ID], aux, reread)
 		if err != nil {
 			return nil, nil, typistsUntil, false, err
@@ -427,8 +429,9 @@ func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts 
 	if err != nil {
 		return nil, err
 	}
-	// A room read again had a row or a mark after the position. Its unread counts or summary may have changed without a
-	// new event (an erasure, the reader's own receipt, a hero's new name), so it is sent with them; the record holds none.
+	// A conversation read again had a row or a mark after the position. Its unread counts or summary may have changed
+	// without a new event (an erasure, the reader's own receipt, a hero's new name), so it is sent with them; the record
+	// holds none.
 	if seen && !reread && len(changed)+len(timeline)+len(room.Markers) == 0 {
 		return nil, nil
 	}

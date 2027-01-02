@@ -261,7 +261,7 @@ A sliding sync that continues from its delivery record keeps rooms in the same w
 - It reads a kept room again when a window selects it and the connection does not hold it as that window renders it: a window that newly shows the room, a deeper timeline, other required state, or a change in whether the account data or typing extension covers it. The record keeps a digest of each room's timeline limit, required state and those two extensions for this.
 - A room outside every window keeps only its state keys in the record, not its depth or peers. It is kept while it stays out and read when a window shows it.
 
-A room it reads again is always sent, with its unread counts and summary, since those can change without a new event: an erasure, the reader's own receipt, or a member's new name. The delivery record holds no copy of them.
+A direct or group room it reads again is always sent, with its unread counts and summary, since those can change without a new event: an erasure, the reader's own receipt, or a member's new name. The delivery record holds no copy of them. A named room outside those, such as a subscribed forum, is read on every poll and sent only when its state or timeline changed.
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 
