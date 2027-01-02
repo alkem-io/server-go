@@ -65,3 +65,65 @@ func TestRoomChangeMarks(t *testing.T) {
 		require.True(t, upgraded)
 	})
 }
+
+// A direct or group room shows an actor without a role too: a ban outlives the banned member's credential, and the rows
+// a member sent stay after it leaves. So a continuing sync reads the room again after the banned actor's rename,
+// parking and restore, and after a departed member's erasure scrubs its rows (#325, #22); another room is kept.
+func TestRoomChangeMarksReachActorsWithoutARole(t *testing.T) {
+	p := newProducerFixture(t)
+	ctx := t.Context()
+	viewer, _ := convOtherActor(t, p.pool, "shown-viewer", "Shown Viewer")
+	other, _ := convOtherActor(t, p.pool, "shown-other", "Shown Other")
+	unrelated := convRoom(t, p.pool, viewer, other, false)
+	_, err := p.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
+ VALUES($1,platform_id(),'users-admin'),($1,platform_id(),'support')`, p.admin)
+	require.NoError(t, err)
+	member := func(room, actor uuid.UUID, membership string, at int64) {
+		t.Helper()
+		_, err := p.pool.Exec(ctx, `WITH gone AS (DELETE FROM credential WHERE actor_id=$2 AND resource_id=$1)
+ INSERT INTO message(scope_id,kind_id,sender_id,state_key,payload,origin_server_ts)
+ SELECT $1,t.id,$3,$2::text,jsonb_build_object('membership',$4::text,'refs',jsonb_build_object('actors',jsonb_build_array($2::uuid),'subjects','[]'::jsonb)),
+   $5::bigint
+ FROM attribute_type t WHERE t.namespace='native' AND t.name='member' AND t.kind='message'`, room, actor, viewer, membership, at)
+		require.NoError(t, err)
+	}
+	rereads := func(t *testing.T, room uuid.UUID, write func()) {
+		t.Helper()
+		first, err := p.store.ReadConversationSync(p.as(viewer), app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}})
+		require.NoError(t, err)
+		served := make(map[uuid.UUID][]uuid.UUID, len(first.Rooms))
+		for _, delivered := range first.Rooms {
+			served[delivered.ID] = nil
+		}
+		require.Contains(t, served, room)
+		write()
+		next, err := p.store.ReadConversationSync(p.as(viewer), app.ConversationSyncRead{ConversationRooms: []uuid.UUID{},
+			Since: &first.Next, KeepDelivered: true, DeliveredMembers: served})
+		require.NoError(t, err)
+		require.True(t, next.Reread[room], "the continuing sync reads the room that shows the actor")
+		require.False(t, next.Reread[unrelated], "a room that does not show the actor is kept")
+	}
+
+	banned, _ := convOtherActor(t, p.pool, "shown-banned", "Shown Banned")
+	room := convRoom(t, p.pool, viewer, banned, false)
+	member(room, banned, "ban", 1)
+	rereads(t, room, func() {
+		require.NoError(t, p.svc.Actor.UpdateActor(p.as(banned), app.UpdateActorInput{ID: banned,
+			Profile: &app.ProfilePatch{DisplayName: ptr("Renamed Banned")}}))
+	})
+	rereads(t, room, func() {
+		require.NoError(t, p.svc.ActorLifecycle.Park(p.as(p.admin), banned, app.ParkActorRequest{Mode: app.ParkKept}))
+	})
+	rereads(t, room, func() { require.NoError(t, p.svc.ActorLifecycle.Restore(p.as(p.admin), banned)) })
+
+	departed, _ := convOtherActor(t, p.pool, "shown-departed", "Shown Departed")
+	left := convRoom(t, p.pool, viewer, departed, false)
+	_, err = p.pool.Exec(ctx, `INSERT INTO message(scope_id,kind_id,sender_id,origin_server_ts,payload)
+ SELECT $1,t.id,$2,1,'{"body":"Scrubbed later","refs":{"actors":[],"subjects":[]}}'
+ FROM attribute_type t WHERE t.namespace='native' AND t.name='text' AND t.kind='message'`, left, departed)
+	require.NoError(t, err)
+	member(left, departed, "leave", 2)
+	rereads(t, left, func() {
+		require.NoError(t, p.svc.ActorLifecycle.Park(p.as(p.admin), departed, app.ParkActorRequest{Mode: app.ParkScrub}))
+	})
+}

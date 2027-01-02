@@ -141,15 +141,12 @@ func (q *Queries) DropParkedActorRows(ctx context.Context, actors []uuid.UUID) e
 const DropPreParkingRows = `-- name: DropPreParkingRows :exec
 WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY($1::uuid[])),
  notices AS (DELETE FROM notification n WHERE n.recipient_id=ANY($1::uuid[])
-  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT'))),
- dropped AS (DELETE FROM credential WHERE actor_id=ANY($1::uuid[]) AND resource_id<>ALL($1::uuid[])
-  RETURNING resource_id)
-UPDATE room r SET change_tx=pg_current_xact_id() FROM (SELECT DISTINCT resource_id FROM dropped) d
-WHERE r.id=d.resource_id AND r.kind IN ('direct','group')
+  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT')))
+DELETE FROM credential WHERE actor_id=ANY($1::uuid[]) AND resource_id<>ALL($1::uuid[])
 `
 
 // The actors' organisation admin notices go with their credentials: nothing would let them read those again (#24). The
-// direct and group rooms where they held a role are marked: a sync shows those members no more (#325).
+// caller has marked the rooms that showed them (MarkRoomChanges, #325).
 func (q *Queries) DropPreParkingRows(ctx context.Context, actors []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, DropPreParkingRows, actors)
 	return err
@@ -419,7 +416,7 @@ func (q *Queries) ReadActorLifecycleState(ctx context.Context, arg ReadActorLife
 }
 
 const ReadActorMessageBodies = `-- name: ReadActorMessageBodies :many
-SELECT m.id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
+SELECT m.id,m.scope_id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
 FROM message m JOIN attribute_type k ON k.id=m.kind_id
 WHERE m.sender_id=ANY($1::uuid[]) AND k.options->>'channel'='timeline'
   AND m.payload-ARRAY['refs']<>'{}'
@@ -427,6 +424,7 @@ WHERE m.sender_id=ANY($1::uuid[]) AND k.options->>'channel'='timeline'
 
 type ReadActorMessageBodiesRow struct {
 	ID      uuid.UUID
+	ScopeID uuid.UUID
 	Version string
 	Refs    []byte
 }
@@ -440,7 +438,12 @@ func (q *Queries) ReadActorMessageBodies(ctx context.Context, actors []uuid.UUID
 	var items []ReadActorMessageBodiesRow
 	for rows.Next() {
 		var i ReadActorMessageBodiesRow
-		if err := rows.Scan(&i.ID, &i.Version, &i.Refs); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ScopeID,
+			&i.Version,
+			&i.Refs,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -241,22 +241,25 @@ The sync position is a PostgreSQL snapshot, not a counter. Each response's `next
 
 An incremental read first lists, with one query on the `(scope_id, tx)` index of `message` and the `(room_id, tx)` index of `read_marker`, the rooms that have a row the client's snapshot does not show. Timelines and read markers are read only for those rooms: no other room can have anything new. Unread counts are read for every room the read reads, starting at the reader's room-wide receipt.
 
-A classic sync that continues from its delivery record (below) builds the state of only the rooms that changed after its position, on its first read and on every woken one (#325). It lists the reader's direct and group rooms from the same live credentials the projection starts from. It reads again those with a row its position does not show, those with a change mark after it, and those its position was not served. The rooms the client names are always read. It keeps each other room as delivered and sends nothing for it but its typists. The joined members a kept room had when it was last read, which the delivery record holds, still count as the reader's presence peers, and its direct peer still counts in `m.direct`. A room recorded without those members, as records written before #325 are, is read again. A write that changes what a sync shows of a direct or group room without a message row marks the room in its own transaction: it sets `room.change_tx` to its transaction ID, which the read tests against the position's snapshot. These writes are:
+A classic sync that continues from its delivery record (below) builds the state of only the rooms that changed after its position, on its first read and on every woken one (#325). It lists the reader's direct and group rooms from the same live credentials the projection starts from. It reads again those with a row its position does not show, those with a change mark after it, and those its position was not served. The rooms the client names are always read. It keeps each other room as delivered and sends nothing for it but its typists. The joined members a kept room had when it was last read, which the delivery record holds, still count as the reader's presence peers, and its direct peer still counts in `m.direct`. A room recorded without those members, as records written before #325 are, is read again. A write that changes what a sync shows of a direct or group room without a message row marks the room in its own transaction: it sets `room.change_tx` to its transaction ID, which the read tests against the position's snapshot. One statement sets it (`MarkRoomChanges`), for the rooms it is given and for the rooms that show a given actor: where the actor holds a role, and where its ban names it, since a ban outlives the role and the room still shows the banned member. These writes are:
 
 - a group's new name, avatar, member or power level;
-- an actor's new display name, or a new or removed avatar, which marks every room where the actor holds a role;
-- an actor's parking, which marks, in the statement that drops its roles, the rooms where it held them;
+- an actor's new display name, or a new or removed avatar, which marks every room that shows the actor;
+- an actor's parking, which marks the rooms that show it before its roles are dropped, and its restore, which marks the rooms where its bans show it again;
+- an actor's erasure, which marks every room whose messages from it it blanks, also rooms it left;
 - a guest's upgrade to a user, which marks the rooms where the user then holds a role;
 - the reader's own tags and `m.marked_unread` flag on a room.
+
+A `message` row never changes its `tx` (`trg_message_identity`), so a write that changes a stored message marks its room. A migration that changes what the rules grant in these rooms marks the rooms it affects in its own transaction.
 
 A membership change needs no mark, since it writes a member event. A mark wakes no sync. A full read runs for an initial sync, a classic `full_state=true`, a reconnect and a position whose delivery record does not match.
 
 A sliding sync that continues from its delivery record keeps rooms in the same way (#22), so an idle poll reads no room state, roster or unread counts. It differs from classic in four ways:
 
 - It keeps the direct and group rooms its connection already holds. Its request names them only so that a dropped subscription is not taken for lost access.
-- It lists a kept room by the activity (`bump_stamp`) the room had when last read, which the delivery record holds beside its members. The record also holds it for each room the lists counted but the connection was never sent. A room recorded without its activity, as in records written before #22, is read.
+- It may keep any of the reader's direct and group rooms, also one the connection was never sent, and lists each kept room by its activity (`bump_stamp`). The read that finds the reader's rooms returns that activity too, so the delivery record holds none, and a poll that delivers a message leaves the record as it was.
 - It reads a kept room again when a window selects it and the connection does not hold it as that window renders it: a window that newly shows the room, a deeper timeline, other required state, or a change in whether the account data or typing extension covers it. The record keeps a digest of each room's timeline limit, required state and those two extensions for this.
-- A room outside every window keeps only its activity in the record, not its depth or peers. It is kept while it stays out and read when a window shows it.
+- A room outside every window keeps only its state keys in the record, not its depth or peers. It is kept while it stays out and read when a window shows it.
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 

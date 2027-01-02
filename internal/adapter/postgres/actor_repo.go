@@ -118,7 +118,12 @@ func writeProfilePatch(ctx context.Context, b *BoundStore, id uuid.UUID, p *app.
 	if err != nil {
 		return nil, err
 	}
-	if !changed {
+	if changed.NameChanged {
+		if err := b.q.MarkRoomChanges(ctx, []uuid.UUID{id}); err != nil { // the rooms that show the name (#325)
+			return nil, err
+		}
+	}
+	if !changed.LocationChanged {
 		return nil, nil
 	}
 	return []kind.OutboxEvent{app.AboutLocationFact(id)}, nil

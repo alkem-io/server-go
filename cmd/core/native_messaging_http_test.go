@@ -1019,7 +1019,8 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 			err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
 				AND wait_event_type='Lock'
 				AND (query LIKE '%NativeSyncConversationTimeline%' OR query LIKE '%NativeSyncConversationLeaves%' OR query LIKE '%NativeSyncChangedRooms%'
-				 OR query LIKE '%NativeSyncConversationRooms%' OR query LIKE '%NativeProjectedNodes%' OR query LIKE '%NativeRosterCandidates%'))`).Scan(&waiting)
+				 OR query LIKE '%NativeSyncConversationRooms%' OR query LIKE '%NativeProjectedNodes%' OR query LIKE '%NativeRosterCandidates%'
+				 OR query LIKE '%NativeSyncConversationScope%'))`).Scan(&waiting)
 			return err == nil && waiting
 		}, 2*time.Second, 10*time.Millisecond)
 		sid, valid := middleware.VerifySessionCookie(peerCookie.Value, sc.Key)

@@ -42,12 +42,8 @@ type deliveredRoom struct {
 	TimelineDepth int            `json:"timeline_depth,omitempty"`
 	// Peers are a direct or group room's joined members when it was read: its presence peers while it is kept (#325).
 	Peers []uuid.UUID `json:"peers,omitempty"`
-	// A sliding room's activity and the digest of the config it was rendered with: its list place while it is kept,
-	// and whether a window may keep it (#22).
-	Activity int64  `json:"activity,omitempty"`
-	Config   string `json:"config,omitempty"`
-	// Listed marks a room the lists counted but the connection was never sent: the record keeps only its activity.
-	Listed bool `json:"listed,omitempty"`
+	// Config is the digest of the config a sliding room was rendered with: whether a window may keep it (#22).
+	Config string `json:"config,omitempty"`
 }
 
 // syncConnection is the client's opaque Sliding Sync connection label.
@@ -76,7 +72,6 @@ type syncDelivery struct {
 	old       map[uuid.UUID][]deliveredKey
 	rooms     map[uuid.UUID]deliveredRoom
 	peers     map[uuid.UUID][]uuid.UUID
-	activity  map[uuid.UUID]int64
 	next      deliveredConnection
 	oldHash   string
 	oldExpiry int64
@@ -123,12 +118,8 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 					d.old = make(map[uuid.UUID][]deliveredKey, len(old.Rooms))
 					d.rooms = make(map[uuid.UUID]deliveredRoom, len(old.Rooms))
 					d.peers = make(map[uuid.UUID][]uuid.UUID, len(old.Rooms))
-					d.activity = make(map[uuid.UUID]int64, len(old.Rooms))
 					for _, room := range old.Rooms {
-						d.activity[room.ID] = room.Activity
-						if !room.Listed {
-							d.old[room.ID], d.rooms[room.ID], d.peers[room.ID] = room.Keys, room, room.Peers
-						}
+						d.old[room.ID], d.rooms[room.ID], d.peers[room.ID] = room.Keys, room, room.Peers
 					}
 					return d, nil
 				}

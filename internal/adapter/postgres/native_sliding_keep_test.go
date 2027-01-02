@@ -23,9 +23,10 @@ import (
 )
 
 // A sliding connection continuing from its position reads only the rooms changed since, as classic does (#22): an idle
-// poll reads no room state, and after a message in one room it reads that room alone. The lists stay in activity order
-// from the activity each kept room was delivered or listed with, also for a room outside the window, a kept room's
-// recorded peers still bring their presence, and a change of the rooms' config reads them again once.
+// poll reads no room state, and after a message in one room it reads that room alone, leaving the delivery record as
+// it was. The lists stay in activity order from the activity the scope read gives each kept room, also for a room outside
+// the window, a kept room's recorded peers still bring their presence, and a change of the rooms' config reads them
+// again once.
 func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -109,6 +110,20 @@ func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 		return out, counts
 	}
 	order := func(out reply) []string { return out.Lists["all"].Ops[0].RoomIDs }
+	records := func() (values []string) {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT a.value::text FROM entity_actor_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+ WHERE a.entity_id=$1 AND t.namespace='native' AND t.kind='actor_state' AND t.name='sync_delivery' ORDER BY a.state_key`, viewer)
+		require.NoError(t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var value string
+			require.NoError(t, rows.Scan(&value))
+			values = append(values, value)
+		}
+		require.NoError(t, rows.Err())
+		return values
+	}
 	roomState := func(counts map[string]int) int {
 		return counts["NativeProjectedNodes"] + counts["NativeSyncConversationRooms"] + counts["NativeRosterCandidates"] +
 			counts["NativeSyncUnread"] + counts["NativeSyncConversationTimeline"]
@@ -118,7 +133,7 @@ func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 	top, _ := sync("", "0", names) // a second connection, whose window shows the newest room alone
 	require.Len(t, top.Rooms, 1)
 	top, counts := sync(top.Pos, "0", names)
-	require.Zero(t, roomState(counts), "a room the window never showed is kept with its activity: %v", counts)
+	require.Zero(t, roomState(counts), "a room the window never showed is kept: %v", counts)
 
 	first, _ := sync("", all, names)
 	require.Len(t, first.Rooms, 2)
@@ -130,6 +145,7 @@ func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 	require.Equal(t, []string{ids.Room(newer), ids.Room(older)}, order(idle), "kept rooms keep their list place")
 
 	post(older, 3000)
+	held := records()
 	changed, counts := sync(idle.Pos, all, names)
 	require.Equal(t, []string{ids.Room(older)}, func() []string {
 		out := make([]string, 0, len(changed.Rooms))
@@ -141,6 +157,7 @@ func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 	require.Len(t, changed.Rooms[ids.Room(older)].Timeline, 1)
 	require.Equal(t, 1, counts["NativeSyncConversationRooms"], "the changed room alone is read")
 	require.Equal(t, []string{ids.Room(older), ids.Room(newer)}, order(changed))
+	require.Equal(t, held, records(), "a poll that delivers a message leaves the delivery record as it was")
 
 	after, counts := sync(changed.Pos, all, names)
 	require.Empty(t, after.Rooms)
@@ -160,7 +177,7 @@ func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 	moved, _ := sync(top.Pos, "0", names)
 	require.Equal(t, []string{ids.Room(older)}, order(moved), "the older room, now newest, enters the window")
 	left, counts := sync(moved.Pos, "0", names)
-	require.Zero(t, roomState(counts), "a room that left the window is kept with its activity: %v", counts)
+	require.Zero(t, roomState(counts), "a room that left the window is kept: %v", counts)
 	require.Equal(t, []string{ids.Room(older)}, order(left))
 
 	const topics = `[["m.room.name",""],["m.room.topic",""]]`

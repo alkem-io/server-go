@@ -560,11 +560,12 @@ func readPageRooms(ctx context.Context, bound *BoundStore, req app.ConversationS
 // readDeltaRooms reads the state of the reader's direct and group rooms that a row or a change mark after its position
 // touched or that the position was not served (with presence, also those served without their peers), and of the rooms
 // the request names. It keeps the other direct and group rooms as delivered: a write that changes what a sync shows of
-// one leaves a row or marks it (MarkRoomChanges, #325). A sliding read names the rooms its connection holds, so it
-// keeps those too, with the activity they were delivered with; it reads a room delivered without one (#22).
+// one leaves a row or marks it (MarkRoomChanges, #325). A sliding read may keep any room of its scope, those its
+// connection holds too, each with the activity the scope read gives it: its list place (#22).
 func readDeltaRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, since string,
 ) ([]app.ConversationSyncRoom, map[uuid.UUID]bool, map[uuid.UUID]bool, error) {
-	scope, err := bound.q.NativeSyncConversationScope(ctx, since)
+	scope, err := bound.q.NativeSyncConversationScope(ctx, sqlc.NativeSyncConversationScopeParams{PreviousSnapshot: since,
+		Sliding: req.SelectRooms != nil})
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("read conversation scope: %w", err)
 	}
@@ -606,17 +607,14 @@ func splitDeltaRooms(req app.ConversationSyncRead, scope []sqlc.NativeSyncConver
 	var kept []app.ConversationSyncRoom
 	for _, room := range scope {
 		_, served := req.DeliveredMembers[room.RoomID]
-		activity := req.DeliveredActivity[room.RoomID]
-		if sliding {
-			served = activity != 0
-		}
+		served = served || sliding // readSlidingRooms reads a kept room a window shows unless the connection holds it so
 		switch {
 		case !sliding && slices.Contains(req.ConversationRooms, room.RoomID): // named, so read already
 		case !served || room.Marked || changed[room.RoomID] || (req.PresenceWait > 0 && req.DeliveredPeers[room.RoomID] == nil):
 			read = append(read, room.RoomID)
 		default:
 			kept = append(kept, app.ConversationSyncRoom{ID: room.RoomID, IsConversation: true, DirectPeer: directPeer(room.PairKey, viewer),
-				Activity: activity})
+				Activity: room.Activity})
 		}
 	}
 	return read, kept

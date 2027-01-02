@@ -75,12 +75,8 @@ UPDATE profile SET
 WHERE entity_id=$5::uuid
 RETURNING entity_id, old.location IS DISTINCT FROM new.location AS location_changed,
   old.display_name IS DISTINCT FROM new.display_name AS name_changed
-), marked AS (
-UPDATE room r SET change_tx=pg_current_xact_id() FROM patched p, credential c
-WHERE p.name_changed AND c.actor_id=p.entity_id AND c.resource_type='room' AND c.role::text IN ('member','admin')
-  AND r.id=c.resource_id AND r.kind IN ('direct','group')
 )
-SELECT location_changed FROM patched
+SELECT location_changed, name_changed FROM patched
 `
 
 type PatchProfileParams struct {
@@ -91,9 +87,14 @@ type PatchProfileParams struct {
 	ID            uuid.UUID
 }
 
-// A sync shows an actor's display name in the direct and group rooms where it holds a role, so a new one marks them
-// (#325).
-func (q *Queries) PatchProfile(ctx context.Context, arg PatchProfileParams) (bool, error) {
+type PatchProfileRow struct {
+	LocationChanged bool
+	NameChanged     bool
+}
+
+// A sync shows an actor's display name in the direct and group rooms that show the actor, so the caller marks them
+// when it changed (MarkRoomChanges, #325).
+func (q *Queries) PatchProfile(ctx context.Context, arg PatchProfileParams) (PatchProfileRow, error) {
 	row := q.db.QueryRow(ctx, PatchProfile,
 		arg.DisplayName,
 		arg.Tagline,
@@ -101,9 +102,9 @@ func (q *Queries) PatchProfile(ctx context.Context, arg PatchProfileParams) (boo
 		arg.LocationPatch,
 		arg.ID,
 	)
-	var location_changed bool
-	err := row.Scan(&location_changed)
-	return location_changed, err
+	var i PatchProfileRow
+	err := row.Scan(&i.LocationChanged, &i.NameChanged)
+	return i, err
 }
 
 const StoreAboutCoordinates = `-- name: StoreAboutCoordinates :exec

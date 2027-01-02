@@ -154,6 +154,9 @@ func (t *transaction) parkLiveActors(ctx context.Context, ids []uuid.UUID, from 
 		parked.VerifiedBy = nil
 		parked.Retained = slices.Repeat([][]byte{[]byte("{}")}, len(ids))
 	}
+	if err := t.q.MarkRoomChanges(ctx, ids); err != nil { // while the credentials still name the rooms that show them (#325)
+		return err
+	}
 	if err := t.q.DropPreParkingRows(ctx, ids); err != nil {
 		return err
 	}
@@ -259,9 +262,10 @@ func (t *transaction) scrubActorMessageBodies(ctx context.Context, ids []uuid.UU
 	if err != nil || len(messages) == 0 {
 		return err
 	}
-	keys := make([]uuid.UUID, len(messages))
+	keys, rooms := make([]uuid.UUID, len(messages)), make(map[uuid.UUID]struct{})
 	versions, scrubbed := make([]string, len(messages)), make([][]byte, len(messages))
 	for i, message := range messages {
+		rooms[message.ScopeID] = struct{}{}
 		payload, err := json.Marshal(struct {
 			Refs json.RawMessage `json:"refs"`
 		}{Refs: message.Refs})
@@ -271,7 +275,10 @@ func (t *transaction) scrubActorMessageBodies(ctx context.Context, ids []uuid.UU
 		keys[i], versions[i], scrubbed[i] = message.ID, message.Version, payload
 	}
 	count, err := t.q.ScrubActorMessageBody(ctx, sqlc.ScrubActorMessageBodyParams{Ids: keys, Versions: versions, Scrubbed: scrubbed, Actors: ids})
-	return lifecycleRowsChanged(count, len(messages), err)
+	if err := lifecycleRowsChanged(count, len(messages), err); err != nil {
+		return err
+	}
+	return t.q.MarkRoomChanges(ctx, slices.Collect(maps.Keys(rooms))) // the rooms the scrubbed rows are in, left ones too (#325)
 }
 
 func (t *transaction) scrubActorAuditEntries(ctx context.Context, ids []uuid.UUID) error {
@@ -421,6 +428,9 @@ func (t *transaction) restoreActor(ctx context.Context, id uuid.UUID, from app.A
 		return nil, err
 	}
 	if err := t.q.DeleteParkedActor(ctx, id); err != nil {
+		return nil, err
+	}
+	if err := t.q.MarkRoomChanges(ctx, []uuid.UUID{id}); err != nil { // its bans show it again (#325)
 		return nil, err
 	}
 	return t.lifecycleIdentity(ctx, id, false)

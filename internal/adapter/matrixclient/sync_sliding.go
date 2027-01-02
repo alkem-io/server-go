@@ -166,20 +166,20 @@ type slidingSelection struct {
 	request               slidingRequest
 	lists                 map[string]app.SyncListRequest
 	subscriptions         map[uuid.UUID]slidingRoomConfig
-	named                 []uuid.UUID         // sorted; with the subscriptions, the rooms added to the reader's chats
-	roomScope             string              // the named rooms' hash the position keeps
-	eligible              map[uuid.UUID]int64 // each room's activity, its list place
+	named                 []uuid.UUID // sorted; with the subscriptions, the rooms added to the reader's chats
+	roomScope             string      // the named rooms' hash the position keeps
+	eligible              map[uuid.UUID]bool
 	eligibleConversations []app.ConversationSyncRoom
 	selected              map[uuid.UUID]slidingRoomConfig
 	windows               map[string]app.SyncListWindow
 }
 
 func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *syncDelivery, ids MatrixIDs) map[uuid.UUID]app.ConversationSyncWindow {
-	s.eligible = make(map[uuid.UUID]int64, len(rooms))
+	s.eligible = make(map[uuid.UUID]bool, len(rooms))
 	s.eligibleConversations = rooms
 	list := make([]app.SyncListRoom, 0, len(rooms))
 	for _, room := range rooms {
-		s.eligible[room.ID] = room.Activity
+		s.eligible[room.ID] = true
 		// A room read only because this connection holds it stays deliverable but out of the lists.
 		_, held := delivery.old[room.ID]
 		_, subscribed := s.subscriptions[room.ID]
@@ -196,7 +196,7 @@ func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *sy
 		}
 	}
 	for room, cfg := range s.subscriptions {
-		if _, eligible := s.eligible[room]; eligible {
+		if s.eligible[room] {
 			s.add(room, cfg)
 		}
 	}
@@ -271,7 +271,7 @@ func (s *slidingRoutes) read(ctx context.Context, sess Session, selection *slidi
 			return selection.choose(rooms, delivery, s.IDs)
 		},
 		// A continuing read keeps the direct and group rooms unchanged since its position, as classic does (#22).
-		KeepDelivered: true, DeliveredPeers: delivery.peers, DeliveredActivity: delivery.activity,
+		KeepDelivered: true, DeliveredPeers: delivery.peers,
 	}
 	req.SnapshotOnly = len(selection.lists) == 0 && len(selection.subscriptions) == 0 && len(delivery.old) == 0 && !req.Preferences
 	if token != "" {
@@ -417,7 +417,7 @@ func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts 
 	state = append(state, roomAccountEvents(room)...)
 	changed := delivery.selectedChanges(room.ID, state, !seen, limit, cfg.stateSelector(s.IDs.User(sess.ActorID)))
 	recorded := &delivery.next.Rooms[len(delivery.next.Rooms)-1] // what a later read keeps of the room (#22)
-	recorded.Activity, recorded.Config = room.Activity, cfg.digest
+	recorded.Config = cfg.digest
 	if facts != nil {
 		recorded.Peers = facts.Joined[room.ID]
 	}
@@ -540,16 +540,10 @@ func (s *slidingRoutes) removals(sess Session, left []app.MessageRecord, rooms m
 		delivered[record.ScopeID] = record
 	}
 	renderer := eventRender{Envelopes: s.Envelopes, now: time.Now()}
-	for id, activity := range selection.eligible { // a room never sent keeps its list place (#22)
-		_, held := delivery.old[id]
-		if _, selected := selection.selected[id]; !held && !selected {
-			delivery.next.Rooms = append(delivery.next.Rooms, deliveredRoom{ID: id, Activity: activity, Listed: true})
-		}
-	}
 	for id, keys := range delivery.old {
-		if activity, eligible := selection.eligible[id]; eligible {
+		if selection.eligible[id] {
 			if _, selected := selection.selected[id]; !selected {
-				delivery.next.Rooms = append(delivery.next.Rooms, deliveredRoom{ID: id, Keys: keys, Activity: activity})
+				delivery.next.Rooms = append(delivery.next.Rooms, deliveredRoom{ID: id, Keys: keys})
 			}
 			continue
 		}
