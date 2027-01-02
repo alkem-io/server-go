@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -325,8 +326,16 @@ func TestNotificationCardsAnswerEveryPostKind(t *testing.T) {
 	}
 	kinds := []string{"text", "link", "cta", "gallery", "event", "contributors", "spaces", "form", "task_board", "poll", "document"}
 	subjects := make([]uuid.UUID, 0, len(kinds)+2) // and a form's response and a hidden space's post
+	// a link is a link response in a collection, as the product creates it (agent_create.go): under the space no one reads it
+	var links uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
+	 SELECT create_entity_with_profile('post',$1,'links-card','links-card',NULL,NULL,$2),'text','link' RETURNING id`, f.space, f.admin).Scan(&links))
 	for _, kind := range kinds {
-		subjects = append(subjects, post(f.space, strings.ReplaceAll(kind, "_", "-")+"-card", kind))
+		parent := f.space
+		if kind == "link" {
+			parent = links
+		}
+		subjects = append(subjects, post(parent, strings.ReplaceAll(kind, "_", "-")+"-card", kind))
 	}
 	form, poll, holder := subjects[7], subjects[9], subjects[10]
 	response := post(form, "form-response-card", "form_response")
@@ -394,14 +403,15 @@ func TestNotificationCardsAnswerEveryPostKind(t *testing.T) {
 		require.Subset(t, statements, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPostFace"},
 			"the page, then its cards' faces, then the full post read for contributors and spaces posts and the document read")
 		shown, edges := cardSubjects(t, got)
-		require.Equal(t, len(subjects)+1, edges)
+		require.Equal(t, len(subjects)+1, edges, "one card per notification, the one naming no refs included")
+		readable := subjects // the admin authored every post and reads the hidden space
 		if caller == f.member {
-			require.NotContains(t, shown, subjects[len(subjects)-1], "the member's card does not show the hidden space's post")
+			// the member reads every kind's post, but neither the form's response, private to its author, nor the hidden
+			// space's post
+			readable = subjects[:len(kinds)]
 		}
-		if caller == f.admin { // the author of every post
-			for _, id := range []uuid.UUID{subjects[5], subjects[6], form, response, poll, holder} {
-				require.Contains(t, shown, id, "the contributors, spaces, form, response, poll and document cards are shown")
-			}
+		require.ElementsMatch(t, readable, slices.Collect(maps.Keys(shown)), "each readable post's card shows its subject")
+		if caller == f.admin {
 			// the card selects no response field; its content still resolves, which needs the answers the face read carries
 			require.JSONEq(t, `{}`, string(shown[response]), "the form's response resolves its content")
 			require.Contains(t, string(shown[poll]), `"myVotes"`, "the poll carries the viewer's votes")
