@@ -95,20 +95,21 @@ FROM push_subscription d JOIN attribute_type t ON t.id=d.transport_id
 WHERE d.user_id=$1::uuid AND d.status='active';
 
 -- name: RecordNotificationPush :exec
--- Feedback applies to the registration as the send read it, its binding, app and keys: one registered again meanwhile
--- (on another device, for another app, or with new keys) stays as it is.
-WITH observed AS (
-    SELECT d.id FROM push_subscription d
-    WHERE d.id=sqlc.arg(id)::uuid AND d.user_id=sqlc.arg(actor)::uuid AND d.transport_id=sqlc.arg(transport_id)::uuid
-      AND d.device_id IS NOT DISTINCT FROM sqlc.narg(device_id)::text AND d.app IS NOT DISTINCT FROM sqlc.narg(app)::text
-      AND COALESCE(d.keys,'null'::jsonb)=COALESCE(sqlc.narg(keys)::jsonb,'null'::jsonb)
-), retired AS (
-    DELETE FROM push_subscription d USING observed o WHERE d.id=o.id AND NOT sqlc.arg(browser)::boolean
+-- Feedback applies to the registration as the send read it, its owner, binding, app and keys: one registered again
+-- meanwhile (by another actor, on another device, for another app, or with new keys) stays as it is. Each write target
+-- carries the whole check, so a row changed after the statement's snapshot is checked again as it is now.
+WITH retired AS (
+    DELETE FROM push_subscription d
+    WHERE d.id=sqlc.arg(id)::uuid AND NOT sqlc.arg(browser)::boolean AND d.user_id=sqlc.arg(actor)::uuid
+      AND d.transport_id=sqlc.arg(transport_id)::uuid AND d.device_id IS NOT DISTINCT FROM sqlc.narg(device_id)::text
+      AND d.app IS NOT DISTINCT FROM sqlc.narg(app)::text AND COALESCE(d.keys,'null'::jsonb)=COALESCE(sqlc.narg(keys)::jsonb,'null'::jsonb)
 )
 UPDATE push_subscription d
 SET status=CASE WHEN sqlc.arg(gone)::boolean THEN 'expired' ELSE d.status END,
     last_active_at=CASE WHEN sqlc.arg(gone)::boolean THEN d.last_active_at ELSE statement_timestamp() END
-FROM observed o WHERE d.id=o.id AND sqlc.arg(browser)::boolean AND d.status='active';
+WHERE d.id=sqlc.arg(id)::uuid AND sqlc.arg(browser)::boolean AND d.status='active' AND d.user_id=sqlc.arg(actor)::uuid
+  AND d.transport_id=sqlc.arg(transport_id)::uuid AND d.device_id IS NOT DISTINCT FROM sqlc.narg(device_id)::text
+  AND d.app IS NOT DISTINCT FROM sqlc.narg(app)::text AND COALESCE(d.keys,'null'::jsonb)=COALESCE(sqlc.narg(keys)::jsonb,'null'::jsonb);
 
 -- name: ListMatrixPushers :many
 -- The caller's Matrix pushers on its live devices (GET /pushers); the caller's live devices are read once.

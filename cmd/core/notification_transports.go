@@ -266,10 +266,21 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 		previous, found := stored[send.target.ID]
 		go s.sendTarget(ctx, row, send, previous, found, message, results)
 	}
+	settled := make([]settlement, 0, len(stored)+len(sends))
+	for _, previous := range stored { // a registration gone since may have shown the call it never answered
+		settled = append(settled, settlement{progress: app.PushEndpointProgress{Unknown: previous.Unknown || previous.Answered < previous.Calls}})
+	}
+	for range sends {
+		settled = append(settled, <-results)
+	}
+	return pushOutcome(settled)
+}
+
+// pushOutcome is the delivery's result from where its endpoints' calls ended.
+func pushOutcome(settled []settlement) error {
 	var failures error
 	delivered, exhausted, unknown, ended := false, false, false, false
-	for range sends {
-		result := <-results
+	for _, result := range settled {
 		failures = errors.Join(failures, result.err)
 		outcome := result.progress.Outcome
 		delivered, ended = delivered || outcome == "accepted", ended || outcome == "ended"
@@ -279,6 +290,8 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	switch {
 	case delivered:
 		return nil
+	case failures != nil && unknown: // tried again while claims are left; on the last, the unknown call outlives the failure
+		return errors.Join(failures, app.ErrNotificationPushUncertain)
 	case failures != nil:
 		return failures
 	case unknown: // an earlier unknown call outlives a later end of the ring

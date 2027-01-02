@@ -541,6 +541,19 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	targets, err = store.NotificationPushTargets(ctx, recipient)
 	require.NoError(t, err)
 	require.Len(t, targets, 1, "a stale answer leaves the renewed registration")
+	// Nor one another actor has taken over since the send read it: each write checks the owner on the row as it is now.
+	var other uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_user_graph(NULL,$1,'Other','Owner','Other Owner')->>'user_id')::uuid`,
+		uuid.NewString()+"@test.invalid").Scan(&other))
+	_, err = pool.Exec(ctx, `UPDATE push_subscription SET user_id=$2 WHERE id=$1`, renewed.ID, other)
+	require.NoError(t, err)
+	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{ID: renewed.ID, TransportID: renewed.TransportID,
+		Gone: true, App: targets[0].App}))
+	var taken int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE id=$1 AND user_id=$2`, renewed.ID, other).Scan(&taken))
+	require.Equal(t, 1, taken, "an answer for the earlier owner leaves the registration another actor took over")
+	_, err = pool.Exec(ctx, `UPDATE push_subscription SET user_id=$2 WHERE id=$1`, renewed.ID, recipient)
+	require.NoError(t, err)
 	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{ID: renewed.ID, TransportID: renewed.TransportID,
 		Gone: true, App: targets[0].App}))
 	targets, err = store.NotificationPushTargets(ctx, recipient)

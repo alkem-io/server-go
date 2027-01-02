@@ -189,6 +189,8 @@ func deliveryResult(attempts, limit int16, err error) (string, *string) {
 		return "suppressed", new("ring_ended")
 	case errors.Is(err, ErrNotificationSendUnknown):
 		return "sent_unknown", new("outcome_unknown")
+	case attempts >= limit && errors.Is(err, ErrNotificationPushUncertain):
+		return "dead_letter", new("outcome_unknown")
 	case attempts >= limit:
 		return "dead_letter", new("exhausted")
 	default:
@@ -199,6 +201,10 @@ func deliveryResult(attempts, limit int16, err error) (string, *string) {
 type NotificationSender func(ctx context.Context, endpoint, deliveryKey string, keys, payload json.RawMessage) error
 
 var ErrNotificationSendUnknown = errors.New("notification provider outcome unknown")
+
+// ErrNotificationPushUncertain is a push's failure beside an endpoint whose call outcome is unknown: it is tried again
+// while claims are left, and ends as unknown, not exhausted.
+var ErrNotificationPushUncertain = errors.New("notification push failed beside an unknown outcome")
 
 // ErrNotificationGivenUp is a push whose endpoints used up their calls, or ended, and none took it.
 var ErrNotificationGivenUp = errors.New("notification push given up")

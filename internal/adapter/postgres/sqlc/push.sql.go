@@ -339,24 +339,24 @@ func (q *Queries) OwnedPushSubscription(ctx context.Context, arg OwnedPushSubscr
 }
 
 const RecordNotificationPush = `-- name: RecordNotificationPush :exec
-WITH observed AS (
-    SELECT d.id FROM push_subscription d
-    WHERE d.id=$3::uuid AND d.user_id=$4::uuid AND d.transport_id=$5::uuid
-      AND d.device_id IS NOT DISTINCT FROM $6::text AND d.app IS NOT DISTINCT FROM $7::text
-      AND COALESCE(d.keys,'null'::jsonb)=COALESCE($8::jsonb,'null'::jsonb)
-), retired AS (
-    DELETE FROM push_subscription d USING observed o WHERE d.id=o.id AND NOT $2::boolean
+WITH retired AS (
+    DELETE FROM push_subscription d
+    WHERE d.id=$2::uuid AND NOT $3::boolean AND d.user_id=$4::uuid
+      AND d.transport_id=$5::uuid AND d.device_id IS NOT DISTINCT FROM $6::text
+      AND d.app IS NOT DISTINCT FROM $7::text AND COALESCE(d.keys,'null'::jsonb)=COALESCE($8::jsonb,'null'::jsonb)
 )
 UPDATE push_subscription d
 SET status=CASE WHEN $1::boolean THEN 'expired' ELSE d.status END,
     last_active_at=CASE WHEN $1::boolean THEN d.last_active_at ELSE statement_timestamp() END
-FROM observed o WHERE d.id=o.id AND $2::boolean AND d.status='active'
+WHERE d.id=$2::uuid AND $3::boolean AND d.status='active' AND d.user_id=$4::uuid
+  AND d.transport_id=$5::uuid AND d.device_id IS NOT DISTINCT FROM $6::text
+  AND d.app IS NOT DISTINCT FROM $7::text AND COALESCE(d.keys,'null'::jsonb)=COALESCE($8::jsonb,'null'::jsonb)
 `
 
 type RecordNotificationPushParams struct {
 	Gone        bool
-	Browser     bool
 	ID          uuid.UUID
+	Browser     bool
 	Actor       uuid.UUID
 	TransportID uuid.UUID
 	DeviceID    *string
@@ -364,13 +364,14 @@ type RecordNotificationPushParams struct {
 	Keys        []byte
 }
 
-// Feedback applies to the registration as the send read it, its binding, app and keys: one registered again meanwhile
-// (on another device, for another app, or with new keys) stays as it is.
+// Feedback applies to the registration as the send read it, its owner, binding, app and keys: one registered again
+// meanwhile (by another actor, on another device, for another app, or with new keys) stays as it is. Each write target
+// carries the whole check, so a row changed after the statement's snapshot is checked again as it is now.
 func (q *Queries) RecordNotificationPush(ctx context.Context, arg RecordNotificationPushParams) error {
 	_, err := q.db.Exec(ctx, RecordNotificationPush,
 		arg.Gone,
-		arg.Browser,
 		arg.ID,
+		arg.Browser,
 		arg.Actor,
 		arg.TransportID,
 		arg.DeviceID,

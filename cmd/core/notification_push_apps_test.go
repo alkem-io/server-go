@@ -188,7 +188,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	_, err = pool.Exec(ctx, `UPDATE push_subscription SET device_id=NULL WHERE endpoint='rebound-token'`) // a web session's subscribePush
 	require.NoError(t, err)
 	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{
-		ID: stale.ID, TransportID: stale.TransportID, Gone: true, Device: stale.Device}))
+		ID: stale.ID, TransportID: stale.TransportID, Gone: true, Device: stale.Device, App: stale.App, Keys: stale.Keys}))
 	var rebound int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE endpoint='rebound-token'`).Scan(&rebound))
 	assert.Equal(t, 1, rebound, "the re-registered row survives the stale retirement")
@@ -419,7 +419,7 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 		connections[token][r.RemoteAddr] = true
 		mu.Unlock()
 		switch {
-		case token == "late-failure-token" && call == 4 || token == "failing-token":
+		case token == "late-failure-token" && call == 4 || strings.HasPrefix(token, "failing-"):
 			w.WriteHeader(http.StatusServiceUnavailable)
 		case token == "stuck-token" || token == "late-failure-token":
 			panic(http.ErrAbortHandler) // the stream ends without a reply: the outcome is unknown
@@ -485,6 +485,30 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 	require.NoError(t, worker.Drain(ctx))
 	require.Equal(t, 7, calls["failing-token"], "the reserved call is spent: 3 calls are left")
 	assertNotificationDeliveryState(t, ctx, pool, "interrupted", "dead_letter", "outcome_unknown", 4)
+
+	// An unknown call outlives what follows it: its registration removed since, beside one that uses up its calls; and
+	// beside a registration that fails every claim (one with no configured sender), up to the last claim.
+	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE user_id=$1`, recipient)
+	require.NoError(t, err)
+	register("failing-beside-token")
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`,
+		recipient).Scan(&outboxID))
+	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload,destination)
+	 VALUES($1,'unsubscribed_unknown',$2,'actor','push','{"title":"Update","body":"One push","url":"/"}',jsonb_build_object($3::text,'{"calls":1,"answered":0}'::jsonb))`,
+		outboxID, recipient, uuid.New())
+	require.NoError(t, err)
+	require.NoError(t, worker.Drain(ctx))
+	require.Equal(t, 4, calls["failing-beside-token"])
+	assertNotificationDeliveryState(t, ctx, pool, "unsubscribed_unknown", "dead_letter", "outcome_unknown", 4)
+	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE user_id=$1`, recipient)
+	require.NoError(t, err)
+	register("stuck-token")
+	_, err = pool.Exec(ctx, `INSERT INTO push_subscription(user_id,transport_id,endpoint,status,last_active_at)
+	 SELECT $1,id,'unsent-token','active',now() FROM attribute_type WHERE namespace='push' AND name='transport.fcm'`, recipient)
+	require.NoError(t, err)
+	deliver("unknown_beside_failures")
+	require.Equal(t, 12, calls["stuck-token"])
+	assertNotificationDeliveryState(t, ctx, pool, "unknown_beside_failures", "dead_letter", "outcome_unknown", 5)
 }
 
 // A read receipt's counts-only push to a Matrix pusher is sent as such (outcome counts_only), so no app badge counts it;
