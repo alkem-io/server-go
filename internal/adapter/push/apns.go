@@ -53,6 +53,9 @@ func (s APNs) Send(ctx context.Context, device, deliveryKey string, _ json.RawMe
 		"apns-topic": s.Topic, "apns-push-type": "alert",
 		"apns-id": uuid.NewSHA1(uuid.NameSpaceOID, []byte(deliveryKey)).String(),
 	}
+	if message.Collapse { // the shown notification with the same id is replaced: one per chat room
+		headers["apns-collapse-id"] = message.Tag
+	}
 	payload := map[string]any{}
 	if s.App {
 		for key, value := range structured(s.Matrix, message) {

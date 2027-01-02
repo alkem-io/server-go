@@ -35,8 +35,8 @@ import (
 )
 
 type recordedPush struct {
-	token, pushType, topic, priority, expiration string
-	body                                         map[string]any
+	token, pushType, topic, priority, expiration, collapse string
+	body                                                   map[string]any
 }
 
 // The messenger's registrations (#264, #265, #270): chat goes to the existing app unchanged and to the messenger with
@@ -69,7 +69,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 		}
 		mu.Lock()
 		sent = append(sent, recordedPush{token, request.Header.Get("apns-push-type"), request.Header.Get("apns-topic"),
-			request.Header.Get("apns-priority"), request.Header.Get("apns-expiration"), body})
+			request.Header.Get("apns-priority"), request.Header.Get("apns-expiration"), request.Header.Get("apns-collapse-id"), body})
 		mu.Unlock()
 	}))
 	server.EnableHTTP2 = true
@@ -149,10 +149,15 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 		require.NoError(t, worker.Drain(ctx))
 	}
 
-	// A chat event's one push, tagged by its event (the user, 2027-01-02: '"My recommendation: follow everyone else" yes').
+	// A chat event's one push (the user, 2027-01-02: '"My recommendation: follow everyone else" yes'), tagged and collapsed by
+	// its room, as the chat renderer stores it (the user, 2027-01-02: '"What's left on the server: just the collapse key per
+	// room." sounds good!').
 	deliver(kind.ChatPusherPurpose, map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(),
-		"tag": event.String(), "room": room, "event": event, "high": true})
+		"tag": room, "collapse": true, "room": room, "event": event, "high": true})
 	chat := take()
+	for _, token := range []string{"default-token", "alert-token"} {
+		assert.Equal(t, room.String(), chat[token].collapse, "%s: an APNs chat push collapses by its room", token)
+	}
 	require.ElementsMatch(t, []string{"default-token", "alert-token", "fcm-token"}, keys(chat), "no chat push reaches PushKit")
 	legacy := chat["default-token"]
 	assert.Equal(t, "net.alkemio.app", legacy.topic)
@@ -165,9 +170,10 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 		"sound": "default", "mutable-content": float64(1), "thread-id": "!" + room.String() + ":alkemio.test"},
 		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "event_id": "$" + event.String(), "purpose": kind.ChatPusherPurpose,
 		"unread_count": badge}, messenger)
-	assert.Equal(t, map[string]any{"token": "fcm-token", "android": map[string]any{"priority": "high"}, "data": map[string]any{
+	assert.Equal(t, map[string]any{"token": "fcm-token", "data": map[string]any{
 		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "event_id": "$" + event.String(), "purpose": kind.ChatPusherPurpose,
-		"unread_count": fmt.Sprint(badge), "tag": event.String()}}, chat["fcm-token"].body["message"], "FCM gets a data-only message")
+		"unread_count": fmt.Sprint(badge), "tag": room.String()}, "android": map[string]any{"priority": "high", "collapse_key": room.String()}},
+		chat["fcm-token"].body["message"], "FCM gets a data-only message, collapsed by its room")
 	var late, removed int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE endpoint IN ('late-token','late-voip-token')),
 	 count(*) FILTER (WHERE endpoint='removed-app-token') FROM push_subscription WHERE user_id=$1`, recipient).Scan(&late, &removed))
@@ -191,7 +197,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	assertNotificationDeliveryState(t, ctx, pool, kind.ChatPusherPurpose, "sent", "", 1)
 	// An event a mention rule decided is labelled as the mention on the same one push, with the mention's purpose.
 	deliver(kind.ChatPusherPurpose, map[string]any{"title": "You were mentioned", "body": "Ann mentioned you", "url": "/?chat=" + room.String(),
-		"tag": event.String(), "room": room, "event": event, "high": true, "purpose": kind.ChatMentionPurpose})
+		"tag": room, "collapse": true, "room": room, "event": event, "high": true, "purpose": kind.ChatMentionPurpose})
 	labelled := take()
 	require.ElementsMatch(t, []string{"default-token", "alert-token", "fcm-token"}, keys(labelled), "one push to each registration")
 	assert.Equal(t, kind.ChatMentionPurpose, labelled["alert-token"].body["purpose"])
@@ -253,7 +259,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	require.NoError(t, err)
 	transports.apps[alertApp] = alert
 	worker.Send = transports.send
-	chatPush := map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(), "tag": event.String(),
+	chatPush := map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(), "tag": room, "collapse": true,
 		"room": room, "event": event}
 	deliver(kind.ChatPusherPurpose, chatPush)
 	require.ElementsMatch(t, []string{"alert-token", "fcm-token"}, keys(take()), "a chat goes to the messenger, not the Alkemio app")

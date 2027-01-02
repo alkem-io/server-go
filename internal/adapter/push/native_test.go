@@ -61,6 +61,7 @@ func TestAPNsSendsAlertAndPreservesProviderIdentity(t *testing.T) {
 				assert.Equal(t, "net.alkemio.app", request.Header.Get("apns-topic"))
 				assert.Equal(t, "alert", request.Header.Get("apns-push-type"))
 				assert.Equal(t, uuid.NewSHA1(uuid.NameSpaceOID, []byte(deliveryKey)).String(), request.Header.Get("apns-id"))
+				assert.Empty(t, request.Header.Get("apns-collapse-id"), "a tagged push that does not collapse names no collapse id")
 				claims := &jwt.RegisteredClaims{}
 				raw, _ := strings.CutPrefix(request.Header.Get("Authorization"), "bearer ")
 				token, tokenErr := jwt.ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) { return &key.PublicKey, nil }, jwt.WithValidMethods([]string{"ES256"}))
@@ -85,7 +86,10 @@ func TestAPNsSendsAlertAndPreservesProviderIdentity(t *testing.T) {
 			defer server.Close()
 			sender, err := newAPNs(server.Client(), server.URL, "net.alkemio.app", keyPEM)
 			require.NoError(t, err)
-			err = sender.Send(t.Context(), "device-token", deliveryKey, nil, decoded(nativeMessage))
+			// A tagged notice that does not collapse, as a callout reaction is tagged.
+			tagged := decoded(nativeMessage)
+			tagged.Tag = "SPACE_COLLABORATION_CALLOUT_REACTION:post"
+			err = sender.Send(t.Context(), "device-token", deliveryKey, nil, tagged)
 			switch {
 			case tc.status == 0:
 				require.ErrorIs(t, err, app.ErrNotificationSendUnknown)
@@ -135,16 +139,17 @@ func TestFCMSendsHTTPV1AlertAndKeepsBindingOnNotFound(t *testing.T) {
 	}
 }
 
-// Android keeps one tray entry per tag; a chat event's push is tagged by its event, so it replaces only its own entry.
+// Android keeps one tray entry per tag; a chat push is tagged and collapsed by its room, so a room shows one entry that
+// updates, and FCM keeps only the latest for an offline device.
 func TestFCMCarriesReplaceTagToAndroid(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 		body, err := io.ReadAll(request.Body)
 		assert.NoError(t, err)
-		assert.JSONEq(t, `{"message":{"token":"device-token","notification":{"title":"Team chat","body":"Ann sent a message"},"data":{"url":"https://example.test/?chat=room"},"android":{"notification":{"tag":"0b6a3c1e-5d2f-4c4e-9f0a-7d1b2c3d4e5f"}}}}`, string(body))
+		assert.JSONEq(t, `{"message":{"token":"device-token","notification":{"title":"Team chat","body":"Ann sent a message"},"data":{"url":"https://example.test/?chat=room"},"android":{"notification":{"tag":"0b6a3c1e-5d2f-4c4e-9f0a-7d1b2c3d4e5f"},"collapse_key":"0b6a3c1e-5d2f-4c4e-9f0a-7d1b2c3d4e5f"}}}`, string(body))
 	}))
 	defer server.Close()
 	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"}))}
-	event := json.RawMessage(`{"title":"Team chat","body":"Ann sent a message","url":"https://example.test/?chat=room","tag":"0b6a3c1e-5d2f-4c4e-9f0a-7d1b2c3d4e5f"}`)
+	event := json.RawMessage(`{"title":"Team chat","body":"Ann sent a message","url":"https://example.test/?chat=room","tag":"0b6a3c1e-5d2f-4c4e-9f0a-7d1b2c3d4e5f","collapse":true}`)
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(event)))
 }
 
@@ -188,6 +193,7 @@ func TestAPNsConfiguredAppCarriesRoomAndEvent(t *testing.T) {
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 		assert.Equal(t, "io.alkem.messenger", request.Header.Get("apns-topic"))
 		assert.Equal(t, "alert", request.Header.Get("apns-push-type"))
+		assert.Equal(t, room.String(), request.Header.Get("apns-collapse-id"), "a chat push collapses by its room")
 		body, err := io.ReadAll(request.Body)
 		assert.NoError(t, err)
 		assert.JSONEq(t, `{"aps":{"alert":{"title":"Alkemio","body":"New message"},"badge":2,"sound":"default","mutable-content":1,
@@ -202,7 +208,7 @@ func TestAPNsConfiguredAppCarriesRoomAndEvent(t *testing.T) {
 	sender.App, sender.Matrix = true, matrixclient.MatrixIDs{Server: "alkemio.test"}
 	badge := int64(2)
 	message, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=" + room.String(),
-		Badge: &badge, Room: &room, Event: &event, Purpose: "mention"})
+		Tag: room.String(), Collapse: true, Badge: &badge, Room: &room, Event: &event, Purpose: "mention"})
 	require.NoError(t, sender.Send(t.Context(), "device-token", "1:key", nil, decoded(message)))
 }
 
@@ -246,7 +252,7 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 	defer server.Close()
 	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", App: true,
 		Matrix: matrixclient.MatrixIDs{Server: "alkemio.test"}, Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"}))}
-	chat, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=x", Tag: event.String(),
+	chat, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=x", Tag: room.String(), Collapse: true,
 		Room: &room, Event: &event, Purpose: "user_conversation_event"})
 	expired := time.Now().Add(-time.Minute).UnixMilli()
 	ring, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller,
@@ -263,9 +269,9 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(ringing)))
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(activity)))
 	require.Len(t, bodies, 3)
-	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high"},
+	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high","collapse_key":"`+room.String()+`"},
 		"data":{"type":"message","purpose":"user_conversation_event","room_id":"!`+room.String()+`:alkemio.test",
-		"event_id":"$`+event.String()+`","tag":"`+event.String()+`"}}}`, bodies[0])
+		"event_id":"$`+event.String()+`","tag":"`+room.String()+`"}}}`, bodies[0])
 	var call struct {
 		Message struct {
 			Android map[string]string `json:"android"`

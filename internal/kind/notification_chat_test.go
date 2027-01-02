@@ -88,8 +88,8 @@ func TestGroupChatMentionIsTheBells(t *testing.T) {
 	require.False(t, comment.NoPush, "a comment's mention still pushes")
 }
 
-// A chat event's one push names the chat and is tagged by its event; a mention rule's decision labels it a mention
-// ("follow everyone else", the user, 2027-01-02).
+// A chat event's one push names the chat and is tagged and collapsed by its room ("just the collapse key per room"); a
+// mention rule's decision labels it a mention ("follow everyone else"; both the user's, 2027-01-02).
 func TestChatEventPushLabelsAMention(t *testing.T) {
 	room, author, message := uuid.New(), uuid.New(), uuid.New()
 	faces := func(_ context.Context, ids ...uuid.UUID) (map[uuid.UUID]NotificationFace, error) {
@@ -113,7 +113,7 @@ func TestChatEventPushLabelsAMention(t *testing.T) {
 		require.NoError(t, err)
 		raw, err := render(t.Context(), NotificationRenderInput{Channel: "push", Push: test.push})
 		require.NoError(t, err)
-		require.JSONEq(t, `{"url":"/?chat=`+room.String()+`","tag":"`+message.String()+`","room":"`+room.String()+`","event":"`+message.String()+`",`+
+		require.JSONEq(t, `{"url":"/?chat=`+room.String()+`","tag":"`+room.String()+`","collapse":true,"room":"`+room.String()+`","event":"`+message.String()+`",`+
 			test.want+`}`, string(raw), "%s %s", test.kind, test.name)
 	}
 }

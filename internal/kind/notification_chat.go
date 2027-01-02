@@ -229,9 +229,10 @@ func ringCopy(_ context.Context, _ NotificationFaces, _ string, fact ChatNotific
 }
 
 // pusherCopy is a chat event's one push: its room and event (an edit's own id), high priority when the reader's rules
-// sound or highlight it, as a homeserver does, and for the Alkemio app and browsers a copy naming the chat, tagged by the
-// event so that no two events replace each other. An event a mention rule decided is labelled as the mention it is, with
-// the mention copy; a keyword alone is no mention.
+// sound or highlight it, as a homeserver does, and for the Alkemio app and browsers a copy naming the chat. It is tagged
+// and collapsed by its room, so a device shows one notification per room that updates; whether it alerts again is the
+// device's choice (the user, 2027-01-02: '"What's left on the server: just the collapse key per room." sounds good!'). An
+// event a mention rule decided is labelled as the mention it is, with the mention copy; a keyword alone is no mention.
 func pusherCopy(ctx context.Context, read NotificationFaces, _ string, fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) (NotificationRenderer, error) {
 	event := fact.Message
 	if fact.Edit != nil {
@@ -248,7 +249,7 @@ func pusherCopy(ctx context.Context, read NotificationFaces, _ string, fact Chat
 		if input.Channel != "push" {
 			return nil, domain.ErrInvalid
 		}
-		push := map[string]any{"title": title, "body": body, "url": "/?chat=" + fact.Room.String(), "tag": event,
+		push := map[string]any{"title": title, "body": body, "url": "/?chat=" + fact.Room.String(), "tag": fact.Room, "collapse": true,
 			"room": fact.Room, "event": event, "high": input.Push.Highlight || input.Push.Sound != ""}
 		if input.Push.Mention {
 			push["title"], push["body"], push["purpose"] = "You were mentioned", mentioned, ChatMentionPurpose

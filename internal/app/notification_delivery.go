@@ -247,6 +247,9 @@ type PushMessage struct {
 	Expires      *int64     `json:"expires,omitempty"`
 	Notification *uuid.UUID `json:"notification_id,omitempty"`
 	High         bool       `json:"high,omitempty"`
+	// Collapse makes the tag the push's collapse identity on every transport: a chat push's tag is its room, so a device
+	// shows one notification per room that updates (the user, 2027-01-02, #450).
+	Collapse bool `json:"collapse,omitempty"`
 	// Set at the send, for the sender: the delivery's purpose and, for a pusher, its owner's counts.
 	Purpose string            `json:"purpose,omitempty"`
 	Counts  *MatrixPushCounts `json:"counts,omitempty"`

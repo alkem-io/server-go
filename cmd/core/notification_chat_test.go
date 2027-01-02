@@ -149,12 +149,13 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 		return push
 	}
 	push := eventPush(direct)
-	require.Equal(t, strings.TrimPrefix(directEvent, "$"), push["tag"], "tagged by its event, so no two events replace each other")
+	require.Equal(t, []any{direct.String(), true}, []any{push["tag"], push["collapse"]}, "tagged and collapsed by its room")
+	require.Equal(t, strings.TrimPrefix(directEvent, "$"), push["event"])
 	require.Equal(t, "/?chat="+direct.String(), push["url"])
 	require.Equal(t, []any{"You were mentioned", "Q6 sender mentioned you", kind.ChatMentionPurpose}, []any{push["title"], push["body"], push["purpose"]},
 		"a mention labels the event's one push")
 	push = eventPush(group)
-	require.Equal(t, strings.TrimPrefix(groupEvent, "$"), push["tag"])
+	require.Equal(t, []any{group.String(), strings.TrimPrefix(groupEvent, "$")}, []any{push["tag"], push["event"]})
 	require.Equal(t, []any{"Cut 1 probe", "Q6 sender sent a message", nil}, []any{push["title"], push["body"], push["purpose"]})
 	require.Equal(t, "a group chat", eventPush(otherGroup)["title"], "a generated group name is no name")
 	// A push digest window the previous version opened delivers nothing, though the recipient chose push for direct chats.
