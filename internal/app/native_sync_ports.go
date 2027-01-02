@@ -142,8 +142,8 @@ type ConversationSyncRead struct {
 	DeliveredMembers map[uuid.UUID][]uuid.UUID
 	// DeliveredPeers has the joined members each served direct or group room had when it was last read.
 	DeliveredPeers map[uuid.UUID][]uuid.UUID
-	// DeliveredActivity has the activity each room a sliding connection holds had when it was last read: its place in
-	// the lists while it is kept (#22).
+	// DeliveredActivity has the activity each room a sliding connection holds or listed had when it was last read: its
+	// place in the lists while it is kept (#22). Zero means it was recorded without one.
 	DeliveredActivity map[uuid.UUID]int64
 	// SelectRooms receives the current authorized list before timelines are read
 	// and selects only this request's windows and explicit subscriptions.
@@ -152,8 +152,8 @@ type ConversationSyncRead struct {
 	// KeepDelivered reads, of the rooms DeliveredMembers lists, only those with a row or a change mark Since does not
 	// show, besides the rooms not served yet and the named ones; it keeps the others as delivered (Reread, #325). It
 	// applies to a read scoped by ConversationRooms alone; any other read is a full one, refused when it names no scope.
-	// A sliding read (SelectRooms) keeps the direct and group rooms DeliveredActivity lists, held ones included, and
-	// reads a kept room again when a window selects it without Keep (#22).
+	// A sliding read (SelectRooms) keeps the direct and group rooms DeliveredActivity gives an activity, held ones
+	// included, and reads a kept room again when a window selects it without Keep (#22).
 	KeepDelivered bool
 }
 

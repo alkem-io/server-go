@@ -596,9 +596,9 @@ func splitDeltaRooms(req app.ConversationSyncRead, scope []sqlc.NativeSyncConver
 	var kept []app.ConversationSyncRoom
 	for _, room := range scope {
 		_, served := req.DeliveredMembers[room.RoomID]
-		activity, listed := req.DeliveredActivity[room.RoomID]
+		activity := req.DeliveredActivity[room.RoomID]
 		if sliding {
-			served = listed
+			served = activity != 0
 		}
 		switch {
 		case !sliding && slices.Contains(req.ConversationRooms, room.RoomID): // named, so read already

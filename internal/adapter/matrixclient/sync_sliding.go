@@ -558,6 +558,12 @@ func (s *slidingRoutes) removals(sess Session, left []app.MessageRecord, rooms m
 		delivered[record.ScopeID] = record
 	}
 	renderer := eventRender{Envelopes: s.Envelopes, now: time.Now()}
+	for id, activity := range selection.eligible { // a room never sent keeps its list place (#22)
+		_, held := delivery.old[id]
+		if _, selected := selection.selected[id]; !held && !selected {
+			delivery.next.Rooms = append(delivery.next.Rooms, deliveredRoom{ID: id, Activity: activity, Listed: true})
+		}
+	}
 	for id, keys := range delivery.old {
 		if activity, eligible := selection.eligible[id]; eligible {
 			if _, selected := selection.selected[id]; !selected {

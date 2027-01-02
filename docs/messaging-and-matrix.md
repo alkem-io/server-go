@@ -254,9 +254,9 @@ A membership change needs no mark, since it writes a member event. A mark wakes 
 A sliding sync that continues from its delivery record keeps rooms in the same way (#22), so an idle poll reads no room state, roster or unread counts. It differs from classic in four ways:
 
 - It keeps the direct and group rooms its connection already holds. Its request names them only so that a dropped subscription is not taken for lost access.
-- It lists a kept room by the activity (`bump_stamp`) the room was delivered with, which the delivery record holds beside its members. A room never sent on the connection, or recorded without its activity as records written before #22 are, is read.
+- It lists a kept room by the activity (`bump_stamp`) the room had when last read, which the delivery record holds beside its members. The record also holds it for each room the lists counted but the connection was never sent. A room recorded without its activity, as in records written before #22, is read.
 - It reads a kept room again when a window selects it and the connection does not hold it as that window renders it: a window that newly shows the room, a deeper timeline, other required state, or a change in whether the account data or typing extension covers it. The record keeps a digest of each room's timeline limit, required state and those two extensions for this.
-- A room that leaves every window keeps its activity in the record, not its depth or peers, so it is kept while it stays out and read again when a window shows it.
+- A room outside every window keeps only its activity in the record, not its depth or peers. It is kept while it stays out and read when a window shows it.
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 

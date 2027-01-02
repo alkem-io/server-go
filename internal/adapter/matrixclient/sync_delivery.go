@@ -46,6 +46,8 @@ type deliveredRoom struct {
 	// and whether a window may keep it (#22).
 	Activity int64  `json:"activity,omitempty"`
 	Config   string `json:"config,omitempty"`
+	// Listed marks a room the lists counted but the connection was never sent: the record keeps only its activity.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // syncConnection is the client's opaque Sliding Sync connection label.
@@ -123,9 +125,9 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 					d.peers = make(map[uuid.UUID][]uuid.UUID, len(old.Rooms))
 					d.activity = make(map[uuid.UUID]int64, len(old.Rooms))
 					for _, room := range old.Rooms {
-						d.old[room.ID], d.rooms[room.ID], d.peers[room.ID] = room.Keys, room, room.Peers
-						if room.Activity != 0 {
-							d.activity[room.ID] = room.Activity
+						d.activity[room.ID] = room.Activity
+						if !room.Listed {
+							d.old[room.ID], d.rooms[room.ID], d.peers[room.ID] = room.Keys, room, room.Peers
 						}
 					}
 					return d, nil

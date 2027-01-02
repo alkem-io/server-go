@@ -24,8 +24,8 @@ import (
 
 // A sliding connection continuing from its position reads only the rooms changed since, as classic does (#22): an idle
 // poll reads no room state, and after a message in one room it reads that room alone. The lists stay in activity order
-// from the activity each kept room was delivered with, also for a room that left the window, a kept room's recorded
-// peers still bring their presence, and a change of the rooms' config reads them again once.
+// from the activity each kept room was delivered or listed with, also for a room outside the window, a kept room's
+// recorded peers still bring their presence, and a change of the rooms' config reads them again once.
 func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -117,6 +117,8 @@ func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 
 	top, _ := sync("", "0", names) // a second connection, whose window shows the newest room alone
 	require.Len(t, top.Rooms, 1)
+	top, counts := sync(top.Pos, "0", names)
+	require.Zero(t, roomState(counts), "a room the window never showed is kept with its activity: %v", counts)
 
 	first, _ := sync("", all, names)
 	require.Len(t, first.Rooms, 2)
