@@ -73,8 +73,12 @@ func (t *graphCreationTx) BlueprintAsset(ctx context.Context, id uuid.UUID, dige
 }
 
 func (t *graphCreationTx) Pack(ctx context.Context, in app.NewEntity, pack app.NewPack) error {
+	detail, err := json.Marshal(map[string]any{"listed": pack.Listed, "discovery_scope": pack.DiscoveryScope})
+	if err != nil {
+		return err
+	}
 	if err := t.q.InsertGraphPack(ctx, sqlc.InsertGraphPackParams{ID: in.ID, Parent: in.Parent, Author: in.Author, Handle: in.Handle,
-		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Listed: pack.Listed, DiscoveryScope: sqlc.DiscoveryScope(pack.DiscoveryScope)}); err != nil {
+		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Detail: detail}); err != nil {
 		return err
 	}
 	return t.referenceCreatedFiles(ctx, in.ID, texts(in.Profile.Description)...)
@@ -119,8 +123,12 @@ func (t *graphCreationTx) Grant(ctx context.Context, grant *credential.Credentia
 }
 
 func (t *graphCreationTx) Template(ctx context.Context, in app.NewEntity, kind string, settings json.RawMessage) error {
+	detail, err := json.Marshal(map[string]any{"kind": kind, "settings": settings})
+	if err != nil {
+		return err
+	}
 	if err := t.q.InsertGraphTemplate(ctx, sqlc.InsertGraphTemplateParams{ID: in.ID, Parent: in.Parent, Author: in.Author, Handle: in.Handle,
-		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Kind: sqlc.AuthzEntityKind(kind), Settings: settings}); err != nil {
+		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Detail: detail}); err != nil {
 		return err
 	}
 	return t.referenceCreatedFiles(ctx, in.ID, append(texts(in.Profile.Description), string(settings))...)
@@ -395,8 +403,12 @@ func (t *graphCreationTx) SetCurrentStage(ctx context.Context, space, stage uuid
 }
 
 func (t *graphCreationTx) Room(ctx context.Context, in app.NewEntity, kind string) error {
+	detail, err := json.Marshal(map[string]string{"kind": kind})
+	if err != nil {
+		return err
+	}
 	if err := t.q.InsertGraphRoom(ctx, sqlc.InsertGraphRoomParams{ID: in.ID, Parent: in.Parent, Author: in.Author, Handle: in.Handle,
-		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Kind: sqlc.AuthzEntityKind(kind)}); err != nil {
+		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Detail: detail}); err != nil {
 		return err
 	}
 	return t.referenceCreatedFiles(ctx, in.ID, texts(in.Profile.Description)...)

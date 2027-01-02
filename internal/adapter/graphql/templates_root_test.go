@@ -115,7 +115,7 @@ func newTemplatesFixture(t *testing.T, writes ...*templateApplyTrace) *templates
 		_, err = tx.Exec(ctx, `INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES($1,'subspace_default',$2)`, f.root, f.spaceTemplate)
 		require.NoError(t, err)
 		// a card on the template and on its body (the body's wins the banner); the pack template's body has none. Occurrence
-		// writes are not built yet (AKF05): the cards are planted as the importer stores them, in this test's database only.
+		// writes are not built yet (AKF05): the cards are planted as imported templates store them, in this test's database only.
 		for _, owner := range []uuid.UUID{f.spaceTemplate, f.body} {
 			hash := sha256.Sum256([]byte("card " + uuid.NewString()))
 			_, err = tx.Exec(ctx, `INSERT INTO blob(content_hash,name,size,committed) VALUES($1,gen_random_uuid()::text,4,true)`, hash[:])
@@ -1395,5 +1395,43 @@ func TestSpaceScopedPickerServesTheScopeOverHTTP(t *testing.T) {
 		answer := f.request(t, f.owner, pickerLibrary, map[string]any{"scope": f.root, "first": first})
 		require.Empty(t, answer.Errors, "first=%d", first)
 		require.Contains(t, string(answer.Data["library"]), `"scope":{"id":"`+f.root.String()+`"}`, "first=%d", first)
+	}
+}
+
+// The personal pack template's provider is its owner, whose account hosts the pack. A read that also selects the body's
+// parent reaches the owner as the template's ancestor (a parent reference) beside the provider (an actor reference), so
+// the owner answers a node face carrying the actor face (#452). The provider still answers the owner's own effective
+// notification preferences, the same as when the owner is reached as the provider alone, and a viewer who may not read
+// them gets null either way.
+func TestTemplateProviderKeepsItsPreferencesWhenAlsoAParentOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newTemplatesFixture(t)
+	read := func(actor app.ActorContext, parent bool) json.RawMessage {
+		t.Helper()
+		body := ""
+		if parent {
+			body = " body { id ... on Space { parent { id } } }"
+		}
+		result := f.request(t, actor, `query($id:UUID!){node(id:$id){... on Template{provider{id ... on User{notificationPrefs}}`+body+`}}}`,
+			map[string]any{"id": f.packTemplate})
+		require.Empty(t, result.Errors, "%+v", result.Errors)
+		var node struct {
+			Provider *struct {
+				ID                uuid.UUID       `json:"id"`
+				NotificationPrefs json.RawMessage `json:"notificationPrefs"`
+			} `json:"provider"`
+		}
+		require.NoError(t, json.Unmarshal(result.Data["node"], &node))
+		require.NotNil(t, node.Provider, "the template answers its provider")
+		require.Equal(t, f.owner.Requester, node.Provider.ID)
+		return node.Provider.NotificationPrefs
+	}
+	var alone, withParent map[string]map[string]bool
+	require.NoError(t, json.Unmarshal(read(f.owner, false), &alone))
+	require.NotEmpty(t, alone, "the owner reads their own effective preferences")
+	require.NoError(t, json.Unmarshal(read(f.owner, true), &withParent))
+	require.Equal(t, alone, withParent, "the same when the owner is also reached as a parent")
+	for _, parent := range []bool{false, true} {
+		require.JSONEq(t, `null`, string(read(f.stranger, parent)), "a viewer who may not read them gets null, never an empty value")
 	}
 }

@@ -659,19 +659,18 @@ const InsertGraphPack = `-- name: InsertGraphPack :exec
 SELECT create_entity_with_profile('innovation_pack',$1::uuid,$2::text,
  $3::text,$4::text,$5::text,
  p_created_by=>$6::uuid,p_id=>$7::uuid,
- p_detail=>jsonb_build_object('listed',$8::boolean,'discovery_scope',$9::public.discovery_scope))
+ p_detail=>$8::jsonb)
 `
 
 type InsertGraphPackParams struct {
-	Parent         uuid.UUID
-	Handle         *string
-	DisplayName    *string
-	Tagline        *string
-	Description    *string
-	Author         uuid.UUID
-	ID             uuid.UUID
-	Listed         bool
-	DiscoveryScope DiscoveryScope
+	Parent      uuid.UUID
+	Handle      *string
+	DisplayName *string
+	Tagline     *string
+	Description *string
+	Author      uuid.UUID
+	ID          uuid.UUID
+	Detail      []byte
 }
 
 func (q *Queries) InsertGraphPack(ctx context.Context, arg InsertGraphPackParams) error {
@@ -683,8 +682,7 @@ func (q *Queries) InsertGraphPack(ctx context.Context, arg InsertGraphPackParams
 		arg.Description,
 		arg.Author,
 		arg.ID,
-		arg.Listed,
-		arg.DiscoveryScope,
+		arg.Detail,
 	)
 	return err
 }
@@ -720,14 +718,10 @@ func (q *Queries) InsertGraphReferences(ctx context.Context, rows []byte) error 
 }
 
 const InsertGraphRoom = `-- name: InsertGraphRoom :exec
-WITH created AS MATERIALIZED (
- SELECT create_entity_with_profile('room',$1::uuid,$2::text,
-  $3::text,$4::text,$5::text,
-  p_created_by=>$6::uuid,p_id=>$7::uuid,
-  p_detail=>jsonb_build_object('kind',$8::public.authz_entity_kind)) AS id
-)
-SELECT id, CASE WHEN NOT public.authoring($1::uuid)
- THEN pg_notify('native_stream','') END FROM created
+SELECT create_entity_with_profile('room',$1::uuid,$2::text,
+ $3::text,$4::text,$5::text,
+ p_created_by=>$6::uuid,p_id=>$7::uuid,
+ p_detail=>$8::jsonb)
 `
 
 type InsertGraphRoomParams struct {
@@ -738,9 +732,10 @@ type InsertGraphRoomParams struct {
 	Description *string
 	Author      uuid.UUID
 	ID          uuid.UUID
-	Kind        AuthzEntityKind
+	Detail      []byte
 }
 
+// No sync holds a room before its client names it, so a new room wakes none.
 func (q *Queries) InsertGraphRoom(ctx context.Context, arg InsertGraphRoomParams) error {
 	_, err := q.db.Exec(ctx, InsertGraphRoom,
 		arg.Parent,
@@ -750,7 +745,7 @@ func (q *Queries) InsertGraphRoom(ctx context.Context, arg InsertGraphRoomParams
 		arg.Description,
 		arg.Author,
 		arg.ID,
-		arg.Kind,
+		arg.Detail,
 	)
 	return err
 }
@@ -796,7 +791,7 @@ const InsertGraphTemplate = `-- name: InsertGraphTemplate :exec
 SELECT create_entity_with_profile('template',$1::uuid,$2::text,
  $3::text,$4::text,$5::text,
  p_created_by=>$6::uuid,p_id=>$7::uuid,
- p_detail=>jsonb_build_object('kind',$8::public.authz_entity_kind,'settings',$9::jsonb))
+ p_detail=>$8::jsonb)
 `
 
 type InsertGraphTemplateParams struct {
@@ -807,8 +802,7 @@ type InsertGraphTemplateParams struct {
 	Description *string
 	Author      uuid.UUID
 	ID          uuid.UUID
-	Kind        AuthzEntityKind
-	Settings    []byte
+	Detail      []byte
 }
 
 func (q *Queries) InsertGraphTemplate(ctx context.Context, arg InsertGraphTemplateParams) error {
@@ -820,8 +814,7 @@ func (q *Queries) InsertGraphTemplate(ctx context.Context, arg InsertGraphTempla
 		arg.Description,
 		arg.Author,
 		arg.ID,
-		arg.Kind,
-		arg.Settings,
+		arg.Detail,
 	)
 	return err
 }

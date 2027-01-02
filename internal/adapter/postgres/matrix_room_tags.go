@@ -40,7 +40,10 @@ func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string
 		if err != nil {
 			return err
 		}
-		if err := bound.changeMatrixRoomTag(ctx, room, kind, tag, value); err != nil || tag != app.MatrixMutedTag {
+		if err := bound.changeMatrixRoomTag(ctx, room, kind, tag, value); err != nil {
+			return err
+		}
+		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{room}); err != nil || tag != app.MatrixMutedTag { // the reader's tags ride with the room
 			return err
 		}
 		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
@@ -75,6 +78,9 @@ func (s *Store) SetMatrixMarkedUnread(ctx context.Context, room uuid.UUID, value
 			return err
 		}
 		if err := bound.setMatrixPreference(ctx, "marked_unread", room.String(), value); err != nil {
+			return err
+		}
+		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{room}); err != nil { // the flag rides with the room
 			return err
 		}
 		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{

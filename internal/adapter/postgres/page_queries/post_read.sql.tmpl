@@ -10,6 +10,9 @@ WITH requests AS MATERIALIZED (
  (b.batch[input.position]).after_created_at::timestamptz AS after_created_at,
  (b.batch[input.position]).after_last_message_at::timestamptz AS after_last_message_at,
  COALESCE((sqlc.arg(channels)::text[])[input.position],'') AS channel,
+{{- if not . }}
+ string_to_array((sqlc.arg(response_types)::text[])[input.position],',') AS response_types,
+{{- end }}
  input.ordinality::bigint AS position
  FROM (SELECT sqlc.arg(requests)::public.post_read_batch AS batch) b
  CROSS JOIN LATERAL generate_subscripts(b.batch,1) WITH ORDINALITY input(position,ordinality)
@@ -33,17 +36,17 @@ WITH requests AS MATERIALIZED (
  CROSS JOIN LATERAL (
   -- A named stage supplies the post keys. Check those posts still belong to the requested space.
   SELECT e.id,e.parent_id,e.created_at,p.sort_order,p.content_kind,p.allowed_response_types,p.stage_id,
-   p.published_at,p.response_policy,p.response_defaults,p.settings,p.updated_at
+   p.published_at,p.response_defaults,p.settings,p.updated_at
   FROM post p
   CROSS JOIN LATERAL (SELECT e.id,e.parent_id,e.created_at FROM entity e WHERE e.id=p.id AND e.parent_id=r.parent OFFSET 0) e
   WHERE r.stage IS NOT NULL AND p.stage_id=r.stage
    AND (r.channel='' OR (p.content_kind='form_response')=(r.channel='SUBMISSIONS'))
   UNION ALL
   SELECT e.id,e.parent_id,e.created_at,p.sort_order,p.content_kind,p.allowed_response_types,p.stage_id,
-   p.published_at,p.response_policy,p.response_defaults,p.settings,p.updated_at
+   p.published_at,p.response_defaults,p.settings,p.updated_at
   FROM entity e
   CROSS JOIN LATERAL (
-   SELECT p.sort_order,p.content_kind,p.allowed_response_types,p.stage_id,p.published_at,p.response_policy,p.response_defaults,p.settings,p.updated_at
+   SELECT p.sort_order,p.content_kind,p.allowed_response_types,p.stage_id,p.published_at,p.response_defaults,p.settings,p.updated_at
    FROM post p WHERE p.id=e.id OFFSET 0
   ) p
   WHERE r.stage IS NULL AND e.parent_id=r.parent AND e.entity_type='post'
@@ -62,9 +65,7 @@ WITH requests AS MATERIALIZED (
  AND (r.channel='' OR (p.content_kind='form_response')=(r.channel='SUBMISSIONS'))
  AND (r.channel<>'SUBMISSIONS' OR r.parent IN (SELECT id FROM submissions))
  AND (r.response_kinds IS NULL
-  OR EXISTS(SELECT FROM unnest(p.allowed_response_types) t(token) WHERE
-   (CASE t.token WHEN 'post' THEN 'text' WHEN 'link' THEN 'link' WHEN 'task' THEN 'task'
-    WHEN 'whiteboard' THEN 'document' WHEN 'memo' THEN 'document' WHEN 'collabora_document' THEN 'document' END)::public.authz_entity_kind=ANY(r.response_kinds))
+  OR p.allowed_response_types&&r.response_types
   OR ('form_response'=ANY(r.response_kinds) AND (p.content_kind='form' OR
    (p.content_kind='task_board' AND EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=e.id AND f.fact_id='board_framing' AND (f.value).string_value='form')))))
  AND (NOT r.mine OR e.created_by=bound_actor())
@@ -251,7 +252,6 @@ SELECT r.key,(r.parent IS NULL OR EXISTS(SELECT FROM grants g WHERE g.origin=r.p
  COALESCE(entity_space({{$post}}.id),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS space_id,
 {{- end }}
  c.created_at,COALESCE(c.activity,'epoch'::timestamptz)::timestamptz AS activity,c.content_kind,{{$post}}.allowed_response_types,c.sort_order,{{$post}}.published_at,
- CASE WHEN item.kind='base' THEN {{$post}}.response_policy END::jsonb AS response_policy,
  CASE WHEN item.kind='base' THEN {{$post}}.response_defaults END::jsonb AS response_defaults,
  CASE WHEN item.kind='base' THEN {{$post}}.settings END::jsonb AS settings,
  COALESCE({{$post}}.updated_at,'epoch'::timestamptz)::timestamptz AS updated_at,COALESCE(state.status,'')::text AS status,

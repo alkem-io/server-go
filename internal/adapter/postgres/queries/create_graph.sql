@@ -25,7 +25,7 @@ SELECT create_organization(sqlc.narg(handle)::text,sqlc.arg(display_name)::text,
 SELECT create_entity_with_profile('innovation_pack',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
  sqlc.narg(display_name)::text,sqlc.narg(tagline)::text,sqlc.narg(description)::text,
  p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,
- p_detail=>jsonb_build_object('listed',sqlc.arg(listed)::boolean,'discovery_scope',sqlc.arg(discovery_scope)::public.discovery_scope));
+ p_detail=>sqlc.arg(detail)::jsonb);
 
 -- name: InsertGraphContributor :exec
 SELECT create_agent_graph(sqlc.arg(account)::uuid,sqlc.narg(handle)::text,sqlc.arg(display_name)::text,
@@ -54,7 +54,7 @@ WHERE c.choice_set_id=ANY(ARRAY(
 SELECT create_entity_with_profile('template',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
  sqlc.narg(display_name)::text,sqlc.narg(tagline)::text,sqlc.narg(description)::text,
  p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,
- p_detail=>jsonb_build_object('kind',sqlc.arg(kind)::public.authz_entity_kind,'settings',sqlc.arg(settings)::jsonb));
+ p_detail=>sqlc.arg(detail)::jsonb);
 
 -- name: BindGraphTemplateDefault :execrows
 INSERT INTO template_default(owner_entity_id,slot,template_id)
@@ -251,14 +251,11 @@ INSERT INTO entity_marker(name,entity_id) VALUES(sqlc.arg(name)::text,sqlc.arg(i
 UPDATE space SET current_stage_id=sqlc.arg(stage)::uuid,updated_at=now() WHERE id=sqlc.arg(space)::uuid;
 
 -- name: InsertGraphRoom :exec
-WITH created AS MATERIALIZED (
- SELECT create_entity_with_profile('room',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
-  sqlc.narg(display_name)::text,sqlc.narg(tagline)::text,sqlc.narg(description)::text,
-  p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,
-  p_detail=>jsonb_build_object('kind',sqlc.arg(kind)::public.authz_entity_kind)) AS id
-)
-SELECT id, CASE WHEN NOT public.authoring(sqlc.arg(parent)::uuid)
- THEN pg_notify('native_stream','') END FROM created;
+-- No sync holds a room before its client names it, so a new room wakes none.
+SELECT create_entity_with_profile('room',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
+ sqlc.narg(display_name)::text,sqlc.narg(tagline)::text,sqlc.narg(description)::text,
+ p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,
+ p_detail=>sqlc.arg(detail)::jsonb);
 
 -- name: ReadBlueprintAsset :many
 -- A digest or size comparison is visible only after admission to read the bound source.

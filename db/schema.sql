@@ -63,8 +63,8 @@ CREATE TYPE public.authz_relation AS ENUM (
 );
 
 -- Raw-role admission is an explicit subset of the SAME algebra enum.
--- Canonical CAR roles and retained source roles are admitted here. The importer
--- lowers recognized legacy source strings before this typed boundary.
+-- Canonical CAR roles and retained source roles are admitted here. The legacy import
+-- lowered recognized legacy source strings before this typed boundary.
 -- Labels = db/seed/rules-vocab/vocab-authz_credential_role.tsv.
 CREATE DOMAIN public.authz_credential_role AS public.authz_relation
   CHECK (VALUE IN (
@@ -1698,6 +1698,10 @@ CREATE TABLE room (
   provisioned_at timestamptz,
   CONSTRAINT room_kind_check CHECK (kind IN ('comments','updates','direct','group')),
   entity_type public.authz_entity_type NOT NULL DEFAULT 'room' CHECK (entity_type='room'),
+  -- A direct or group room's change mark (#325; train:sync-fanout direction of 2026-12-29): the last transaction that
+  -- changed what a sync shows of the room without a message row, such as its name, a member's role, display name or
+  -- avatar, or a reader's tags.
+  change_tx      xid8,
   FOREIGN KEY (id,entity_type) REFERENCES entity(id,entity_type) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 );
 
@@ -1930,7 +1934,7 @@ END $$;
 
 -- The one role admission predicate, a role declared for the
 -- resource and its parent type; any actor kind may hold it. The holders trigger checks each
--- insert with it and the importer's final validation every credential it loaded.
+-- insert with it, as the legacy import's final validation checked every credential it loaded.
 CREATE FUNCTION public.credential_role_admitted(p_resource uuid,p_role public.authz_credential_role,p_actor_type public.authz_entity_type)
 RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,public AS $$
   SELECT CASE WHEN p_actor_type IS NULL THEN false ELSE EXISTS(
@@ -2369,8 +2373,8 @@ END $$;
 -- 10. ACTIVITY, NOTIFICATION, OUTBOX, AUDIT, PUSH
 -- ----------------------------------------------------------------------------
 
--- append-only event substrate; all feeds computed at read. One table read through its time-ordered indexes
--- (S25-ACTIVITY-ONE-TABLE), kept with no retention (A1, user 2026-10-23: “A1: keep axtivity history”). payload
+-- append-only event substrate; all feeds computed at read. One table read through its time-ordered indexes,
+-- kept with no retention: activity history is kept for good. payload
 -- freezes typed actor_facts; missing actor facts render an erased placeholder.
 CREATE TABLE activity (
   row_id       bigint GENERATED ALWAYS AS IDENTITY,
@@ -2390,6 +2394,9 @@ CREATE INDEX idx_activity_actor_refs ON activity USING gin ((payload #> '{refs,a
 CREATE INDEX idx_activity_scope ON activity(scope_id, row_id DESC);
 -- The scoped feed and its count read keys only; the page rows alone visit the table
 CREATE INDEX idx_activity_scope_time ON activity(scope_id, created_at DESC, row_id DESC) INCLUDE (type, actor_id, subject_id) WHERE visibility;
+-- A feed over several spaces reads its one-month windows and its page rows by month, its spaces' keys together (#448)
+CREATE INDEX idx_activity_month ON activity((date_trunc('month',created_at AT TIME ZONE 'UTC')), scope_id, created_at DESC, row_id DESC)
+  INCLUDE (type, actor_id, subject_id) WHERE visibility;
 CREATE INDEX idx_activity_actor ON activity(actor_id, row_id DESC);
 CREATE INDEX idx_activity_subject ON activity(subject_id, row_id DESC);
 CREATE INDEX idx_activity_root ON activity(root_id, row_id DESC);

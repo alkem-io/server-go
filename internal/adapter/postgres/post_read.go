@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -34,6 +35,7 @@ func (s *Store) ReadPosts(ctx context.Context, _ uuid.UUID, requests []app.PostR
 		CanPrivileges:           postCanOperands(fields.PostCan),
 		TaskPrivileges:          postCanOperands(fields.TaskCan),
 		IncludeTaskEvents:       fields.SelectsTask("availableEvents"),
+		ResponseTypes:           make([]string, len(requests)),
 	}
 	for i, r := range requests {
 		var kinds, responseKinds []string
@@ -42,6 +44,7 @@ func (s *Store) ReadPosts(ctx context.Context, _ uuid.UUID, requests []app.PostR
 		}
 		if len(r.ResponseKinds) != 0 {
 			responseKinds = r.ResponseKinds
+			params.ResponseTypes[i] = strings.Join(app.PostResponseTypesForFamilies(responseKinds), ",")
 		}
 		params.Channels[i] = string(r.ResponseChannel)
 		batch[i] = pgtype.CompositeFields{
@@ -175,13 +178,6 @@ func postFromReadRow(row sqlc.ReadPostsRow, stageDefaults json.RawMessage) (*app
 	if row.BoardSetID != uuid.Nil {
 		post.BoardColumns = &app.TaskColumnSet{Set: app.StageWriteSet{ID: row.BoardSetID, Owner: post.ID,
 			OwnerType: "post", Settings: row.BoardSettings, OwnerDefaults: stageDefaults}}
-	}
-	if len(row.ResponsePolicy) != 0 {
-		var err error
-		post.ResponsePolicy, err = app.ProjectPostResponsePolicy(row.ResponsePolicy, post.ContentKind, post.AllowedResponseTypes, "")
-		if err != nil {
-			return nil, fmt.Errorf("decode post response policy: %w", err)
-		}
 	}
 	for _, setting := range []struct {
 		raw    []byte

@@ -101,7 +101,8 @@ func (s *Store) viewerFaceHeader(r *sqlc.ReadViewerFaceRow, fields []string, sel
 			if slices.Contains(r.AllowedFields, "settings.home_space.id") {
 				h.Details.HomeSpaceID = r.HomeID
 			}
-			if err := decodeActorSettings(h, r.Settings, r.MaskedLeaves, r.AllowedFields, s.schemas); err != nil {
+			if err := decodeActorSettings(h, r.Settings, subspaceSidebar{r.SubspaceSidebarPhase != nil && *r.SubspaceSidebarPhase, r.SubspaceSidebar},
+				r.MaskedLeaves, r.AllowedFields, s.schemas); err != nil {
 				return nil, err
 			}
 		}

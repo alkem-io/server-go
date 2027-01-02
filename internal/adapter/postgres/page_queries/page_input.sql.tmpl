@@ -1,7 +1,7 @@
-WITH RECURSIVE route AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
- SELECT p.id,p.depth FROM public.entity_by_path(sqlc.narg(handles)::text[]) p(id,entity_type,handle,depth) ORDER BY p.depth DESC LIMIT 1{{template "off_tail.sql.tmpl" .}}
-), input AS MATERIALIZED (
- SELECT COALESCE(sqlc.narg(root)::uuid,(SELECT r.id FROM route r)) AS root,sqlc.arg(require_root)::boolean AS require_root,
+WITH RECURSIVE {{if ne . "cards"}}route AS MATERIALIZED (
+ SELECT p.id,p.depth FROM public.entity_by_path(sqlc.narg(handles)::text[]) p(id,entity_type,handle,depth) ORDER BY p.depth DESC LIMIT 1
+), {{end}}input AS MATERIALIZED (
+ SELECT {{if ne . "cards"}}COALESCE(sqlc.narg(root)::uuid,(SELECT r.id FROM route r)){{else}}sqlc.narg(root)::uuid{{end}} AS root,sqlc.arg(require_root)::boolean AS require_root,
   -- a node document's lists walk, to their own bound, below a root of the type declaring them (010 R42, R45), never another
   GREATEST(sqlc.arg(max_depth)::integer,v.list_depth) AS max_depth,
   sqlc.arg(include_root)::boolean AS include_root,v.valid AS filters_valid,
@@ -30,5 +30,5 @@ WITH RECURSIVE route AS MATERIALIZED ({{template "off_head.sql.tmpl" .}}
   AND (sqlc.narg(kinds)::text[] IS NULL OR sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[])
   AND (sqlc.narg(kind_types)::text[] IS NULL OR sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
   AND (sqlc.narg(stop_at)::text[] IS NULL OR sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) AS valid,
-  (SELECT (sqlc.narg(depths)::integer[])[array_position(sqlc.narg(depth_types)::text[],e.entity_type::text)]
-   FROM entity e WHERE e.id=sqlc.narg(root)::uuid) AS list_depth) v
+  {{if ne . "cards"}}(SELECT (sqlc.narg(depths)::integer[])[array_position(sqlc.narg(depth_types)::text[],e.entity_type::text)]
+   FROM entity e WHERE e.id=sqlc.narg(root)::uuid){{else}}NULL::integer{{end}} AS list_depth) v

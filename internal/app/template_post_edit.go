@@ -154,7 +154,7 @@ func (edit templateResponseEdit) apply(state *PostWriteState, input *UpdatePostI
 	if allowed := state.AllowedResponseTypes; edit.Policy["allowed_response_types"] == nil && len(allowed) != 0 {
 		family := PostResponseKind(state.Kind, allowed)
 		framing := cmp.Or(state.BoardFraming, state.Kind)
-		office, err := responseDocumentTypes(PostOrdinarySettings(framing, state.ResponsePolicy))
+		office, err := responseDocumentTypes(framing, state.ResponsePolicy)
 		types := postLegacyDocumentTypes(allowed, office)
 		for i, doc := range types {
 			types[i] = postDocumentResponseType(doc)

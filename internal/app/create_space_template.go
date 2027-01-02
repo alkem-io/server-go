@@ -168,7 +168,7 @@ func prepareSpaceRoot(root *sourceNode, parent, author uuid.UUID, input NewSpace
 	if input.Tags != nil {
 		root.Body.Tags = input.Tags
 	}
-	// The user, 2026-12-24 (#273): the creator may start a top-level space inactive; it still takes a hosted-space slot.
+	// The creator may start a top-level space inactive; it still takes a hosted-space slot (#273).
 	if input.Status != "" && (input.Account == nil || input.Status != "active" && input.Status != "inactive") {
 		return &ValidationError{Message: "input.status: ACTIVE or INACTIVE, for a top-level space", Cause: ErrValidation}
 	}
@@ -569,8 +569,8 @@ func createContentRoom(ctx context.Context, tx CreationTx, parent, author uuid.U
 }
 
 // AssignRole grants a role; an actor becoming an organisation's admin or owner also administers its account, as legacy
-// (S:domain/access/role-set/role.set.service.ts:831-846) and as the importer maps it (cmd/importer/actors/
-// credential_import.go:33): CREATE_SPACE there.
+// (S:domain/access/role-set/role.set.service.ts:831-846) and as the legacy import mapped it:
+// CREATE_SPACE there.
 func (s Creation) AssignRole(ctx context.Context, author, actor, resource uuid.UUID, role credential.Role) error {
 	return s.Repo.WithCreation(ctx, func(ctx context.Context, tx CreationTx) error {
 		account, held, err := tx.OrganizationAccount(ctx, resource, actor)

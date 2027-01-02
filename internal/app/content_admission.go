@@ -115,10 +115,11 @@ func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage, copied
 	if len(data.ResponsePolicy) == 0 {
 		data.ResponsePolicy = json.RawMessage("{}")
 	}
-	if _, err := normalizePostResponseTypes(data.Kind, data.AllowedResponseTypes, data.ResponseKind, PostOrdinarySettings(cmp.Or(data.BoardFraming, data.Kind), data.ResponsePolicy)); err != nil {
+	framing := cmp.Or(data.BoardFraming, data.Kind)
+	if _, err := normalizePostResponseTypes(data.Kind, framing, data.AllowedResponseTypes, data.ResponseKind, data.ResponsePolicy); err != nil {
 		return err
 	}
-	if _, err := normalizeResponsePolicy(schemas, cmp.Or(data.BoardFraming, data.Kind), data.ResponsePolicy); err != nil {
+	if _, err := normalizeResponsePolicy(schemas, framing, data.ResponsePolicy); err != nil {
 		return invalidCarrier("response policy", err)
 	}
 	return nil

@@ -217,7 +217,7 @@ func TestNativeSyncReadsAndWakesUnderDatabaseOutage(t *testing.T) {
 	bound := uuid.New()
 	ctx := app.WithActor(context.Background(), app.ActorContext{Requester: bound, Effective: bound})
 	store := NewStore(pgscope.New(closed), deploymentconfig.DefaultCorePolicy())
-	_, err = store.ReadConversationSync(ctx, app.ConversationSyncRead{Limit: 10})
+	_, err = store.ReadConversationSync(ctx, app.ConversationSyncRead{Limit: 10, ConversationRooms: []uuid.UUID{}})
 	assert.Error(t, err)
 	assert.NotErrorIs(t, err, app.ErrActorUnbound, "the outage, not the actor binding, fails the read")
 
@@ -236,47 +236,43 @@ func TestNativeSyncReadsAndWakesUnderDatabaseOutage(t *testing.T) {
 	assert.ErrorIs(t, runCtx.Err(), context.DeadlineExceeded, "it retried until shutdown rather than exiting early")
 }
 
-// A presence or show-online change wakes the actor's own waiting syncs and the syncs of every peer sharing a
-// conversation with it, so they return the new state at once instead of at their long-poll timeout. A sync
-// with no shared conversation is not woken.
-func TestPresenceChangesWakeSharedConversationSyncs(t *testing.T) {
+// A presence or show-online change wakes no sync, neither the actor's own nor a peer's: it goes out with the next
+// response something else brings, or at the long-poll timeout.
+func TestPresenceChangesWakeNoSync(t *testing.T) {
 	pool, _, _ := matrixDeliveryFixture(t, deploymentconfig.DefaultCorePolicy())
 	store := registeredStore(t, pgscope.New(pool))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	actor, _ := modelUser(t, pool)
 	peer, _ := modelUser(t, pool)
-	stranger, _ := modelUser(t, pool)
 	shared := wakeConversationRoom(t, pool, actor, peer)
-	unrelated := wakeConversationRoom(t, pool, peer, stranger)
+	probeRoom := uuid.New()
 
 	wakes := NewNativeStreamWakes(pgscope.New(pool), zap.NewNop())
 	own, watchOwn, cancelOwn := wakes.SubscribeActor(actor)
 	defer cancelOwn()
 	peers, watchPeer, cancelPeer := wakes.SubscribeActor(peer)
 	defer cancelPeer()
-	other, watchOther, cancelOther := wakes.SubscribeActor(stranger)
-	defer cancelOther()
-	// The actor's own sync watches no room, so only the hint keyed by the actor itself can wake it.
-	watchOwn(nil)
-	watchPeer([]app.ConversationSyncRoom{{ID: shared}, {ID: unrelated}})
-	watchOther([]app.ConversationSyncRoom{{ID: unrelated}})
+	probe, watchProbe, cancelProbe := wakes.SubscribeActor(uuid.New())
+	defer cancelProbe()
+	watchOwn([]app.ConversationSyncRoom{{ID: shared}})
+	watchPeer([]app.ConversationSyncRoom{{ID: shared}})
+	watchProbe([]app.ConversationSyncRoom{{ID: probeRoom}})
 	go wakes.Run(ctx)
-	for _, wake := range []<-chan bool{own, peers, other} {
+	for _, wake := range []<-chan bool{own, peers, probe} {
 		awaitWake(t, wake, "connect broadcast")
 	}
 
 	actorCtx := app.WithMessageIdentity(app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor}),
 		app.MessageIdentity{DeviceID: "presence-device", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
 	require.NoError(t, store.SetMatrixPresence(actorCtx, "online", "In a workshop", time.Second))
-	awaitWake(t, own, "the actor's own sync after a status change")
-	awaitWake(t, peers, "a peer's sync after a status change")
-	require.Empty(t, other, "a sync without a shared conversation is not woken")
-
 	require.NoError(t, store.SetMatrixPreference(actorCtx, "chat_presence", []byte(`{"show_online":false}`)))
-	awaitWake(t, own, "the actor's own sync after hiding presence")
-	awaitWake(t, peers, "a peer's sync after hiding presence")
-	require.Empty(t, other, "a sync without a shared conversation is not woken")
+	// Notifications reach the listener in commit order, so once the probe's arrives, any hint of the writes has too.
+	_, err := pool.Exec(ctx, `SELECT pg_notify('native_stream', $1::text)`, probeRoom.String())
+	require.NoError(t, err)
+	awaitWake(t, probe, "the probe hint committed after the presence writes")
+	require.Empty(t, own, "a presence change wakes not even the actor's own sync")
+	require.Empty(t, peers, "a presence change wakes no peer's sync")
 }
 
 func wakeConversationRoom(t *testing.T, pool *pgxpool.Pool, members ...uuid.UUID) uuid.UUID {

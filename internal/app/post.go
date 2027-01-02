@@ -56,7 +56,6 @@ type PostDocument struct {
 	Space            uuid.UUID            `json:"space_id"`
 	ContentKind      string               `json:"content_kind"`
 	ResponseKind     *string              `json:"response_kind"`
-	ResponsePolicy   map[string]any       `json:"response_policy"`
 	ResponseDefaults map[string]any       `json:"response_defaults"`
 	Settings         map[string]any       `json:"settings"`
 	SortOrder        int                  `json:"sort_order"`
@@ -268,7 +267,7 @@ func (f PostReadFields) selectsFaceField(header *NodeHeader, field string, paren
 	if parent {
 		return slices.Contains(f.ParentSelected, field)
 	}
-	if !slices.Contains([]string{"reactions", "content", "contributors", "counts", "selectedIds", "framing", "framingKind"}, field) {
+	if !slices.Contains([]string{"reactions", "content", "contributors", "counts", "selectedIds", "framing", "framingKind", "responsePolicy"}, field) {
 		return true
 	}
 	post := cmp.Or(header.Post, header.PostExtras)
@@ -370,9 +369,7 @@ func (s *PostService) loadCardResponses(ctx context.Context, listing *SubtreeLis
 func postFaceSelection(posts map[uuid.UUID]*PostDocument, fields PostReadFields) SpaceSelection {
 	selection := fields.faceSelection()
 	selectedFraming := fields.Selects("framing") || fields.Selects("framingKind")
-	selectedPolicy := fields.Selects("responsePolicy")
 	needsModeration := slices.Contains(fields.PostCan, "moderateResponses")
-	policy := slices.Contains(fields.ParentSelected, "responsePolicy")
 	content := len(posts) > 0 && slices.Contains(fields.ParentSelected, "content")
 	for _, post := range posts {
 		board := kind.PostOwnsColumns(post.ContentKind)
@@ -381,10 +378,10 @@ func postFaceSelection(posts map[uuid.UUID]*PostDocument, fields PostReadFields)
 			needsModeration = false
 		}
 		framing := board && selectedFraming
-		policy = policy || selectedPolicy && (post.ContentKind == "form" || framing)
 		content = content || framing || kind.PostContentProjection(post.ContentKind) != kind.ContentNone
 	}
-	if policy {
+	if fields.Selects("responsePolicy") || fields.Tasks && fields.SelectsTask("responsePolicy") ||
+		slices.Contains(fields.ParentSelected, "responsePolicy") {
 		selection.Fields = append(selection.Fields, "responsePolicy")
 	}
 	if fields.Content && content {

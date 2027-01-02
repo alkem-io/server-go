@@ -636,8 +636,8 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends libvips-dev
           CGO_ENABLED=1 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags vips ./cmd/file/...
 
-  # Trivy: dependency CVEs, secrets and IaC misconfigurations across the tree, including the imported cmd/file modules
-  # and the npm tool under cmd/importer. Advisory: the findings go to the job summary and never fail the job, since
+  # Trivy: dependency CVEs, secrets and IaC misconfigurations across the tree, including the imported cmd/file modules.
+  # Advisory: the findings go to the job summary and never fail the job, since
   # govulncheck is the blocking check for Go and Renovate opens the fixes.
   trivy:
     runs-on: ubuntu-latest

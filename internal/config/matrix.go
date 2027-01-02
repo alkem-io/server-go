@@ -44,6 +44,12 @@ type MatrixSync struct {
 	// TypingHorizon (MATRIX_SYNC_TYPING_HORIZON) is parsed and validated but read nowhere else, and stays for the same
 	// reason; Core keeps a room's typing entries for MaxWait past their expiry (cmd/core/main.go, redisadapter.NewTyping).
 	TypingHorizon time.Duration
+	// DBSlots (MATRIX_SYNC_DB_SLOTS) is how many requests reading the conversation snapshot, syncs first, may work at
+	// once, each holding at most one database connection: from half of DATABASE_POOL_MAX, rounded up, to one less than
+	// it, or 1 for a pool of 1. With a pool of more than one, a wake burst never takes the last
+	// connection from the rest of Core; with a pool of 1, the one slot can hold the only connection.
+	// The upper bound by default.
+	DBSlots int
 }
 
 // Matrix server_name grammar: https://spec.matrix.org/v1.16/appendices/#server-name
@@ -71,6 +77,18 @@ func loadMatrix(inputs *Inputs) (Matrix, error) {
 		TURNSharedSecret:  inputs.Get("MATRIX_TURN_SHARED_SECRET"),
 	}
 	return m, m.Validate()
+}
+
+// syncDBSlots reads MATRIX_SYNC_DB_SLOTS against the pool size N: from ceil(N/2) to max(N-1, 1), the upper bound by
+// default. A value outside that range stops startup; it is never clamped.
+func syncDBSlots(inputs *Inputs, poolMax int) (int, error) {
+	lower, upper := (poolMax+1)/2, max(poolMax-1, 1)
+	slots := inputs.Int("MATRIX_SYNC_DB_SLOTS", upper)
+	if slots < lower || slots > upper {
+		return 0, logging.Diagnostic("MATRIX_SYNC_DB_SLOTS must be from " + strconv.Itoa(lower) + " to " + strconv.Itoa(upper) +
+			": at least half of DATABASE_POOL_MAX (" + strconv.Itoa(poolMax) + "), rounded up, and at most one less than it")
+	}
+	return slots, nil
 }
 
 // optionalDuration parses a Go duration that may be absent (zero); presence is enforced where it is required.

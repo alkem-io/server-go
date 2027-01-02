@@ -869,7 +869,7 @@ func (f *captureFixture) graphql(t *testing.T, document string, variables map[st
 }
 
 // TestTemplateCaptureKeepsTagLabels: a post's tags in its own vocabulary (a blueprint's choice set and labels, where the
-// importer puts every legacy tagset, cmd/importer/about/children_write.sql:25-36) and in the platform's (a blueprint's
+// legacy import put every legacy tagset) and in the platform's (a blueprint's
 // global label, of a value updatePost minted there) survive a callout and a space capture, a callout created from the
 // callout template and a subspace created from the space template, each copy's own value labelled in its own copied
 // vocabulary (legacy copies tagsets as values, input.creator.service.ts:789-796).

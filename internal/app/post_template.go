@@ -110,8 +110,7 @@ func overlayPostDefinition(source, supplied json.RawMessage) (json.RawMessage, e
 	}
 	if selected != nil {
 		framing := cmp.Or(definition.BoardFraming, definition.Kind)
-		original, err := normalizePostResponseTypes(definition.Kind, definition.AllowedResponseTypes, definition.ResponseKind,
-			PostOrdinarySettings(framing, definition.ResponsePolicy))
+		original, err := normalizePostResponseTypes(definition.Kind, framing, definition.AllowedResponseTypes, definition.ResponseKind, definition.ResponsePolicy)
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +125,7 @@ func overlayPostDefinition(source, supplied json.RawMessage) (json.RawMessage, e
 			return nil, err
 		}
 		if policy := patch["response_policy"]; len(policy) != 0 {
-			if _, err := normalizePostResponseTypes(definition.Kind, selected, nil, PostOrdinarySettings(framing, policy)); err != nil {
+			if _, err := normalizePostResponseTypes(definition.Kind, framing, selected, nil, policy); err != nil {
 				return nil, err
 			}
 			patch["response_policy"], err = narrowPostDocumentPolicy(framing, selected, policy)

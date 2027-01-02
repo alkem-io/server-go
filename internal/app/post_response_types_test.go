@@ -10,7 +10,7 @@ import (
 func TestPostResponsePolicyKeepsOnlyOfficeRestriction(t *testing.T) {
 	legacy := "document"
 	raw := json.RawMessage(`{"accept_new":true,"allowed_document_types":["office_sheet","excalidraw","office_text","richtext"]}`)
-	allowed, err := normalizePostResponseTypes("text", nil, &legacy, raw)
+	allowed, err := normalizePostResponseTypes("text", "text", nil, &legacy, raw)
 	require.NoError(t, err)
 	require.Equal(t, []string{"collabora_document", "whiteboard", "collabora_document", "memo"}, allowed)
 
@@ -39,12 +39,12 @@ func TestPostResponsePolicyKeepsOnlyOfficeRestriction(t *testing.T) {
 	require.Equal(t, allowed, result.AllowedResponseTypes)
 	require.JSONEq(t, string(stored), string(result.ResponsePolicy))
 
-	authored, err := normalizePostResponseTypes("text", []string{"memo", "memo", "link"}, nil, nil)
+	authored, err := normalizePostResponseTypes("text", "text", []string{"memo", "memo", "link"}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"memo", "memo", "link"}, authored)
 	require.Empty(t, PostResponseKind("text", authored))
 
-	_, err = normalizePostResponseTypes("text", []string{"link"}, new("text"), nil)
+	_, err = normalizePostResponseTypes("text", "text", []string{"link"}, new("text"), nil)
 	require.ErrorIs(t, err, errPostResponseKind)
 }
 
@@ -62,7 +62,7 @@ func TestPostResponsePolicyKeepsExplicitFullOfficeOrder(t *testing.T) {
 	types := []string{"pdf", "office_text", "office_sheet", "office_slides", "office_drawing"}
 	raw, err := json.Marshal(map[string]any{"allowed_document_types": types})
 	require.NoError(t, err)
-	allowed, err := normalizePostResponseTypes("text", nil, new("document"), raw)
+	allowed, err := normalizePostResponseTypes("text", "text", nil, new("document"), raw)
 	require.NoError(t, err)
 	require.Len(t, allowed, len(types))
 	stored, err := narrowPostDocumentPolicy("text", allowed, raw)
@@ -82,14 +82,14 @@ func TestPostResponseTypesRejectsContradictoryDocumentPolicy(t *testing.T) {
 		{"collabora_document", json.RawMessage(`{"allowed_document_types":["excalidraw","office_text"]}`)},
 	} {
 		t.Run(test.token, func(t *testing.T) {
-			_, err := normalizePostResponseTypes("text", []string{test.token}, nil, test.policy)
+			_, err := normalizePostResponseTypes("text", "text", []string{test.token}, nil, test.policy)
 			require.ErrorIs(t, err, errPostDocumentType)
 		})
 	}
 
 	choices := []string{"whiteboard", "collabora_document"}
 	policy := json.RawMessage(`{"allowed_document_types":["office_text"]}`)
-	allowed, err := normalizePostResponseTypes("text", choices, nil, policy)
+	allowed, err := normalizePostResponseTypes("text", "text", choices, nil, policy)
 	require.NoError(t, err)
 	require.Equal(t, choices, allowed)
 }

@@ -65,4 +65,30 @@ func TestCorePost34ReadsOldDocuments(t *testing.T) {
 	require.Equal(t, document, body.ID)
 	require.Equal(t, "document", body.ResponseKind)
 	require.Equal(t, []string{"collabora_document", "whiteboard", "collabora_document", "memo"}, body.AllowedResponseTypes)
+
+	const familyQuery = `query($space:UUID!,$families:[String!]){
+  spacePosts(space:$space,responseKinds:$families){edges{node{id}}}
+ }`
+	for _, test := range []struct {
+		name     string
+		families []string
+		ids      []uuid.UUID
+	}{
+		{"mixed families", []string{"text", "document", "document"}, []uuid.UUID{board, document}},
+		{"unrelated valid kind", []string{"event"}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var result struct {
+				SpacePosts struct {
+					Edges []struct{ Node struct{ ID uuid.UUID } }
+				}
+			}
+			require.Empty(t, f.call(t, f.admin, familyQuery, map[string]any{"space": f.space, "families": test.families}, &result))
+			ids := make([]uuid.UUID, 0, len(result.SpacePosts.Edges))
+			for _, edge := range result.SpacePosts.Edges {
+				ids = append(ids, edge.Node.ID)
+			}
+			require.ElementsMatch(t, test.ids, ids)
+		})
+	}
 }

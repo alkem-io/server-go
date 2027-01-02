@@ -36,22 +36,22 @@ WITH requests AS MATERIALIZED (
      AND f.fact_id='board_framing' AND (f.value).string_value='form'))) OFFSET 0
  ) p
 ), candidates AS MATERIALIZED (
- SELECT r.key,feed.id, feed.parent_id, feed.created_at, feed.sort_order, feed.content_kind, feed.allowed_response_types, feed.stage_id, feed.published_at, feed.response_policy, feed.response_defaults, feed.settings, feed.updated_at,feed.created_at AS activity
+ SELECT r.key,feed.id, feed.parent_id, feed.created_at, feed.sort_order, feed.content_kind, feed.allowed_response_types, feed.stage_id, feed.published_at, feed.response_defaults, feed.settings, feed.updated_at,feed.created_at AS activity
  FROM requests r
  CROSS JOIN LATERAL (
   -- A named stage supplies the post keys. Check those posts still belong to the requested space.
   SELECT e.id,e.parent_id,e.created_at,p.sort_order,p.content_kind,p.allowed_response_types,p.stage_id,
-   p.published_at,p.response_policy,p.response_defaults,p.settings,p.updated_at
+   p.published_at,p.response_defaults,p.settings,p.updated_at
   FROM post p
   CROSS JOIN LATERAL (SELECT e.id,e.parent_id,e.created_at FROM entity e WHERE e.id=p.id AND e.parent_id=r.parent OFFSET 0) e
   WHERE r.stage IS NOT NULL AND p.stage_id=r.stage
    AND (r.channel='' OR (p.content_kind='form_response')=(r.channel='SUBMISSIONS'))
   UNION ALL
   SELECT e.id,e.parent_id,e.created_at,p.sort_order,p.content_kind,p.allowed_response_types,p.stage_id,
-   p.published_at,p.response_policy,p.response_defaults,p.settings,p.updated_at
+   p.published_at,p.response_defaults,p.settings,p.updated_at
   FROM entity e
   CROSS JOIN LATERAL (
-   SELECT p.sort_order,p.content_kind,p.allowed_response_types,p.stage_id,p.published_at,p.response_policy,p.response_defaults,p.settings,p.updated_at
+   SELECT p.sort_order,p.content_kind,p.allowed_response_types,p.stage_id,p.published_at,p.response_defaults,p.settings,p.updated_at
    FROM post p WHERE p.id=e.id OFFSET 0
   ) p
   WHERE r.stage IS NULL AND e.parent_id=r.parent AND e.entity_type='post'
@@ -101,7 +101,7 @@ WITH requests AS MATERIALIZED (
  SELECT target AS origin,array_agg(privilege ORDER BY privilege::text) AS privileges
  FROM authorization_answers WHERE allowed GROUP BY target
 ), readable AS MATERIALIZED (
- SELECT c.key, c.id, c.parent_id, c.created_at, c.sort_order, c.content_kind, c.allowed_response_types, c.stage_id, c.published_at, c.response_policy, c.response_defaults, c.settings, c.updated_at, c.activity FROM candidates c JOIN grants g ON g.origin=c.id AND 'READ'=ANY(g.privileges)
+ SELECT c.key, c.id, c.parent_id, c.created_at, c.sort_order, c.content_kind, c.allowed_response_types, c.stage_id, c.published_at, c.response_defaults, c.settings, c.updated_at, c.activity FROM candidates c JOIN grants g ON g.origin=c.id AND 'READ'=ANY(g.privileges)
  JOIN requests r ON r.key=c.key
  WHERE r.parent IS NULL OR EXISTS(SELECT 1 FROM grants owner_grant WHERE owner_grant.origin=r.parent AND 'READ'=ANY(owner_grant.privileges))
 ), tag_counts AS MATERIALIZED (
@@ -111,12 +111,12 @@ WITH requests AS MATERIALIZED (
  JOIN grants g ON g.origin=t.id AND 'READ'=ANY(g.privileges)
  GROUP BY t.key
 ), ranked AS MATERIALIZED (
- SELECT c.key, c.id, c.parent_id, c.created_at, c.sort_order, c.content_kind, c.allowed_response_types, c.stage_id, c.published_at, c.response_policy, c.response_defaults, c.settings, c.updated_at, c.activity,row_number() OVER (PARTITION BY c.key ORDER BY
+ SELECT c.key, c.id, c.parent_id, c.created_at, c.sort_order, c.content_kind, c.allowed_response_types, c.stage_id, c.published_at, c.response_defaults, c.settings, c.updated_at, c.activity,row_number() OVER (PARTITION BY c.key ORDER BY
  c.sort_order,c.id) AS rank
  FROM readable c JOIN requests r ON r.key=c.key
  WHERE r.after_id='00000000-0000-0000-0000-000000000000'::uuid OR (c.sort_order,c.id)>(r.after_sort_order,r.after_id)
 ), served AS MATERIALIZED (
- SELECT c.key, c.id, c.parent_id, c.created_at, c.sort_order, c.content_kind, c.allowed_response_types, c.stage_id, c.published_at, c.response_policy, c.response_defaults, c.settings, c.updated_at, c.activity, c.rank,false AS task
+ SELECT c.key, c.id, c.parent_id, c.created_at, c.sort_order, c.content_kind, c.allowed_response_types, c.stage_id, c.published_at, c.response_defaults, c.settings, c.updated_at, c.activity, c.rank,false AS task
  FROM ranked c JOIN requests r ON r.key=c.key AND c.rank<=r.first+1
 ), served_state AS MATERIALIZED (
  SELECT p.id,(f.value).string_value AS status FROM (SELECT DISTINCT id FROM served) p
@@ -158,7 +158,6 @@ SELECT r.key,(r.parent IS NULL OR EXISTS(SELECT FROM grants g WHERE g.origin=r.p
  c.id,COALESCE(c.task,false)::boolean AS task,c.parent_id,
  COALESCE(ps.space_id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS space_id,
  c.created_at,COALESCE(c.activity,'epoch'::timestamptz)::timestamptz AS activity,c.content_kind,c.allowed_response_types,c.sort_order,c.published_at,
- CASE WHEN item.kind='base' THEN c.response_policy END::jsonb AS response_policy,
  CASE WHEN item.kind='base' THEN c.response_defaults END::jsonb AS response_defaults,
  CASE WHEN item.kind='base' THEN c.settings END::jsonb AS settings,
  COALESCE(c.updated_at,'epoch'::timestamptz)::timestamptz AS updated_at,COALESCE(state.status,'')::text AS status,
@@ -211,7 +210,6 @@ type ReadManualPostFeedRow struct {
 	AllowedResponseTypes []string
 	SortOrder            *int32
 	PublishedAt          *time.Time
-	ResponsePolicy       []byte
 	ResponseDefaults     []byte
 	Settings             []byte
 	UpdatedAt            time.Time
@@ -269,7 +267,6 @@ func (q *Queries) ReadManualPostFeed(ctx context.Context, arg ReadManualPostFeed
 			&i.AllowedResponseTypes,
 			&i.SortOrder,
 			&i.PublishedAt,
-			&i.ResponsePolicy,
 			&i.ResponseDefaults,
 			&i.Settings,
 			&i.UpdatedAt,
@@ -318,8 +315,9 @@ WITH requests AS MATERIALIZED (
  (b.batch[input.position]).after_created_at::timestamptz AS after_created_at,
  (b.batch[input.position]).after_last_message_at::timestamptz AS after_last_message_at,
  COALESCE(($6::text[])[input.position],'') AS channel,
+ string_to_array(($7::text[])[input.position],',') AS response_types,
  input.ordinality::bigint AS position
- FROM (SELECT $7::public.post_read_batch AS batch) b
+ FROM (SELECT $8::public.post_read_batch AS batch) b
  CROSS JOIN LATERAL generate_subscripts(b.batch,1) WITH ORDINALITY input(position,ordinality)
 ), submissions AS MATERIALIZED (
  SELECT p.id FROM (SELECT DISTINCT parent FROM requests WHERE channel='SUBMISSIONS') r
@@ -344,9 +342,7 @@ WITH requests AS MATERIALIZED (
  AND (r.channel='' OR (p.content_kind='form_response')=(r.channel='SUBMISSIONS'))
  AND (r.channel<>'SUBMISSIONS' OR r.parent IN (SELECT id FROM submissions))
  AND (r.response_kinds IS NULL
-  OR EXISTS(SELECT FROM unnest(p.allowed_response_types) t(token) WHERE
-   (CASE t.token WHEN 'post' THEN 'text' WHEN 'link' THEN 'link' WHEN 'task' THEN 'task'
-    WHEN 'whiteboard' THEN 'document' WHEN 'memo' THEN 'document' WHEN 'collabora_document' THEN 'document' END)::public.authz_entity_kind=ANY(r.response_kinds))
+  OR p.allowed_response_types&&r.response_types
   OR ('form_response'=ANY(r.response_kinds) AND (p.content_kind='form' OR
    (p.content_kind='task_board' AND EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=e.id AND f.fact_id='board_framing' AND (f.value).string_value='form')))))
  AND (NOT r.mine OR e.created_by=bound_actor())
@@ -363,8 +359,8 @@ WITH requests AS MATERIALIZED (
   FROM post p WHERE p.id=child.id OFFSET 0
  ) p
  -- With neither selection the parent gate skips the child lookup.
- WHERE ($8::boolean OR ($9::boolean AND c.content_kind='task_board'))
-   AND ($8::boolean OR p.ordinary)
+ WHERE ($9::boolean OR ($10::boolean AND c.content_kind='task_board'))
+   AND ($9::boolean OR p.ordinary)
 ), targets AS MATERIALIZED (
  SELECT id FROM candidates
  UNION SELECT parent FROM requests WHERE parent IS NOT NULL
@@ -406,7 +402,7 @@ WITH requests AS MATERIALIZED (
  FROM ranked c JOIN requests r ON r.key=c.key AND c.rank<=r.first
  JOIN children t ON t.parent_id=c.id
  JOIN grants g ON g.origin=t.id AND 'READ'=ANY(g.privileges)
- WHERE $9::boolean AND c.content_kind='task_board' AND t.ordinary
+ WHERE $10::boolean AND c.content_kind='task_board' AND t.ordinary
 ), served_state AS MATERIALIZED (
  SELECT p.id,(f.value).string_value AS status FROM (SELECT DISTINCT id FROM served) p
  LEFT JOIN LATERAL (SELECT value FROM entity_fact WHERE entity_id=p.id AND fact_id='draft_filter' OFFSET 0) f ON true
@@ -416,10 +412,10 @@ WITH requests AS MATERIALIZED (
   SELECT ROW(c.id,p.privilege)::public.authz_demand
   FROM served c JOIN requests r ON r.key=c.key AND c.rank<=r.first
   CROSS JOIN LATERAL unnest(CASE
-   WHEN CASE WHEN c.task THEN $10::boolean ELSE $11::boolean END
+   WHEN CASE WHEN c.task THEN $11::boolean ELSE $12::boolean END
     THEN enum_range(NULL::public.authz_privilege)
-   WHEN c.task THEN $12::text[]::public.authz_privilege[]
-   ELSE $13::text[]::public.authz_privilege[] END) p(privilege)
+   WHEN c.task THEN $13::text[]::public.authz_privilege[]
+   ELSE $14::text[]::public.authz_privilege[] END) p(privilege)
   WHERE p.privilege<>'READ'
   UNION SELECT ROW(c.id,t.privilege)::public.authz_demand
    FROM served c JOIN requests r ON r.key=c.key AND c.rank<=r.first JOIN served_state s ON s.id=c.id
@@ -437,7 +433,7 @@ WITH requests AS MATERIALIZED (
  ) r GROUP BY r.id
 ), column_posts AS MATERIALIZED (
  SELECT array_agg(DISTINCT id) AS ids FROM served WHERE content_kind='task_board'
- HAVING $14::boolean AND count(*)>0
+ HAVING $15::boolean AND count(*)>0
 ), board_sets AS MATERIALIZED (
  -- Read the selected boards' stage sets once. An unselected columns field leaves the lookup without input.
  SELECT cs.owner_entity_id,cs.id,cs.settings FROM column_posts p
@@ -451,7 +447,7 @@ WITH requests AS MATERIALIZED (
  SELECT child.parent_id,count(*) FILTER(WHERE child.ordinary) AS ordinary,
   count(*) FILTER(WHERE NOT child.ordinary) AS submissions
  FROM children child JOIN grants g ON g.origin=child.id AND 'READ'=ANY(g.privileges)
- WHERE $8::boolean
+ WHERE $9::boolean
  GROUP BY child.parent_id
 ), totals AS (
  SELECT key,count(*) AS total FROM readable GROUP BY key
@@ -462,7 +458,6 @@ SELECT r.key,(r.parent IS NULL OR EXISTS(SELECT FROM grants g WHERE g.origin=r.p
  c.id,COALESCE(c.task,false)::boolean AS task,c.parent_id,
  COALESCE(entity_space(p.id),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS space_id,
  c.created_at,COALESCE(c.activity,'epoch'::timestamptz)::timestamptz AS activity,c.content_kind,p.allowed_response_types,c.sort_order,p.published_at,
- CASE WHEN item.kind='base' THEN p.response_policy END::jsonb AS response_policy,
  CASE WHEN item.kind='base' THEN p.response_defaults END::jsonb AS response_defaults,
  CASE WHEN item.kind='base' THEN p.settings END::jsonb AS settings,
  COALESCE(p.updated_at,'epoch'::timestamptz)::timestamptz AS updated_at,COALESCE(state.status,'')::text AS status,
@@ -513,6 +508,7 @@ type ReadPostsParams struct {
 	IncludeTaskEvents       bool
 	IncludeLinks            bool
 	Channels                []string
+	ResponseTypes           []string
 	Requests                interface{}
 	IncludeResponseCount    bool
 	IncludeTasks            bool
@@ -538,7 +534,6 @@ type ReadPostsRow struct {
 	AllowedResponseTypes []string
 	SortOrder            *int32
 	PublishedAt          *time.Time
-	ResponsePolicy       []byte
 	ResponseDefaults     []byte
 	Settings             []byte
 	UpdatedAt            time.Time
@@ -574,6 +569,7 @@ func (q *Queries) ReadPosts(ctx context.Context, arg ReadPostsParams) ([]ReadPos
 		arg.IncludeTaskEvents,
 		arg.IncludeLinks,
 		arg.Channels,
+		arg.ResponseTypes,
 		arg.Requests,
 		arg.IncludeResponseCount,
 		arg.IncludeTasks,
@@ -605,7 +601,6 @@ func (q *Queries) ReadPosts(ctx context.Context, arg ReadPostsParams) ([]ReadPos
 			&i.AllowedResponseTypes,
 			&i.SortOrder,
 			&i.PublishedAt,
-			&i.ResponsePolicy,
 			&i.ResponseDefaults,
 			&i.Settings,
 			&i.UpdatedAt,

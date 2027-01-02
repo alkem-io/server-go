@@ -94,7 +94,7 @@ func newInviteFixture(t *testing.T) *inviteFixture {
 
 // inviteUser creates a user through the real user-creation path (Creation.CreateUser) as the core service actor, and
 // states the precondition accepting an invitation reads: the user administers its own account, as the
-// importer maps legacy ACCOUNT_ADMIN.
+// legacy import mapped legacy ACCOUNT_ADMIN.
 func inviteUser(t *testing.T, pool *pgxpool.Pool, name string) (uuid.UUID, uuid.UUID) {
 	t.Helper()
 	ctx, creation, core := coreCreation(t, pool)

@@ -47,7 +47,7 @@ grep -Fxq -- "$migration" <<< "$fingerprints" || fail 'snapshot fingerprint is o
 
 echo 'restore-acc: replacing the databases'
 dc up -d --wait postgres
-dc stop $(dc config --services | grep -xE 'core|file|collaboration|dev-accounts|kratos')
+dc stop $(dc config --services | grep -xE 'core|file|collaboration|dev-accounts|kratos|hydra')
 for db in alkemio kratos; do
   sql -d postgres -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" -c "CREATE DATABASE $db"
 done
@@ -67,6 +67,8 @@ restore --use-list=/tmp/core.toc --dbname=alkemio /tmp/core.dump
 SH
 [[ $(sql -d alkemio -c "SELECT obj_description('public'::regnamespace, 'pg_namespace')") == "$migration" ]] ||
   fail 'restored schema fingerprint differs from the snapshot'
+# The snapshot's transaction IDs are those of the database it was dumped from (docs/development.md, "Restoring a database").
+"$root/deploy/advance-xid.sh" "$(dc ps -q postgres)"
 dc run -T --rm --no-deps core-migrate
 # Files are served from this stack's storage volume.
 sql -d alkemio <<'SQL'

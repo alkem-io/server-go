@@ -121,8 +121,8 @@ func (r stageWrites) DeleteChoices(ctx context.Context, set uuid.UUID, ids []uui
 	return mapErr(r.q.DeleteWriteChoices(ctx, sqlc.DeleteWriteChoicesParams{SetID: set, Ids: ids}))
 }
 
-func (r stageWrites) ReorderChoices(ctx context.Context, set uuid.UUID, ids, sidebarSources []uuid.UUID) error {
-	return mapErr(r.q.ReorderWriteChoices(ctx, sqlc.ReorderWriteChoicesParams{SetID: set, Ids: ids, SidebarSources: sidebarSources}))
+func (r stageWrites) ReorderChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID, subspace bool) error {
+	return mapErr(r.q.ReorderWriteChoices(ctx, sqlc.ReorderWriteChoicesParams{SetID: set, Ids: ids, Subspace: subspace}))
 }
 
 func (r stageWrites) Reflow(ctx context.Context, source, destination uuid.UUID) ([]uuid.UUID, error) {

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -68,6 +69,44 @@ func TestMatrixRequestLimitIsRequiredWithoutAnEnableFlag(t *testing.T) {
 	cfg, err = LoadCore()
 	require.NoError(t, err)
 	require.Equal(t, "[::1]:8448", cfg.Matrix.ServerName)
+}
+
+// The sync reads' database slots run from half the pool, rounded up, to one less than it, or 1 for a pool of 1, and
+// default to the upper bound. A value outside the range stops startup and is never clamped.
+func TestMatrixSyncDBSlotsStayWithinThePool(t *testing.T) {
+	for _, tc := range []struct {
+		pool, lower, upper int
+	}{{1, 1, 1}, {2, 1, 1}, {3, 2, 2}, {16, 8, 15}} {
+		t.Setenv("MATRIX_SYNC_DB_SLOTS", "")
+		require.NoError(t, os.Unsetenv("MATRIX_SYNC_DB_SLOTS"))
+		slots, err := syncDBSlots(&Inputs{}, tc.pool)
+		require.NoError(t, err)
+		require.Equal(t, tc.upper, slots, "pool %d defaults to its upper bound", tc.pool)
+		for _, ok := range []int{tc.lower, tc.upper} {
+			t.Setenv("MATRIX_SYNC_DB_SLOTS", strconv.Itoa(ok))
+			slots, err := syncDBSlots(&Inputs{}, tc.pool)
+			require.NoError(t, err)
+			require.Equal(t, ok, slots)
+		}
+		for _, refused := range []int{tc.lower - 1, tc.upper + 1} {
+			t.Setenv("MATRIX_SYNC_DB_SLOTS", strconv.Itoa(refused))
+			_, err := syncDBSlots(&Inputs{}, tc.pool)
+			require.ErrorContains(t, err, "MATRIX_SYNC_DB_SLOTS", "pool %d refuses %d", tc.pool, refused)
+		}
+	}
+	spacesCoreEnvironment(t)
+	matrixEnvironment(t)
+	t.Setenv("DATABASE_POOL_MAX", "16")
+	t.Setenv("MATRIX_SYNC_DB_SLOTS", "7")
+	_, err := LoadCore()
+	require.ErrorContains(t, err, "MATRIX_SYNC_DB_SLOTS must be from 8 to 15", "Core refuses to start below the range")
+	t.Setenv("MATRIX_SYNC_DB_SLOTS", "many")
+	_, err = LoadCore()
+	require.ErrorContains(t, err, "MATRIX_SYNC_DB_SLOTS")
+	require.NoError(t, os.Unsetenv("MATRIX_SYNC_DB_SLOTS"))
+	cfg, err := LoadCore()
+	require.NoError(t, err)
+	require.Equal(t, 15, cfg.Matrix.Sync.DBSlots)
 }
 
 // A malformed sync duration is refused at load even before identity decides whether the sync runtime is required.

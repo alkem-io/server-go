@@ -2098,7 +2098,7 @@ BEGIN
  RAISE EXCEPTION 'rollback fixture' USING ERRCODE='P0099';
 EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL; END $$;
 -- A credential carries only a role credential_allowed_role declares for its resource type (and parent
--- type); any actor kind may hold it. The holders trigger refuses an insert (AKR01), and the importer, which disables both triggers, counts its load with the same predicate and fails closed.
+-- type); any actor kind may hold it. The holders trigger refuses an insert (AKR01), and the legacy import, which disabled both triggers, counted its load with the same predicate and failed closed.
 -- Outbox delivery is code, not a declared value; every outbox kind requires authoring.
 DO $$ DECLARE id_ uuid:=platform_id(); original_ text; value_ text;
 BEGIN
@@ -2652,7 +2652,7 @@ BEGIN
    VALUES(s0,sha256(('profile-slot-'||i)::bytea),'image/png',1,x.slot,a,jsonb_build_object('format','image/png','format_version',1)) RETURNING id INTO f;
   INSERT INTO slot_files VALUES(x.slot,f);
  END LOOP;
- -- as the app writes them: the slot reference and the file's owner in one transaction (the importer the same)
+ -- as the app writes them: the slot reference and the file's owner in one transaction (the legacy import the same)
  UPDATE profile SET avatar_file_id=(SELECT file FROM slot_files WHERE slot='avatar'),banner_file_id=(SELECT file FROM slot_files WHERE slot='banner'),
   banner_wide_file_id=(SELECT file FROM slot_files WHERE slot='banner_wide'),card_file_id=(SELECT file FROM slot_files WHERE slot='card')
   WHERE entity_id=s0;
@@ -4501,7 +4501,7 @@ BEGIN
 END $$;
 ROLLBACK;
 
--- The factory and importer share the declared lifecycle.
+-- The factory and the legacy import share the declared lifecycle.
 BEGIN;
 DO $$
 DECLARE req uuid:=uuidv7();

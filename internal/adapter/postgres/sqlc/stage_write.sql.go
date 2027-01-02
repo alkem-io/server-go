@@ -316,22 +316,24 @@ func (q *Queries) RemoveActorChoices(ctx context.Context, arg RemoveActorChoices
 
 const ReorderWriteChoices = `-- name: ReorderWriteChoices :exec
 UPDATE choice c SET sort_order=(o.position-1)::integer,
- settings=CASE WHEN source.id IS NULL THEN c.settings WHEN source.settings->'sidebar' IS NULL THEN c.settings-'sidebar'
-               ELSE jsonb_set(c.settings,'{sidebar}',source.settings->'sidebar') END
-FROM unnest($2::uuid[]) WITH ORDINALITY o(id,position)
-LEFT JOIN choice source ON source.id=($3::uuid[])[o.position] AND source.choice_set_id=$1::uuid
-WHERE c.id=o.id AND c.choice_set_id=$1::uuid
- AND (c.sort_order<>(o.position-1) OR (source.id IS NOT NULL AND c.settings->'sidebar' IS DISTINCT FROM source.settings->'sidebar'))
+ settings=CASE WHEN NOT $1::boolean THEN c.settings WHEN o.sidebar IS NULL THEN c.settings-'sidebar'
+               ELSE jsonb_set(c.settings,'{sidebar}',o.sidebar) END
+FROM ROWS FROM(unnest($3::uuid[]),unnest((SELECT array_agg(r.settings->'sidebar' ORDER BY r.sort_order,r.id) FROM choice r
+  WHERE $1::boolean AND r.choice_set_id=$2::uuid))) WITH ORDINALITY o(id,sidebar,position)
+WHERE c.id=o.id AND c.choice_set_id=$2::uuid
+ AND (c.sort_order<>(o.position-1) OR ($1::boolean AND c.settings->'sidebar' IS DISTINCT FROM o.sidebar))
 `
 
 type ReorderWriteChoicesParams struct {
-	SetID          uuid.UUID
-	Ids            []uuid.UUID
-	SidebarSources []uuid.UUID
+	Subspace bool
+	SetID    uuid.UUID
+	Ids      []uuid.UUID
 }
 
+// A subspace's sidebars belong to ranks: position k takes the sidebar of the phase at rank k as this statement reads the set,
+// so a reorder committed after the caller read the phases still leaves each rank its own sidebar.
 func (q *Queries) ReorderWriteChoices(ctx context.Context, arg ReorderWriteChoicesParams) error {
-	_, err := q.db.Exec(ctx, ReorderWriteChoices, arg.SetID, arg.Ids, arg.SidebarSources)
+	_, err := q.db.Exec(ctx, ReorderWriteChoices, arg.Subspace, arg.SetID, arg.Ids)
 	return err
 }
 

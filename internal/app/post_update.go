@@ -435,7 +435,7 @@ func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationReposi
 		if err != nil {
 			return err
 		}
-		explicit, err := responseDocumentTypes(PostOrdinarySettings(framing, patch))
+		explicit, err := responseDocumentTypes(framing, patch)
 		if err != nil {
 			return err
 		}
@@ -450,12 +450,12 @@ func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationReposi
 	if err != nil {
 		return err
 	}
-	previous, err := responseDocumentTypes(PostOrdinarySettings(framing, state.ResponsePolicy))
+	previous, err := responseDocumentTypes(framing, state.ResponsePolicy)
 	if err != nil {
 		return err
 	}
 	currentOrdinary := PostOrdinarySettings(framing, stored)
-	restriction, _ := responseDocumentTypes(currentOrdinary)
+	restriction, _ := responseDocumentTypes(framing, stored)
 	subsetChanged := !slices.Equal(previous, restriction)
 	if !state.Authoring && subsetChanged {
 		return errPostImmutableResponses
