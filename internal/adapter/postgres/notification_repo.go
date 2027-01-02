@@ -109,7 +109,7 @@ type notificationDraft struct {
 }
 
 func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.OutboxEvent, origin string, occurredAt time.Time, fixedEmail bool, purposeFilter string) ([]sqlc.NotificationRecipientDecisionsRow, map[uuid.UUID]notificationPurposePlan, error) {
-	purposes, err := s.q.NotificationEventPurposes(ctx, event.Kind)
+	purposes, err := s.q.NotificationEventPurposes(ctx, s.registry.notificationSources[event.Kind])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -127,11 +127,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	}
 	plans := make(map[uuid.UUID]notificationPurposePlan, len(purposes))
 	decisions := make(map[uuid.UUID]kind.PushActions)
-	type selector struct {
-		PurposeID uuid.UUID `json:"purpose_id"`
-		kind.NotificationAudience
-	}
-	selectors := make([]selector, 0, len(purposes))
+	keys := make([]audienceKey, 0, len(purposes))
 	reads := s.notificationReads()
 	reads.OccurredAt = occurredAt
 	for _, purpose := range purposes {
@@ -152,17 +148,60 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 		plan.Name = purpose.Name
 		plan.SupportFallback = plan.SupportFallback && audience.FallbackToSupport
 		plans[purpose.ID] = plan
-		selectors = append(selectors, selector{purpose.ID, audience})
+		keys = appendAudienceKeys(keys, purpose.ID, audience, s.registry.audienceTypes)
 	}
-	selectorsJSON, _ := json.Marshal(selectors)
+	keysJSON, _ := json.Marshal(keys)
 	rows, err := s.q.NotificationRecipientDecisions(ctx, sqlc.NotificationRecipientDecisionsParams{
-		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
+		Keys: keysJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	rows, err = s.ruledRecipients(ctx, rows, plans)
 	return rows, plans, err
+}
+
+// audienceKey is one row of a purpose's audience as NotificationRecipientDecisions reads it: a named recipient, a role
+// on a resource or an entity type an audience names, carrying the purpose's filters.
+type audienceKey struct {
+	PurposeID uuid.UUID   `json:"purpose_id"`
+	Kind      string      `json:"kind"`
+	ID        *uuid.UUID  `json:"id,omitempty"`
+	Name      string      `json:"name,omitempty"`
+	Scope     string      `json:"scope,omitempty"`
+	ActorType string      `json:"actor_type,omitempty"`
+	OnlyActor *uuid.UUID  `json:"only_actor,omitempty"`
+	Excluded  []uuid.UUID `json:"excluded"` // never null: the statement tests membership in it
+}
+
+func appendAudienceKeys(keys []audienceKey, purpose uuid.UUID, a kind.NotificationAudience, audienceTypes map[string][]string) []audienceKey {
+	key := audienceKey{PurposeID: purpose, Scope: a.ResourceType, ActorType: a.ActorType, OnlyActor: a.OnlyActor,
+		Excluded: append([]uuid.UUID{}, a.ExcludeOthers...)}
+	if a.Exclude != nil {
+		key.Excluded = append(key.Excluded, *a.Exclude)
+	}
+	add := func(source string, id *uuid.UUID, name string) {
+		key.Kind, key.ID, key.Name = source, id, name
+		keys = append(keys, key)
+	}
+	for _, id := range a.Recipients {
+		add("named", &id, "")
+	}
+	resources := slices.Clone(a.ResourceIDs)
+	if a.ResourceID != nil {
+		resources = append(resources, *a.ResourceID)
+	}
+	for _, resource := range resources {
+		for _, role := range a.Roles {
+			add("role", &resource, string(role))
+		}
+	}
+	for _, audience := range a.Audiences {
+		for _, entityType := range audienceTypes[audience] {
+			add("audience", nil, entityType)
+		}
+	}
+	return keys
 }
 
 // ruledRecipients keeps, of each purpose about a chat event, the recipients whose push rules notify them of it (#375).

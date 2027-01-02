@@ -53,23 +53,23 @@ type NotificationReads struct {
 }
 
 type NotificationAudience struct {
-	Push        *ChatPush         `json:"-"`
-	Recipients  []uuid.UUID       `json:"recipients,omitempty"`
-	ResourceID  *uuid.UUID        `json:"resource_id,omitempty"`
-	Roles       []credential.Role `json:"roles,omitempty"`
-	Audiences   []string          `json:"audiences,omitempty"`
-	ReplaceKey  *uuid.UUID        `json:"-"`
-	Exclude     *uuid.UUID        `json:"exclude,omitempty"`
-	ActorType   string            `json:"actor_type,omitempty"`
-	ExcludePush *uuid.UUID        `json:"-"`
+	Push        *ChatPush
+	Recipients  []uuid.UUID
+	ResourceID  *uuid.UUID
+	Roles       []credential.Role
+	Audiences   []string
+	ReplaceKey  *uuid.UUID
+	Exclude     *uuid.UUID
+	ActorType   string
+	ExcludePush *uuid.UUID
 
-	OnlyActor         *uuid.UUID  `json:"only_actor,omitempty"`
-	ExcludeOthers     []uuid.UUID `json:"exclude_others,omitempty"`
-	ResourceIDs       []uuid.UUID `json:"resource_ids,omitempty"`
-	ResourceType      string      `json:"resource_type,omitempty"`
-	FallbackToSupport bool        `json:"-"`
-	NoEmail           bool        `json:"-"`
-	NoPush            bool        `json:"-"`
+	OnlyActor         *uuid.UUID
+	ExcludeOthers     []uuid.UUID
+	ResourceIDs       []uuid.UUID
+	ResourceType      string
+	FallbackToSupport bool
+	NoEmail           bool
+	NoPush            bool
 }
 
 func recipientsNamed(ids ...uuid.UUID) NotificationAudience {

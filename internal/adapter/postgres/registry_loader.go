@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
@@ -50,6 +51,10 @@ type RegistryData struct {
 	referenceSources map[string][]selfReferenceSource
 
 	notificationPurposes []app.NotificationPurpose
+	// notificationSources holds each source kind's purpose ids, whose options intake reads by key for each fact, and
+	// audienceTypes the entity types each authorization audience names, which an audience notification reaches.
+	notificationSources map[string][]uuid.UUID
+	audienceTypes       map[string][]string
 	// deliveryAge is the longest event lifetime: an event's message expires one lifetime after the event was written,
 	// before any delivery written for it is that old, so a delivery older than this is no longer needed.
 	deliveryAge time.Duration
@@ -109,7 +114,7 @@ func loadRegistry(ctx context.Context, q pgscope.Unbound, mirror kind.Mirror, co
 	if err != nil {
 		return RegistryData{}, fmt.Errorf("registry: load attribute_type: %w", err)
 	}
-	schemas, purposes, err := compileRegistryAttributes(attrTypes)
+	schemas, purposes, sources, err := compileRegistryAttributes(attrTypes)
 	if err != nil {
 		return RegistryData{}, fmt.Errorf("registry: %w", err)
 	}
@@ -138,7 +143,7 @@ func loadRegistry(ctx context.Context, q pgscope.Unbound, mirror kind.Mirror, co
 		registry.ProducerKinds = append(registry.ProducerKinds, engine.Subject)
 	}
 
-	registry.Schemas, registry.notificationPurposes = schemas, purposes
+	registry.Schemas, registry.notificationPurposes, registry.notificationSources = schemas, purposes, sources
 	if err := registry.loadEntityDeclarations(ctx, q); err != nil {
 		return RegistryData{}, err
 	}
@@ -185,7 +190,11 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 	r.actorTypes = make(map[string]bool)
 	r.inviteeTypes = make(map[string]bool)
 	r.adminActorKinds = make(map[app.AuthorizationEntityType]app.AuthorizationPrivilege)
+	r.audienceTypes = make(map[string][]string)
 	for _, row := range types {
+		for _, audience := range row.Audiences {
+			r.audienceTypes[audience] = append(r.audienceTypes[audience], string(row.EntityType))
+		}
 		entityType := app.AuthorizationEntityType(row.EntityType)
 		policy := r.fieldPolicy[entityType]
 		if row.Field != "" {
@@ -462,10 +471,11 @@ func parseActivityRetention(raw json.RawMessage) (*int64, error) {
 	return &seconds, nil
 }
 
-func compileRegistryAttributes(attrTypes []sqlc.LoadRegistryAttributeTypesRow) (*kind.Schemas, []app.NotificationPurpose, error) {
+func compileRegistryAttributes(attrTypes []sqlc.LoadRegistryAttributeTypesRow) (*kind.Schemas, []app.NotificationPurpose, map[string][]uuid.UUID, error) {
 	schemaRows := map[string][]byte{}
 	inputRefs := map[string]json.RawMessage{}
 	var purposes []app.NotificationPurpose
+	sources := map[string][]uuid.UUID{}
 	for _, a := range attrTypes {
 		if a.ValueSchema != nil {
 			schemaRows[a.Namespace+"/"+a.Name] = a.ValueSchema
@@ -474,20 +484,26 @@ func compileRegistryAttributes(attrTypes []sqlc.LoadRegistryAttributeTypesRow) (
 			inputRefs[a.Namespace+"/"+a.Name] = a.InputSchemaRef
 		}
 		if a.Kind == "notification" {
-			purpose := app.NotificationPurpose{ID: a.ID, Name: a.Name}
+			purpose := struct {
+				app.NotificationPurpose
+				SourceKinds []string `json:"source_kinds"`
+			}{NotificationPurpose: app.NotificationPurpose{ID: a.ID, Name: a.Name}}
 			if err := json.Unmarshal(a.NotificationOptions, &purpose); err != nil {
-				return nil, nil, fmt.Errorf("notification purpose %s.%s: %w", a.Namespace, a.Name, err)
+				return nil, nil, nil, fmt.Errorf("notification purpose %s.%s: %w", a.Namespace, a.Name, err)
 			}
-			purposes = append(purposes, purpose)
+			purposes = append(purposes, purpose.NotificationPurpose)
+			for _, source := range purpose.SourceKinds {
+				sources[source] = append(sources[source], a.ID)
+			}
 		}
 	}
 	schemas, err := kind.CompileSchemas(schemaRows)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := schemas.ResolveInputRefs(inputRefs); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	return schemas, purposes, nil
+	return schemas, purposes, sources, nil
 }
