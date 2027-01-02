@@ -2528,6 +2528,8 @@ CREATE INDEX idx_message_media_scope ON message(scope_id) WHERE media_locator_id
 CREATE INDEX idx_message_scope_tx ON message(scope_id,tx);
 CREATE INDEX idx_message_room_state ON message(scope_id,kind_id,state_key,origin_server_ts DESC)
   WHERE owner_actor_id IS NULL AND state_key IS NOT NULL;
+-- A ban names its actor after the role is gone: a write that changes the actor's face marks the rooms that ban them (#22).
+CREATE INDEX idx_message_member_ban ON message(state_key,kind_id) WHERE owner_actor_id IS NULL AND payload->>'membership'='ban';
 -- A message's newest edit, reactions and redactions are read by (relation, kind), newest first.
 CREATE INDEX idx_message_relation ON message(relation_id,relation_kind,origin_server_ts) WHERE relation_id IS NOT NULL;
 CREATE INDEX idx_message_root ON message(reply_root_id,origin_server_ts) WHERE reply_root_id IS NOT NULL;

@@ -1019,7 +1019,8 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 			err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
 				AND wait_event_type='Lock'
 				AND (query LIKE '%NativeSyncConversationTimeline%' OR query LIKE '%NativeSyncConversationLeaves%' OR query LIKE '%NativeSyncChangedRooms%'
-				 OR query LIKE '%NativeSyncConversationRooms%' OR query LIKE '%NativeProjectedNodes%' OR query LIKE '%NativeRosterCandidates%'))`).Scan(&waiting)
+				 OR query LIKE '%NativeSyncConversationRooms%' OR query LIKE '%NativeProjectedNodes%' OR query LIKE '%NativeRosterCandidates%'
+				 OR query LIKE '%NativeSyncConversationScope%'))`).Scan(&waiting)
 			return err == nil && waiting
 		}, 2*time.Second, 10*time.Millisecond)
 		sid, valid := middleware.VerifySessionCookie(peerCookie.Value, sc.Key)
@@ -2306,14 +2307,24 @@ func testMatrixForumScope(t *testing.T, pool *pgxpool.Pool, memberCookie *http.C
 		for _, node := range nodes {
 			require.Contains(t, rooms.Join, node.ID)
 		}
-		sliding := request(t, "POST", "/unstable/org.matrix.simplified_msc3575/sync",
-			fmt.Sprintf(`{"io.alkemio.rooms":%s,"room_subscriptions":{%q:{"required_state":[["m.room.create",""],["m.space.child","*"]]}}}`, named, forumID),
-			memberCookie, http.StatusOK)
+		body := fmt.Sprintf(`{"io.alkemio.rooms":%s,"room_subscriptions":{%q:{"required_state":[["m.room.create",""],["m.space.child","*"]]}}}`,
+			named, forumID)
+		const slidingPath = "/unstable/org.matrix.simplified_msc3575/sync"
+		sliding := request(t, "POST", slidingPath, body, memberCookie, http.StatusOK)
 		var window map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(sliding["rooms"], &window))
 		require.Len(t, window, 1)
 		require.Contains(t, string(window[forumID]), `"type":"m.space.child"`)
-		require.NotEmpty(t, convJSONString(t, sliding["pos"]))
+		pos := convJSONString(t, sliding["pos"])
+		require.NotEmpty(t, pos)
+		// The forum is read on every poll, being outside the kept conversations: unchanged, it is not sent again, or every
+		// long poll of a client subscribed to it would answer at once.
+		again := request(t, "POST", slidingPath+"?timeout=1000&pos="+url.QueryEscape(pos), body, memberCookie, http.StatusOK)
+		var idle map[string]json.RawMessage
+		if raw := again["rooms"]; len(raw) != 0 {
+			require.NoError(t, json.Unmarshal(raw, &idle))
+		}
+		require.Empty(t, idle, "an unchanged subscribed forum is not sent again, so the long poll waits for its timeout")
 	})
 }
 

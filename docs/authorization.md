@@ -539,7 +539,9 @@ identity, but the levels it returns are those of the actors named in the request
    adds two implications. Released migrations are never edited, and a new one takes the next number
    after the target branch's last. `make schema-check` applies the whole chain to an empty database
    and requires the result to equal `db/schema.sql`, and every seeded table to equal its row file, so
-   the migration and the row files cannot drift apart.
+   the migration and the row files cannot drift apart. A migration that changes what the rules grant in direct or
+   group rooms also marks the rooms it affects (`UPDATE room SET change_tx=pg_current_xact_id()`), so a continuing
+   sync reads them again ([Messaging and Matrix](messaging-and-matrix.md), #325).
 4. `make migrate-up MIGRATE_TIMEOUT=30s` (`cmd/tools/migrate`) applies the pending versions; each commits its SQL,
    fingerprint and version row in one transaction. The initial version installs `authz_v01_native`,
    so the database image must contain the native library. `go run ./cmd/tools/gen-migration -check`

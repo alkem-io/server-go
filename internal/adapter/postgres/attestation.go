@@ -180,7 +180,7 @@ func (s *Store) EndSigningAttempt(ctx context.Context, attempt app.SigningEnd) (
 			}
 		}
 		drop = slices.DeleteFunc(drop, func(id uuid.UUID) bool { return id == uuid.Nil })
-		if err := bound.q.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{Ids: drop}); err != nil {
+		if _, err := bound.q.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{Ids: drop}); err != nil {
 			return false, mapErr(err)
 		}
 		_, err = bound.q.DeleteFileRows(ctx, drop)

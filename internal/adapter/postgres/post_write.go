@@ -284,7 +284,7 @@ func (r *postWriteRepository) removeRetiredPostFiles(ctx context.Context, ids []
 		return mapErr(err)
 	}
 	if len(files) > 0 {
-		if err := r.t.q.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{Ids: files}); err != nil {
+		if _, err := r.t.q.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{Ids: files}); err != nil {
 			return mapErr(err)
 		}
 		if _, err := r.t.q.DeleteFileRows(ctx, files); err != nil {

@@ -278,9 +278,11 @@ SELECT f.bucket_id,f.attachment_state,
   OR EXISTS(SELECT 1 FROM attestation t WHERE t.payload_file_id=f.id))::boolean AS carried
 FROM file f WHERE f.id=sqlc.arg(id);
 
--- name: DetachFileReferences :exec
+-- name: DetachFileReferences :many
 -- Clear the file's references and its WOPI tokens before the logical file row goes. Close-time retirements
--- and an unowned preview evict only tokens, so any other owner's live reference is preserved.
+-- and an unowned preview evict only tokens, so any other owner's live reference is preserved. A Matrix avatar locator is
+-- never pointed elsewhere (trg_link_role): it goes with the avatar it names, and the statement returns its owners, whose
+-- rooms the caller marks (MarkRoomChanges, #481).
 WITH wopi_files AS MATERIALIZED (
  -- Keep the token delete on the requested key interval. ANY still selects the exact files inside it.
  SELECT array_agg(k.id ORDER BY k.id) AS ids FROM unnest(
@@ -307,9 +309,13 @@ WITH wopi_files AS MATERIALIZED (
 ),
 gallery AS (DELETE FROM gallery_item g WHERE g.file_id=ANY(sqlc.arg(ids)::uuid[]) RETURNING 1),
 previews AS (UPDATE document d SET preview_file_id=NULL,updated_at=now() WHERE d.preview_file_id=ANY(sqlc.arg(ids)::uuid[]) RETURNING 1),
-links AS (UPDATE link l SET file_id=NULL WHERE l.file_id=ANY(sqlc.arg(ids)::uuid[]) RETURNING 1)
-DELETE FROM access_tokens t USING wopi_files w
-WHERE t.file_id BETWEEN w.ids[1] AND w.ids[cardinality(w.ids)] AND t.file_id=ANY(w.ids);
+avatars AS (DELETE FROM link l WHERE l.file_id=ANY(sqlc.arg(ids)::uuid[]) AND l.role=public.link_protocol_role('mxc_avatar')
+ RETURNING l.owner_entity_id),
+links AS (UPDATE link l SET file_id=NULL WHERE l.file_id=ANY(sqlc.arg(ids)::uuid[]) AND l.role<>public.link_protocol_role('mxc_avatar')
+ RETURNING 1),
+tokens AS (DELETE FROM access_tokens t USING wopi_files w
+ WHERE t.file_id BETWEEN w.ids[1] AND w.ids[cardinality(w.ids)] AND t.file_id=ANY(w.ids) RETURNING 1)
+SELECT DISTINCT owner_entity_id::uuid AS owner FROM avatars;
 
 -- name: DeleteFileRows :one
 -- The file rows go after their references have been detached.

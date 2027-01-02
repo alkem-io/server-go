@@ -63,6 +63,24 @@ func TestSyncDeliveryReplacesOnlyTheRecordItsPositionNamed(t *testing.T) {
 	require.Contains(t, store.rows, retry.id)
 }
 
+// A read room records its peers in roster order, which follows a map; the same state must give the same hash, or a
+// sliding position whose response was lost stops resuming after a retry (#22).
+func TestSyncDeliveryHashIgnoresPeerOrder(t *testing.T) {
+	tokens, err := NewSyncTokens([]byte(strings.Repeat("k", 32)))
+	require.NoError(t, err)
+	room, a, b := uuid.New(), uuid.New(), uuid.New()
+	hash := func(peers ...uuid.UUID) string {
+		delivery := &syncDelivery{id: uuid.New()}
+		delivery.next.Rooms = []deliveredRoom{{ID: room, Peers: peers}}
+		token, err := delivery.seal(t.Context(), tokens, tokenConversationSnapshot, conversationCursor{})
+		require.NoError(t, err)
+		var position conversationCursor
+		require.NoError(t, tokens.open(token, tokenConversationSnapshot, &position))
+		return position.DeliveryHash
+	}
+	require.Equal(t, hash(a, b), hash(b, a))
+}
+
 func TestSyncDeliveryKeepsTheCursorWhenOnlyBrowserExpiryChanges(t *testing.T) {
 	ctx := t.Context()
 	tokens, err := NewSyncTokens([]byte(strings.Repeat("k", 32)))

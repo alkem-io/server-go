@@ -151,6 +151,8 @@ type ConversationSyncRead struct {
 	// KeepDelivered reads, of the rooms DeliveredMembers lists, only those with a row or a change mark Since does not
 	// show, besides the rooms not served yet and the named ones; it keeps the others as delivered (Reread, #325). It
 	// applies to a read scoped by ConversationRooms alone; any other read is a full one, refused when it names no scope.
+	// A sliding read (SelectRooms) may keep every direct and group room, held ones included, and reads a kept room
+	// again when a window selects it without Keep (#22).
 	KeepDelivered bool
 }
 
@@ -158,6 +160,7 @@ type ConversationSyncWindow struct {
 	Limit      int
 	Fresh      bool
 	FullRoster bool
+	Keep       bool // the connection holds the room as this window renders it, so a kept room needs no read (#22)
 }
 
 func (r ConversationSyncRead) TimelineLimit() int {
@@ -223,7 +226,8 @@ type ConversationSyncPage struct {
 	Left         []MessageRecord
 	Typing       map[uuid.UUID]json.RawMessage
 	// Reread lists the rooms a KeepDelivered read read again; nil after a full read. Rooms holds those first, with
-	// their room data, then the kept ones, with only their identity, direct peer and room account data.
+	// their room data, then the kept ones, with only their identity, direct peer, room account data and, for a
+	// sliding read, their delivered activity.
 	Reread map[uuid.UUID]bool
 }
 

@@ -92,13 +92,20 @@ WHERE actor_id=sqlc.arg(actor)::uuid;
 
 -- name: DropPreParkingRows :exec
 -- The actors' organisation admin notices go with their credentials: nothing would let them read those again (#24). The
--- direct and group rooms where they held a role are marked: a sync shows those members no more (#325).
+-- direct and group rooms where they held a role or where their bans name them are marked: a sync shows those members no
+-- more (#325, #22), in this statement as MarkRoomChanges would.
 WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY(sqlc.arg(actors)::uuid[])),
  notices AS (DELETE FROM notification n WHERE n.recipient_id=ANY(sqlc.arg(actors)::uuid[])
   AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT'))),
  dropped AS (DELETE FROM credential WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]) AND resource_id<>ALL(sqlc.arg(actors)::uuid[])
   RETURNING resource_id)
-UPDATE room r SET change_tx=pg_current_xact_id() FROM (SELECT DISTINCT resource_id FROM dropped) d
+UPDATE room r SET change_tx=pg_current_xact_id() FROM (
+  SELECT resource_id FROM dropped
+  UNION
+  SELECT m.scope_id FROM message m
+  WHERE m.state_key=ANY(sqlc.arg(actors)::uuid[]::text[]) AND m.owner_actor_id IS NULL AND m.payload->>'membership'='ban'
+    AND m.kind_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='member'))
+) d
 WHERE r.id=d.resource_id AND r.kind IN ('direct','group');
 
 -- name: DropParkedActorRows :exec
@@ -169,7 +176,7 @@ UPDATE membership_request SET email=NULL,answers=NULL,message=NULL
 WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]);
 
 -- name: ReadActorMessageBodies :many
-SELECT m.id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
+SELECT m.id,m.scope_id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
 FROM message m JOIN attribute_type k ON k.id=m.kind_id
 WHERE m.sender_id=ANY(sqlc.arg(actors)::uuid[]) AND k.options->>'channel'='timeline'
   AND m.payload-ARRAY['refs']<>'{}';
