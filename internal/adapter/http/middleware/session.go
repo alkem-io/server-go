@@ -37,10 +37,16 @@ func (r SessionResolver) Resolve(ctx context.Context, request *http.Request) app
 	if state != app.SessionValid {
 		return app.SessionResolution{State: state}
 	}
-	return r.resolveHandle(ctx, sid)
+	return r.resolveHandle(ctx, sid, true)
 }
 
-func (r SessionResolver) resolveHandle(ctx context.Context, handle string) app.SessionResolution {
+// Recheck resolves an admitted session again by its handle, without renewing it (#22): an open stream cannot reissue
+// the cookie, so the renewal falls to its reconnect's admission, from RenewAt on.
+func (r SessionResolver) Recheck(ctx context.Context, handle string) app.SessionResolution {
+	return r.resolveHandle(ctx, handle, false)
+}
+
+func (r SessionResolver) resolveHandle(ctx context.Context, handle string, renew bool) app.SessionResolution {
 	cfg := r.config
 	sc := cfg.Session
 	if sc == nil || handle == "" {
@@ -56,9 +62,11 @@ func (r SessionResolver) resolveHandle(ctx context.Context, handle string) app.S
 	if !sess.LiveAt(time.Now()) {
 		return app.SessionResolution{State: app.SessionInvalid}
 	}
-	sess, renewed, err := sc.extendSession(ctx, handle, sess)
-	if err != nil {
-		return sessionFailure(err)
+	renewed := false
+	if renew {
+		if sess, renewed, err = sc.extendSession(ctx, handle, sess); err != nil {
+			return sessionFailure(err)
+		}
 	}
 	now := time.Now()
 	if !sess.LiveAt(now) {
@@ -82,7 +90,8 @@ func (r SessionResolver) resolveHandle(ctx context.Context, handle string) app.S
 	actor.VerifiedEmail = sess.VerifiedEmail
 	absolute := time.Unix(sess.AbsoluteExpiresAt, 0).UTC()
 	expires := sess.ValidUntil
-	result := app.SessionResolution{State: app.SessionValid, Actor: actor, SessionID: handle, ExpiresAt: expires, AbsoluteExpiresAt: absolute}
+	result := app.SessionResolution{State: app.SessionValid, Actor: actor, SessionID: handle, ExpiresAt: expires, AbsoluteExpiresAt: absolute,
+		RenewAt: sc.renewalDue(sess)}
 	if renewed {
 		result.Renewal = &app.SessionRenewal{Value: SignSession(handle, sc.Key), ExpiresAt: expires}
 	}
@@ -140,17 +149,23 @@ func sessionFailure(err error) app.SessionResolution {
 	return app.SessionResolution{State: app.SessionUnavailable, Err: err}
 }
 
-func (sc *SessionConfig) extendSession(ctx context.Context, sid string, sess *session.Session) (*session.Session, bool, error) {
+// renewalDue is the first instant an admission extends the session: the second after half its idle window has passed
+// since the last extension.
+func (sc *SessionConfig) renewalDue(sess *session.Session) time.Time {
 	last := sess.LastExtendedAt
 	if last == 0 {
 		last = sess.CreatedAt
 	}
-	now := time.Now().Unix()
 	idle := sc.IdleTTL
 	if sess.Sub == uuid.Nil {
 		idle = sc.GuestIdleTTL
 	}
-	if now-last <= int64(idle/time.Second)/2 {
+	return time.Unix(last+int64(idle/time.Second)/2+1, 0)
+}
+
+func (sc *SessionConfig) extendSession(ctx context.Context, sid string, sess *session.Session) (*session.Session, bool, error) {
+	now := time.Now().Unix()
+	if now < sc.renewalDue(sess).Unix() {
 		return sess, false, nil
 	}
 	if err := sc.Store.Renew(ctx, sid, now); err != nil {

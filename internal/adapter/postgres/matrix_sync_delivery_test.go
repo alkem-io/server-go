@@ -139,7 +139,10 @@ WHERE entity_id=$1 AND actor_id=$1 AND attribute_type_id=$2 AND state_key=$3::uu
 	require.False(t, saved, "an expired cursor cannot be advanced")
 	saved, err = store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, nil, first)
 	require.NoError(t, err)
-	require.False(t, saved, "an initial sync uses a fresh key after expiry")
+	require.True(t, saved, "an initial sync takes over its expired key, as a sync stream's fixed key needs (#22)")
+	read, _, err = store.ReadMatrixDelivery(ownerCtx, key)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(first), string(read))
 }
 
 func TestMatrixSyncDeliverySweepUsesDeviceIdleAndKeepsOtherState(t *testing.T) {

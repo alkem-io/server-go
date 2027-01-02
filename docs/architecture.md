@@ -266,6 +266,7 @@ listener (`CORE_INTERNAL_ADDRESS`).
 | `cleverbase-callback` | `` Method(`GET`) && Path(`/oauth/cleverbase/callback`) `` | — | `clear-correlation`, `file-clear-actor` | `file` |
 | `calendar-ics` | `` Method(`GET`) && PathRegexp(`^/calendar/event/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/ics$`) `` | — | `clear-correlation` | `core` |
 | `matrix` | `` Path(`/_matrix/client`) \|\| PathPrefix(`/_matrix/client/`) `` | 100 | `clear-correlation`, `matrix-clear-context`, `matrix-wire-version`, `matrix-identity`, `matrix-strip-cookie` | `core-private` |
+| `matrix-stream` | `` Path(`/_matrix/client/unstable/io.alkemio.sync_stream`) \|\| PathPrefix(`/_matrix/client/unstable/io.alkemio.sync_stream/`) `` | 150 | `clear-correlation`, `matrix-clear-context`, `matrix-wire-version`, `matrix-identity`, `matrix-strip-cookie` | `core-private` |
 | `matrix-options` | `` Method(`OPTIONS`) && (PathPrefix(`/_matrix/client/`) \|\| Path(`/_matrix/media/v3/upload`) \|\| Path(`/_matrix/media/r0/upload`)) `` | 210 | `clear-correlation`, `file-clear-actor`, `matrix-clear-context`, `matrix-wire-version`, `file-strip-credentials` | `core-private` |
 | `matrix-media` | `` PathPrefix(`/_matrix/client/v1/media/`) \|\| Path(`/_matrix/media/v3/upload`) \|\| Path(`/_matrix/media/r0/upload`) `` | 200 | `clear-correlation`, `file-clear-actor`, `matrix-clear-context`, `matrix-wire-version`, `matrix-identity`, `file-strip-credentials` | `file` |
 | `kratos-login` | `` Method(`POST`) && Path(`/ory/kratos/public/self-service/login`) `` | — | `clear-correlation` | `core` |
@@ -281,6 +282,9 @@ listener (`CORE_INTERNAL_ADDRESS`).
 | `wopi-actor` | `` Path(`/wopi/token`) \|\| PathRegexp(`^/wopi/files/[^/]+/lock-status$`) `` | 100 | `clear-correlation`, `file-clear-actor`, `file-identity`, `file-strip-cookie` | `file` |
 | `file-legacy-document` | `` PathRegexp(`^/api/private/rest/storage/document/[0-9A-Fa-f-]{36}$`) `` | — | `clear-correlation`, `file-legacy-document` | `file` |
 | `client` | `` PathPrefix(`/`) && !PathPrefix(`/rest/internal/`) && !PathPrefix(`/internal/`) && !PathPrefix(`/collab/`) && !PathPrefix(`/_matrix/federation/`) `` | 1 | — | `client` |
+
+The `matrix-stream` router also sets `respondingTimeouts.readTimeout: 0s`, so the entry point's default 60-second read
+timeout does not cut a [live sync stream](messaging-and-matrix.md#live-sync-stream); every other router keeps it.
 
 | Middleware | Configuration |
 |---|---|

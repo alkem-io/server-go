@@ -322,7 +322,7 @@ func newBFFHarnessWithOIDCTimeout(t *testing.T, logger *zap.Logger, oidcTimeout 
 	}
 	waysDown := new(atomic.Bool)
 	deps := Deps{
-		SecondFactorStatus: noSecondFactorRequirement,
+		SecondFactorStatus: noSecondFactorRequirement, WakeActorSyncs: noSyncWake,
 		SecondFactorWays: func(_ context.Context, id uuid.UUID) (int, error) {
 			if waysDown.Load() {
 				return 0, context.DeadlineExceeded
@@ -721,3 +721,5 @@ func TestBFFCopiesOriginalAssuranceAndKeepsTheCookieWhenWayCountFails(t *testing
 func noSecondFactorRequirement(context.Context, app.ActorContext, bool) (app.SecondFactorRequirement, error) {
 	return app.SecondFactorRequirement{}, nil
 }
+
+func noSyncWake(context.Context, uuid.UUID) error { return nil }

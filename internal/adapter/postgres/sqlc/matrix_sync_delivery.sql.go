@@ -37,28 +37,37 @@ const CreateMatrixDelivery = `-- name: CreateMatrixDelivery :execrows
 WITH replaced AS (
     DELETE FROM entity_actor_attribute
     WHERE entity_id = bound_actor() AND actor_id = bound_actor() AND attribute_type_id = $1::uuid
-      AND state_key = $4::uuid::text
+      AND state_key = $6::uuid::text
 )
-INSERT INTO entity_actor_attribute (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
+INSERT INTO entity_actor_attribute AS stored (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
 VALUES (bound_actor(), bound_actor(), $1::uuid, $2::uuid::text,
         $3::jsonb, now())
-ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO NOTHING
+ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+WHERE LEAST(to_timestamp((stored.value->>'expires_at_unix')::double precision), stored.updated_at + make_interval(secs =>
+        CASE WHEN stored.value ? 'expires_at_unix' THEN $4::double precision ELSE $5::double precision END))
+        <= statement_timestamp()
 `
 
 type CreateMatrixDeliveryParams struct {
-	Kind     uuid.UUID
-	Key      uuid.UUID
-	Value    []byte
-	Replaces uuid.UUID
+	Kind          uuid.UUID
+	Key           uuid.UUID
+	Value         []byte
+	ResumeSeconds float64
+	IdleSeconds   float64
+	Replaces      uuid.UUID
 }
 
 // A sync whose position no longer matches its connection's record gets a new record, which replaces the one the
-// position named: only that sync loop resumed from it (#411). Browser tabs share a device and keep their own.
+// position named: only that sync loop resumed from it (#411). Browser tabs share a device and keep their own. A sliding
+// connection that names itself has one fixed key (#22): its start replaces a record there that expired and was not swept
+// yet, and leaves a live one, a concurrent start's, untouched, so that start is refused.
 func (q *Queries) CreateMatrixDelivery(ctx context.Context, arg CreateMatrixDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, CreateMatrixDelivery,
 		arg.Kind,
 		arg.Key,
 		arg.Value,
+		arg.ResumeSeconds,
+		arg.IdleSeconds,
 		arg.Replaces,
 	)
 	if err != nil {

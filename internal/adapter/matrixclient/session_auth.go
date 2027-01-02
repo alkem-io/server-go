@@ -18,6 +18,8 @@ import (
 type SessionResolver interface {
 	Resolve(context.Context, *http.Request) app.SessionResolution
 	ApplyRenewal(http.ResponseWriter, app.SessionRenewal)
+	// Recheck resolves an admitted session again by its handle, without renewing it (#22).
+	Recheck(ctx context.Context, handle string) app.SessionResolution
 }
 
 type SessionDevices interface {

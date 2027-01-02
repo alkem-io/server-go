@@ -101,6 +101,7 @@ func PublicProtocolRoutes(r chi.Router, slidingSync, delayedEvents bool) {
 		if slidingSync {
 			features["org.matrix.simplified_msc3575"] = true
 			features["org.continuwuity.presence_v2.msc4559"] = true
+			features["io.alkemio.sync_stream"] = true
 		}
 		if delayedEvents {
 			features["org.matrix.msc4140"] = true

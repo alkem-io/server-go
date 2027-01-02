@@ -30,6 +30,8 @@ func (d slidingDeliveryFixture) ReadMatrixDelivery(_ context.Context, key uuid.U
 	return d.rows[key], d.refreshAt, nil
 }
 
+func (slidingDeliveryFixture) WakeActorSyncs(context.Context, uuid.UUID) error { return nil }
+
 func (d slidingDeliveryFixture) SaveMatrixDelivery(_ context.Context, key, replaces uuid.UUID, before, after []byte) (bool, error) {
 	if string(d.rows[key]) != string(before) {
 		return false, nil

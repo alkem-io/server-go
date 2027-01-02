@@ -130,6 +130,7 @@ func mountIdentity(ctx context.Context, r chi.Router, cfg *config.Config, identi
 		SecondFactorStatus:      identity.actor.SecondFactorRequirement,
 		MatrixDeviceDirectory:   identity.store,
 		MatrixBrowserActor:      identity.actor.Resolve,
+		WakeActorSyncs:          identity.store.WakeActorSyncs,
 	}); err != nil {
 		return logging.Diagnostic("identity routes").Wrap(err)
 	}
@@ -296,7 +297,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 		Calling:    matrixclient.CallProtocol{MatrixCalling: cfg.Matrix.Calling, Tokens: tokens},
 		MaxTimeout: cfg.Matrix.Sync.MaxWait, Logger: logger,
 		MaxRequestBytes: cfg.Matrix.MaxRequestBytes, Preferences: store, ThreadReads: store, Presence: store,
-		Deliveries: store, RoomTags: store, Typing: typing,
+		Deliveries: store, RoomTags: store, Typing: typing, Readmit: gateway.Readmit,
 	}
 	hierarchy := &app.NativeHierarchyService{
 		Projection: &app.NativeProjectionService{Repository: store},

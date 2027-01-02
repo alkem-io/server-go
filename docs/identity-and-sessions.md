@@ -97,7 +97,7 @@ A login or consent challenge that Hydra no longer has — unknown, already handl
 
 1. It introspects the token and finds the device grant it belongs to.
 2. It enqueues `identity.matrix_device.revoke.v1` for the device's actor, so that the revocation is retried by the `matrix-device-revocation` consumer if the next step fails.
-3. It deletes the grant family at Hydra and, once that is confirmed, marks the device's grant revoked.
+3. It deletes the grant family at Hydra and, once that is confirmed, marks the device's grant revoked, which wakes the actor's Matrix syncs, so that the device's sync streams end with `signed_out` at once.
 
 A request that does not match — another client, an inactive token, a confidential client — is forwarded to Hydra unchanged. A failure in the Matrix path answers `503 temporarily_unavailable`.
 
@@ -113,7 +113,7 @@ A browser does not hold tokens. Core acts as a backend-for-frontend: it runs the
 | `GET /api/auth/oidc/callback` | Verifies state, exchanges the code, verifies the ID token and nonce, counts the identity's second-factor methods at Kratos, creates a session under a newly generated id, sets the session cookie and redirects to `returnTo`. |
 | `GET /api/auth/oidc/refresh` | Rotates the Hydra tokens of the current session. Returns `204` on success. |
 | `GET /api/auth/oidc/id-token-hint` | Returns the session's ID token and whether a second factor is currently required. The web client uses the status code as its signed-in probe. An expected unauthenticated 401 has a request completion record without a failure log. Service errors still produce failure logs. |
-| `GET /api/auth/oidc/logout` | Destroys the session, clears the cookie, revokes the refresh token at Hydra and redirects to Hydra's end-session endpoint. An `id_token_hint` that is not the session's answers `400`. When there is no live session to end (no cookie, a cookie whose signature does not verify, or a session already ended), it clears any cookie and answers by request mode: a page navigation (`Sec-Fetch-Mode: navigate`) is redirected to the web client's sign-out page, any other request gets `204`. |
+| `GET /api/auth/oidc/logout` | Destroys the session, clears the cookie, revokes the refresh token at Hydra, wakes the actor's Matrix syncs, so that its sync streams end with `signed_out` at once, and redirects to Hydra's end-session endpoint. An `id_token_hint` that is not the session's answers `400`. When there is no live session to end (no cookie, a cookie whose signature does not verify, or a session already ended), it clears any cookie and answers by request mode: a page navigation (`Sec-Fetch-Mode: navigate`) is redirected to the web client's sign-out page, any other request gets `204`. |
 | `GET /oidc/end_session`, `GET /v1/oidc/end_session` | Requires an ID-token hint and delegates provider logout to Hydra. The platform web client must use `/api/auth/oidc/logout` on the application origin to end its Core session. |
 | `GET /api/auth/oidc/app-handoff` | Redeems a native-app handoff code (see below). |
 | `POST /api/auth/offers/exchange` | Exchanges a share-link offer for a guest session. |
@@ -234,6 +234,8 @@ Registered in `cmd/core/identity_forward_auth.go` and `cmd/core/matrix_gateway.g
 `X-Alkemio-Request-Context` is base64url-encoded JSON with the requester and effective actor ids, the anonymous flag, the Kratos identity id, the authentication facts (time, methods, freshness, second factor), the verified email and, for a cookie session, its idle and absolute expiry.
 
 `X-Alkemio-Actor-Id` is the effective actor's UUID. An anonymous request gets the nil UUID.
+
+On the Matrix sync stream route alone (`/_matrix/client/unstable/io.alkemio.sync_stream`), `X-Alkemio-Matrix-Identity` also names the platform session's opaque handle and the instant the credential must be renewed: the first instant an admission would extend the session, or a bearer token's expiry. The open stream resolves the session again by that handle before each of its steps, without renewing it, since an open response cannot reissue the cookie; it ends with `token_expired` when renewal falls due, and its reconnect's admission renews the session ([Live sync stream](messaging-and-matrix.md#live-sync-stream)).
 
 A failed admission returns its `401`, `403` or `503` (Matrix errors on the Matrix endpoint) to the gateway, which returns it to the client. When admission renewed an idle session, the gateway copies the reissued session cookie onto the response.
 

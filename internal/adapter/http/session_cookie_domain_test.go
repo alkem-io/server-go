@@ -41,8 +41,8 @@ func domainRoutes(t *testing.T, domain string) (http.Handler, *middleware.Sessio
 	routes := chi.NewRouter()
 	require.NoError(t, Routes(t.Context(), routes, Deps{
 		SecondFactorWays:   zeroSecondFactorWays,
-		SecondFactorStatus: noSecondFactorRequirement,
-		Session:            sc, Offers: &app.OfferService{Sessions: sc.Store}, PreAuthKey: signing, AbsoluteTTL: 2 * time.Hour, Logger: zap.NewNop(),
+		SecondFactorStatus: noSecondFactorRequirement, WakeActorSyncs: noSyncWake,
+		Session: sc, Offers: &app.OfferService{Sessions: sc.Store}, PreAuthKey: signing, AbsoluteTTL: 2 * time.Hour, Logger: zap.NewNop(),
 		OIDC: config.OIDC{
 			IssuerURL: op.srv.URL, ClientID: op.clientID, HTTPTimeout: time.Second,
 			RedirectURI: "https://acc.test/api/auth/oidc/callback",

@@ -36,6 +36,9 @@ type SyncRoutes struct {
 	MaxTimeout      time.Duration
 	MaxRequestBytes int64
 	Logger          *zap.Logger
+	// Readmit repeats a sync stream's admission before each of its steps and answers when its credential must be
+	// renewed (#22); Gateway.Readmit.
+	Readmit func(ctx context.Context, r *http.Request, sess Session) (time.Time, error)
 }
 
 // classicFilter is the normalized subset of a Matrix filter the pinned clients use.

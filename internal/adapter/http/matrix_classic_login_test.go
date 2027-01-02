@@ -381,11 +381,11 @@ func TestMountedClassicLoginRejectsAnInvalidCallbackDeclaration(t *testing.T) {
 	op := newStubOP(t)
 	deps := Deps{
 		SecondFactorWays:   zeroSecondFactorWays,
-		SecondFactorStatus: noSecondFactorRequirement,
-		OIDC:               config.OIDC{IssuerURL: op.srv.URL, ClientID: "alkemio-web-go", RedirectURI: "https://matrix.test/api/auth/oidc/callback", HTTPTimeout: time.Second},
-		Logger:             zap.NewNop(),
-		PreAuthKey:         key32(),
-		Session:            &middleware.SessionConfig{Store: newMemStore()},
+		SecondFactorStatus: noSecondFactorRequirement, WakeActorSyncs: noSyncWake,
+		OIDC:       config.OIDC{IssuerURL: op.srv.URL, ClientID: "alkemio-web-go", RedirectURI: "https://matrix.test/api/auth/oidc/callback", HTTPTimeout: time.Second},
+		Logger:     zap.NewNop(),
+		PreAuthKey: key32(),
+		Session:    &middleware.SessionConfig{Store: newMemStore()},
 		OIDCProvider: &app.OIDCProvider{Clients: classicClients{row: &app.OIDCClientRow{
 			Client:  app.HydraClient{TokenEndpointAuthMethod: "none", GrantTypes: []string{"authorization_code"}, RedirectURIs: []string{"https://matrix.test/other"}},
 			Consent: app.ConsentRule{DevicePrefix: devPrefix},

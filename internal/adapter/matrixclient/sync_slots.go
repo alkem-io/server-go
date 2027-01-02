@@ -58,11 +58,11 @@ func (h *heldSlot) give() {
 	}
 }
 
-// slottedPath reports a Matrix client path whose handler reads the conversation snapshot: both syncs, the joined rooms,
-// m.direct and a room's history.
+// slottedPath reports a Matrix client path whose handler reads the conversation snapshot: both syncs, the sync stream,
+// the joined rooms, m.direct and a room's history.
 func slottedPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/_matrix/client")
-	return ok && (rest == "/v3/sync" || rest == slidingSyncPath || rest == "/v3/joined_rooms" ||
+	return ok && (rest == "/v3/sync" || rest == slidingSyncPath || rest == syncStreamPath || rest == "/v3/joined_rooms" ||
 		strings.HasPrefix(rest, "/v3/user/") && strings.HasSuffix(rest, "/account_data/"+directAccountDataType) ||
 		strings.HasPrefix(rest, "/v3/rooms/") && strings.HasSuffix(rest, "/messages"))
 }

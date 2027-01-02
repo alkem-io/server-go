@@ -44,12 +44,15 @@ type Deps struct {
 
 	MatrixDeviceDirectory app.MatrixDeviceDirectory
 	MatrixBrowserActor    func(context.Context, uuid.UUID, uuid.UUID) (app.ActorContext, error)
+	// WakeActorSyncs wakes a signed-out actor's syncs, so its sync streams check their admission at once (#22).
+	WakeActorSyncs func(context.Context, uuid.UUID) error
 }
 
 // Routes registers BFF sessions, Hydra challenges and Matrix OAuth discovery and registration.
 // Issuer discovery runs before any route is mounted.
 func Routes(ctx context.Context, r chi.Router, d Deps) error {
-	if d.Session == nil || d.Session.Store == nil || d.Logger == nil || d.SecondFactorWays == nil || d.SecondFactorStatus == nil {
+	if d.Session == nil || d.Session.Store == nil || d.Logger == nil || d.SecondFactorWays == nil || d.SecondFactorStatus == nil ||
+		d.WakeActorSyncs == nil {
 		return fmt.Errorf("BFF session dependencies are required")
 	}
 	oc, err := newOIDCClient(ctx, d.OIDC)
@@ -69,6 +72,7 @@ func Routes(ctx context.Context, r chi.Router, d Deps) error {
 		kratosCookieName: d.KratosSessionCookieName,
 		secondFactorWays: d.SecondFactorWays,
 		secondFactor:     d.SecondFactorStatus,
+		wakeSyncs:        d.WakeActorSyncs,
 	}
 	r.Get("/api/auth/oidc/login", bff.login)
 	r.Get("/api/auth/oidc/callback", bff.callback)

@@ -26,6 +26,7 @@ type SessionResolution struct {
 	SessionID         string // Opaque Redis handle; never a credential or a log field.
 	ExpiresAt         time.Time
 	AbsoluteExpiresAt time.Time
+	RenewAt           time.Time // when the idle renewal falls due, which an admission then performs (#22)
 	Renewal           *SessionRenewal
 	Err               error
 }

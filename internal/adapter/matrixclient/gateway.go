@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/alkem-io/server-go/internal/app"
 )
@@ -15,6 +17,13 @@ const GatewayIdentityHeader = "X-Alkemio-Matrix-Identity"
 
 type gatewayIdentity struct {
 	Device app.MessageIdentity `json:"device"`
+	// Stream is what a sync stream's recheck needs, forwarded on the stream route only (#22).
+	Stream *gatewayStream `json:"stream,omitempty"`
+}
+
+type gatewayStream struct {
+	Session string `json:"session,omitempty"` // the platform session's opaque handle
+	Until   int64  `json:"until,omitempty"`   // when the credential must be renewed, in Unix seconds
 }
 
 type Gateway struct {
@@ -139,13 +148,45 @@ func (g *Gateway) allowSite(w http.ResponseWriter, r *http.Request) bool {
 
 func WriteGatewayIdentity(w http.ResponseWriter, r *http.Request) error {
 	if identity, ok := app.MessageIdentityFrom(r.Context()); ok {
-		encoded, err := json.Marshal(gatewayIdentity{Device: identity})
+		forwarded := gatewayIdentity{Device: identity}
+		if u, err := url.ParseRequestURI(r.Header.Get("X-Forwarded-Uri")); err == nil && u.Path == "/_matrix/client"+syncStreamPath {
+			forwarded.Stream = streamIdentity(r.Context())
+		}
+		encoded, err := json.Marshal(forwarded)
 		if err != nil {
 			return err
 		}
 		w.Header().Set(GatewayIdentityHeader, base64.RawURLEncoding.EncodeToString(encoded))
 	}
 	return nil
+}
+
+// streamIdentity is what a stream's recheck needs: the platform session's handle and when its idle renewal falls due,
+// or the bearer's expiry.
+func streamIdentity(ctx context.Context) *gatewayStream {
+	if session, ok := app.SessionResolutionFrom(ctx); ok {
+		return &gatewayStream{Session: session.SessionID, Until: session.RenewAt.Unix()}
+	}
+	principal, _ := ctx.Value(principalKey{}).(app.MatrixPrincipal)
+	return &gatewayStream{Until: principal.ExpiresAt}
+}
+
+// Readmit repeats a sync stream's admission before each of its steps (#22), as Admit ran it when the stream opened: the
+// platform session again by its forwarded handle, without renewal, or the bearer again with its actor and live device
+// grant. It answers when the credential must be renewed; a refusal is a streamSignedOut naming its reason.
+func (g *Gateway) Readmit(ctx context.Context, r *http.Request, sess Session) (time.Time, error) {
+	if sess.Authority != app.MessageAuthorityPlatformSession {
+		return g.bearer.readmit(ctx, r, sess)
+	}
+	credential, _ := ctx.Value(streamCredentialKey{}).(streamCredential)
+	resolved := g.platform.Resolver.Recheck(ctx, credential.handle)
+	switch {
+	case resolved.State == app.SessionUnavailable:
+		return time.Time{}, g.platform.unavailable(ctx, "stream session recheck", resolved.Err)
+	case resolved.State != app.SessionValid || resolved.Actor.Effective != sess.ActorID:
+		return time.Time{}, streamSignedOut{"logout"}
+	}
+	return resolved.RenewAt, nil
 }
 
 // Forwarded binds the trusted device assertion on the private Core listener.
@@ -182,6 +223,13 @@ func forwardedSession(ctx context.Context, r *http.Request, actor app.ActorConte
 	}
 	identity := forwarded.Device
 	ctx = app.WithMessageIdentity(ctx, identity)
+	if stream := forwarded.Stream; stream != nil {
+		credential := streamCredential{handle: stream.Session}
+		if stream.Until != 0 {
+			credential.until = time.Unix(stream.Until, 0)
+		}
+		ctx = context.WithValue(ctx, streamCredentialKey{}, credential)
+	}
 	if _, ok := app.MessageIdentityFrom(ctx); !ok {
 		return nil, UnknownToken(false)
 	}

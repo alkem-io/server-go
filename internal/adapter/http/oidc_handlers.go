@@ -38,6 +38,7 @@ type bffHandlers struct {
 	kratosCookieName string
 	secondFactorWays func(context.Context, uuid.UUID) (int, error)
 	secondFactor     func(context.Context, app.ActorContext, bool) (app.SecondFactorRequirement, error)
+	wakeSyncs        func(context.Context, uuid.UUID) error
 }
 
 func randomHex() (string, error) {
@@ -287,6 +288,10 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.expireBrowserSession(w)
+	// An open sync stream of the session ends now, not at its next tick (#22); the session is gone either way.
+	if err := h.wakeSyncs(r.Context(), sess.ActorID); err != nil {
+		h.logger.Warn("waking the signed-out actor's syncs failed", zap.Error(err))
+	}
 	if sess.RefreshToken != "" {
 		if err := h.oidc.revokeRefreshToken(r.Context(), sess.RefreshToken); err != nil {
 			h.logger.Warn("ending the browser refresh grant failed", zap.Error(err))

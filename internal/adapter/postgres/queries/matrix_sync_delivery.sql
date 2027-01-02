@@ -15,16 +15,21 @@ ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO NOTHING;
 
 -- name: CreateMatrixDelivery :execrows
 -- A sync whose position no longer matches its connection's record gets a new record, which replaces the one the
--- position named: only that sync loop resumed from it (#411). Browser tabs share a device and keep their own.
+-- position named: only that sync loop resumed from it (#411). Browser tabs share a device and keep their own. A sliding
+-- connection that names itself has one fixed key (#22): its start replaces a record there that expired and was not swept
+-- yet, and leaves a live one, a concurrent start's, untouched, so that start is refused.
 WITH replaced AS (
     DELETE FROM entity_actor_attribute
     WHERE entity_id = bound_actor() AND actor_id = bound_actor() AND attribute_type_id = sqlc.arg(kind)::uuid
       AND state_key = sqlc.arg(replaces)::uuid::text
 )
-INSERT INTO entity_actor_attribute (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
+INSERT INTO entity_actor_attribute AS stored (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
 VALUES (bound_actor(), bound_actor(), sqlc.arg(kind)::uuid, sqlc.arg(key)::uuid::text,
         sqlc.arg(value)::jsonb, now())
-ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO NOTHING;
+ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+WHERE LEAST(to_timestamp((stored.value->>'expires_at_unix')::double precision), stored.updated_at + make_interval(secs =>
+        CASE WHEN stored.value ? 'expires_at_unix' THEN sqlc.arg(resume_seconds)::double precision ELSE sqlc.arg(idle_seconds)::double precision END))
+        <= statement_timestamp();
 
 -- name: UpdateMatrixDelivery :execrows
 -- The compare-and-set guards what a sync delivered, not the presence mode: a sync's set_presence and a presence
