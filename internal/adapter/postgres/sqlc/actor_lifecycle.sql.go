@@ -419,10 +419,13 @@ func (q *Queries) ReadActorLifecycleState(ctx context.Context, arg ReadActorLife
 }
 
 const ReadActorMessageBodies = `-- name: ReadActorMessageBodies :many
-SELECT m.id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
-FROM message m
+WITH sent AS MATERIALIZED (
+ SELECT m.id,m.kind_id,m.xmin::text AS version,m.payload FROM message m WHERE m.sender_id=ANY($1::uuid[])
+)
+SELECT m.id,m.version,(m.payload->'refs')::jsonb AS refs
+FROM sent m
 CROSS JOIN LATERAL (SELECT FROM attribute_type k WHERE k.id=m.kind_id AND k.options->>'channel'='timeline' OFFSET 0) timeline
-WHERE m.sender_id=ANY($1::uuid[]) AND m.payload-ARRAY['refs']<>'{}'
+WHERE m.payload-ARRAY['refs']<>'{}'
 `
 
 type ReadActorMessageBodiesRow struct {
@@ -431,7 +434,8 @@ type ReadActorMessageBodiesRow struct {
 	Refs    []byte
 }
 
-// Each message's kind is read by its key, never the whole kind table.
+// The actors' messages are read by their sender key alone, so no residual filter hides that key from the plan guard when a
+// small table is scanned once; each message's kind is read by its key, never the whole kind table.
 func (q *Queries) ReadActorMessageBodies(ctx context.Context, actors []uuid.UUID) ([]ReadActorMessageBodiesRow, error) {
 	rows, err := q.db.Query(ctx, ReadActorMessageBodies, actors)
 	if err != nil {
