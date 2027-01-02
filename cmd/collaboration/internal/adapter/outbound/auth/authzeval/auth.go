@@ -48,6 +48,6 @@ func (a *Adapter) PlaceFiles(ctx context.Context, document, actor uuid.UUID, fil
 	return a.core.PlaceCollaborationFiles(ctx, document, actor, files)
 }
 
-func (a *Adapter) LiveAccess(ctx context.Context, req domain.LiveAccessRequest, answered func(map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
+func (a *Adapter) LiveAccess(ctx context.Context, req domain.LiveAccessRequest, answered func(context.Context, map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
 	return a.core.LiveAccessEach(ctx, req, answered)
 }

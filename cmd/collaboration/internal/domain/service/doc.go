@@ -46,7 +46,7 @@ type Deps struct {
 	AuthZ      port.AuthZ
 	FileOrigin string
 	// LiveAccess asks Core for the pairs a batch at a time and hands each batch's verdicts to answered when it is answered.
-	LiveAccess func(ctx context.Context, request domain.LiveAccessRequest, answered func(map[domain.LiveAccessPair]domain.LiveAccessLevel)) error
+	LiveAccess func(ctx context.Context, request domain.LiveAccessRequest, answered func(context.Context, map[domain.LiveAccessPair]domain.LiveAccessLevel)) error
 	PlaceFiles func(context.Context, uuid.UUID, uuid.UUID, []uuid.UUID) (map[uuid.UUID]uuid.UUID, error)
 	// Contributor emits the north-star contribution event in Alkemio mode
 	// (rabbitmq); nil defaults to a no-op so a no-bus run pays nothing.

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
@@ -62,7 +64,7 @@ func TestWOPIAccessSnapshotUsesFileOwners(t *testing.T) {
 	require.NoError(t, err)
 
 	scope := domain.AccessScope{Kind: "actor", ID: owner}
-	require.NoError(t, store.RecheckWOPITokens(ctx, scope, func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+	require.NoError(t, store.RecheckWOPITokens(ctx, scope, func(ctx context.Context, req domain.LiveAccessRequest, answered func(context.Context, map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
 		require.Equal(t, scope, req.Scope)
 		require.Len(t, req.Pairs, len(docs))
 		levels := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(docs))
@@ -71,7 +73,8 @@ func TestWOPIAccessSnapshotUsesFileOwners(t *testing.T) {
 			require.Contains(t, docs, pair.Document)
 			levels[pair] = domain.AccessRead
 		}
-		return levels, nil
+		answered(ctx, levels)
+		return nil
 	}))
 	var reads, writes, expired, others int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT
@@ -96,24 +99,32 @@ func TestWOPIAccessSnapshotUsesFileOwners(t *testing.T) {
 	core, err := store.ServiceActor(ctx, "core")
 	require.NoError(t, err)
 	require.NoError(t, store.RecheckWOPITokens(ctx, domain.AccessScope{Kind: "subtree", ID: entity.PlatformID},
-		func(ctx context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+		func(ctx context.Context, req domain.LiveAccessRequest, answered func(context.Context, map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
 			actor := app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core})
 			verdicts, err := store.LiveAccess(actor, req)
 			levels := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(verdicts))
 			for _, verdict := range verdicts {
 				levels[verdict.LiveAccessPair] = verdict.Level
 			}
-			return levels, err
+			answered(ctx, levels)
+			return err
 		}))
 	var survives bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM access_tokens WHERE id=$1)`, anonymousToken).Scan(&survives))
 	require.True(t, survives)
 }
 
-// A failed batch leaves its pairs unchanged: the other batches' losses are still removed, the failed batch's tokens stay,
-// and the failure is returned so the change is tried again.
-func TestRecheckWOPITokensActsOnTheBatchesThatAnsweredAndReturnsTheFailure(t *testing.T) {
-	t.Parallel()
+// wopiBatchFixture is an owner with two office documents and a write token on each file: the one that loses its access in
+// a recheck and the one whose batch gets no answer.
+type wopiBatchFixture struct {
+	pool                                     *pgxpool.Pool
+	store                                    *Store
+	owner                                    uuid.UUID
+	lostFile, failedFile, lostDoc, failedDoc uuid.UUID
+}
+
+func newWOPIBatchFixture(t *testing.T) wopiBatchFixture {
+	t.Helper()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	ctx := t.Context()
@@ -137,22 +148,59 @@ func TestRecheckWOPITokensActsOnTheBatchesThatAnsweredAndReturnsTheFailure(t *te
  VALUES(gen_random_uuid()::text,$1,$2,'read,write',now()+interval '1 hour')`, *file.file, owner)
 		require.NoError(t, err)
 	}
-	err := store.RecheckWOPITokens(ctx, domain.AccessScope{Kind: "actor", ID: owner},
-		func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+	return wopiBatchFixture{pool, store, owner, lostFile, failedFile, lostDoc, failedDoc}
+}
+
+func (f wopiBatchFixture) tokens(t *testing.T, file uuid.UUID) (n int) {
+	t.Helper()
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM access_tokens WHERE file_id=$1`, file).Scan(&n))
+	return n
+}
+
+// A failed batch leaves its pairs unanswered: the other batches' losses are still removed, the tokens of a pair no verdict
+// names stay, and the failure is returned so the change is tried again.
+func TestRecheckWOPITokensActsOnTheBatchesThatAnsweredAndReturnsTheFailure(t *testing.T) {
+	t.Parallel()
+	f := newWOPIBatchFixture(t)
+	err := f.store.RecheckWOPITokens(t.Context(), domain.AccessScope{Kind: "actor", ID: f.owner},
+		func(ctx context.Context, req domain.LiveAccessRequest, answered func(context.Context, map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
 			levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
 			for _, pair := range req.Pairs {
-				levels[pair] = domain.AccessNone
-				if pair.Document == failedDoc {
-					levels[pair] = domain.AccessUnchanged
+				if pair.Document != f.failedDoc { // the failed batch's pairs get no verdict at all
+					levels[pair] = domain.AccessNone
 				}
 			}
-			return levels, errors.New("one batch failed")
+			answered(ctx, levels)
+			return errors.New("one batch failed")
 		})
 	require.ErrorContains(t, err, "one batch failed")
-	tokens := func(file uuid.UUID) (n int) {
-		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM access_tokens WHERE file_id=$1`, file).Scan(&n))
-		return n
+	require.Zero(t, f.tokens(t, f.lostFile), "the batch that answered still removes its lost token")
+	require.Equal(t, 1, f.tokens(t, f.failedFile), "the failed batch's token is left alone")
+}
+
+// A batch's lost tokens are removed as soon as the batch is answered, while a later batch is still unanswered.
+func TestRecheckWOPITokensRemovesAnAnsweredBatchBeforeALaterOneAnswers(t *testing.T) {
+	t.Parallel()
+	f := newWOPIBatchFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- f.store.RecheckWOPITokens(ctx, domain.AccessScope{Kind: "actor", ID: f.owner},
+			func(ctx context.Context, _ domain.LiveAccessRequest, answered func(context.Context, map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
+				answered(ctx, map[domain.LiveAccessPair]domain.LiveAccessLevel{{Document: f.lostDoc, Actor: f.owner}: domain.AccessNone})
+				<-ctx.Done() // the next batch gets no answer
+				return ctx.Err()
+			})
+	}()
+	require.Eventually(t, func() bool { return f.tokens(t, f.lostFile) == 0 }, 10*time.Second, 10*time.Millisecond,
+		"the answered batch removes its lost token while the asking waits")
+	select {
+	case err := <-done:
+		t.Fatalf("the recheck ended before its last batch answered: %v", err)
+	default:
 	}
-	require.Zero(t, tokens(lostFile), "the batch that answered still removes its lost token")
-	require.Equal(t, 1, tokens(failedFile), "the failed batch's token is left alone")
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	require.Equal(t, 1, f.tokens(t, f.failedFile), "the unanswered pair's token stays")
 }

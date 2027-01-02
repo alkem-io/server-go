@@ -52,7 +52,7 @@ func (matrixWakeTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 		case strings.HasPrefix(data.SQL, "-- name: NativeMessageSendAllowed "):
 			poll.policies.Add(1)
 		case strings.HasPrefix(data.SQL, "-- name: NativeSyncConversationRooms "):
-			if rooms, ok := data.Args[0].([]uuid.UUID); ok { // (joined_ids)
+			if rooms, ok := data.Args[1].([]uuid.UUID); ok { // (sliding, joined_ids)
 				poll.mu.Lock()
 				poll.summaries = append(poll.summaries, len(rooms))
 				poll.mu.Unlock()

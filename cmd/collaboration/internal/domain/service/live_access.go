@@ -61,7 +61,7 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 		return nil
 	}
 	return m.deps.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(sessions))},
-		func(levels map[domain.LiveAccessPair]domain.LiveAccessLevel) {
+		func(_ context.Context, levels map[domain.LiveAccessPair]domain.LiveAccessLevel) {
 			revoked := map[*Room][]connID{}
 			for pair, level := range levels {
 				for _, session := range sessions[pair] {

@@ -459,7 +459,7 @@ the services holding live sessions ask Core again.
   described in [Events, notifications and search](events-notifications-search.md#one-durable-consumer-per-capability).
 - Collaboration and File send Core the (document, actor) pairs of their live sessions and stored
   Office tokens, only that actor's pairs for an actor fact, in requests of at most 100 pairs
-  (`FileCoreClient.LiveAccess` and `LiveAccessEach` in `internal/adapter/http/live_access.go`).
+  (`FileCoreClient.LiveAccessEach` in `internal/adapter/http/live_access.go`).
 - Core answers each pair with a level, computed by `ReadLiveAccess`
   (`internal/adapter/postgres/queries/live_access.sql`). It runs one `authz_holders` evaluation of
   `READ` and `UPDATE_CONTENT` over the requested documents, with the requested actors as candidates,

@@ -3,6 +3,7 @@ package http_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -105,6 +106,19 @@ func liveAccessClient(t *testing.T, failing, silent []int) (*httpadapter.FileCor
 	return client, core
 }
 
+// answeredLevels asks through LiveAccessEach and gives every pair a level: unchanged for the pairs no batch answered.
+func answeredLevels(ctx context.Context, client *httpadapter.FileCoreClient, request domain.LiveAccessRequest,
+) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+	levels := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(request.Pairs))
+	for _, pair := range request.Pairs {
+		levels[pair] = domain.AccessUnchanged
+	}
+	err := client.LiveAccessEach(ctx, request, func(_ context.Context, answered map[domain.LiveAccessPair]domain.LiveAccessLevel) {
+		maps.Copy(levels, answered)
+	})
+	return levels, err
+}
+
 // liveAccessRequest is a snapshot of 250 pairs, every one a different document and actor: three batches.
 func liveAccessRequest() domain.LiveAccessRequest {
 	request := domain.LiveAccessRequest{Scope: domain.AccessScope{Kind: "subtree", ID: uuid.New()}}
@@ -118,7 +132,7 @@ func liveAccessRequest() domain.LiveAccessRequest {
 func TestLiveAccessCarriesASnapshotInBatches(t *testing.T) {
 	client, core := liveAccessClient(t, nil, nil)
 	request := liveAccessRequest()
-	levels, err := client.LiveAccess(t.Context(), request)
+	levels, err := answeredLevels(t.Context(), client, request)
 	require.NoError(t, err)
 	require.Equal(t, []int{100, 100, 50}, core.sizes())
 	require.False(t, core.overlapped.Load(), "the batches run one after another")
@@ -143,7 +157,7 @@ func TestLiveAccessAsksThePairsOfADocumentTogether(t *testing.T) {
 		}
 	}
 	asked := slices.Clone(request.Pairs)
-	levels, err := client.LiveAccess(t.Context(), request)
+	levels, err := answeredLevels(t.Context(), client, request)
 	require.NoError(t, err)
 	require.Len(t, levels, 1000)
 	batches := core.batches()
@@ -160,7 +174,7 @@ func TestLiveAccessAsksThePairsOfADocumentTogether(t *testing.T) {
 func TestLiveAccessFailedBatchLeavesItsPairsAndChecksTheOthers(t *testing.T) {
 	client, core := liveAccessClient(t, []int{2}, nil)
 	request := liveAccessRequest()
-	levels, err := client.LiveAccess(t.Context(), request)
+	levels, err := answeredLevels(t.Context(), client, request)
 	require.Error(t, err)
 	require.Equal(t, []int{100, 100, 50}, core.sizes())
 	failed := map[domain.LiveAccessPair]bool{}
@@ -184,7 +198,7 @@ func TestLiveAccessStopsAskingAfterABatchCoreDoesNotAnswer(t *testing.T) {
 	request := liveAccessRequest()
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) // the caller's deadline ends the silent batch
 	defer cancel()
-	levels, err := client.LiveAccess(ctx, request)
+	levels, err := answeredLevels(ctx, client, request)
 	require.Error(t, err)
 	require.Equal(t, []int{100, 100}, core.sizes(), "the third batch is not asked")
 	answered := map[domain.LiveAccessPair]bool{}
@@ -208,7 +222,7 @@ func TestLiveAccessEachHandsOverABatchBeforeAskingTheNext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) // the caller's deadline ends the silent batch
 	defer cancel()
 	var handed, askedWhenHanded []int
-	err := client.LiveAccessEach(ctx, request, func(levels map[domain.LiveAccessPair]domain.LiveAccessLevel) {
+	err := client.LiveAccessEach(ctx, request, func(_ context.Context, levels map[domain.LiveAccessPair]domain.LiveAccessLevel) {
 		handed, askedWhenHanded = append(handed, len(levels)), append(askedWhenHanded, len(core.sizes()))
 	})
 	require.Error(t, err)
@@ -222,7 +236,7 @@ func TestLiveAccessStopsAskingOnceTheContextEnds(t *testing.T) {
 	request := liveAccessRequest()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	levels, err := client.LiveAccess(ctx, request)
+	levels, err := answeredLevels(ctx, client, request)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, core.sizes(), "no batch is asked")
 	require.Len(t, levels, 250)

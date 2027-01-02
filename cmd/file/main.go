@@ -193,7 +193,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 		go func() {
 			defer close(consumerDone)
 			serveAccessChanges(consuming, cfg.NATSURL, logger, func(ctx context.Context, scope domain.AccessScope) error {
-				return store.RecheckWOPITokens(ctx, scope, core.LiveAccess)
+				return store.RecheckWOPITokens(ctx, scope, core.LiveAccessEach)
 			})
 		}()
 		upload.preview = documents.SchedulePreview

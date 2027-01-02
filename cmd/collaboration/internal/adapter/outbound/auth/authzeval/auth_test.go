@@ -1,6 +1,7 @@
 package authzeval
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -93,7 +94,7 @@ func TestAdmissionAfterLiveAccessFailure(t *testing.T) {
 		err = adapter.LiveAccess(t.Context(), domain.LiveAccessRequest{
 			Scope: domain.AccessScope{Kind: "actor", ID: actor},
 			Pairs: []domain.LiveAccessPair{{Document: document, Actor: actor}},
-		}, func(map[domain.LiveAccessPair]domain.LiveAccessLevel) {})
+		}, func(context.Context, map[domain.LiveAccessPair]domain.LiveAccessLevel) {})
 		require.Error(t, err)
 	}
 	admission, err := adapter.Evaluate(t.Context(), model.Identity{ActorID: &actor}, model.DocumentID(document.String()), model.PrivilegeRead)

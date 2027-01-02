@@ -437,7 +437,7 @@ func TestSlidingWindowsServeTheirRangeAndSpaceEdgesOverMatrix(t *testing.T) {
 	require.Len(t, list.Ops, 1)
 	require.Equal(t, wireOrder(0, 50), list.Ops[0].RoomIDs, "newest first; the unreadable rooms between them take no slot")
 	require.Equal(t, 50, served)
-	projected, summarized := f.trace.ids("NativeProjectedNodes", 3), f.trace.ids("NativeSyncConversationRooms", 0)
+	projected, summarized := f.trace.ids("NativeProjectedNodes", 3), f.trace.ids("NativeSyncConversationRooms", 1)
 	require.Len(t, projected, 1)
 	require.ElementsMatch(t, order[:50], projected[0], "names and avatars for the window's rooms alone")
 	require.Len(t, summarized, 1)
@@ -495,7 +495,7 @@ func TestSlidingWindowsServeTheirRangeAndSpaceEdgesOverMatrix(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, []string{f.ids.Room(first), f.ids.Room(second)}, children, "the space names the named rooms below it")
-	projected, summarized = f.trace.ids("NativeProjectedNodes", 3), f.trace.ids("NativeSyncConversationRooms", 0)
+	projected, summarized = f.trace.ids("NativeProjectedNodes", 3), f.trace.ids("NativeSyncConversationRooms", 1)
 	require.Len(t, projected, 1)
 	require.ElementsMatch(t, []uuid.UUID{selected, first, second}, projected[0], "the space and the rooms below it; never the other space's room")
 	require.Equal(t, [][]uuid.UUID{{selected}}, summarized, "the selected space alone is summarized")
