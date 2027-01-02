@@ -30,7 +30,7 @@ func TestRunReplicatesAnUploadToEveryTarget(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
 	_, err := pool.Exec(t.Context(), `INSERT INTO storage_target(name,kind,endpoint) VALUES('second','fs',$1)`, second)
 	require.NoError(t, err)
-	base := startFileContainer(t, pool, first)
+	base, _ := startFileContainer(t, pool, first)
 
 	content := []byte("%PDF-1.4\n% replicated " + uuid.NewString() + "\n%%EOF\n")
 	actor := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})

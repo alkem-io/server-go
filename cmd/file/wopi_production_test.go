@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -64,7 +63,7 @@ func newMountedWOPI(t *testing.T) *mountedWOPI {
 	t.Setenv("WOPI_CALLBACK_URL", wopiTestCallbackURL)
 	t.Setenv("WOPI_PROOF_VALIDATION", "true")
 	t.Setenv("WOPI_TOKEN_SECRET", "mounted-wopi-fixture")
-	port := fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
+	fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
 	core := startCore(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/internal/authz/live-access" {
@@ -106,8 +105,8 @@ func newMountedWOPI(t *testing.T) *mountedWOPI {
  SELECT create_entity_with_profile('document',s.id,NULL,'Office notes',NULL,NULL,$2,'office_text'),'office_text','standalone',$3 FROM s)
  SELECT 1`, "office-"+uuid.NewString(), f.actor, f.file)
 	require.NoError(t, err)
-	f.base = serveFileTestContainer(t, port)
-	f.issuer = httpadapter.NewWOPIEditorClient("http://" + os.Getenv("FILE_INTERNAL_ADDRESS"))
+	base, internal := serveFileTestContainer(t)
+	f.base, f.issuer = base, httpadapter.NewWOPIEditorClient(internal)
 	return f
 }
 

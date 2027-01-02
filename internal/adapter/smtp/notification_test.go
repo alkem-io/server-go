@@ -78,13 +78,10 @@ func TestSendRequiresSMTPAcknowledgement(t *testing.T) {
 }
 
 func TestSendTreatsUnavailableSMTPAsBeforeAcceptance(t *testing.T) {
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	address := listener.Addr().String()
-	require.NoError(t, listener.Close())
-	sender := mailadapter.Sender{Address: address, From: "notifications@example.test"}
+	// Port 1 is privileged and nothing listens there; a probed and released port could meanwhile be another process's.
+	sender := mailadapter.Sender{Address: "127.0.0.1:1", From: "notifications@example.test"}
 
-	err = sender.Send(t.Context(), "recipient@example.test", "unsent", nil, nil)
+	err := sender.Send(t.Context(), "recipient@example.test", "unsent", nil, nil)
 	require.ErrorContains(t, err, "connect to SMTP")
 	require.NotErrorIs(t, err, app.ErrNotificationSendUnknown)
 }

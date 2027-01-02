@@ -81,7 +81,7 @@ func (q *Queries) GetSettingType(ctx context.Context, arg GetSettingTypeParams) 
 }
 
 const NotificationPreferencePurposes = `-- name: NotificationPreferencePurposes :many
-SELECT id,name,options FROM attribute_type WHERE namespace='core' AND kind='notification'
+SELECT id,name,options FROM attribute_type WHERE namespace='core' AND name=ANY($1::text[]) AND kind='notification'
 `
 
 type NotificationPreferencePurposesRow struct {
@@ -90,8 +90,9 @@ type NotificationPreferencePurposesRow struct {
 	Options []byte
 }
 
-func (q *Queries) NotificationPreferencePurposes(ctx context.Context) ([]NotificationPreferencePurposesRow, error) {
-	rows, err := q.db.Query(ctx, NotificationPreferencePurposes)
+// The purposes a patch names, by their key.
+func (q *Queries) NotificationPreferencePurposes(ctx context.Context, names []string) ([]NotificationPreferencePurposesRow, error) {
+	rows, err := q.db.Query(ctx, NotificationPreferencePurposes, names)
 	if err != nil {
 		return nil, err
 	}
@@ -132,8 +133,10 @@ WITH actors AS MATERIALIZED (
  CROSS JOIN LATERAL (SELECT at.authz_fact_name FROM attribute_type at
   WHERE at.namespace='core' AND at.kind='setting'
    AND at.name=b.path[cardinality(b.path)]::text OFFSET 0) at
- CROSS JOIN LATERAL (SELECT ft.fact_id,ft.value_kind,ft.default_value FROM fact_type ft
-  WHERE ft.entity_type=c.entity_type AND ft.fact_id=at.authz_fact_name OFFSET 0) ft
+ -- Seek each fact type once: an equality scan can otherwise re-read the tiny registry for every binding.
+ CROSS JOIN LATERAL (SELECT ft.fact_id,ft.value_kind,ft.default_value FROM (SELECT ft.fact_id, ft.entity_type, ft.default_value, ft.value_kind, ft.machine FROM fact_type ft
+  WHERE (ft.fact_id,ft.entity_type)>=(at.authz_fact_name,c.entity_type) ORDER BY ft.fact_id,ft.entity_type LIMIT 1) ft
+  WHERE ft.entity_type=c.entity_type AND ft.fact_id=at.authz_fact_name) ft
  ORDER BY c.entity_type
 ), requested AS MATERIALIZED (
  SELECT e.id,b.path,b.fact_id,b.value_kind,b.default_value

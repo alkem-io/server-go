@@ -238,7 +238,7 @@ func safeFields(fields []zap.Field) []zap.Field {
 			allowed = field.Key == "streamSequence"
 		case zapcore.Int64Type, zapcore.Int32Type, zapcore.Float64Type, zapcore.BoolType:
 			switch field.Key {
-			case "line", "column", "status", "elapsed", "errorCount", "outboxID", "attempt", "count", "panic", "size", "sent":
+			case "line", "column", "status", "elapsed", "errorCount", "outboxID", "attempt", "count", "panic", "size", "sent", "port":
 				allowed = true
 			}
 		}
@@ -304,6 +304,8 @@ func safeStringField(field zap.Field) bool {
 		return slices.Contains([]string{"query", "mutation", "subscription"}, field.String)
 	case "phase":
 		return slices.Contains([]string{"transport", "parse", "validation", "execution"}, field.String)
+	case "listener":
+		return slices.Contains([]string{"public", "internal"}, field.String)
 	case "reason":
 		return slices.Contains([]string{
 			"provider_error", "state_mismatch", "code_missing", "exchange", "nonce_mismatch",

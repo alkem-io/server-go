@@ -33,12 +33,14 @@ WITH RECURSIVE input AS MATERIALIZED (
  FROM actor_declaration cfg
  WHERE cfg.entity_type IN (SELECT a.entity_type FROM actor_set a)
 ), bound_field AS MATERIALIZED (
- -- Attribute bindings and privileges are shared by all selected actors of the same type.
- SELECT b.entity_type,f.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
- FROM actor_attribute_bindings b
+ -- Attribute bindings and privileges are shared by all selected actors of the same type. Only the bindings the requested
+ -- fields match read their attribute type: the fenced match keeps that order whatever the statistics (#62).
+ SELECT b.entity_type,b.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
+ FROM (SELECT b.entity_type,b.binding,f.field FROM actor_attribute_bindings b
+  JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
+   ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
+  OFFSET 0) b
  CROSS JOIN LATERAL (SELECT t.read_privilege,t.allowed_entity_types FROM attribute_type t WHERE t.id=(b.binding).attribute_type_id OFFSET 0) t
- JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
-  ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
 ), home_reference_rules AS MATERIALIZED (
  -- Expand the declared reference slots and privileges once per type.
  SELECT cfg.entity_type,unnest((cfg.read_projection).reference_bindings) AS ref
@@ -215,6 +217,19 @@ WITH RECURSIVE input AS MATERIALIZED (
  JOIN entity_route_declarations r ON r.child_type=k.child_type
   AND CASE WHEN r.via_type IS NULL THEN k.parent_type=ANY(r.parent_types) AND k.depth>=COALESCE(r.min_level,k.depth)
    AND k.depth<=COALESCE(r.max_level,k.depth) ELSE r.via_type=k.parent_type END
+), phase_set AS MATERIALIZED (
+ -- the default phase set of each page subspace: the spaces' sets are read once by the spaces' keys (the fence keeps the
+ -- scan on those keys alone), then the stage set named default is kept
+ SELECT s.id,s.owner FROM (SELECT s.id,s.owner_entity_id AS owner,s.attribute_type_id,s.name FROM choice_set s
+  WHERE s.owner_entity_id=ANY(ARRAY(SELECT n.id FROM node n WHERE n.entity_type='space' AND n.parent<>public.platform_id() AND n.ref='actor'
+   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))) OFFSET 0) s
+ WHERE s.name='default' AND s.attribute_type_id=(SELECT st.id FROM attribute_type st WHERE st.namespace='core' AND st.name='stage')
+), first_phase AS MATERIALIZED (
+ -- each set's first phase, the sets' phases read once by the sets' keys
+ SELECT DISTINCT ON (s.owner) s.owner AS id,c.settings->'sidebar' AS sidebar
+ FROM choice c JOIN phase_set s ON s.id=c.choice_set_id
+ WHERE c.choice_set_id=ANY(ARRAY(SELECT s.id FROM phase_set s))
+ ORDER BY s.owner,c.sort_order,c.id
 ), shown AS (
  SELECT NULL::uuid AS root,NULL::text AS vis WHERE false
 ), root_status AS MATERIALIZED (
@@ -270,13 +285,10 @@ WITH RECURSIVE input AS MATERIALIZED (
  LEFT JOIN root_status st ON st.root=h.root
  LEFT JOIN LATERAL (SELECT s.settings FROM space s WHERE h.ref='actor' AND h.entity_type='space'
   AND s.id=h.id AND h.actor_settings IS NULL AND 'settings'=ANY(h.allowed_fields) OFFSET 0) sv ON true
- -- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does (set in Go)
- LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
-  WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
-   JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE cs.owner_entity_id=h.id AND cs.name='default' AND sv.settings IS NOT NULL AND h.parent<>public.platform_id()
-    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
-  ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
+ -- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does (set in Go); the
+ -- first phases are mapped once for the statement (a phase without a sidebar maps to JSON null)
+ CROSS JOIN LATERAL (SELECT p ? h.id::text AS found,p->h.id::text AS sidebar FROM (SELECT CASE WHEN sv.settings IS NOT NULL
+  THEN (SELECT jsonb_object_agg(f.id,f.sidebar) FROM first_phase f) END) x(p)) fp
  LEFT JOIN LATERAL (SELECT CASE WHEN 'firstName'=ANY(h.allowed_fields) THEN u.first_name END::text AS first_name,
   CASE WHEN 'lastName'=ANY(h.allowed_fields) THEN u.last_name END::text AS last_name
   FROM "user" u WHERE u.id=h.id AND h.ref='actor' AND h.allowed_fields&&'{firstName,lastName}' OFFSET 0) un ON true

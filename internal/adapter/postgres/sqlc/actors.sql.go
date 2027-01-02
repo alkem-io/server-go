@@ -112,12 +112,12 @@ const ListActorsAdmin = `-- name: ListActorsAdmin :many
 WITH requested AS MATERIALIZED (
     SELECT r.entity_type,cfg.is_actor,cfg.admin_list_privilege,cfg.specialization_table
     FROM (SELECT DISTINCT unnest($2::public.authz_entity_type[]) AS entity_type) r
-    LEFT JOIN LATERAL (
-        SELECT is_actor,admin_list_privilege,specialization_table FROM entity_type_config WHERE entity_type=r.entity_type OFFSET 0
-    ) cfg ON true
+    LEFT JOIN entity_type_config cfg ON cfg.entity_type=r.entity_type
 ), role_question AS MATERIALIZED (
+    -- The role by its key; a name that is no role finds none, as before, instead of failing the cast.
     SELECT DISTINCT r.holders_read_privilege AS privilege FROM credential_allowed_role r
-    WHERE r.resource_type='platform' AND r.resource_id IS NULL AND r.role::text=$3::text
+    WHERE r.resource_type='platform' AND r.resource_id IS NULL AND r.role::public.authz_relation=(SELECT l FROM unnest(enum_range(NULL::public.authz_relation)) l
+      WHERE l::text=$3::text)
 ), candidates AS MATERIALIZED (
     SELECT e.id,e.entity_type,e.handle,e.created_at,p.display_name,p.tagline,p.description,u.email,
         o.verification_state, ag.kind::public.authz_entity_kind AS agent_kind, u.first_name,u.last_name,r.specialization_table,
@@ -141,11 +141,10 @@ WITH requested AS MATERIALIZED (
         SELECT verification_state,status FROM organization WHERE r.specialization_table='organization' AND id=e.id
           AND ($9::text IS NOT NULL OR $8::text IS NOT NULL) LIMIT 1
     ) o ON true
-    LEFT JOIN LATERAL (
-        SELECT kind,status,listed,discovery_scope FROM agent WHERE r.specialization_table='agent' AND id=e.id
+    -- an agent's columns by its key, joined so a small agent table is read once rather than once per candidate (#62)
+    LEFT JOIN agent ag ON r.specialization_table='agent' AND ag.id=e.id
           AND ($8::text IS NOT NULL OR $10::boolean IS NOT NULL
-            OR $11::text IS NOT NULL) LIMIT 1
-    ) ag ON true
+            OR $11::text IS NOT NULL)
     WHERE ($5::text IS NULL OR p.display_name ILIKE '%'||$5::text||'%'
            OR u.first_name ILIKE '%'||$5::text||'%' OR u.last_name ILIKE '%'||$5::text||'%')
       AND ($9::text IS NULL OR o.verification_state = $9::text)
@@ -196,18 +195,19 @@ WITH requested AS MATERIALIZED (
 ), admission AS MATERIALIZED (
     -- Enter the checked boundary even when no kinds or candidates remain.
     SELECT (SELECT count(*) FROM answers)>=0 AND NOT EXISTS (
-        SELECT FROM requested r LEFT JOIN answers a ON a.target=platform_id() AND a.privilege=r.admin_list_privilege
+        SELECT FROM requested r
         WHERE r.is_actor IS DISTINCT FROM true OR $3::text IS NULL
-          AND (r.admin_list_privilege IS NULL OR a.allowed IS DISTINCT FROM true)
+          AND (r.admin_list_privilege IS NULL OR r.admin_list_privilege<>ALL(ARRAY(
+            SELECT a.privilege FROM answers a WHERE a.target=platform_id() AND a.allowed)))
     ) AND ($3::text IS NULL OR EXISTS(SELECT FROM role_question q JOIN answers a
         ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed))
       AND ($7::text IS NULL AND NULLIF($6::text,'') IS NULL
-        OR NOT EXISTS(SELECT FROM candidates c WHERE c.email IS NOT NULL AND NOT EXISTS(
-        SELECT FROM answers a WHERE a.target=c.id AND a.privilege='READ_USER_PII' AND a.allowed))) AS admitted
+        OR NOT EXISTS(SELECT FROM candidates c WHERE c.email IS NOT NULL AND c.id NOT IN (
+        SELECT a.target FROM answers a WHERE a.privilege='READ_USER_PII' AND a.allowed))) AS admitted
 ), passing AS MATERIALIZED (
     SELECT w.id, w.entity_type, w.handle, w.created_at, w.display_name, w.tagline, w.description, w.email, w.verification_state, w.agent_kind, w.first_name, w.last_name, w.specialization_table, w.sort_created, w.sort_handle, w.window_email FROM windowed w WHERE $1::boolean IS NULL
-        OR EXISTS(SELECT FROM accounts x JOIN answers a ON a.target=x.account AND a.privilege='TRANSFER_RESOURCE_ACCEPT' AND a.allowed
-            WHERE x.actor=w.id)=$1::boolean
+        OR (w.id IN (SELECT x.actor FROM accounts x JOIN answers a ON a.target=x.account
+            AND a.privilege='TRANSFER_RESOURCE_ACCEPT' AND a.allowed))=$1::boolean
 ), page_keys AS MATERIALIZED (
     SELECT w.id, w.entity_type, w.handle, w.created_at, w.display_name, w.tagline, w.description, w.email, w.verification_state, w.agent_kind, w.first_name, w.last_name, w.specialization_table, w.sort_created, w.sort_handle, w.window_email FROM passing w CROSS JOIN admission a
     WHERE a.admitted AND ($1::boolean IS NULL OR $13::text IS NULL

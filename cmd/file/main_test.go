@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -10,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -140,11 +139,11 @@ func TestServeReportsABusyPortAndStopsOnCancel(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = busy.Close() }()
-	require.Error(t, serve(t.Context(), &http.Server{Addr: busy.Addr().String(), ReadHeaderTimeout: time.Second}, zap.NewNop()))
+	require.Error(t, serve(t.Context(), "public", &http.Server{Addr: busy.Addr().String(), ReadHeaderTimeout: time.Second}, zap.NewNop()))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.NoError(t, serve(ctx, &http.Server{Addr: freeAddress(t), ReadHeaderTimeout: time.Second}, zap.NewNop()))
+	require.NoError(t, serve(ctx, "public", &http.Server{Addr: "127.0.0.1:0", ReadHeaderTimeout: time.Second}, zap.NewNop()))
 }
 
 // TestRunServesThroughCoreVerdict starts the binary against a real database: a file request is answered
@@ -191,9 +190,6 @@ func TestRunServesThroughCoreVerdict(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"code":"FORBIDDEN"}`))
 	}))
-	port := freeAddress(t)
-	_, portNumber, err := net.SplitHostPort(port)
-	require.NoError(t, err)
 	databaseURL, err := url.Parse(pool.Config().ConnString())
 	require.NoError(t, err)
 	databaseURL.Path = "/" + pool.Config().ConnConfig.Database
@@ -202,22 +198,12 @@ func TestRunServesThroughCoreVerdict(t *testing.T) {
 	t.Setenv("CORE_INTERNAL_URL", "http://"+core)
 	t.Setenv("FILE_CACHE_DIR", t.TempDir())
 	t.Setenv("FILE_CACHE_BYTES", "1048576")
-	t.Setenv("FILE_PORT", portNumber)
+	t.Setenv("FILE_PORT", "0")
 	t.Setenv("FILE_STORAGE_CREDENTIALS", "")
 	fileEnv(t)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	result := make(chan error, 1)
-	go func() { result <- run(ctx, zap.NewNop()) }()
-	base := "http://127.0.0.1:" + portNumber
-	require.Eventually(t, func() bool {
-		select {
-		case err := <-result:
-			t.Fatalf("file server stopped during startup: %v", err)
-		default:
-		}
-		return get(base+"/live") == http.StatusOK
-	}, 10*time.Second, 20*time.Millisecond)
+	base, _ := serveFileTestContainer(t)
+	require.Equal(t, http.StatusOK, get(base+"/live"))
 	require.Equal(t, http.StatusOK, get(base+"/health"))
 
 	for range 2 {
@@ -237,13 +223,6 @@ func TestRunServesThroughCoreVerdict(t *testing.T) {
 	require.Equal(t, before, asked.Load(), "a malformed id asks for no verdict")
 	denyAll.Store(true)
 	require.Equal(t, http.StatusForbidden, get(base+"/api/files/"+stored.String()), "cached bytes are refused once the verdict denies")
-	cancel()
-	select {
-	case err := <-result:
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("file server did not stop")
-	}
 }
 
 func fetch(t *testing.T, url string) (int, http.Header, []byte) {
@@ -271,7 +250,7 @@ func TestRunRefusesInvalidStartup(t *testing.T) {
 	t.Setenv("FILE_CACHE_BYTES", "1048576")
 	require.Error(t, run(t.Context(), zap.NewNop()), "an unparsable database URL")
 
-	t.Setenv("DATABASE_URL", "postgres://u:p@"+freeAddress(t)+"/db?connect_timeout=1")
+	t.Setenv("DATABASE_URL", "postgres://u:p@127.0.0.1:1/db?connect_timeout=1") // port 1: privileged, nothing listens there
 	require.ErrorContains(t, run(t.Context(), zap.NewNop()), "database")
 }
 
@@ -294,38 +273,6 @@ func get(url string) int {
 	}
 	defer func() { _ = response.Body.Close() }()
 	return response.StatusCode
-}
-
-// freeAddress returns a loopback address nothing listens on, for a server the test starts later. The port comes
-// from below the ephemeral range (32768+ on Linux, 49152+ on macOS and Windows): a port the kernel hands out for
-// ":0" is also the pool of outgoing connections' source ports, so one of the test's own database connections could
-// take it between this check and the server's bind ("address already in use").
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	listener := listenBelowEphemeral(t)
-	address := listener.Addr().String()
-	require.NoError(t, listener.Close())
-	return address
-}
-
-// handedOut holds every port listenBelowEphemeral returned. A test closes its probe and its server binds the port
-// later, so another probe in between must not pick the same port.
-var handedOut sync.Map
-
-func listenBelowEphemeral(t *testing.T) net.Listener {
-	t.Helper()
-	for range 100 {
-		port := 20000 + rand.IntN(12768) //nolint:gosec // a test port, not a secret
-		if _, taken := handedOut.LoadOrStore(port, true); taken {
-			continue
-		}
-		listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-		if err == nil {
-			return listener
-		}
-	}
-	t.Fatal("no free port below the ephemeral range")
-	return nil
 }
 
 // startCore serves the core internal routes over plain h2c, as the in-cluster listener does.
@@ -381,9 +328,7 @@ func TestRunRefusesAnUnusableDeployment(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = busy.Close() }()
 	t.Setenv("FILE_INTERNAL_ADDRESS", busy.Addr().String())
-	_, port, err := net.SplitHostPort(freeAddress(t))
-	require.NoError(t, err)
-	t.Setenv("FILE_PORT", port)
+	t.Setenv("FILE_PORT", "0")
 	require.ErrorContains(t, run(t.Context(), zap.NewNop()), "address already in use", "a busy internal listener stops the container")
 }
 
@@ -400,19 +345,51 @@ func TestRealMainServesUntilTerminated(t *testing.T) {
 	databaseURL, err := url.Parse(pool.Config().ConnString())
 	require.NoError(t, err)
 	databaseURL.Path = "/" + pool.Config().ConnConfig.Database
-	_, portNumber, err := net.SplitHostPort(freeAddress(t))
-	require.NoError(t, err)
 	t.Setenv("DATABASE_URL", databaseURL.String())
 	t.Setenv("DB_TRANSACTION_TIMEOUT", "30s")
 	t.Setenv("CORE_INTERNAL_URL", "http://127.0.0.1:1")
 	t.Setenv("FILE_CACHE_DIR", t.TempDir())
 	t.Setenv("FILE_CACHE_BYTES", "1048576")
-	t.Setenv("FILE_PORT", portNumber)
+	t.Setenv("FILE_PORT", "0")
 	t.Setenv("FILE_STORAGE_CREDENTIALS", "")
+	t.Setenv("LOG_FORMAT", "json")
+	t.Setenv("LOG_LEVEL", "info")
 	fileEnv(t)
+	// The binary's entry logs to standard output; the public listener's line names the port the kernel picked.
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	standard := os.Stdout
+	os.Stdout = writer
+	t.Cleanup(func() {
+		os.Stdout = standard
+		_ = writer.Close()
+	})
+	public := make(chan string, 1)
+	go func() {
+		defer func() { _ = reader.Close() }()
+		lines := bufio.NewScanner(reader)
+		for lines.Scan() {
+			var line struct {
+				Message, Listener string
+				Port              int
+			}
+			if json.Unmarshal(lines.Bytes(), &line) == nil && line.Message == "file server listening" && line.Listener == "public" {
+				select { // the first line only; the reading goes on so the server never blocks on its output
+				case public <- "http://127.0.0.1:" + strconv.Itoa(line.Port):
+				default:
+				}
+			}
+		}
+	}()
 	code := make(chan int, 1)
 	go func() { code <- realMain(context.Background()) }()
-	require.Eventually(t, func() bool { return get("http://127.0.0.1:"+portNumber+"/live") == http.StatusOK }, 10*time.Second, 20*time.Millisecond)
+	var base string
+	select {
+	case base = <-public:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the file server reported no public listener")
+	}
+	require.Equal(t, http.StatusOK, get(base+"/live"))
 	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
 	select {
 	case got := <-code:
@@ -439,8 +416,8 @@ func witnessNoSigner(t *testing.T, settings map[string]string) *bytes.Buffer {
 	}
 	var logs bytes.Buffer
 	logger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.Lock(zapcore.AddSync(&logs)), zap.DebugLevel))
-	public := serveFileTestContainerLogged(t, fileContainerEnv(t, pool, t.TempDir(), t.TempDir()), logger)
-	internal := "http://" + os.Getenv("FILE_INTERNAL_ADDRESS")
+	fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
+	public, internal := serveFileTestContainerLogged(t, logger)
 	call := func(method, path, mime string, body io.Reader) (int, []byte) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, path, body) //nolint:gosec // test listeners

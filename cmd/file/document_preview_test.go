@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,7 +34,7 @@ func TestFileStartupRepairsMissingOfficeAndPDFPreviews(t *testing.T) {
 	actor := uploadingUser(t, pool)
 	ctx := t.Context()
 	root := t.TempDir()
-	port := fileContainerEnv(t, pool, root, t.TempDir())
+	fileContainerEnv(t, pool, root, t.TempDir())
 	target, err := storage.OpenLocal(ctx, root)
 	require.NoError(t, err)
 	const officeMIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -119,7 +118,7 @@ func TestFileStartupRepairsMissingOfficeAndPDFPreviews(t *testing.T) {
 	}
 	t.Run("startup", func(t *testing.T) {
 		core, logs := observer.New(zap.InfoLevel)
-		base := serveFileTestContainerLogged(t, port, zap.New(core))
+		base, _ := serveFileTestContainerLogged(t, zap.New(core))
 		select {
 		case <-entered:
 		case <-time.After(5 * time.Second):
@@ -157,7 +156,7 @@ func TestFileStartupRepairsMissingOfficeAndPDFPreviews(t *testing.T) {
 	require.NoError(t, err)
 	t.Run("second startup", func(t *testing.T) {
 		core, logs := observer.New(zap.InfoLevel)
-		serveFileTestContainerLogged(t, port, zap.New(core))
+		serveFileTestContainerLogged(t, zap.New(core))
 		wait(t, logs)
 		require.EqualValues(t, 3, renders.Load())
 		for doc, want := range map[uuid.UUID]uuid.UUID{office: officeID, pdf: pdfID, untouched: retained} {
@@ -170,7 +169,7 @@ func TestFileStartupRepairsMissingOfficeAndPDFPreviews(t *testing.T) {
 		_, err := pool.Exec(ctx, `ALTER TABLE document RENAME COLUMN preview_file_id TO unavailable_preview_id`)
 		require.NoError(t, err)
 		core, logs := observer.New(zap.ErrorLevel)
-		base := serveFileTestContainerLogged(t, port, zap.New(core))
+		base, _ := serveFileTestContainerLogged(t, zap.New(core))
 		require.Eventually(t, func() bool {
 			return logs.FilterMessage("Office preview repair ended before the scan completed").Len() == 1
 		}, 5*time.Second, 20*time.Millisecond)
@@ -194,7 +193,7 @@ func TestOfficeReplacementPublishesAnOrdinaryPreviewFile(t *testing.T) {
 	t.Setenv("WOPI_BASE_URL", "https://editor.example.test")
 	t.Setenv("WOPI_TOKEN_SECRET", "mounted-preview-fixture")
 	t.Setenv("WOPI_PROOF_VALIDATION", "false")
-	base := startFileContainer(t, pool, t.TempDir())
+	base, internal := startFileContainer(t, pool, t.TempDir())
 
 	var doc uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role)
@@ -261,7 +260,7 @@ func TestOfficeReplacementPublishesAnOrdinaryPreviewFile(t *testing.T) {
 	_, _, unchanged := fetch(t, base+"/api/files/"+id.String())
 	require.Equal(t, first, unchanged)
 
-	client := httpadapter.NewWOPIEditorClient("http://" + os.Getenv("FILE_INTERNAL_ADDRESS"))
+	client := httpadapter.NewWOPIEditorClient(internal)
 	require.ErrorContains(t, client.SchedulePreview(ctx, uuid.Nil), "HTTP 400")
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()

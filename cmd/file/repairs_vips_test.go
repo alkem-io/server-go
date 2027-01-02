@@ -18,7 +18,7 @@ func TestFileServiceRepairsLegacyImageDimensions(t *testing.T) {
 	pool := testkitPool(t)
 	owner := uploadingUser(t, pool)
 	root := t.TempDir()
-	port := fileContainerEnv(t, pool, root, t.TempDir())
+	fileContainerEnv(t, pool, root, t.TempDir())
 	target, err := storage.OpenLocal(t.Context(), root)
 	require.NoError(t, err)
 	file := func(name, mime string, body []byte, write bool) uuid.UUID {
@@ -43,7 +43,7 @@ func TestFileServiceRepairsLegacyImageDimensions(t *testing.T) {
 	}
 
 	t.Run("serve leaves dimensions for the sweep", func(t *testing.T) {
-		startRepairServer(t, port)
+		serveFileTestContainer(t)
 		width, height, fail := dimensions(t, picture)
 		require.Zero(t, width)
 		require.Zero(t, height)
