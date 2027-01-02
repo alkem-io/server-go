@@ -46,7 +46,7 @@ func signatureRoutes(internal chi.Router, h *legacyHandler, pdfs *app.DocumentPD
 		return h.startSigning(ctx, pdfs, signer, id, start)
 	}))
 	internal.Post("/internal/file/{id}/verification", serve(func(ctx context.Context, id uuid.UUID, _ io.Reader) (any, error) {
-		file, content, err := h.download.OpenInternalFile(ctx, id)
+		file, content, err := h.download.OpenInternalFile(ctx, id, nil)
 		if err != nil {
 			return nil, err
 		}

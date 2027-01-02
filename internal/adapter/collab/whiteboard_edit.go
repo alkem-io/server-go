@@ -43,6 +43,7 @@ func (c *WhiteboardEditor) ReadWhiteboardScene(ctx context.Context, id uuid.UUID
 func NewWhiteboardEditor(origin string) *WhiteboardEditor {
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
+	// No client timeout: each call ends with its caller's context (a render waits while the File service makes a size level).
 	return &WhiteboardEditor{origin: origin, client: &http.Client{
 		Transport:     &http.Transport{Protocols: protocols},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

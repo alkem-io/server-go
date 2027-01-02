@@ -198,6 +198,8 @@ func (s *NotificationService) Notifications(ctx context.Context, first int, afte
 }
 
 // readPage reads the inbox rows and, when the selection names a ref, faces the distinct refs of the page's rows in one batch.
+// The page and the faces stay two statements: the notification tables are vacuumed and analysed often, and each time every
+// cached plan reading them is planned again, so the faces are kept out of that plan (#467).
 func (s *NotificationService) readPage(ctx context.Context, recipient uuid.UUID, first int, query NotificationInboxQuery, selection SpaceSelection, out *NotificationPageResult) error {
 	rows, hasNext, err := s.Repo.NotificationPage(ctx, recipient, first, query)
 	if err != nil {

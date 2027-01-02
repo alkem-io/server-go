@@ -912,11 +912,15 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $53::text[] IS NOT NULL FROM input i)
 ), tag_label AS MATERIALIZED (
- -- each owner's labels are read once by its key, whichever of its faces allow them, and each face keeps its own fields
- SELECT f.entity_id,l.value_id,l.sort_order,l.actor_id,f.allowed_fields,f.profile
- FROM (SELECT DISTINCT f.entity_id FROM tag_face f) k
+ -- each owner's labels are read once by its key, whichever of its faces allow them, and each face keeps its own fields:
+ -- an owner's node and actor faces carry their fields on its one row, so no label is matched by joining the faces again
+ SELECT k.entity_id,l.value_id,l.sort_order,l.actor_id,
+  (CASE WHEN p.profile THEN k.actor_fields ELSE k.node_fields END)::text[] AS allowed_fields,p.profile
+ FROM (SELECT f.entity_id,min(f.allowed_fields) FILTER (WHERE NOT f.profile) AS node_fields,
+   min(f.allowed_fields) FILTER (WHERE f.profile) AS actor_fields FROM tag_face f GROUP BY f.entity_id) k
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=k.entity_id OFFSET 0) l
- JOIN (SELECT DISTINCT f.entity_id,f.allowed_fields,f.profile FROM tag_face f) f ON f.entity_id=k.entity_id
+ CROSS JOIN (SELECT false AS profile UNION ALL SELECT true) p
+ WHERE CASE WHEN p.profile THEN k.actor_fields ELSE k.node_fields END IS NOT NULL
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
@@ -1148,7 +1152,8 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
    AND ($54::boolean OR $58::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
-  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) THEN l.file_id END AS file_id
+  -- a selected role's link file is read unless no selected field shows one (meta_link_files false: content links without a file)
+  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) AND $62::boolean IS NOT FALSE THEN l.file_id END AS file_id
  FROM meta_target h JOIN link l ON l.owner_entity_id=h.id AND (h.typed_links OR l.role=ANY(h.links))
  WHERE h.typed_links OR cardinality(h.links)>0
 ), meta_link_file AS MATERIALIZED (
@@ -1287,7 +1292,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   (CASE WHEN w.activity AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN COALESCE(h.x_score,0) END)::bigint AS activity_score,
   (CASE WHEN h.x_entitlements IS NOT NULL AND s.id IS NOT NULL AND 'entitlements'=ANY(a.allowed_fields) THEN h.x_entitlements END)::text[] AS entitlements,
   (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN COALESCE(s.settings->>'video_call_room_id',s.id::text) END)::text AS video_call_room,
-  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $62::text END)::text AS video_call_base,
+  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $63::text END)::text AS video_call_base,
   -- the space's settings facts, typed; Space.guidelines/applicationForm; Space.audience (the
   -- parent rights policy fact, mapped by the adapter); each where the row's tier allows the field
   (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_callouts END)::boolean AS allow_callouts,
@@ -1529,6 +1534,7 @@ type ReadPollPageParams struct {
 	ActorMetaSections      []uuid.UUID
 	ActorMetaChoices       []uuid.UUID
 	ActorMetaLinks         []uuid.UUID
+	MetaLinkFiles          *bool
 	VideoCallBaseUrl       string
 }
 
@@ -1703,6 +1709,7 @@ func (q *Queries) ReadPollPage(ctx context.Context, arg ReadPollPageParams) ([]R
 		arg.ActorMetaSections,
 		arg.ActorMetaChoices,
 		arg.ActorMetaLinks,
+		arg.MetaLinkFiles,
 		arg.VideoCallBaseUrl,
 	)
 	if err != nil {
@@ -2628,11 +2635,15 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $53::text[] IS NOT NULL FROM input i)
 ), tag_label AS MATERIALIZED (
- -- each owner's labels are read once by its key, whichever of its faces allow them, and each face keeps its own fields
- SELECT f.entity_id,l.value_id,l.sort_order,l.actor_id,f.allowed_fields,f.profile
- FROM (SELECT DISTINCT f.entity_id FROM tag_face f) k
+ -- each owner's labels are read once by its key, whichever of its faces allow them, and each face keeps its own fields:
+ -- an owner's node and actor faces carry their fields on its one row, so no label is matched by joining the faces again
+ SELECT k.entity_id,l.value_id,l.sort_order,l.actor_id,
+  (CASE WHEN p.profile THEN k.actor_fields ELSE k.node_fields END)::text[] AS allowed_fields,p.profile
+ FROM (SELECT f.entity_id,min(f.allowed_fields) FILTER (WHERE NOT f.profile) AS node_fields,
+   min(f.allowed_fields) FILTER (WHERE f.profile) AS actor_fields FROM tag_face f GROUP BY f.entity_id) k
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=k.entity_id OFFSET 0) l
- JOIN (SELECT DISTINCT f.entity_id,f.allowed_fields,f.profile FROM tag_face f) f ON f.entity_id=k.entity_id
+ CROSS JOIN (SELECT false AS profile UNION ALL SELECT true) p
+ WHERE CASE WHEN p.profile THEN k.actor_fields ELSE k.node_fields END IS NOT NULL
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
@@ -2861,7 +2872,8 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
    AND ($54::boolean OR $58::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
-  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) THEN l.file_id END AS file_id
+  -- a selected role's link file is read unless no selected field shows one (meta_link_files false: content links without a file)
+  CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) AND $62::boolean IS NOT FALSE THEN l.file_id END AS file_id
  FROM meta_target h JOIN link l ON l.owner_entity_id=h.id AND (h.typed_links OR l.role=ANY(h.links))
  WHERE h.typed_links OR cardinality(h.links)>0
 ), meta_link_file AS MATERIALIZED (
@@ -2994,7 +3006,7 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   (CASE WHEN w.activity AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN COALESCE(h.x_score,0) END)::bigint AS activity_score,
   (CASE WHEN h.x_entitlements IS NOT NULL AND s.id IS NOT NULL AND 'entitlements'=ANY(a.allowed_fields) THEN h.x_entitlements END)::text[] AS entitlements,
   (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN COALESCE(s.settings->>'video_call_room_id',s.id::text) END)::text AS video_call_room,
-  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $62::text END)::text AS video_call_base,
+  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $63::text END)::text AS video_call_base,
   -- the space's settings facts, typed; Space.guidelines/applicationForm; Space.audience (the
   -- parent rights policy fact, mapped by the adapter); each where the row's tier allows the field
   (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_callouts END)::boolean AS allow_callouts,
@@ -3236,6 +3248,7 @@ type ReadSubtreePageParams struct {
 	ActorMetaSections      []uuid.UUID
 	ActorMetaChoices       []uuid.UUID
 	ActorMetaLinks         []uuid.UUID
+	MetaLinkFiles          *bool
 	VideoCallBaseUrl       string
 }
 
@@ -3415,6 +3428,7 @@ func (q *Queries) ReadSubtreePage(ctx context.Context, arg ReadSubtreePageParams
 		arg.ActorMetaSections,
 		arg.ActorMetaChoices,
 		arg.ActorMetaLinks,
+		arg.MetaLinkFiles,
 		arg.VideoCallBaseUrl,
 	)
 	if err != nil {

@@ -70,7 +70,7 @@ func (s *FileService) ReadFile(ctx context.Context, documentID string) (io.ReadC
 	if err != nil {
 		return nil, err
 	}
-	_, content, err := s.download.OpenInternalFile(s.asSystem(ctx), id)
+	_, content, err := s.download.OpenInternalFile(s.asSystem(ctx), id, nil)
 	// The WOPI adapter classifies missing content separately from other read errors.
 	if errors.Is(err, domain.ErrNotFound) || errors.Is(err, app.ErrBlobMissing) {
 		return nil, fmt.Errorf("%w: %w", fs.ErrNotExist, err)

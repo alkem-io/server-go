@@ -300,7 +300,7 @@ func TestPrepareConnectionPlansHotStatementsWithoutExecuting(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 	require.Eventually(t, func() bool { return pool.Stat().IdleConns() == 1 }, 10*time.Second, 20*time.Millisecond)
-	hot := []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadCardFaces", "ReadForumPage", "ReadSpaceNavigation",
+	hot := []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadCardFaces", "ReadPostFace", "ReadDocumentFaces", "ReadForumPage", "ReadSpaceNavigation",
 		"ReadSpaceEventWindow", "ReadManualPostFeed", "ReadPlainPostFace", "ReadViewerFace", "ReadSubtreePage",
 		"ReadLastVisibleActivity", "ReadActorAccounts", "ReadActorSettingFacts", "ReadActorAdmission", "NotificationInbox",
 		"MembershipRequestRows", "MembershipTransitions", "MembershipJoiningSpaces", "ViewerOpenRequests", "GraphSpacePlans",

@@ -31,8 +31,8 @@ func memoTestImaging(t *testing.T) memoImaging {
 	return processor // the vips build's imaging adapter normalises memo images
 }
 
-func memoTestFiles(files map[uuid.UUID][]byte) func(context.Context, uuid.UUID) (app.FileDownload, app.BlobReader, error) {
-	return func(_ context.Context, id uuid.UUID) (app.FileDownload, app.BlobReader, error) {
+func memoTestFiles(files map[uuid.UUID][]byte) memoOpen {
+	return func(_ context.Context, id uuid.UUID, _ func(int, int) (int, int)) (app.FileDownload, app.BlobReader, error) {
 		return app.FileDownload{Hash: sha256.Sum256(files[id]), Size: int64(len(files[id]))}, struct {
 			*bytes.Reader
 			io.Closer

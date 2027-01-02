@@ -10,6 +10,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	httpAdapter "github.com/alkem-io/server-go/cmd/collaboration/internal/adapter/inbound/http"
+	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
+	"github.com/alkem-io/server-go/internal/adapter/collab"
 )
 
 func TestRunReportsListenerBindFailure(t *testing.T) {
@@ -180,5 +186,46 @@ func TestPrivateMemoUsesSeparateListener(t *testing.T) {
 		if err != nil || resp.StatusCode != tc.code || (string(body) == "private-only") != (tc.code == http.StatusOK) {
 			t.Fatalf("wanted status %d, got %d and body %q, err=%v", tc.code, resp.StatusCode, body, err)
 		}
+	}
+}
+
+// A whiteboard PDF read through the private listener outlives the former 12-second client timer and the listener's 13-second
+// write bound, and ends only with its caller: a render waits while the File service makes a size level.
+func TestCurrentReadEndsWithItsCallerNotATimer(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	router := httpAdapter.NewMemoMarkdownRouter(nil)
+	httpAdapter.MountCurrentReads(router, func(ctx context.Context, _ model.DocumentID) ([]byte, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}, nil)
+	server := newPrivateHTTPServer("127.0.0.1:0", router)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := collab.NewWhiteboardEditor("http://"+listener.Addr().String()).WhiteboardPDF(ctx, uuid.New())
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("the read never reached its route: %v", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the read ended before its caller: %v", err)
+	case <-time.After(14 * time.Second):
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the read ended with %v, want its caller's cancellation", err)
 	}
 }

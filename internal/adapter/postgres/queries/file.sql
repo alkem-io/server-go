@@ -131,7 +131,8 @@ FROM coverage;
 -- document's preview, a gallery item, a plain attachment row, a room message's media, a document's content, a link's file
 -- and an attestation's payload; the slots are the database names without _file_id, the same to the client.
 WITH download AS MATERIALIZED (
- SELECT f.id,f.content_hash,f.mime,f.size,f.name,f.owner_entity_id,b.name AS blob_name
+ SELECT f.id,f.content_hash,f.mime,f.size,f.name,f.owner_entity_id,b.name AS blob_name,
+  COALESCE((f.content_metadata->>'imageWidth')::int,0) AS image_width,COALESCE((f.content_metadata->>'imageHeight')::int,0) AS image_height
  FROM file f JOIN blob b ON b.content_hash=f.content_hash WHERE f.id=sqlc.arg(file) AND b.committed
 ), named_targets AS MATERIALIZED (
  -- The present replicas' targets are read by name and the enabled ones kept after: with t.enabled in this read, the
@@ -149,7 +150,7 @@ SELECT f.content_hash,f.mime,
  CASE WHEN f.content_hash=sqlc.narg(cached_hash)::bytea THEN '' ELSE f.name END::text AS original_name,
  COALESCE(o.name,'')::text AS name,COALESCE(o.extension,'')::text AS extension,
  COALESCE(o.detect_extension,false)::boolean AS detect_extension,(o.name IS NOT NULL)::boolean AS has_occurrence,
- t.names AS targets
+ t.names AS targets,f.image_width::int AS image_width,f.image_height::int AS image_height
 FROM download f LEFT JOIN read_targets t ON true
 LEFT JOIN LATERAL (
  SELECT ''::text AS name, ''::text AS extension, false AS detect_extension

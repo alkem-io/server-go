@@ -64,7 +64,7 @@ func (h *legacyHandler) documentSearchText(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
-	reader, err := h.download.OpenInternalBlob(ctx, file)
+	_, reader, err := h.download.OpenInternalBlob(ctx, file, "")
 	if err != nil {
 		h.readError(w, err, "blob not found")
 		return

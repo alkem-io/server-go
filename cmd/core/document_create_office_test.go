@@ -150,7 +150,7 @@ func (c *ingestingFileContainer) serveBlob(t *testing.T, w http.ResponseWriter, 
 		httpadapter.WriteFileError(w, err)
 		return
 	}
-	reader, err := c.download.Load().OpenInternalBlob(r.Context(), file)
+	_, reader, err := c.download.Load().OpenInternalBlob(r.Context(), file, "")
 	if err != nil {
 		httpadapter.WriteFileError(w, err)
 		return
