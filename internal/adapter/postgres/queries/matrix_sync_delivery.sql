@@ -44,6 +44,20 @@ WHERE entity_id = bound_actor() AND actor_id = bound_actor()
         CASE WHEN value ? 'expires_at_unix' THEN sqlc.arg(resume_seconds)::double precision ELSE sqlc.arg(idle_seconds)::double precision END))
         > statement_timestamp();
 
+-- name: ReleaseMatrixDeliveryStream :exec
+-- An ended sync stream gives its connection up (#22): the record keeps its cursor and presence and no longer names the
+-- stream or its selection, so a live change for the connection is refused. Only this stream's own claim on a live
+-- record is removed: a later stream's or poll's stays, and an expired record is not made live again.
+UPDATE entity_actor_attribute
+SET value = value - 'stream' - 'selection', updated_at = now()
+WHERE entity_id = bound_actor() AND actor_id = bound_actor()
+  AND attribute_type_id = sqlc.arg(purpose)::uuid
+  AND state_key = sqlc.arg(delivery_key)::uuid::text
+  AND value->>'stream' = sqlc.arg(stream)::uuid::text
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN sqlc.arg(resume_seconds)::double precision ELSE sqlc.arg(idle_seconds)::double precision END))
+        > statement_timestamp();
+
 -- name: SweepMatrixDelivery :execrows
 -- A browser session's record goes at its session end or its resume window after the last write (#410); any other
 -- record after the device idle time.

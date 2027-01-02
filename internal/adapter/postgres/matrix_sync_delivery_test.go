@@ -145,6 +145,49 @@ WHERE entity_id=$1 AND actor_id=$1 AND attribute_type_id=$2 AND state_key=$3::uu
 	assert.JSONEq(t, string(first), string(read))
 }
 
+// An ended sync stream's release (#22) removes only its own claim: another generation's record, and another actor's,
+// stay as they are, and the released record keeps its cursor, presence and expiry.
+func TestMatrixSyncDeliveryReleasesOnlyItsStream(t *testing.T) {
+	t.Parallel()
+	pool, store, _ := matrixDeliveryFixture(t, config.DefaultCorePolicy())
+	owner, _ := modelUser(t, pool)
+	other, _ := modelUser(t, pool)
+	ownerCtx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
+	otherCtx := app.WithActor(t.Context(), app.ActorContext{Requester: other, Effective: other})
+	key, stream := uuid.New(), uuid.New()
+	cursor := `"protocol":"sliding","device":"test-device","client_conn_id":"tab","rooms":[],"epoch":"` + uuid.NewString() + `",
+"expires_at_unix":` + fmt.Sprint(time.Now().Add(time.Hour).Unix()) + `,"presence":"online"`
+	claimed := `{` + cursor + `,"stream":"` + stream.String() + `","selection":{"lists":{},"room_subscriptions":{}}}`
+	saved, err := store.SaveMatrixDelivery(ownerCtx, key, uuid.Nil, nil, []byte(claimed))
+	require.NoError(t, err)
+	require.True(t, saved)
+	read := func() string {
+		value, _, err := store.ReadMatrixDelivery(ownerCtx, key)
+		require.NoError(t, err)
+		return string(value)
+	}
+
+	require.NoError(t, store.ReleaseMatrixDeliveryStream(ownerCtx, key, uuid.New()))
+	require.NoError(t, store.ReleaseMatrixDeliveryStream(otherCtx, key, stream))
+	require.JSONEq(t, claimed, read(), "another stream's release and another actor's leave the claim")
+	require.NoError(t, store.ReleaseMatrixDeliveryStream(ownerCtx, key, stream))
+	require.JSONEq(t, `{`+cursor+`}`, read(), "the release removes only the stream and its selection")
+
+	// An expired record stays expired: a release does not make its position live again.
+	expired, expiredStream := uuid.New(), uuid.New()
+	saved, err = store.SaveMatrixDelivery(ownerCtx, expired, uuid.Nil, nil,
+		[]byte(`{`+cursor+`,"stream":"`+expiredStream.String()+`"}`))
+	require.NoError(t, err)
+	require.True(t, saved)
+	_, err = pool.Exec(t.Context(), `UPDATE entity_actor_attribute SET updated_at=now()-interval '400 days'
+WHERE entity_id=$1 AND actor_id=$1 AND state_key=$2::uuid::text`, owner, expired)
+	require.NoError(t, err)
+	require.NoError(t, store.ReleaseMatrixDeliveryStream(ownerCtx, expired, expiredStream))
+	value, _, err := store.ReadMatrixDelivery(ownerCtx, expired)
+	require.NoError(t, err)
+	require.Nil(t, value, "the expired record is not revived")
+}
+
 func TestMatrixSyncDeliverySweepUsesDeviceIdleAndKeepsOtherState(t *testing.T) {
 	t.Parallel()
 	deployment := config.DefaultCorePolicy()

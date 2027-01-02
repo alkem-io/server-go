@@ -23,10 +23,18 @@ type matrixDeliveryStore interface {
 	SaveMatrixDelivery(ctx context.Context, key, replaces uuid.UUID, previous, value []byte) (bool, error)
 	// WakeActorSyncs wakes every waiting sync and stream of the actor, on every Core, once committed (#22).
 	WakeActorSyncs(ctx context.Context, actor uuid.UUID) error
+	// ReleaseMatrixDeliveryStream removes an ended stream's claim from its connection's record, if it still holds it.
+	ReleaseMatrixDeliveryStream(ctx context.Context, key, stream uuid.UUID) error
 }
 
 // connectionNamespace keys the record of a sliding connection that names itself (#22).
 var connectionNamespace = uuid.MustParse("5c1e0c52-7a57-4d0c-9d3e-1f6a3b2c4e71")
+
+// connectionKey is the one record key of a device's sliding connection: every start, stream and live change of it
+// meets there.
+func connectionKey(device, conn string) uuid.UUID {
+	return uuid.NewSHA1(connectionNamespace, []byte(device+"\x00"+conn))
+}
 
 // classicRoomMetadataKey is an internal delivery key, never a Matrix event type.
 const classicRoomMetadataKey = "native.classic_room_metadata"
@@ -60,7 +68,7 @@ type deliveredConnection struct {
 	ConnID   syncConnection  `json:"client_conn_id"`
 	Rooms    []deliveredRoom `json:"rooms"`
 	// Epoch is minted by each fresh start of a connection with a fixed record, so no earlier position matches it (#22).
-	Epoch string `json:"epoch,omitempty"`
+	Epoch uuid.UUID `json:"epoch,omitzero"`
 }
 
 type expiringDelivery struct {
@@ -70,7 +78,7 @@ type expiringDelivery struct {
 	Presence      string           `json:"presence,omitempty"`
 	// Stream is the generation of the stream serving the connection, and Selection the lists and room subscriptions it
 	// reads, which a live change replaces (#22). Neither is part of a position.
-	Stream    string          `json:"stream,omitempty"`
+	Stream    uuid.UUID       `json:"stream,omitzero"`
 	Selection json.RawMessage `json:"selection,omitempty"`
 }
 
@@ -91,7 +99,7 @@ type syncDelivery struct {
 	resumed   bool // the position matched the record: a continuing read
 
 	presence, oldPresence   string
-	stream, oldStream       string
+	stream, oldStream       uuid.UUID
 	selection, oldSelection json.RawMessage
 
 	baselineRooms *[]deliveredRoom
@@ -105,7 +113,7 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 	key, fixed := position.Delivery, protocol == slidingPosition && connID != ""
 	if fixed {
 		// A sliding connection that names itself keeps one record, whatever its position: two starts of it meet there (#22).
-		key = uuid.NewSHA1(connectionNamespace, []byte(device+"\x00"+string(connID)))
+		key = connectionKey(device, string(connID))
 	}
 	if key != uuid.Nil {
 		raw, refreshAt, err := store.ReadMatrixDelivery(ctx, key)
@@ -132,7 +140,7 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 		}
 	}
 	if fixed {
-		d.id, d.next.Epoch = key, uuid.NewString()
+		d.id, d.next.Epoch = key, uuid.New()
 		return d, nil
 	}
 	fresh, err := uuid.NewRandom()
@@ -343,7 +351,7 @@ func (d *syncDelivery) deliveryValue(raw []byte, expiry int64, unchanged bool) [
 		// The client sent this position, so it can resume here if the new response is lost.
 		previous = d.baselineRooms
 	}
-	if expiry == 0 && previous == nil && d.presence == "" && d.stream == "" {
+	if expiry == 0 && previous == nil && d.presence == "" && d.stream == uuid.Nil {
 		return raw
 	}
 	raw, _ = json.Marshal(expiringDelivery{deliveredConnection: d.next, ExpiresAtUnix: expiry, PreviousRooms: previous, Presence: d.presence,

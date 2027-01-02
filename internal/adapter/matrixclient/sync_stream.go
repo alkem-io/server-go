@@ -71,13 +71,14 @@ type syncStream struct {
 	watch      func([]app.ConversationSyncRoom)
 	ticker     *time.Ticker
 	readmit    func(context.Context) (time.Time, error)
-	generation string
+	generation uuid.UUID
 	pos, mode  string
 	stored     json.RawMessage // the selection the stream last read from its record
 	lists      string          // the wire lists last sent
 	until      time.Time       // when the credential must be renewed
 	tickAt     time.Time       // when the next tick is due
 	started    bool
+	claimed    bool // a save wrote the stream's generation into the record
 	changed    bool // the selection changed since the last batch
 }
 
@@ -103,7 +104,7 @@ func (s *slidingRoutes) stream(w http.ResponseWriter, r *http.Request) {
 	credential, _ := r.Context().Value(streamCredentialKey{}).(streamCredential)
 	st := &syncStream{w: w, flush: http.NewResponseController(w), wake: wake, watch: watch, ticker: time.NewTicker(syncStreamKeepAlive),
 		readmit:    func(ctx context.Context) (time.Time, error) { return s.Readmit(ctx, r, sess) },
-		generation: uuid.NewString(), pos: cmp.Or(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("pos")), mode: mode,
+		generation: uuid.New(), pos: cmp.Or(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("pos")), mode: mode,
 		stored: stored, until: credential.until}
 	defer st.ticker.Stop()
 	selection.sticky = true
@@ -116,6 +117,14 @@ func (s *slidingRoutes) stream(w http.ResponseWriter, r *http.Request) {
 		s.endStream(r.Context(), st, err)
 	case r.Context().Err() == nil:
 		s.fail(w, "sync stream", err)
+	}
+	if st.claimed {
+		// The opening's save claimed the connection, also when the stream then failed before it started. The request
+		// has ended, so the release runs on without its cancellation; a later stream's or poll's claim stays.
+		key := connectionKey(sess.DeviceID, string(selection.request.ConnID))
+		if err := s.Deliveries.ReleaseMatrixDeliveryStream(context.WithoutCancel(r.Context()), key, st.generation); err != nil {
+			s.Logger.Warn("sync stream release", zap.Error(err))
+		}
 	}
 }
 
@@ -209,6 +218,7 @@ func (st *syncStream) deliver(ctx context.Context, s *slidingRoutes, sess Sessio
 	if err != nil {
 		return err
 	}
+	st.claimed = true
 	if err := st.open(ctx, s, sess); err != nil {
 		return err
 	}
@@ -335,7 +345,7 @@ func (s *slidingRoutes) change(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	key := uuid.NewSHA1(connectionNamespace, []byte(sess.DeviceID+"\x00"+chi.URLParam(r, "connID")))
+	key := connectionKey(sess.DeviceID, chi.URLParam(r, "connID"))
 	for landed := false; !landed; {
 		record, _, err := s.Deliveries.ReadMatrixDelivery(r.Context(), key)
 		var next []byte
@@ -365,7 +375,7 @@ func (s *slidingRoutes) change(w http.ResponseWriter, r *http.Request) {
 // apply is the record with the change's selection and presence, or M_NOT_FOUND when no stream holds the connection.
 func (c *liveChange) apply(record []byte, setPresence bool, presence string, ids MatrixIDs) ([]byte, error) {
 	var old expiringDelivery
-	if record == nil || json.Unmarshal(record, &old) != nil || old.Stream == "" {
+	if record == nil || json.Unmarshal(record, &old) != nil || old.Stream == uuid.Nil {
 		return nil, NotFound("unknown sync stream connection")
 	}
 	var selection streamSelection

@@ -56,6 +56,7 @@ func streamTestEvents(t *testing.T, response *http.Response) <-chan streamTestEv
 
 func nextStreamEvent(t *testing.T, events <-chan streamTestEvent, skipPings bool) streamTestEvent {
 	t.Helper()
+	deadline := time.After(3 * time.Second) // once: keep-alives must not extend it
 	for {
 		select {
 		case event, open := <-events:
@@ -63,7 +64,7 @@ func nextStreamEvent(t *testing.T, events <-chan streamTestEvent, skipPings bool
 			if !skipPings || event.event != "ping" {
 				return event
 			}
-		case <-time.After(3 * time.Second):
+		case <-deadline:
 			t.Fatal("no stream event in time")
 		}
 	}
@@ -72,6 +73,7 @@ func nextStreamEvent(t *testing.T, events <-chan streamTestEvent, skipPings bool
 // closedWithoutEvent asserts that the stream closes sending nothing but keep-alives.
 func closedWithoutEvent(t *testing.T, events <-chan streamTestEvent) {
 	t.Helper()
+	deadline := time.After(3 * time.Second)
 	for {
 		select {
 		case event, open := <-events:
@@ -79,7 +81,7 @@ func closedWithoutEvent(t *testing.T, events <-chan streamTestEvent) {
 				return
 			}
 			require.Equal(t, "ping", event.event, "a replaced stream sends nothing: %s", event.data)
-		case <-time.After(3 * time.Second):
+		case <-deadline:
 			t.Fatal("the stream did not close")
 		}
 	}
@@ -113,6 +115,21 @@ func (d *streamDeliveries) SaveMatrixDelivery(_ context.Context, key, replaces u
 }
 
 func (*streamDeliveries) WakeActorSyncs(context.Context, uuid.UUID) error { return nil }
+
+// ReleaseMatrixDeliveryStream drops the stream's two fields while the record names that stream, as the statement does.
+func (d *streamDeliveries) ReleaseMatrixDeliveryStream(_ context.Context, key, stream uuid.UUID) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(d.rows[key], &fields) != nil || string(fields["stream"]) != `"`+stream.String()+`"` {
+		return nil
+	}
+	delete(fields, "stream")
+	delete(fields, "selection")
+	raw, err := json.Marshal(fields)
+	d.rows[key] = raw
+	return err
+}
 
 // edit changes, or with false removes, the stored record under a stream.
 func (d *streamDeliveries) edit(t *testing.T, key uuid.UUID, change func(*expiringDelivery) bool) {
@@ -198,7 +215,7 @@ func (f *streamFixture) open(body, pos string) <-chan streamTestEvent {
 }
 
 func (f *streamFixture) connection(conn string) uuid.UUID {
-	return uuid.NewSHA1(connectionNamespace, []byte(f.sess.DeviceID+"\x00"+conn))
+	return connectionKey(f.sess.DeviceID, conn)
 }
 
 // The stream stays in the shared wait (#22): after its opening it reads once per tick and never for a keep-alive, it
@@ -286,14 +303,14 @@ func TestSyncStreamEndsAsItsRecheckFinds(t *testing.T) {
 
 	events = f.open(body, f.catchUp(body).Pos)
 	require.Equal(t, "sync", nextStreamEvent(t, events, true).event)
-	f.deliveries.edit(t, key, func(record *expiringDelivery) bool { record.Stream = "another"; return true })
+	f.deliveries.edit(t, key, func(record *expiringDelivery) bool { record.Stream = uuid.New(); return true })
 	f.wakes <- true
 	closedWithoutEvent(t, events)
 }
 
 // A live change (#22) replaces the stream's stored subscriptions and wakes it: the next batch carries a newly subscribed
 // room, and an unsubscribe alone is a batch that saves the room's drop from the record. A connection that no stream holds
-// answers 404.
+// answers 404, also once its stream has ended.
 func TestSyncStreamTakesALiveChange(t *testing.T) {
 	forum, content := uuid.New(), uuid.New()
 	f := newStreamFixture(t, app.ConversationSyncRoom{ID: forum}, app.ConversationSyncRoom{ID: content})
@@ -329,4 +346,25 @@ func TestSyncStreamTakesALiveChange(t *testing.T) {
 	require.NoError(t, json.NewDecoder(missing.Body).Decode(&refused))
 	require.NoError(t, missing.Body.Close())
 	require.Equal(t, "M_NOT_FOUND", refused.ErrCode, "a connection without a stream is unknown")
+
+	// A stream whose client leaves gives its connection up, so a change for it is unknown too.
+	leaving := `{"conn_id":"leaving"}`
+	ctx, leave := context.WithCancel(t.Context())
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		f.server.URL+"/_matrix/client"+syncStreamPath+"?pos="+url.QueryEscape(f.catchUp(leaving).Pos), strings.NewReader(leaving))
+	require.NoError(t, err)
+	response, err := f.server.Client().Do(request)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = response.Body.Close() })
+	require.Equal(t, "sync", nextStreamEvent(t, streamTestEvents(t, response), true).event)
+	leave()
+	require.Eventually(t, func() bool {
+		put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, f.server.URL+"/_matrix/client"+syncStreamPath+"/leaving",
+			strings.NewReader(change))
+		require.NoError(t, err)
+		answer, err := f.server.Client().Do(put)
+		require.NoError(t, err)
+		require.NoError(t, answer.Body.Close())
+		return answer.StatusCode == http.StatusNotFound
+	}, 3*time.Second, 20*time.Millisecond, "the connection is released once its stream ends")
 }

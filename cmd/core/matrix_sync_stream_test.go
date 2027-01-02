@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -360,9 +361,24 @@ func TestMatrixSyncStreamKeepsOneRecordAndOneStreamPerConnection(t *testing.T) {
 
 	widen := []byte(`{"lists":{"chats":{"ranges":[[0,49]],"timeline_limit":1}}}`)
 	s.call(t, s.core, http.MethodPut, syncStreamTestPath+"/tab-1", "alice", "application/json", widen, http.StatusOK)
-	require.Equal(t, "sync", newer.next(t, time.Second).Event, "a live change of the lists is a batch")
+	widened := newer.next(t, time.Second)
+	require.Equal(t, "sync", widened.Event, "a live change of the lists is a batch")
 	missing := s.call(t, s.core, http.MethodPut, syncStreamTestPath+"/tab-9", "alice", "application/json", widen, http.StatusNotFound)
 	require.Contains(t, string(missing), `"errcode":"M_NOT_FOUND"`)
+
+	// The older stream's exit released only its own claim, so the change above reached the newer stream. A stream whose
+	// client leaves releases its connection, and a change for it is then refused.
+	leaving := `{"conn_id":"tab-2","lists":{"chats":{"ranges":[[0,0]],"timeline_limit":1}}}`
+	gone := openSyncStream(t, s.server.URL, bearer("alice"), leaving, s.catchUp(t, "alice", leaving), "")
+	gone.next(t, time.Second)
+	gone.cancel()
+	require.Eventually(t, func() bool {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, syncStreamTestPath+"/tab-2", bytes.NewReader(widen))
+		request.Header.Set("Authorization", "Bearer alice")
+		response := httptest.NewRecorder()
+		s.core.ServeHTTP(response, request)
+		return response.Code == http.StatusNotFound
+	}, 3*time.Second, 20*time.Millisecond, "the connection is released once its client leaves")
 
 	ctx := t.Context()
 	epoch := func() (string, int) {
@@ -382,6 +398,10 @@ func TestMatrixSyncStreamKeepsOneRecordAndOneStreamPerConnection(t *testing.T) {
 	require.Equal(t, "reset", reset.Event)
 	require.JSONEq(t, `{"reason":"expired"}`, string(reset.Data))
 	newer.closes(t, "a reset closes the stream")
+	// Its exit released nothing on the expired record: the last position it sent, which the record matches, stays unknown.
+	stale := s.call(t, s.core, http.MethodPost, s.catchUpPath+"?pos="+url.QueryEscape(widened.ID), "alice",
+		"application/json", []byte(body), http.StatusBadRequest)
+	require.Contains(t, string(stale), `"errcode":"M_UNKNOWN_POS"`)
 	s.catchUp(t, "alice", body)
 	after, rows := epoch()
 	require.Equal(t, 1, rows, "the fresh catch-up replaced the unswept record in place")

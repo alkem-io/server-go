@@ -260,6 +260,40 @@ func (q *Queries) ReadMatrixPresenceDeliveries(ctx context.Context, arg ReadMatr
 	return items, nil
 }
 
+const ReleaseMatrixDeliveryStream = `-- name: ReleaseMatrixDeliveryStream :exec
+UPDATE entity_actor_attribute
+SET value = value - 'stream' - 'selection', updated_at = now()
+WHERE entity_id = bound_actor() AND actor_id = bound_actor()
+  AND attribute_type_id = $1::uuid
+  AND state_key = $2::uuid::text
+  AND value->>'stream' = $3::uuid::text
+  AND LEAST(to_timestamp((value->>'expires_at_unix')::double precision), updated_at + make_interval(secs =>
+        CASE WHEN value ? 'expires_at_unix' THEN $4::double precision ELSE $5::double precision END))
+        > statement_timestamp()
+`
+
+type ReleaseMatrixDeliveryStreamParams struct {
+	Purpose       uuid.UUID
+	DeliveryKey   uuid.UUID
+	Stream        uuid.UUID
+	ResumeSeconds float64
+	IdleSeconds   float64
+}
+
+// An ended sync stream gives its connection up (#22): the record keeps its cursor and presence and no longer names the
+// stream or its selection, so a live change for the connection is refused. Only this stream's own claim on a live
+// record is removed: a later stream's or poll's stays, and an expired record is not made live again.
+func (q *Queries) ReleaseMatrixDeliveryStream(ctx context.Context, arg ReleaseMatrixDeliveryStreamParams) error {
+	_, err := q.db.Exec(ctx, ReleaseMatrixDeliveryStream,
+		arg.Purpose,
+		arg.DeliveryKey,
+		arg.Stream,
+		arg.ResumeSeconds,
+		arg.IdleSeconds,
+	)
+	return err
+}
+
 const SweepMatrixDelivery = `-- name: SweepMatrixDelivery :execrows
 WITH expired AS (
     (SELECT entity_id, state_key, updated_at FROM entity_actor_attribute

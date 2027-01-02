@@ -65,6 +65,21 @@ func (s *Store) SaveMatrixDelivery(ctx context.Context, key, replaces uuid.UUID,
 	})
 }
 
+// ReleaseMatrixDeliveryStream removes an ended stream's claim from its connection's live record while the record still
+// holds it (#22), in one statement.
+func (s *Store) ReleaseMatrixDeliveryStream(ctx context.Context, key, stream uuid.UUID) error {
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		purpose, idle, err := matrixDeliveryPolicy(ctx, bound)
+		if err != nil {
+			return err
+		}
+		return bound.q.ReleaseMatrixDeliveryStream(ctx, sqlc.ReleaseMatrixDeliveryStreamParams{
+			Purpose: purpose, DeliveryKey: key, Stream: stream, IdleSeconds: idle.Seconds(),
+			ResumeSeconds: app.MatrixDeliveryResume.Seconds(),
+		})
+	})
+}
+
 // WakeActorSyncs wakes every waiting sync and stream of the actor, on every Core, once committed (#22): a stream that
 // opened or was changed, or a sign-out the actor's streams must see at once.
 func (s *Store) WakeActorSyncs(ctx context.Context, actor uuid.UUID) error {
