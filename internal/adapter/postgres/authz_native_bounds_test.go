@@ -17,10 +17,8 @@ import (
 // The native evaluator is linear in its demands and stops on cancel, between demands and inside one demand's own loop.
 // On develop 5ed37d1f5 one call over 165,932 pairs compared every decoded demand with every earlier one before its
 // first verdict, with no interrupt check, and its backends ran 13-15 minutes after the cancel.
-// The inputs are synthetic and sized on purpose (a growth witness) and go to the native entry directly, the way
-// authz_evaluate_bound passes them. Each cancel is sent only once the call holds the kernel's lock on entity, which the
-// kernel takes when it reads the subject, after decoding the demands and before the subject's mask and the demand
-// loop; so the cancel lands inside the kernel, never in the argument handling before it.
+// Synthetic inputs reach the same native entry as authz_evaluate, including its demand sort. Each cancel is sent
+// only after the backend holds the kernel's lock on entity, so it lands inside the kernel rather than in SQL argument handling.
 func TestNativeEvaluatorIsLinearAndStopsOnCancel(t *testing.T) {
 	// Serial: it bounds a kernel call by wall time and holds two million rows in one backend.
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
@@ -174,17 +172,14 @@ func TestNativeBatchAnswersAsSingleDemands(t *testing.T) {
 	require.NoError(t, tx.Commit(ctx))
 	const demands = `ARRAY(SELECT ROW(id,p)::public.authz_demand FROM batch_witness,
  unnest('{READ,UPDATE,DELETE}'::public.authz_privilege[]) p ORDER BY g, p)`
-	const batch = `SELECT array_agg(allowed ORDER BY ord) FROM public.authz_native_check(
- $1::text::public.authz_subject, ` + demands + `, false) WITH ORDINALITY r(target,privilege,allowed,proofs,ord)`
-	var record string // resolved on an ordinary connection, so the refusal below is the check's own
-	require.NoError(t, pool.QueryRow(ctx, `SELECT public.authz_subject_of($1,$1)::text`, subject).Scan(&record))
-	var batched, single []bool
-	require.NoError(t, pool.QueryRow(ctx, batch, record).Scan(&batched))
-	require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg((SELECT allowed FROM public.authz_native_check(public.authz_subject_of($1,$1),
- ARRAY[ROW(u.target,u.privilege)::public.authz_demand], false)) ORDER BY u.ord)
- FROM unnest(`+demands+`) WITH ORDINALITY u(target,privilege,ord)`, subject).Scan(&single))
-	require.Len(t, batched, 120)
-	require.Equal(t, single, batched)
+	var decided, differing int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE batch.allowed IS DISTINCT FROM one.allowed)
+ FROM unnest(`+demands+`) d
+ JOIN public.authz_native_check(public.authz_subject_of($1,$1), `+demands+`, false) batch USING(target,privilege)
+ CROSS JOIN LATERAL public.authz_native_check(public.authz_subject_of($1,$1),
+ ARRAY[ROW(d.target,d.privilege)::public.authz_demand], false) one`, subject).Scan(&decided, &differing))
+	require.EqualValues(t, 120, decided)
+	require.Zero(t, differing)
 }
 
 func witnessUser(t *testing.T, ctx context.Context, tx pgx.Tx, name string) uuid.UUID {
