@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"golang.org/x/oauth2"
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
@@ -120,7 +119,7 @@ func loadNotificationTransports(ctx context.Context, store *postgres.Store, prov
 			}
 		}}
 	}
-	tokens := map[string]oauth2.TokenSource{} // one signing token source per Apple key, which every app of that key shares
+	tokens := map[string]*push.Tokens{} // one signing token source per Apple key, which every app of that key shares
 	apns := func(team, keyID string, key []byte, sender push.APNs) (pushSender, error) {
 		credential := team + "\x00" + keyID + "\x00" + string(key)
 		if tokens[credential] == nil {

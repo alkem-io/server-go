@@ -470,7 +470,7 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	apns := push.APNs{Client: server.Client(), Endpoint: server.URL, Topic: providers.APNs.Topic, Tokens: signing}
 	transports.senders["apns"] = fixedSender(apns.Send)
 	transports.senders["fcm"] = fixedSender((push.FCM{Client: server.Client(), Endpoint: server.URL, Project: providers.FCM.Project,
-		Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})}).Send)
+		Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"}))}).Send)
 	worker := app.NotificationDeliveryWorker{Store: store, Send: transports.send, Policy: fixtureDeliveryPolicy}
 	stats, idle := &app.SQLStats{}, &app.SQLStats{}
 	require.NoError(t, worker.Drain(app.WithSQLStats(ctx, stats)))

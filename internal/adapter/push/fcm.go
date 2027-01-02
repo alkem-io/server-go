@@ -23,20 +23,20 @@ type FCM struct {
 	Client   *http.Client
 	Endpoint string
 	Project  string
-	Tokens   oauth2.TokenSource
+	Tokens   *Tokens
 	// App marks a configured push app (#264): it gets a data-only message of the structured keys, at high priority for
 	// a message or a ringing call, which expires with the ring (#265).
 	App    bool
 	Matrix matrixclient.MatrixIDs
 }
 
-func FCMServiceAccount(ctx context.Context, credentials []byte) (oauth2.TokenSource, error) {
+func FCMServiceAccount(ctx context.Context, credentials []byte) (*Tokens, error) {
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Timeout: fcmRequestTimeout})
 	account, err := google.CredentialsFromJSONWithType(ctx, credentials, google.ServiceAccount, fcmScope)
 	if err != nil {
 		return nil, fmt.Errorf("FCM service account: %w", err)
 	}
-	return account.TokenSource, nil
+	return SharedTokens(account.TokenSource), nil
 }
 
 func (s FCM) Send(ctx context.Context, device, _ string, _ json.RawMessage, message app.PushMessage) error {

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -25,7 +26,7 @@ type APNs struct {
 	Client   *http.Client
 	Endpoint string
 	Topic    string
-	Tokens   oauth2.TokenSource
+	Tokens   *Tokens
 	// App marks a configured push app (#264): it gets the structured payload under a generic alert. A VoIP app is a
 	// PushKit topic that only calls reach; its push carries the call alone and expires with the ring (#265).
 	App    bool
@@ -34,12 +35,12 @@ type APNs struct {
 }
 
 // APNsTokens is the signing token source of one Apple key, which every app signed with that key shares.
-func APNsTokens(team, keyName string, keyPEM []byte) (oauth2.TokenSource, error) {
+func APNsTokens(team, keyName string, keyPEM []byte) (*Tokens, error) {
 	key, err := jwt.ParseECPrivateKeyFromPEM(keyPEM)
 	if err != nil || key.Curve.Params().BitSize != 256 {
 		return nil, fmt.Errorf("APNS_KEY_BASE64 must encode a P-256 private key")
 	}
-	return oauth2.ReuseTokenSource(nil, apnsTokenSource{team: team, keyName: keyName, key: key}), nil
+	return SharedTokens(oauth2.ReuseTokenSource(nil, apnsTokenSource{team: team, keyName: keyName, key: key})), nil
 }
 
 func (s APNs) Send(ctx context.Context, device, deliveryKey string, _ json.RawMessage, message app.PushMessage) error {
@@ -104,29 +105,59 @@ func apnsEndpointGone(status int, body io.Reader) bool {
 		(refusal.Reason == "BadDeviceToken" || refusal.Reason == "DeviceTokenNotForTopic")
 }
 
-// ringToken is the provider's access token, fetched before the payload is built: a ring that stopped while the token
-// was fetched is not sent, and an FCM ring's ttl counts from after the fetch (#265). The shared source makes concurrent
-// sends wait for one refresh, so the wait ends with the call's own deadline, an unanswered call like any other.
-func ringToken(ctx context.Context, tokens oauth2.TokenSource, message app.PushMessage) (*oauth2.Token, error) {
-	type fetched struct {
-		token *oauth2.Token
-		err   error
+// Tokens is a provider's access token source shared by the senders of one credential (docs-review on 2a137fc). One
+// fetch runs at a time, published for every send to join; only a live send starts one, and a send that stops waiting
+// leaves nothing queued, so nothing is fetched for a send that gave up.
+type Tokens struct {
+	source oauth2.TokenSource
+	fetch  atomic.Pointer[tokenFetch]
+}
+
+type tokenFetch struct {
+	done  chan struct{}
+	token *oauth2.Token
+	err   error
+}
+
+func SharedTokens(source oauth2.TokenSource) *Tokens {
+	return &Tokens{source: source}
+}
+
+// token joins the published fetch, or publishes and starts one, and waits for it until ctx ends.
+func (t *Tokens) token(ctx context.Context) (*oauth2.Token, error) {
+	fetch := t.fetch.Load()
+	for fetch == nil && ctx.Err() == nil {
+		mine := &tokenFetch{done: make(chan struct{})}
+		if !t.fetch.CompareAndSwap(nil, mine) {
+			fetch = t.fetch.Load()
+			continue
+		}
+		fetch = mine
+		go func() {
+			mine.token, mine.err = t.source.Token()
+			t.fetch.CompareAndSwap(mine, nil)
+			close(mine.done)
+		}()
 	}
-	done := make(chan fetched, 1)
-	go func() {
-		token, err := tokens.Token()
-		done <- fetched{token, err}
-	}()
-	var got fetched
+	if fetch == nil {
+		return nil, fmt.Errorf("%w: provider token: %w", app.ErrNotificationSendUnknown, ctx.Err())
+	}
 	select {
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: provider token: %w", app.ErrNotificationSendUnknown, ctx.Err())
-	case got = <-done:
+	case <-fetch.done:
+		return fetch.token, fetch.err
 	}
-	if got.err == nil && message.Expires != nil && time.Now().UnixMilli() >= *message.Expires {
+}
+
+// ringToken is the provider's access token, fetched before the payload is built: a ring that stopped while the token
+// was fetched is not sent, and an FCM ring's ttl counts from after the fetch (#265).
+func ringToken(ctx context.Context, tokens *Tokens, message app.PushMessage) (*oauth2.Token, error) {
+	token, err := tokens.token(ctx)
+	if err == nil && message.Expires != nil && time.Now().UnixMilli() >= *message.Expires {
 		return nil, app.ErrNotificationRingEnded
 	}
-	return got.token, got.err
+	return token, err
 }
 
 type nativePushClient struct {

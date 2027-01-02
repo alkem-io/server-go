@@ -84,7 +84,7 @@ VALUES (900000101,'recent',$1,'actor','push','sent',1,now()-interval '29 days',n
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	sender := push.APNs{Client: server.Client(), Endpoint: server.URL, Topic: "example.test",
-		Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})}
+		Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"}))}
 	transports := notificationTransports{store: f.store, blocksEmail: emptyTestEmailBlacklist, senders: testSenders(map[string]any{"apns": sender.Send})}
 	worker := app.NotificationDeliveryWorker{Store: f.store, Send: transports.send, Policy: fixtureDeliveryPolicy}
 	dispatch := func(want int64) {

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -119,7 +120,7 @@ func TestFCMSendsHTTPV1AlertAndKeepsBindingOnNotFound(t *testing.T) {
 				response.WriteHeader(test.status)
 			}))
 			defer server.Close()
-			sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"})}
+			sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"}))}
 			err := sender.Send(t.Context(), "device-token", "", nil, decoded(nativeMessage))
 			switch test.status {
 			case 0:
@@ -142,7 +143,7 @@ func TestFCMCarriesReplaceTagToAndroid(t *testing.T) {
 		assert.JSONEq(t, `{"message":{"token":"device-token","notification":{"title":"Team chat","body":"2 new messages"},"data":{"url":"https://example.test/?chat=room"},"android":{"notification":{"tag":"messaging-digest-group"}}}}`, string(body))
 	}))
 	defer server.Close()
-	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"})}
+	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"}))}
 	digest := json.RawMessage(`{"title":"Team chat","body":"2 new messages","url":"https://example.test/?chat=room","tag":"messaging-digest-group"}`)
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(digest)))
 }
@@ -244,7 +245,7 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 	}))
 	defer server.Close()
 	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", App: true,
-		Matrix: matrixclient.MatrixIDs{Server: "alkemio.test"}, Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"})}
+		Matrix: matrixclient.MatrixIDs{Server: "alkemio.test"}, Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"}))}
 	chat, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=x", Tag: "messaging-digest-direct",
 		Room: &room, Purpose: "user_conversation_message_direct"})
 	expired := time.Now().Add(-time.Minute).UnixMilli()
@@ -299,9 +300,9 @@ func TestNativeRingEndedDuringTheTokenFetchIsNotSent(t *testing.T) {
 		return app.PushMessage{Room: &room, Caller: &caller, Purpose: "user_conversation_call", Expires: &expires}
 	}
 	ids := matrixclient.MatrixIDs{Server: "alkemio.test"}
-	fcm := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", App: true, Matrix: ids, Tokens: slowTokens(200 * time.Millisecond)}
+	fcm := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", App: true, Matrix: ids, Tokens: push.SharedTokens(slowTokens(200 * time.Millisecond))}
 	apns := push.APNs{Client: server.Client(), Endpoint: server.URL, Topic: "app.voip", App: true, VoIP: true, Matrix: ids,
-		Tokens: slowTokens(200 * time.Millisecond)}
+		Tokens: push.SharedTokens(slowTokens(200 * time.Millisecond))}
 	for name, sender := range map[string]interface {
 		Send(context.Context, string, string, json.RawMessage, app.PushMessage) error
 	}{"fcm": fcm, "apns": apns} {
@@ -328,7 +329,7 @@ func TestNativeTokenWaitEndsWithTheCallDeadline(t *testing.T) {
 	defer server.Close()
 	held := make(heldTokens)
 	defer close(held)
-	fcm := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: oauth2.ReuseTokenSource(nil, held)}
+	fcm := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: push.SharedTokens(oauth2.ReuseTokenSource(nil, held))}
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
@@ -347,6 +348,48 @@ func TestNativeTokenWaitEndsWithTheCallDeadline(t *testing.T) {
 		}
 	}
 	require.Zero(t, sent.Load())
+}
+
+// countedTokens is a provider refresh that counts its calls and ends when the test releases it.
+type countedTokens struct {
+	calls   *atomic.Int32
+	release chan error
+}
+
+func (c countedTokens) Token() (*oauth2.Token, error) {
+	c.calls.Add(1)
+	if err := <-c.release; err != nil {
+		return nil, err
+	}
+	return &oauth2.Token{AccessToken: "access-token"}, nil
+}
+
+// A send already cancelled starts no fetch, and a send that stopped waiting at its deadline leaves nothing queued: when
+// the refresh it waited on fails, no other starts until a live send asks for one (docs-review and sanity on 2a137fc).
+func TestNativeTokenWaitersThatGaveUpStartNoRefresh(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	var calls atomic.Int32
+	release := make(chan error)
+	defer close(release)
+	fcm := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project",
+		Tokens: push.SharedTokens(countedTokens{calls: &calls, release: release})}
+	message := app.PushMessage{Title: "t", Body: "b", URL: "/"}
+	cancelled, cancelNow := context.WithCancel(t.Context())
+	cancelNow()
+	require.ErrorIs(t, fcm.Send(cancelled, "device-token", "delivery", nil, message), app.ErrNotificationSendUnknown)
+	require.Never(t, func() bool { return calls.Load() > 0 }, 100*time.Millisecond, 2*time.Millisecond,
+		"a send already cancelled starts no fetch")
+	live := make(chan error, 1)
+	go func() { live <- fcm.Send(t.Context(), "device-token", "delivery", nil, message) }()
+	require.Eventually(t, func() bool { return calls.Load() == 1 }, 5*time.Second, time.Millisecond)
+	call, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, fcm.Send(call, "device-token", "delivery", nil, message), app.ErrNotificationSendUnknown)
+	release <- errors.New("refresh failed")
+	require.ErrorContains(t, <-live, "refresh failed", "the live send takes the refresh's failure")
+	require.Never(t, func() bool { return calls.Load() > 1 }, 200*time.Millisecond, 5*time.Millisecond,
+		"the send that gave up starts no refresh")
 }
 
 // newAPNs is an APNs sender on its own host and topic, signed with the key's token source.

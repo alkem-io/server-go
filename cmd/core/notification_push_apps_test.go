@@ -127,7 +127,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	apnsSender := func(topic string, configured, voip bool) push.APNs {
 		return push.APNs{Client: server.Client(), Endpoint: server.URL, Topic: topic, Tokens: signing, App: configured, VoIP: voip, Matrix: ids}
 	}
-	tokens := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})
+	tokens := push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"}))
 	transports.senders["apns"] = fixedSender(apnsSender("net.alkemio.app", false, false).Send)
 	transports.apps = map[string]pushApp{
 		alertApp: {send: fixedSender(apnsSender("io.alkem.messenger", true, false).Send)},
@@ -377,7 +377,7 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 	server.EnableHTTP2 = true // one connection carries every call unless each resend opens its own
 	server.StartTLS()
 	t.Cleanup(server.Close)
-	sender := push.APNs{Endpoint: server.URL, Topic: "net.alkemio.app", Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})}
+	sender := push.APNs{Endpoint: server.URL, Topic: "net.alkemio.app", Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"}))}
 	transports := notificationTransports{store: store, blocksEmail: emptyTestEmailBlacklist, senders: map[string]pushSender{
 		"apns": {server.Client(), func(client *http.Client) pushSend { a := sender; a.Client = client; return native(a.Send) }}}}
 	worker := app.NotificationDeliveryWorker{Store: store, Send: transports.send, Policy: fixtureDeliveryPolicy}

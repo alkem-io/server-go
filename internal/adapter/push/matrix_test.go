@@ -15,8 +15,9 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-// A gateway's push counts as sent once its reply is read whole: a reply cut short, null or followed by more leaves the
-// outcome unknown, not sent, and retires no key; a reply rejecting the pusher's key retires it.
+// A gateway's push counts as sent once its reply is read whole, with rejected an array of strings as the push gateway
+// API requires: any other reply leaves the outcome unknown, not sent, and retires no key; an empty array rejects none,
+// and a reply rejecting the pusher's key retires it.
 func TestMatrixGatewayReplyDecidesTheOutcome(t *testing.T) {
 	var reply atomic.Value
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -32,7 +33,8 @@ func TestMatrixGatewayReplyDecidesTheOutcome(t *testing.T) {
 
 	reply.Store(`{"rejected":[]}`)
 	require.NoError(t, sender.Send(t.Context(), "", "", pusher, message))
-	for _, unread := range []string{`{"rejected":["PUSH`, `null`, `{"rejected":["PUSHKEY"]}garbage`} {
+	for _, unread := range []string{`{"rejected":["PUSH`, `null`, `{"rejected":["PUSHKEY"]}garbage`, `{}`, `{"rejected":null}`,
+		`{"rejected":["PUSHKEY",null]}`, `{"rejected":"PUSHKEY"}`, `{"REJECTED":["PUSHKEY"]}`} {
 		reply.Store(unread)
 		err := sender.Send(t.Context(), "", "", pusher, message)
 		require.ErrorIs(t, err, app.ErrNotificationSendUnknown, "%s is no reply object", unread)

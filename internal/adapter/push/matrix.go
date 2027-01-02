@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
@@ -64,31 +63,39 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys json.RawMessa
 	if err := pushResponse("matrix push gateway", response.StatusCode, false); err != nil {
 		return err
 	}
-	rejected, err := gatewayRejected(response.Body)
+	rejected, err := gatewayRejects(response.Body, pusher.PushKey)
 	if err != nil {
 		return fmt.Errorf("matrix push gateway reply: %w: %w", app.ErrNotificationSendUnknown, err) // accepted, outcome unread
 	}
-	if slices.Contains(rejected, pusher.PushKey) {
+	if rejected {
 		return app.ErrNotificationEndpointGone
 	}
 	return nil
 }
 
-// gatewayRejected is the pushkeys a gateway's reply rejects, read only from one whole reply object: anything else leaves
-// the outcome unknown and every key in place.
-func gatewayRejected(body io.Reader) ([]string, error) {
-	var reply *struct {
-		Rejected []string `json:"rejected"`
-	}
+// gatewayRejects is whether a gateway's reply rejects the pushkey. Only one whole reply object whose "rejected", by that
+// exact key, is an array of strings is read, as the push gateway API requires of a 200; anything else leaves the outcome
+// unknown and the key in place. An empty array rejects nothing.
+func gatewayRejects(body io.Reader, pushKey string) (bool, error) {
+	var reply map[string]json.RawMessage
+	var keys []any
 	raw, err := io.ReadAll(body)
 	if err == nil {
 		err = json.Unmarshal(raw, &reply)
 	}
-	if err == nil && reply == nil {
-		err = errors.New("no reply object")
+	if err == nil {
+		err = json.Unmarshal(reply["rejected"], &keys)
 	}
-	if err != nil {
-		return nil, err
+	if err == nil && keys == nil {
+		err = errors.New("no rejected array")
 	}
-	return reply.Rejected, nil
+	rejects := false
+	for _, key := range keys {
+		value, isString := key.(string)
+		if !isString && err == nil {
+			err = errors.New("a rejected pushkey is not a string")
+		}
+		rejects = rejects || value == pushKey
+	}
+	return rejects && err == nil, err
 }
