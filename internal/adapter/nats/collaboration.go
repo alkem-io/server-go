@@ -14,7 +14,7 @@ import (
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
-func (c *Client) kindMessages(ctx context.Context, kind, durable string, from uint64) (jetstream.MessagesContext, uint64, time.Duration, error) {
+func (c *Client) kindMessages(ctx context.Context, kind, durable string, from uint64) (jetstream.MessagesContext, uint64, error) {
 	cfg := jetstream.ConsumerConfig{FilterSubject: subjectPrefix + kind + ".*", AckPolicy: jetstream.AckExplicitPolicy}
 	var consumer jetstream.Consumer
 	var err error
@@ -33,10 +33,10 @@ func (c *Client) kindMessages(ctx context.Context, kind, durable string, from ui
 		consumer, err = c.js.CreateConsumer(ctx, StreamName, cfg)
 	}
 	if err != nil {
-		return nil, from, 0, err
+		return nil, from, err
 	}
 	messages, err := consumer.Messages()
-	return messages, consumer.CachedInfo().Delivered.Stream + 1, consumer.CachedInfo().Config.AckWait, err
+	return messages, consumer.CachedInfo().Delivered.Stream + 1, err
 }
 
 const (
@@ -60,13 +60,11 @@ func deliveries(msg jetstream.Msg) uint64 {
 }
 
 // ConsumeKind hands each fact to handle and acknowledges it after handle succeeds. A fact whose handling fails is
-// delivered again, ever more slowly (kindRetryDelay). handle's context ends when the consumer's own acknowledgement deadline
-// (its AckWait) does: the broker delivers the fact again after that, and a handler that is still asking a service that does
-// not answer would otherwise hold this loop, and every later fact, until the service stops.
+// delivered again, ever more slowly (kindRetryDelay).
 // Both kinds of consumer start with the facts published after they are created; an ephemeral one resumes from its last
 // position, a durable one keeps its own.
 func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle func(context.Context, Envelope) error) (func(), error) {
-	messages, next, ackWait, err := c.kindMessages(ctx, kind, durable, 0)
+	messages, next, err := c.kindMessages(ctx, kind, durable, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +85,7 @@ func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle f
 				for seq := range retrying {
 					from = min(from, seq)
 				}
-				messages, _, ackWait, err = c.kindMessages(ctx, kind, durable, from)
+				messages, _, err = c.kindMessages(ctx, kind, durable, from)
 				continue
 			}
 			msg, nextErr := messages.Next(jetstream.NextContext(ctx))
@@ -103,10 +101,7 @@ func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle f
 			} else {
 				trace := logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader))
 				delivery := app.WithRequestLogger(context.WithValue(ctx, logging.CorrelationKey{}, trace), c.logger)
-				handled, cancel := context.WithTimeout(delivery, ackWait)
-				handleErr := handle(handled, event)
-				cancel()
-				if handleErr != nil {
+				if handleErr := handle(delivery, event); handleErr != nil {
 					logging.Logger(delivery).Warn("handle "+kind, zap.Stringer("entityId", event.AggregateID), zap.Error(handleErr))
 					retry = !errors.Is(handleErr, errInvalidFact)
 					if retry {

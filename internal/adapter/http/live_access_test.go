@@ -200,6 +200,22 @@ func TestLiveAccessStopsAskingAfterABatchCoreDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// Each batch's verdicts are handed over as soon as the batch is answered, before the next batch is asked: a batch that then
+// stalls holds back none of the earlier ones.
+func TestLiveAccessEachHandsOverABatchBeforeAskingTheNext(t *testing.T) {
+	client, core := liveAccessClient(t, nil, []int{2})
+	request := liveAccessRequest()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) // the caller's deadline ends the silent batch
+	defer cancel()
+	var handed, askedWhenHanded []int
+	err := client.LiveAccessEach(ctx, request, func(levels map[domain.LiveAccessPair]domain.LiveAccessLevel) {
+		handed, askedWhenHanded = append(handed, len(levels)), append(askedWhenHanded, len(core.sizes()))
+	})
+	require.Error(t, err)
+	require.Equal(t, []int{100}, handed, "the answered batch, and none for the silent one")
+	require.Equal(t, []int{1}, askedWhenHanded, "handed over before the second batch was asked")
+}
+
 // Once the context has ended no further batch is asked: every remaining pair stays unchanged and the end is returned.
 func TestLiveAccessStopsAskingOnceTheContextEnds(t *testing.T) {
 	client, core := liveAccessClient(t, nil, nil)

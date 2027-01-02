@@ -562,7 +562,8 @@ func readPageRooms(ctx context.Context, bound *BoundStore, req app.ConversationS
 // touched or that the position was not served (with presence, also those served without their peers), and of the rooms
 // the request names. It keeps the other direct and group rooms as delivered: a write that changes what a sync shows of
 // one leaves a row or marks it (MarkRoomChanges, #325). A sliding read may keep any room of its scope, those its
-// connection holds too, each with the activity the scope read gives it: its list place (#22).
+// connection holds too, each with the activity the scope read gives it, and gives the rooms it reads again theirs: the
+// list place of every room, a named one too (#22).
 func readDeltaRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, since string,
 ) ([]app.ConversationSyncRoom, map[uuid.UUID]bool, map[uuid.UUID]bool, error) {
 	scope, err := bound.q.NativeSyncConversationScope(ctx, sqlc.NativeSyncConversationScopeParams{PreviousSnapshot: since,
@@ -583,18 +584,10 @@ func readDeltaRooms(ctx context.Context, bound *BoundStore, req app.Conversation
 	read, kept := splitDeltaRooms(req, scope, changed, viewer)
 	rooms := make([]app.ConversationSyncRoom, 0, len(read)+len(kept))
 	if len(read) > 0 {
-		fresh, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: viewer, IDs: read})
+		// a sliding read lists the rooms it read again by their activity, named ones too (#22)
+		fresh, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: viewer, IDs: read}, req.SelectRooms != nil)
 		if err != nil {
 			return nil, nil, nil, err
-		}
-		if req.SelectRooms != nil { // a sliding read lists its rooms by the activity the scope read gives them (#22)
-			activity := make(map[uuid.UUID]int64, len(scope))
-			for _, room := range scope {
-				activity[room.RoomID] = room.Activity
-			}
-			for i := range fresh {
-				fresh[i].Activity = activity[fresh[i].ID]
-			}
 		}
 		rooms = append(rooms, fresh...)
 	}
@@ -660,11 +653,11 @@ func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.C
 	if req.SelectRooms != nil {
 		return readSlidingListRooms(ctx, bound, req)
 	}
-	return readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms})
+	return readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms}, false)
 }
 
-// readSyncRooms reads the joined rooms the query projects, with their summaries.
-func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQuery) ([]app.ConversationSyncRoom, error) {
+// readSyncRooms reads the joined rooms the query projects, with their summaries, and with their activity when sliding.
+func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQuery, sliding bool) ([]app.ConversationSyncRoom, error) {
 	nodes, err := bound.ProjectedNodes(ctx, query)
 	if err != nil {
 		return nil, err
@@ -679,7 +672,7 @@ func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQ
 		return nil, nil
 	}
 	states := app.ProjectedRoomStates(nodes, ids)
-	summaries, err := bound.q.NativeSyncConversationRooms(ctx, ids)
+	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids, Sliding: sliding})
 	if err != nil {
 		return nil, fmt.Errorf("read conversation summaries: %w", err)
 	}
@@ -688,7 +681,7 @@ func readSyncRooms(ctx context.Context, bound *BoundStore, query app.ProjectionQ
 		if len(out) == 0 || out[len(out)-1].ID != summary.ID {
 			out = append(out, app.ConversationSyncRoom{
 				ID: summary.ID, DirectPeer: directPeer(summary.PairKey, query.ActorID), IsConversation: summary.IsConversation, State: states[summary.ID],
-				ViewerName: summary.ViewerName, Others: summary.Others,
+				ViewerName: summary.ViewerName, Others: summary.Others, Activity: summary.Activity,
 			})
 		}
 		if summary.HeroActor != uuid.Nil {
@@ -759,7 +752,7 @@ func readSlidingRoomDetails(ctx context.Context, bound *BoundStore, selected, el
 		return err
 	}
 	states := app.ProjectedRoomStates(nodes, ids)
-	summaries, err := bound.q.NativeSyncConversationRooms(ctx, ids)
+	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids})
 	if err != nil {
 		return fmt.Errorf("read conversation summaries: %w", err)
 	}

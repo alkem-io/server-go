@@ -83,11 +83,11 @@ func (s *DocumentService) Update(ctx context.Context, in UpdateDocumentInput) er
 				return err
 			}
 			tx.DocumentCreation().AfterCommit(func(ctx context.Context) {
-				go func(ctx context.Context) {
-					if err := s.CollabContent.PublishMissingPreview(ctx, in.ID); err != nil {
-						RequestLogger(ctx).Error("offer collaboration preview", zap.Stringer("document_id", in.ID), zap.Error(err))
+				s.offer(ctx, func(offer context.Context) {
+					if err := s.CollabContent.PublishMissingPreview(offer, in.ID); err != nil {
+						RequestLogger(offer).Error("offer collaboration preview", zap.Stringer("document_id", in.ID), zap.Error(err))
 					}
-				}(context.WithoutCancel(ctx))
+				})
 			})
 		}
 		if err := tx.Attributes().WriteAttributes(ctx, in.ID, ActorFrom(ctx).Effective, admitted); err != nil || in.Profile == nil {

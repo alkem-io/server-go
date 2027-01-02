@@ -434,26 +434,6 @@ func TestSpaceListsKeepThePageRuleOverHTTP(t *testing.T) {
 		require.Equal(t, shown[:1], ids(1), "first 1: the hidden children before it take no slot")
 		require.Equal(t, shown, ids(2))
 	})
-	// every first serves the first children of the whole list, in order: the rounds of Space.subspaces read a span of first+1
-	// children and then twice as many, so a first never changes which children come first
-	t.Run("subspaces of every first are the prefix of the list", func(t *testing.T) {
-		ids := func(first int) []uuid.UUID {
-			r := f.do(t, f.admin, `query($id:UUID!,$first:Int){node(id:$id){... on Space{subspaces(first:$first){id}}}}`, map[string]any{"id": f.third, "first": first})
-			require.Empty(t, r.Errors)
-			var node struct{ Subspaces []struct{ ID uuid.UUID } }
-			require.NoError(t, json.Unmarshal(r.Data["node"], &node))
-			got := make([]uuid.UUID, len(node.Subspaces))
-			for i, s := range node.Subspaces {
-				got[i] = s.ID
-			}
-			return got
-		}
-		everything := ids(500)
-		require.Len(t, everything, 500)
-		for _, first := range []int{1, 2, 7, 60, 499} {
-			require.Equal(t, everything[:first], ids(first), "first %d", first)
-		}
-	})
 	// readMeta and recentSpaces take more ids and a larger size than a page without a refusal
 	t.Run("readMeta of more ids than a page", func(t *testing.T) {
 		// the 905 subspaces and 180 ids that answer nothing

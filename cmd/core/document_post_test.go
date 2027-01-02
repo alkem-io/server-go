@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
@@ -623,7 +624,7 @@ func TestPostDocumentsCopyAndRetireOfficeFiles(t *testing.T) {
 		require.Zero(t, container.previews.Load(), "the copy is still uncommitted")
 		return abort
 	}), abort)
-	require.Zero(t, container.previews.Load(), "a rolled-back copy should never render")
+	require.Never(t, func() bool { return container.previews.Load() != 0 }, 200*time.Millisecond, 10*time.Millisecond, "a rolled-back copy should never render")
 	live, err := copyDocument(f.admin, f.office, post, app.PostDocumentResponseDefault)
 	require.NoError(t, err)
 	_, err = copyDocument(f.admin, f.office, post, app.PostDocumentResponseDefault)
@@ -634,7 +635,7 @@ func TestPostDocumentsCopyAndRetireOfficeFiles(t *testing.T) {
 	require.True(t, f.sameBytes(t, live, f.content))
 	require.True(t, f.sameBytes(t, draft, f.content))
 	require.NotEqual(t, liveFile, authoringFile)
-	require.EqualValues(t, 2, container.previews.Load(), "both committed post copies schedule their previews")
+	container.awaitPreviews(t, 2, "both committed post copies schedule their previews")
 	require.ErrorIs(t, writePostDocuments(t, f, f.admin, func(ctx context.Context, tx app.Transaction) error {
 		_, err := f.documents.ReplacePostDocument(ctx, tx, post, "standalone", nil, nil)
 		return err
@@ -685,7 +686,7 @@ func TestPostDocumentsCopyAndRetireOfficeFiles(t *testing.T) {
 	holdContent(nil)
 	replacement, err := replace(&app.CreateDocumentInput{Source: &live})
 	require.NoError(t, err)
-	require.EqualValues(t, 3, container.previews.Load(), "only the committed slot replacement schedules a preview")
+	container.awaitPreviews(t, 3, "only the committed slot replacement schedules a preview")
 	require.True(t, f.sameBytes(t, replacement, f.content))
 	requireDocumentDeletionFacts(t, f, live, 1)
 	id, err := replace(nil)

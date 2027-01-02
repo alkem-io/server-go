@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -40,6 +41,12 @@ type ingestingFileContainer struct {
 	outsideTx     atomic.Pointer[pgxpool.Pool]
 	beforeCreate  atomic.Pointer[func()]
 	refuseBlob    atomic.Bool
+}
+
+// awaitPreviews waits until the container has been asked for want previews: the offer after a commit runs off the request.
+func (c *ingestingFileContainer) awaitPreviews(t *testing.T, want int32, message string) {
+	t.Helper()
+	require.Eventually(t, func() bool { return c.previews.Load() == want }, 10*time.Second, 10*time.Millisecond, message)
 }
 
 func (c *ingestingFileContainer) serve(t *testing.T) string {
@@ -283,6 +290,7 @@ func TestCreateDocumentMakesABlankOfficeDocument(t *testing.T) {
 
 	container.refusePreview.Store(true)
 	again, codes := f.createDocument(t, f.admin, budget)
+	container.awaitPreviews(t, 2, "the refused preview was offered")
 	container.refusePreview.Store(false)
 	require.Empty(t, codes, "an unavailable preview queue cannot roll back blank document creation")
 	require.NotEqual(t, content.File, f.officeContent(t, again).File, "every blank owns its row (legacy skipDedup)")
@@ -299,7 +307,7 @@ func TestCreateDocumentMakesABlankOfficeDocument(t *testing.T) {
 	var documents int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM profile WHERE display_name='Refused'`).Scan(&documents))
 	require.Zero(t, documents)
-	require.EqualValues(t, 3, container.previews.Load(), "only committed blank documents schedule an Office preview")
+	container.awaitPreviews(t, 3, "only committed blank documents schedule an Office preview")
 }
 
 func TestCreateBlankOfficeUnderExistingPostUsesPostBucket(t *testing.T) {
@@ -408,7 +416,7 @@ func TestCreateDocumentFromAnUploadASourceOrABlueprint(t *testing.T) {
 		content.Author, content.Attached, content.Referenced}, "the upload's type makes the document a spreadsheet")
 	require.True(t, f.sameBytes(t, imported, numbers))
 	require.Equal(t, "Q3 numbers", f.displayName(t, imported), "the name defaults from the file name without its extension")
-	require.EqualValues(t, 1, container.previews.Load(), "the creation copy schedules a render when committed")
+	container.awaitPreviews(t, 1, "the creation copy schedules a render when committed")
 	_, err = f.pool.Exec(t.Context(), `ALTER TABLE storage_bucket ALTER COLUMN quota_bytes DROP DEFAULT`)
 	require.NoError(t, err)
 	named, codes := f.createDocument(t, f.admin, map[string]any{"parent": f.space, "displayName": "Budget", "docType": "OFFICE_SHEET",

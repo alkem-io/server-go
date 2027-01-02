@@ -31,9 +31,9 @@ func (f fakeCollabPreview) PublishMissingPreview(ctx context.Context, _ uuid.UUI
 	return nil
 }
 
-// A request cancelled right after the creation commits does not lose the document's initial preview, and the offer does not
-// hold the response of the request either (alkem-io/server-go#237).
-func TestCreationPreviewOffersOutliveTheRequestAndDoNotHoldIt(t *testing.T) {
+// A request cancelled right after the creation commits does not lose the document's initial preview, the offer does not hold
+// the response of the request either, and the offer ends with the service's lifetime (alkem-io/server-go#237).
+func TestCreationPreviewOffersOutliveTheRequestAndEndWithTheService(t *testing.T) {
 	offered, release := make(chan context.Context, 2), make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	service := &DocumentService{
@@ -45,6 +45,9 @@ func TestCreationPreviewOffersOutliveTheRequestAndDoNotHoldIt(t *testing.T) {
 	}
 	for _, engine := range []string{engineWOPI, engineYjs} {
 		t.Run(engine, func(t *testing.T) {
+			lifetime, end := context.WithCancel(t.Context())
+			defer end()
+			service.Lifetime = lifetime
 			creation := &commitHooks{}
 			service.scheduleDocumentPreview(creation, uuid.New(), engine, true)
 			require.Len(t, creation.hooks, 1)
@@ -63,6 +66,12 @@ func TestCreationPreviewOffersOutliveTheRequestAndDoNotHoldIt(t *testing.T) {
 			select {
 			case offer := <-offered:
 				require.NoError(t, offer.Err(), "the cancelled request does not cancel its offer")
+				end()
+				select {
+				case <-offer.Done():
+				case <-time.After(5 * time.Second):
+					t.Fatal("the offer outlived the service")
+				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("the offer was not made")
 			}

@@ -90,10 +90,10 @@ func TestAdmissionAfterLiveAccessFailure(t *testing.T) {
 
 	document, actor := uuid.New(), uuid.New()
 	for range 3 { // no circuit breaker: three failed calls in a row do not refuse the next join
-		_, err = adapter.LiveAccess(t.Context(), domain.LiveAccessRequest{
+		err = adapter.LiveAccess(t.Context(), domain.LiveAccessRequest{
 			Scope: domain.AccessScope{Kind: "actor", ID: actor},
 			Pairs: []domain.LiveAccessPair{{Document: document, Actor: actor}},
-		})
+		}, func(map[domain.LiveAccessPair]domain.LiveAccessLevel) {})
 		require.Error(t, err)
 	}
 	admission, err := adapter.Evaluate(t.Context(), model.Identity{ActorID: &actor}, model.DocumentID(document.String()), model.PrivilegeRead)

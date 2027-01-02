@@ -4,12 +4,14 @@ SELECT (pg_control_system()).system_identifier::bigint AS system_identifier,
        pg_current_snapshot()::text AS snapshot;
 
 -- name: NativeSyncConversationRooms :many
--- The supplied joined IDs come from the native projection in this snapshot.
+-- The supplied joined IDs come from the native projection in this snapshot. A sliding read also gets each room's
+-- activity, its list place, as NativeSyncListRooms computes it: a continuing read re-reads the rooms it names, whose place
+-- no other statement gives it (#22).
 WITH joined AS MATERIALIZED (
-  SELECT e.id,r.kind,r.pair_key,
+  SELECT e.id,e.created_at,r.kind,r.pair_key,
     COALESCE(parent.entity_type='messaging' AND r.kind IN ('direct','group'),false)::boolean AS is_conversation
   FROM unnest(sqlc.arg(joined_ids)::uuid[]) ids(id)
-  CROSS JOIN LATERAL (SELECT id,parent_id FROM entity WHERE id=ids.id OFFSET 0) e
+  CROSS JOIN LATERAL (SELECT id,parent_id,created_at FROM entity WHERE id=ids.id OFFSET 0) e
   CROSS JOIN LATERAL (SELECT entity_type FROM entity WHERE id=e.parent_id OFFSET 0) parent
   LEFT JOIN room r ON r.id=e.id
 ), heroes AS MATERIALIZED (
@@ -43,10 +45,19 @@ SELECT r.id, r.is_conversation::boolean AS is_conversation,
        COALESCE(CASE WHEN r.is_conversation AND r.kind = 'direct' THEN r.pair_key END, '')::text AS pair_key,
        COALESCE(h.actor_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS hero_actor,
        COALESCE(hero.display_name, '')::text AS hero_name,
-       COALESCE(h.others, 0)::bigint AS others
+       COALESCE(h.others, 0)::bigint AS others,
+       COALESCE(latest.origin_server_ts, floor(extract(epoch FROM r.created_at)*1000)::bigint)::bigint AS activity
 FROM joined r
 LEFT JOIN readable_profiles own ON own.target = bound_actor()
 LEFT JOIN profile viewer ON viewer.entity_id = own.target
+LEFT JOIN LATERAL (
+  SELECT m.origin_server_ts
+  FROM message m JOIN attribute_type t ON t.id=m.kind_id
+  WHERE sqlc.arg(sliding)::boolean AND m.scope_id=r.id AND m.owner_actor_id IS NULL
+    AND t.namespace='native' AND t.options->>'channel'='timeline'
+  ORDER BY m.origin_server_ts DESC
+  LIMIT 1
+) latest ON r.kind IS NOT NULL
 LEFT JOIN heroes h ON h.room_id = r.id
 LEFT JOIN readable_profiles allowed ON allowed.target = h.actor_id
 LEFT JOIN profile hero ON hero.entity_id = allowed.target

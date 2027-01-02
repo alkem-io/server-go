@@ -24,10 +24,11 @@ func TestReauthorizeIncludesPendingMembersAndSkipsUnrelatedActors(t *testing.T) 
 	pair := domain.LiveAccessPair{Document: document, Actor: actor}
 	id := model.DocumentID(document.String())
 	calls := 0
-	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest, answered func(map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
 		calls++
 		require.Equal(t, []domain.LiveAccessPair{pair}, req.Pairs)
-		return map[domain.LiveAccessPair]domain.LiveAccessLevel{pair: domain.AccessNone}, nil
+		answered(map[domain.LiveAccessPair]domain.LiveAccessLevel{pair: domain.AccessNone})
+		return nil
 	}
 	require.NoError(t, mgr.PreRegister(ctx, model.Metadata{ID: id, ContentType: model.ContentTypeMemo, Migrated: true}))
 	client := newFakeClientWithIdentity(t, actor.String())
@@ -68,12 +69,13 @@ func TestReauthorizeDoesNotWaitForABusyRoom(t *testing.T) {
 	t.Cleanup(mgr.Close)
 	ctx := t.Context()
 	actor, busyDoc, otherDoc := uuid.New(), uuid.New(), uuid.New()
-	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest, answered func(map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
 		levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
 		for _, pair := range req.Pairs {
 			levels[pair] = domain.AccessNone
 		}
-		return levels, nil
+		answered(levels)
+		return nil
 	}
 	clients := map[uuid.UUID]*fakeClient{}
 	for _, document := range []uuid.UUID{busyDoc, otherDoc} {
@@ -116,15 +118,15 @@ func TestReauthorizeActsOnTheBatchesThatAnsweredAndReturnsTheFailure(t *testing.
 	t.Cleanup(mgr.Close)
 	ctx := t.Context()
 	actor, revoked, failed := uuid.New(), uuid.New(), uuid.New()
-	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest, answered func(map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
 		levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
 		for _, pair := range req.Pairs {
-			levels[pair] = domain.AccessNone
-			if pair.Document == failed {
-				levels[pair] = domain.AccessUnchanged
+			if pair.Document == revoked { // the failed batch's pairs get no verdict
+				levels[pair] = domain.AccessNone
 			}
 		}
-		return levels, errors.New("one batch failed")
+		answered(levels)
+		return errors.New("one batch failed")
 	}
 	clients := map[uuid.UUID]*fakeClient{}
 	for _, document := range []uuid.UUID{revoked, failed} {
@@ -139,4 +141,42 @@ func TestReauthorizeActsOnTheBatchesThatAnsweredAndReturnsTheFailure(t *testing.
 	waitForEnd(t, clients[revoked]) // the batch that answered still ends its revoked session
 	require.Never(t, func() bool { end, _ := clients[failed].sessionEnd(); return end != nil }, 100*time.Millisecond,
 		5*time.Millisecond, "the failed batch's session is left alone")
+}
+
+// A batch Core has answered ends its revoked sessions while a later batch is still unanswered: the asking that stalls holds
+// back no denial, and a fact whose asking ends without an answer comes back.
+func TestReauthorizeEndsARevokedSessionBeforeALaterBatchAnswers(t *testing.T) {
+	cfg := fastConfig()
+	cfg.SaveDebounce = time.Hour
+	mgr, _ := testManager(t, cfg)
+	t.Cleanup(mgr.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	actor, first, stalled := uuid.New(), uuid.New(), uuid.New()
+	mgr.deps.LiveAccess = func(ctx context.Context, _ domain.LiveAccessRequest, answered func(map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
+		answered(map[domain.LiveAccessPair]domain.LiveAccessLevel{{Document: first, Actor: actor}: domain.AccessNone})
+		<-ctx.Done() // the second batch gets no answer
+		return ctx.Err()
+	}
+	clients := map[uuid.UUID]*fakeClient{}
+	for _, document := range []uuid.UUID{first, stalled} {
+		id := model.DocumentID(document.String())
+		require.NoError(t, mgr.PreRegister(ctx, model.Metadata{ID: id, ContentType: model.ContentTypeMemo, Migrated: true}))
+		client := newFakeClientWithIdentity(t, actor.String())
+		_, _, err := mgr.Join(ctx, JoinRequest{ID: id, Content: model.ContentTypeMemo, Identity: client.identity, Conn: client})
+		require.NoError(t, err)
+		clients[document] = client
+	}
+	done := make(chan error, 1)
+	go func() { done <- mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}) }()
+	waitForEnd(t, clients[first]) // while the asking still waits for the second batch
+	select {
+	case err := <-done:
+		t.Fatalf("the asking ended before its last batch answered: %v", err)
+	default:
+	}
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	end, _ := clients[stalled].sessionEnd()
+	require.Nil(t, end, "the unanswered pair is left alone")
 }

@@ -263,12 +263,6 @@ func (c *Consumer) reconcile(ctx context.Context, pending []delivery) (map[uuid.
 	}
 	ctx, span := logging.ConsumerSpan(ctx, c.capability)
 	defer span.End()
-	// The run ends with the deliveries' acknowledgement deadline, which is what the broker left of AckWait after the window
-	// (AckWait is the window plus the longer of 30 s and the first backoff): after it the broker delivers these facts
-	// again, and a run still writing would lay older content over what the next run wrote. A run that cannot finish in
-	// time fails its targets, and their facts are delivered again.
-	ctx, cancel := context.WithTimeout(ctx, c.source.CachedInfo().Config.AckWait-c.coalescing.Window)
-	defer cancel()
 	return c.coalescing.Reconcile(ctx, targets)
 }
 
