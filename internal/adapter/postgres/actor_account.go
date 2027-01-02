@@ -41,14 +41,15 @@ func actorAccount(row sqlc.ReadActorAccountsRow) *app.ViewerAccount {
 	return account
 }
 
-// accountPlanAssignment is a plan assignment row of ReadActorAccounts with its plan; quantity -1 is a flag.
+// accountPlanAssignment is a plan assignment row of ReadActorAccounts with its plan; a flag entitlement has no quantity.
 func accountPlanAssignment(row sqlc.ReadActorAccountsRow) app.SpacePlanAssignment {
 	plan := planFromRow(sqlc.LicensePlan{ID: *row.Plan, Name: *row.PlanName, Scope: row.PlanScope.AuthzEntityType, Tier: row.PlanTier,
 		SortOrder: *row.PlanSortOrder, Enabled: *row.PlanEnabled, RequiresContact: *row.PlanRequiresContact,
 		AutoAssignTo: row.PlanAutoAssignTo, Pricing: row.PlanPricing})
 	for i, name := range row.PlanEntitlements {
 		entitlement := app.PlanEntitlement{Name: name}
-		if quantity := row.PlanQuantities[i]; quantity >= 0 {
+		if !row.PlanFlags[i] {
+			quantity := row.PlanQuantities[i]
 			entitlement.Quantity = &quantity
 		}
 		plan.Entitlements = append(plan.Entitlements, entitlement)

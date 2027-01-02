@@ -142,7 +142,7 @@ func TestAccountReadsCompleteARowReadWithoutDetails(t *testing.T) {
 // select from the one account read. A row read before a path selects its plans is not read again: those plans are one
 // batch after the rounds.
 func TestAccountReadsPlanEveryOwnerOfASharedAccount(t *testing.T) {
-	first, second, rows := uuid.New(), uuid.New(), &detailRows{space: uuid.New()}
+	first, second, rows := uuid.New(), uuid.New(), &detailRows{space: uuid.New(), account: uuid.New()}
 	reads := &accountReads{}
 	for _, id := range []uuid.UUID{first, second} {
 		reads.want(id, SpaceSelection{Account: true, AccountPlans: true, AccountDetails: true})
@@ -163,23 +163,54 @@ func TestAccountReadsPlanEveryOwnerOfASharedAccount(t *testing.T) {
 	require.NoError(t, reads.place(t.Context(), rows, BootDocument{}, SpaceSelection{}, nil))
 	require.Equal(t, []string{"details", "batch"}, rows.calls, "the row is kept and its late plans are one batch")
 	require.NotNil(t, reads.accounts[late].Assignments)
+
+	// two owners of one account select its plans late: the batch asks for that one account, and both get its assignment
+	rows = &detailRows{space: uuid.New(), account: uuid.New(), assignment: uuid.New()}
+	reads = &accountReads{}
+	for _, id := range []uuid.UUID{first, second} {
+		reads.want(id, SpaceSelection{Account: true, AccountDetails: true})
+	}
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	for _, id := range []uuid.UUID{first, second} {
+		reads.want(id, SpaceSelection{Account: true, AccountPlans: true, AccountDetails: true})
+	}
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	require.NoError(t, reads.place(t.Context(), rows, BootDocument{}, SpaceSelection{}, nil))
+	require.Equal(t, []uuid.UUID{rows.account}, rows.batched, "one account in the late batch")
+	for _, id := range []uuid.UUID{first, second} {
+		require.Equal(t, []SpacePlanAssignment{{ID: rows.assignment}}, reads.accounts[id].Assignments)
+	}
 }
 
-func (d *detailRows) BatchSpacePlanAssignments(context.Context, []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error) {
+func (d *detailRows) BatchSpacePlanAssignments(_ context.Context, ids []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error) {
 	d.calls = append(d.calls, "batch")
-	return nil, nil
+	d.batched = append(d.batched, ids...)
+	if d.assignment == uuid.Nil {
+		return nil, nil
+	}
+	assignments := map[uuid.UUID][]SpacePlanAssignment{}
+	for _, id := range ids {
+		assignments[id] = []SpacePlanAssignment{{ID: d.assignment}}
+	}
+	return assignments, nil
 }
 
+// detailRows answers each actor's account row: the actor's own id, or account for every actor when set.
 type detailRows struct {
 	PlatformFieldReader
-	space uuid.UUID
-	calls []string
+	space, account, assignment uuid.UUID
+	calls                      []string
+	batched                    []uuid.UUID
 }
 
 func (d *detailRows) ReadActorAccounts(_ context.Context, actors, hosted, plans []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error) {
 	rows := map[uuid.UUID]*ViewerAccount{}
 	for _, id := range actors {
-		rows[id] = &ViewerAccount{ID: id, CanAcceptTransfer: details, AssignmentsAllowed: details}
+		account := id
+		if d.account != uuid.Nil {
+			account = d.account
+		}
+		rows[id] = &ViewerAccount{ID: account, CanAcceptTransfer: details, AssignmentsAllowed: details}
 		switch {
 		case slices.Contains(hosted, id):
 			rows[id].Hosted.Spaces = []uuid.UUID{d.space}

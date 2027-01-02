@@ -17,12 +17,14 @@ WITH RECURSIVE roots AS (
  -- The roots and their subspaces, walked down through space nodes only, never through the self-parented
  -- platform. Activity is written only for live space content (no template or knowledge-base activity),
  -- so no other descendant is a scope. Each level's children are read in one pass over its keys, not one probe per space.
+ -- A child that is itself a root is left out: its subtree is walked from the roots, so no space is expanded twice.
  SELECT ARRAY(SELECT id FROM roots)
  UNION ALL
  SELECT c.ids FROM levels l CROSS JOIN LATERAL (
   -- in the type-parent index's order under a run-time limit (NULL: none), so the level is read through its keys
   SELECT array_agg(k.id) AS ids FROM (SELECT e.id FROM entity e
    WHERE e.entity_type='space' AND e.parent_id=ANY(l.ids) AND e.id<>e.parent_id
+    AND e.id<>ALL(ARRAY(SELECT id FROM roots))
    ORDER BY e.parent_id,e.id LIMIT (SELECT NULL::bigint)) k
  ) c WHERE c.ids IS NOT NULL
 ), scopes AS (

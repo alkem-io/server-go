@@ -156,7 +156,9 @@ func publicConfigDeferredFields(t *testing.T, pool *pgxpool.Pool) {
 	deferred := run(`{config{notificationKinds{type ... @defer(label:"timing"){timing:debounce(channel:"email"){quiet max}}}}}`)
 	require.Len(t, deferred, 1+len(whole))
 	require.True(t, *deferred[0].HasNext)
-	for i, kind := range decode(deferred[0]).Config.NotificationKinds {
+	initial := decode(deferred[0]).Config.NotificationKinds
+	require.Len(t, initial, len(whole), "the initial response keeps every kind's type")
+	for i, kind := range initial {
 		require.JSONEq(t, string(whole[i].Type), string(kind.Type))
 		require.Equal(t, "null", string(kind.Timing))
 	}
