@@ -3,9 +3,10 @@ package scope
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -67,6 +68,7 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 	if err := SetActorContext(ctx, tx, app.ActingIdentity{Requester: actor, Effective: actor}); err != nil {
 		return err
 	}
+	binds, planned := make([]pgproto3.Bind, 0, len(hotStatements)), make([]string, 0, len(hotStatements))
 	for _, sql := range hotStatements {
 		description, err := conn.Prepare(ctx, sql, sql)
 		if err != nil {
@@ -75,22 +77,27 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 		if sql == sqlc.ReadActorSettingFacts {
 			continue // The bounded read below plans and runs this statement.
 		}
-		explain := "EXPLAIN EXECUTE " + pgx.Identifier{description.Name}.Sanitize()
-		if len(description.ParamOIDs) > 0 {
-			args := make([]string, len(description.ParamOIDs))
-			for i, oid := range description.ParamOIDs {
-				args[i] = "NULL"
-				if typ, ok := conn.TypeMap().TypeForOID(oid); ok {
-					if _, array := typ.Codec.(*pgtype.ArrayCodec); array {
-						args[i] = "'{}'" // also valid for the required post-read batch domain
-					}
+		bind := pgproto3.Bind{PreparedStatement: description.Name, Parameters: make([][]byte, len(description.ParamOIDs))}
+		for i, oid := range description.ParamOIDs { // NULL, or an empty array, also valid for the required post-read batch domain
+			if typ, ok := conn.TypeMap().TypeForOID(oid); ok {
+				if _, array := typ.Codec.(*pgtype.ArrayCodec); array {
+					bind.Parameters[i] = []byte("{}")
 				}
 			}
-			explain += "(" + strings.Join(args, ",") + ")"
 		}
-		if _, err := conn.PgConn().Exec(ctx, explain).ReadAll(); err != nil {
-			return fmt.Errorf("plan %s: %w", StatementName(sql), err)
-		}
+		binds, planned = append(binds, bind), append(planned, sql)
+	}
+	// Each Bind builds and keeps its statement's generic plan, all in one round trip: no statement runs and, unlike
+	// EXPLAIN EXECUTE, no plan text comes back (#57).
+	for i := range binds {
+		conn.PgConn().Frontend().SendBind(&binds[i])
+	}
+	conn.PgConn().Frontend().SendSync(&pgproto3.Sync{})
+	if err := conn.PgConn().Frontend().Flush(); err != nil {
+		return fmt.Errorf("plan hot statements: %w", err)
+	}
+	if err := receiveBinds(ctx, conn.PgConn(), planned); err != nil {
+		return err
 	}
 	// Prime enum-to-text conversions even for labels the visitor won't receive.
 	if _, err := tx.Exec(ctx, `SELECT enum_range(NULL::public.authz_privilege)::text[],
@@ -103,6 +110,29 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 		return fmt.Errorf("prime viewer platform access: %w", err)
 	}
 	return tx.Commit(ctx)
+}
+
+// receiveBinds reads the answers to the hot statements' Binds up to their Sync; the server skips the Binds after an error.
+func receiveBinds(ctx context.Context, conn *pgconn.PgConn, planned []string) error {
+	var failure error
+	for bound := 0; ; {
+		message, err := conn.ReceiveMessage(ctx)
+		if err != nil {
+			return fmt.Errorf("plan hot statements: %w", err)
+		}
+		switch message := message.(type) {
+		case *pgproto3.BindComplete:
+			bound++
+		case *pgproto3.ErrorResponse:
+			name := "hot statements" // after the last Bind, the server's own error, such as a shutdown
+			if bound < len(planned) {
+				name = StatementName(planned[bound])
+			}
+			failure = fmt.Errorf("plan %s: %w", name, pgconn.ErrorResponseToPgError(message))
+		case *pgproto3.ReadyForQuery:
+			return failure
+		}
+	}
 }
 
 // Generic planning for these reads showed up in first-use timings.

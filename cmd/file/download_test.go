@@ -50,7 +50,7 @@ func TestRunServesOccurrencesRevalidationsAndLargeBlobs(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
 	require.NoError(t, os.WriteFile(path, content, 0o600))
 	file, owner := uuid.New(), uuid.New()
-	base := startFileContainer(t, pool, storageRoot)
+	base, _ := startFileContainer(t, pool, storageRoot)
 	require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `SET LOCAL session_replication_role=replica`); err != nil {
 			return err

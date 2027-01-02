@@ -61,21 +61,24 @@ func spacesRouterFixture(t *testing.T) routerDeps {
 	}
 }
 
+// Every path Core does not serve answers 404 before transport or authentication, the removed MCP key routes among them
+// (FR-016, #305).
 func TestSpacesRouterRejectsExcludedEndpointsBeforeTransportOrAuthentication(t *testing.T) {
 	t.Parallel()
 	router, err := buildRouter(t.Context(), spacesRouterFixture(t))
 	require.NoError(t, err)
 	for _, path := range []string{"/api/public/graphql", "/api/public/oidc/hook", "/playground", "/share/token", "/rest/internal/identity/resolve",
-		"/.well-known/matrix/client", "/_matrix/client/v3/sync", "/api/matrix/_matrix/client/v3/sync", "/wopi/files/test"} {
-		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodOptions} {
+		"/.well-known/matrix/client", "/_matrix/client/v3/sync", "/api/matrix/_matrix/client/v3/sync", "/wopi/files/test",
+		"/api/private/rest/mcp/api-keys", "/api/private/rest/mcp/api-keys/" + uuid.NewString(), "/api/private/rest/mcp/nothing-here"} {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete, http.MethodOptions} {
 			t.Run(method+path, func(t *testing.T) {
 				request := httptest.NewRequest(method, path, nil)
 				request.Header.Set("Origin", "https://platform.test")
 				request.Header.Set("Access-Control-Request-Method", http.MethodGet)
 				response := httptest.NewRecorder()
 				router.ServeHTTP(response, request)
-				require.Equal(t, http.StatusNotImplemented, response.Code)
-				require.Contains(t, response.Body.String(), "unsupported_endpoint")
+				require.Equal(t, http.StatusNotFound, response.Code)
+				require.Contains(t, response.Body.String(), "not_found")
 				require.Empty(t, response.Header().Values("Set-Cookie"))
 			})
 		}
@@ -92,7 +95,7 @@ func TestSpacesRouterRejectsExcludedEndpointsBeforeTransportOrAuthentication(t *
 	request.Header.Set("X-Forwarded-Prefix", "/api/public")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
-	require.Equal(t, http.StatusNotImplemented, response.Code)
+	require.Equal(t, http.StatusNotFound, response.Code, "the stripped public mount is not served")
 }
 
 func TestNonInteractiveLoginRouteGate(t *testing.T) {

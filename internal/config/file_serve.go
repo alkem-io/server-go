@@ -53,7 +53,7 @@ func loadFileServeFields(inputs *Inputs) (FileServe, error) {
 		return FileServe{}, logging.Diagnostic("FILE_CORE_TIMEOUT must be positive")
 	}
 	port, err := strconv.Atoi(inputs.String("FILE_PORT", "4003"))
-	if err != nil || port < 1 || port > 65535 {
+	if err != nil || port < 0 || port > 65535 { // 0: the kernel picks a free port at the bind
 		return FileServe{}, logging.Diagnostic("FILE_PORT must be a valid port")
 	}
 	return FileServe{Port: port, CoreInternalURL: origin, CoreTimeout: timeout, CacheDirectory: cacheDirectory, CacheBytes: cacheBytes}, nil

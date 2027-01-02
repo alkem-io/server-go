@@ -58,3 +58,17 @@ func StartDockerFixture(t *testing.T, name, directory, destination string, args 
 	output, err = exec.CommandContext(t.Context(), "docker", "start", name).CombinedOutput() // #nosec G204 -- starts only the fixture created above.
 	require.NoError(t, err, "fixture start: %s", output)
 }
+
+// FixtureLogMatch waits for the fixture's log to match pattern and returns the submatches. A fixture given port 0 names
+// the port it bound in its log; reading it there leaves no window in which another process could take a probed port
+// before the fixture binds it (#440).
+func FixtureLogMatch(t *testing.T, name string, pattern *regexp.Regexp) []string {
+	t.Helper()
+	var match []string
+	require.Eventually(t, func() bool {
+		output, err := exec.CommandContext(t.Context(), "docker", "logs", name).CombinedOutput() // #nosec G204 -- reads only the named fixture's log.
+		match = pattern.FindStringSubmatch(string(output))
+		return err == nil && match != nil
+	}, 30*time.Second, 100*time.Millisecond)
+	return match
+}
