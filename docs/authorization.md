@@ -345,6 +345,15 @@ A call is evaluated set-wise:
   credentials (its *anchors*): the path is walked back from the resources the subject holds the role
   on, instead of forward from every target, when there are at most a tenth as many anchors as open
   targets.
+- **Few anchors.** Where that walk back does not apply, an edge criterion whose path is a single
+  credential step, such as `READ_ACTOR_ACCOUNT` through a space that both actors belong to, is
+  answered from the subject's side when that side is small: at most eight anchors of the
+  criterion's role and type in all, counting the ones its acting principals lend it. Each read
+  behind that answer stops after eight credential rows, expired rows included: the subject's own
+  anchors, its principals and each principal's anchors. Within those bounds the kernel tests only
+  those anchors against the target's credentials, so a heavily connected target's other memberships
+  are never read. Past any of them, and for proofs and holder questions, it follows the target's
+  path instead (#289).
 - **Lending.** A held role is matched through at most one lent hop (see "How a verdict is
   computed"). With many open targets, a subject with at most eight principals of the needed type has
   those probed by key; otherwise the resource's holders of that type are read.

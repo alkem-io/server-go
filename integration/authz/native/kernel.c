@@ -249,7 +249,7 @@ enum { ST_NONE, ST_WISH, ST_BUSY, ST_F, ST_T, ST_OK };
 
 /* data (actor independent, except credentials keyed by their holder) and memo operations (per subject) */
 enum { D_NODE = 1, D_SPEC, D_INST, D_FACT, D_CRED, D_CAR, D_CHILD, D_KIDS, D_REF, D_CSTEP, D_HOLD, D_RANGE, D_ASK, D_SUBJ };
-enum { M_ANS = 1, M_DOWN, M_INH, M_CRIT, M_COND, M_CONDNA, M_HELD, M_EDGES, M_CYC, M_REACH, M_RIN, M_ANCH };
+enum { M_ANS = 1, M_DOWN, M_INH, M_CRIT, M_COND, M_CONDNA, M_HELD, M_EDGES, M_CYC, M_REACH, M_RIN, M_FEWA, M_ANCH };
 #define MT(op, s) ((op) | ((s) << 5))
 
 static inline uint32
@@ -3075,28 +3075,50 @@ principal(Frame *F, GNode *X, int a)
     return X->live && w && w->acts_for ? TV_T : TV_F;
 }
 
-/* the subject's (a, type T) credentials, read synchronously up to LEND_OWN_MAX + 1 rows: the list, or past it */
-static NodeList *
-own_principals(Frame *F, int a, int T)
+/* A small range may prove that enumerating the subject's anchors is cheaper than following the target's path. */
+static bool
+anchor_range(Frame *F, GNode *h, int rel, int type, NodeList *out, bool bounded)
 {
-    Ent *e = kget(F->km, MT(M_ANCH, F->s), -1, a, T);
+    Oid role = crole_oid(F, rel);
+    Input *in = inp(F, I_CRED);
+    KS ks[3] = {{C_ACTOR, 0, UUIDPGetDatum(&h->id)}, {C_ROLE, 0, ObjectIdGetDatum(role)},
+                {C_RTYPE, 0, ObjectIdGetDatum(F->e_type.oid[type])}};
+    SysScanDesc s;
+    HeapTuple row;
+    int rows = 0;
+
+    if (rel < 0)
+        ks[1] = ks[2];
+    s = rel < 0 || OidIsValid(role) ? scan_open(F, in, 2, rel < 0 ? 2 : 3, ks) : NULL;
+    each_while ((s && out->n <= LEND_OWN_MAX && (row = scan_next(in, s))))
+    {
+        if (bounded && ++rows > LEND_OWN_MAX)
+            break;                   /* expired rows count towards the read bound too */
+        if (unexpired(F, in, row))
+            nl_add(out, fld_node(F, in, row, C_RESOURCE));
+    }
+    if (s)
+        systable_endscan(s);
+    return rows <= LEND_OWN_MAX && out->n <= LEND_OWN_MAX;
+}
+
+/* the subject's (a, type T) credentials, read synchronously up to LEND_OWN_MAX + 1 live rows, or raw rows for the
+ * bounded anchor probe (NULL if that probe went past the cap) */
+static NodeList *
+own_principals(Frame *F, int a, int T, bool bounded)
+{
+    Key key = {-1, MT(bounded ? M_FEWA : M_ANCH, F->s), a, T};
+    Ent *e = kput(F->km, key);
 
     if (e->st != ST_OK)
     {
-        Input *in = inp(F, I_CRED);
-        KS ks[3] = {{C_ACTOR, 0, UUIDPGetDatum(&F->S->actor->id)}, {C_ROLE, 0, ObjectIdGetDatum(crole_oid(F, a))},
-                    {C_RTYPE, 0, ObjectIdGetDatum(F->e_type.oid[T])}};
-        SysScanDesc s = scan_open(F, in, 2, 3, ks);
-        HeapTuple t;
         NodeList *l = palloc0(sizeof(NodeList));
 
-        each_while ((l->n <= LEND_OWN_MAX && (t = scan_next(in, s))))
-            if (unexpired(F, in, t))
-                nl_push(l, fld_node(F, in, t, C_RESOURCE));
-        systable_endscan(s);
-        e = kget(F->km, MT(M_ANCH, F->s), -1, a, T);
+        bool few = anchor_range(F, F->S->actor, a, T, l, bounded);
+
+        e = kput(F->km, key);
         e->st = ST_OK;
-        e->p = l;
+        e->p = few || !bounded ? l : NULL;
     }
     return e->p;
 }
@@ -3133,7 +3155,7 @@ lifted(Frame *F, int rel, GNode *R)
             continue;               /* many open nodes: the subject acts for no principal of type T at all */
         each_while ((r != TV_T && (a = bms_next_member(roles, a)) >= 0))
         {
-            NodeList *xs = probes ? own_principals(F, a, T) : NULL;
+            NodeList *xs = probes ? own_principals(F, a, T, false) : NULL;
             bool own = xs && xs->n <= LEND_OWN_MAX;
 
             /* many open nodes: the subject's own principals of type T (a bounded probe, once per call); a few of them
@@ -3284,6 +3306,33 @@ anchors(Frame *F, int rel, int type, NodeList **out)
     return *out = e->p = l, TV_T;
 }
 
+/* Collect direct and one-hop lending candidates; Held still decides which ones count. */
+static NodeList *
+few_anchors(Frame *F, int rel, int type)
+{
+    Key key = {0, MT(M_FEWA, F->s), rel, type};
+    Ent *entry = kput(F->km, key);
+    NodeList *l;
+    bool few;
+
+    if (entry->st == ST_OK)
+        return entry->p;
+    l = palloc0(sizeof(NodeList));
+    few = anchor_range(F, F->S->actor, rel, type, l, true);
+    each_for (int T = 0, (few && T < F->e_type.n), (T++))
+        if (F->types[T].pcap && *subj_slot(F, &F->S->exist, -1, T) != 1)
+        {
+            NodeList *xs = own_principals(F, -1, T, true); /* an overlay may lend through any acting role */
+
+            few = xs != NULL;
+            each_for (int j = 0, (few && j < xs->n), (j++))
+                few = anchor_range(F, xs->v[j], rel, type, l, true);
+        }
+    entry = kput(F->km, key);
+    entry->st = ST_OK;
+    return entry->p = few ? l : NULL;
+}
+
 /* the direction of a cross-tree path by cost: walked back from the subject's direct anchors when they are few against
  * the open targets (a bounded synchronous count, once per call), else forward from each node */
 static bool
@@ -3423,6 +3472,26 @@ crit_match(Frame *F, Crit *c, GNode *n)
             return TV_F;
         if (walked_back(F, c))
             return reach(F, c, t, n);
+        if (!F->holders && !S->probe && !F->proof && c->anchor >= 0 && e->nvar == 1
+            && e->var[0].nsteps == 1 && e->var[0].steps[0].kind == SK_CREDENTIAL
+            && (l = few_anchors(F, c->rel, t)))
+        {
+            Step *st = &e->var[0].steps[0];
+
+            if (!l->n || st->crole < 0)
+                return TV_F;
+            if ((v = cond_holds(F, st->ocond, n, ANYW)) != TV_T)
+                return v;
+            each_for (int i = 0, (i < l->n && r != TV_T), (i++))
+            {
+                x = l->v[i];
+                v = cand_test(F, st, x);
+                if (v == TV_T)
+                    v = held(F, c->rel, x);
+                r = tv_or(r, v == TV_T ? cred(F, st->crole, st->fwd ? x : n, st->fwd ? n : x) : v);
+            }
+            return r;
+        }
     }
     if (c->mode == MO_EDGE)
     {

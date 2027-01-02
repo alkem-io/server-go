@@ -68,7 +68,8 @@ func TestAccountReadsPlan(t *testing.T) {
 			if c.hostedBefore {
 				hosted = unread
 			}
-			reads.record(unread, map[uuid.UUID]*ViewerAccount{org: {ID: uuid.New(), AssignmentsAllowed: true}}, hosted, true, &SubtreeQuery{})
+			plans := slices.DeleteFunc(slices.Clone(unread), func(id uuid.UUID) bool { return !reads.requested[id].plans })
+			reads.record(unread, map[uuid.UUID]*ViewerAccount{org: {ID: uuid.New(), AssignmentsAllowed: true}}, hosted, plans, true, &SubtreeQuery{})
 		}
 		reads.fromPage(c.page, c.late)
 		fetch := reads.unread()
@@ -77,14 +78,12 @@ func TestAccountReadsPlan(t *testing.T) {
 			rows[id] = &ViewerAccount{ID: uuid.New(), AssignmentsAllowed: true}
 		}
 		before := maps.Clone(reads.accounts)
-		details := slices.ContainsFunc(fetch, func(id uuid.UUID) bool { return reads.requested[id].details && !reads.carried[id].details })
 		withHosted := slices.DeleteFunc(slices.Clone(fetch), func(id uuid.UUID) bool { return !reads.requested[id].hosted || reads.carried[id].hosted })
-		reads.record(fetch, rows, withHosted, details, nil)
-		planned, bare, placed := []uuid.UUID{}, []uuid.UUID{}, []uuid.UUID{}
+		withPlans := slices.DeleteFunc(slices.Clone(fetch), func(id uuid.UUID) bool { return !reads.requested[id].plans || reads.carried[id].plans })
+		details := len(withPlans) != 0 || slices.ContainsFunc(fetch, func(id uuid.UUID) bool { return reads.requested[id].details && !reads.carried[id].details })
+		reads.record(fetch, rows, withHosted, withPlans, details, nil)
+		planned, bare, placed := plannedOwners(reads), []uuid.UUID{}, []uuid.UUID{}
 		for owner, account := range reads.accounts {
-			if reads.planned()[account.ID] != nil {
-				planned = append(planned, owner)
-			}
 			if !reads.carried[owner].hosted {
 				bare = append(bare, owner)
 			}
@@ -109,6 +108,17 @@ func TestAccountReadsPlan(t *testing.T) {
 	}
 }
 
+// plannedOwners is the owners whose readable plans a path selects, from their account read or the late batch.
+func plannedOwners(reads *accountReads) []uuid.UUID {
+	planned := []uuid.UUID{}
+	for owner, account := range reads.accounts {
+		if account != nil && account.AssignmentsAllowed && reads.requested[owner].plans {
+			planned = append(planned, owner)
+		}
+	}
+	return planned
+}
+
 // A row read without details is read again, for them alone, when a later round selects them, and keeps the hosted read
 // first; a row that holds both is not read again.
 func TestAccountReadsCompleteARowReadWithoutDetails(t *testing.T) {
@@ -129,41 +139,93 @@ func TestAccountReadsCompleteARowReadWithoutDetails(t *testing.T) {
 }
 
 // Owners sharing an account, its agents or an organization and its agent, each get the plan assignments their paths
-// select from the one batch.
+// select from the one account read. A row read before a path selects its plans is not read again: those plans are one
+// batch after the rounds.
 func TestAccountReadsPlanEveryOwnerOfASharedAccount(t *testing.T) {
-	first, second, account := uuid.New(), uuid.New(), uuid.New()
+	first, second, rows := uuid.New(), uuid.New(), &detailRows{space: uuid.New(), account: uuid.New()}
 	reads := &accountReads{}
 	for _, id := range []uuid.UUID{first, second} {
 		reads.want(id, SpaceSelection{Account: true, AccountPlans: true, AccountDetails: true})
 	}
-	reads.record([]uuid.UUID{first, second}, map[uuid.UUID]*ViewerAccount{first: {ID: account, AssignmentsAllowed: true},
-		second: {ID: account, AssignmentsAllowed: true}}, nil, true, nil)
-	require.NoError(t, reads.place(t.Context(), planRows{}, BootDocument{}, SpaceSelection{}, nil))
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	require.Equal(t, []string{"plans", "plans"}, rows.calls, "one read carries both owners' plans")
+	require.NoError(t, reads.place(t.Context(), rows, BootDocument{}, SpaceSelection{}, nil))
+	require.Equal(t, []string{"plans", "plans"}, rows.calls, "and no plan batch follows")
 	require.NotNil(t, reads.accounts[first].Assignments)
 	require.NotNil(t, reads.accounts[second].Assignments)
+
+	late, rows := uuid.New(), &detailRows{space: uuid.New()}
+	reads = &accountReads{}
+	reads.want(late, SpaceSelection{Account: true, AccountDetails: true})
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	reads.want(late, SpaceSelection{Account: true, AccountPlans: true, AccountDetails: true})
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	require.NoError(t, reads.place(t.Context(), rows, BootDocument{}, SpaceSelection{}, nil))
+	require.Equal(t, []string{"details", "batch"}, rows.calls, "the row is kept and its late plans are one batch")
+	require.NotNil(t, reads.accounts[late].Assignments)
+
+	// two owners of one account select its plans late: the batch asks for that one account, and both get its assignment
+	rows = &detailRows{space: uuid.New(), account: uuid.New(), assignment: uuid.New()}
+	reads = &accountReads{}
+	for _, id := range []uuid.UUID{first, second} {
+		reads.want(id, SpaceSelection{Account: true, AccountDetails: true})
+	}
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	for _, id := range []uuid.UUID{first, second} {
+		reads.want(id, SpaceSelection{Account: true, AccountPlans: true, AccountDetails: true})
+	}
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	require.NoError(t, reads.place(t.Context(), rows, BootDocument{}, SpaceSelection{}, nil))
+	require.Equal(t, []uuid.UUID{rows.account}, rows.batched, "one account in the late batch")
+	for _, id := range []uuid.UUID{first, second} {
+		require.Equal(t, []SpacePlanAssignment{{ID: rows.assignment}}, reads.accounts[id].Assignments)
+	}
 }
 
-type planRows struct{ PlatformFieldReader }
-
-func (planRows) BatchSpacePlanAssignments(context.Context, []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error) {
-	return nil, nil
+func (d *detailRows) BatchSpacePlanAssignments(_ context.Context, ids []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error) {
+	d.calls = append(d.calls, "batch")
+	d.batched = append(d.batched, ids...)
+	if d.assignment == uuid.Nil {
+		return nil, nil
+	}
+	assignments := map[uuid.UUID][]SpacePlanAssignment{}
+	for _, id := range ids {
+		assignments[id] = []SpacePlanAssignment{{ID: d.assignment}}
+	}
+	return assignments, nil
 }
 
+// detailRows answers each actor's account row: the actor's own id, or account for every actor when set.
 type detailRows struct {
 	PlatformFieldReader
-	space uuid.UUID
-	calls []string
+	space, account, assignment uuid.UUID
+	calls                      []string
+	batched                    []uuid.UUID
 }
 
-func (d *detailRows) ReadActorAccounts(_ context.Context, actors, hosted []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error) {
+func (d *detailRows) ReadActorAccounts(_ context.Context, actors, hosted, plans []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error) {
 	rows := map[uuid.UUID]*ViewerAccount{}
 	for _, id := range actors {
-		rows[id] = &ViewerAccount{ID: id, CanAcceptTransfer: details}
+		account := id
+		if d.account != uuid.Nil {
+			account = d.account
+		}
+		rows[id] = &ViewerAccount{ID: account, CanAcceptTransfer: details, AssignmentsAllowed: details}
+		// like the store, an actor in both lists gets both fields; the call keeps one label, hosted first
+		label := ""
+		if details {
+			label = "details"
+		}
+		if slices.Contains(plans, id) {
+			rows[id].Assignments = []SpacePlanAssignment{}
+			label = "plans"
+		}
 		if slices.Contains(hosted, id) {
 			rows[id].Hosted.Spaces = []uuid.UUID{d.space}
-			d.calls = append(d.calls, "hosted")
-		} else if details {
-			d.calls = append(d.calls, "details")
+			label = "hosted"
+		}
+		if label != "" {
+			d.calls = append(d.calls, label)
 		}
 	}
 	return rows, nil
@@ -171,7 +233,7 @@ func (d *detailRows) ReadActorAccounts(_ context.Context, actors, hosted []uuid.
 
 type noAccountRows struct{ PlatformFieldReader }
 
-func (noAccountRows) ReadActorAccounts(context.Context, []uuid.UUID, []uuid.UUID, bool) (map[uuid.UUID]*ViewerAccount, error) {
+func (noAccountRows) ReadActorAccounts(context.Context, []uuid.UUID, []uuid.UUID, []uuid.UUID, bool) (map[uuid.UUID]*ViewerAccount, error) {
 	return nil, nil
 }
 
