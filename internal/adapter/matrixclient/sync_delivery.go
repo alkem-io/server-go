@@ -284,6 +284,9 @@ func (d *syncDelivery) hasRoomChange(rooms []app.ConversationSyncRoom) bool {
 func (d *syncDelivery) seal(ctx context.Context, tokens *SyncTokens, typ string, position conversationCursor) (string, error) {
 	if d != nil {
 		slices.SortFunc(d.next.Rooms, func(a, b deliveredRoom) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+		for _, room := range d.next.Rooms { // a roster lists its peers in map order; one state must hash one way (#22)
+			slices.SortFunc(room.Peers, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		}
 		raw, err := json.Marshal(d.next)
 		if err != nil {
 			return "", err
