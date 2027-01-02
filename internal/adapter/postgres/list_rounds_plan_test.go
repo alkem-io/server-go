@@ -15,12 +15,12 @@ import (
 // The list round statements this change rewrote run here once each, through the store methods that run them, against a
 // space with a subspace, three members, three open requests and six files, so the package-wide plan guard audits their
 // actual and their forced generic plans: the HTTP list tests that reach them run in another package, where the guard
-// does not. Not run: NotificationRecipientDecisions (the notification preview round). Its candidate streams (named
-// recipients, the holders of each role on each resource, an audience's actors) are keyed and stopped at the span
-// (credential_holders_typed, idx_entity_type_id) and its verdicts are one hashed set, but the guard still rejects three
-// lines of it: authz_native_check once for each candidate (as develop had), the selectors scanned once for each actor
-// kind, and one scan of the entity_type_config catalogue. The library, template, calendar, task and inbox rounds run
-// on empty tables.
+// does not. Not run: NotificationRecipientDecisions (the notification preview round). Each of its three candidate streams
+// (the named recipients, probed in id order; the holders of each role on each resource, one actor kind at a time through
+// credential_holders_typed; an audience's actors, one kind at a time through idx_entity_type_id) reads from the cursor
+// and stops after the span's eligible ids, and its verdicts are one hashed set. The guard still rejects three lines of
+// it: authz_native_check once for each candidate (as develop had), the selectors scanned once for each actor kind and one
+// scan of the entity_type_config catalogue. The library, template, calendar, task and inbox rounds run on empty tables.
 func TestListRoundStatementsRunUnderThePlanAudit(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)

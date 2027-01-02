@@ -370,7 +370,17 @@ WITH selectors AS MATERIALIZED (
 ), recipients AS (
     -- Each stream below is read in actor id order after the cursor and stopped at the span (a preview's, none for
     -- intake), under the filters the candidates apply, so the first span distinct candidates are found in them.
-    SELECT s.purpose_id,r.id FROM selectors s CROSS JOIN LATERAL unnest(s.recipients) r(id)
+    -- the named recipients, probed in id order until the span is found
+    SELECT s.purpose_id,n.id FROM selectors s
+    CROSS JOIN LATERAL (
+        SELECT r.id FROM (SELECT DISTINCT u.id FROM unnest(s.recipients) u(id)
+                           WHERE u.id>COALESCE($3::uuid,'00000000-0000-0000-0000-000000000000') ORDER BY u.id) r
+        CROSS JOIN LATERAL (SELECT id,entity_type FROM entity WHERE id=r.id OFFSET 0) e
+        WHERE e.entity_type=ANY(ARRAY(SELECT k.entity_type FROM actor_kinds k))
+          AND e.id IS DISTINCT FROM s.excluded AND NOT e.id=ANY(s.excluded_others)
+          AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text)
+          AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
+        ORDER BY r.id LIMIT $1::int) n
     UNION
     -- the holders of each role on each resource, one kind at a time (credential_holders_typed)
     SELECT s.purpose_id,h.id FROM selectors s
@@ -415,7 +425,7 @@ WITH selectors AS MATERIALIZED (
     -- read the source; intake passes no span
     SELECT r.recipient_id,r.entity_type,r.purpose_id,r.privilege FROM (
         SELECT c.recipient_id, c.entity_type, c.purpose_id, c.privilege,dense_rank() OVER (ORDER BY c.recipient_id) AS n FROM candidates c) r
-    WHERE r.n<=COALESCE($1::int,2147483647)
+    WHERE $1::int IS NULL OR r.n<=$1::int
 ), verdicts AS MATERIALIZED (
     SELECT a.recipient_id,a.privilege,COALESCE((SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
            ARRAY[ROW($5::uuid,a.privilege)::authz_demand],false) verdict),false) AS allowed
