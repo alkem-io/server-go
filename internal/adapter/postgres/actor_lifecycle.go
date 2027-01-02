@@ -154,9 +154,6 @@ func (t *transaction) parkLiveActors(ctx context.Context, ids []uuid.UUID, from 
 		parked.VerifiedBy = nil
 		parked.Retained = slices.Repeat([][]byte{[]byte("{}")}, len(ids))
 	}
-	if err := t.q.MarkRoomChanges(ctx, ids); err != nil { // while the credentials still name the rooms that show them (#325)
-		return err
-	}
 	if err := t.q.DropPreParkingRows(ctx, ids); err != nil {
 		return err
 	}

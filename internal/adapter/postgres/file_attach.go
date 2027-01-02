@@ -262,9 +262,6 @@ func (s *BoundStore) writeProfileSlot(ctx context.Context, in sqlc.SetProfileSlo
 		}); err != nil {
 			return mapErr(err)
 		}
-		if err := s.q.MarkRoomChanges(ctx, []uuid.UUID{in.Owner}); err != nil { // the owner room and the rooms that show it (#325)
-			return mapErr(err)
-		}
 	}
 	if slot.Displaced == uuid.Nil || in.File != nil && slot.Displaced == *in.File {
 		return nil

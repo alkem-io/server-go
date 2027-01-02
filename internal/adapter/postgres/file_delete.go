@@ -32,14 +32,19 @@ func (s *Store) DeleteTrustedFile(ctx context.Context, file uuid.UUID, decide fu
 }
 
 func evictFile(ctx context.Context, queries interface {
-	DetachFileReferences(context.Context, sqlc.DetachFileReferencesParams) error
+	DetachFileReferences(context.Context, sqlc.DetachFileReferencesParams) ([]uuid.UUID, error)
+	MarkRoomChanges(context.Context, []uuid.UUID) error
 	DeleteFileRows(context.Context, []uuid.UUID) (int64, error)
 }, file uuid.UUID, subject app.DeletableFile, err error, decide func(app.DeletableFile) error) (app.FileDeletion, error) {
 	if err == nil {
 		err = decide(subject)
 	}
+	var avatarOwners []uuid.UUID
 	if err == nil {
-		err = queries.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{Ids: []uuid.UUID{file}})
+		avatarOwners, err = queries.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{Ids: []uuid.UUID{file}})
+	}
+	if err == nil && len(avatarOwners) > 0 {
+		err = queries.MarkRoomChanges(ctx, avatarOwners) // the Matrix avatar went with the file: its rooms show it no more (#481)
 	}
 	if err == nil {
 		_, err = queries.DeleteFileRows(ctx, []uuid.UUID{file})
@@ -57,7 +62,7 @@ func (s *BoundStore) RetireUnreferencedItemFiles(ctx context.Context, item uuid.
 		return mapErr(err)
 	}
 	// Evict runtime references only. RESTRICT protects any live owner that attaches before deletion.
-	err = s.q.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{RuntimeOnlyIds: files})
+	_, err = s.q.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{RuntimeOnlyIds: files})
 	if err == nil {
 		_, err = s.q.DeleteFileRows(ctx, files)
 	}

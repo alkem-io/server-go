@@ -130,7 +130,8 @@ WHERE c.actor_id = bound_actor() AND c.resource_type = 'room' AND c.role::text I
 -- A write that changes what a sync shows of a direct or group room without a message row marks the room in its own
 -- transaction: each named entity that is such a room, and each such room that shows a named actor, where it holds a
 -- role or where its ban, which outlives the role, names it (NativeRosterCandidates). A continuing sync reads again only
--- the rooms with a row or a mark its position does not show (#325, #22). The mark wakes no sync.
+-- the rooms with a row or a mark its position does not show (#325, #22). The mark wakes no sync. A profile patch, the
+-- avatar slot writer and parking mark the same rooms in their own statement, so they cost no statement more.
 UPDATE room r SET change_tx = pg_current_xact_id()
 FROM (
   SELECT unnest(sqlc.arg(entities)::uuid[]) AS id

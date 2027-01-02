@@ -29,7 +29,8 @@ WHERE r.id = marked.id AND r.kind IN ('direct', 'group')
 // A write that changes what a sync shows of a direct or group room without a message row marks the room in its own
 // transaction: each named entity that is such a room, and each such room that shows a named actor, where it holds a
 // role or where its ban, which outlives the role, names it (NativeRosterCandidates). A continuing sync reads again only
-// the rooms with a row or a mark its position does not show (#325, #22). The mark wakes no sync.
+// the rooms with a row or a mark its position does not show (#325, #22). The mark wakes no sync. A profile patch, the
+// avatar slot writer and parking mark the same rooms in their own statement, so they cost no statement more.
 func (q *Queries) MarkRoomChanges(ctx context.Context, entities []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, MarkRoomChanges, entities)
 	return err

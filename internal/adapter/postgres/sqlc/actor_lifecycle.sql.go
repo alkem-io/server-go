@@ -141,12 +141,22 @@ func (q *Queries) DropParkedActorRows(ctx context.Context, actors []uuid.UUID) e
 const DropPreParkingRows = `-- name: DropPreParkingRows :exec
 WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY($1::uuid[])),
  notices AS (DELETE FROM notification n WHERE n.recipient_id=ANY($1::uuid[])
-  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT')))
-DELETE FROM credential WHERE actor_id=ANY($1::uuid[]) AND resource_id<>ALL($1::uuid[])
+  AND n.type_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.kind='notification' AND t.options->>'source_privilege'='GRANT'))),
+ dropped AS (DELETE FROM credential WHERE actor_id=ANY($1::uuid[]) AND resource_id<>ALL($1::uuid[])
+  RETURNING resource_id)
+UPDATE room r SET change_tx=pg_current_xact_id() FROM (
+  SELECT resource_id FROM dropped
+  UNION
+  SELECT m.scope_id FROM message m
+  WHERE m.state_key=ANY($1::uuid[]::text[]) AND m.owner_actor_id IS NULL AND m.payload->>'membership'='ban'
+    AND m.kind_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='member'))
+) d
+WHERE r.id=d.resource_id AND r.kind IN ('direct','group')
 `
 
 // The actors' organisation admin notices go with their credentials: nothing would let them read those again (#24). The
-// caller has marked the rooms that showed them (MarkRoomChanges, #325).
+// direct and group rooms where they held a role or where their bans name them are marked: a sync shows those members no
+// more (#325, #22), in this statement as MarkRoomChanges would.
 func (q *Queries) DropPreParkingRows(ctx context.Context, actors []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, DropPreParkingRows, actors)
 	return err

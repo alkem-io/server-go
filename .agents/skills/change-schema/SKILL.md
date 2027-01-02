@@ -30,7 +30,8 @@ and keep the resulting state in `db/schema.sql` and `db/seed/`.
    the re-stamp statement. A re-stamp records only the new fingerprint and applies none of the changed SQL: when
    the fix changes the schema or repairs rows, the pull request also gives the statements that bring an existing
    database in line, or says that such databases must be recreated. If another pull request takes your number first, the gate names the
-   number to rename yours to.
+   number to rename yours to. A migration that changes what the rules grant in direct or group rooms also marks
+   the rooms it affects (`UPDATE room SET change_tx=pg_current_xact_id()`), so a continuing sync reads them again.
 2. **A new table** also needs:
    - a `## <table>` section in `db/proofs.md` (`check-types` fails without it);
    - its row in `db/seed/inventory.tsv`, which lists every table and where its rows come from;

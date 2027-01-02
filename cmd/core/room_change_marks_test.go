@@ -10,8 +10,9 @@ import (
 )
 
 // Each write that changes what a sync shows of a direct or group room without a message row marks the room in its own
-// transaction, so a continuing sync reads it again (#325): an actor's new or removed avatar, its parking and a guest's
-// upgrade mark the rooms where the actor holds a role. A room the write does not concern keeps its mark.
+// transaction, so a continuing sync reads it again (#325): an actor's new or removed avatar, the deletion of its avatar
+// file by its owner or a trusted caller (#481), its parking and a guest's upgrade mark the rooms where the actor holds a
+// role. A room the write does not concern keeps its mark.
 func TestRoomChangeMarks(t *testing.T) {
 	p := newProducerFixture(t)
 	ctx := t.Context()
@@ -45,6 +46,21 @@ func TestRoomChangeMarks(t *testing.T) {
 		require.NoError(t, err)
 	})
 	marks(t, room, func() { require.NoError(t, attachments.Detach(p.as(actor), actor, attached, "avatar")) })
+	deletes := &app.FileDeleteService{Repository: p.store}
+	for _, remove := range []func(file uuid.UUID) error{
+		func(file uuid.UUID) error { _, err := deletes.Delete(p.as(actor), file); return err },
+		func(file uuid.UUID) error { _, err := deletes.DeleteForTrustedCaller(ctx, file, nil); return err },
+	} {
+		file := p.upload(t, bucket, actor, "image/png", 400, 400)
+		_, err := attachments.Attach(p.as(actor), app.FileAttachment{Owner: actor, File: file, Destination: "avatar"})
+		require.NoError(t, err)
+		marks(t, room, func() { require.NoError(t, remove(file)) })
+		var left int64
+		require.NoError(t, p.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM profile WHERE entity_id=$1 AND avatar_file_id IS NOT NULL)
+ + (SELECT count(*) FROM link WHERE owner_entity_id=$1 AND role=link_protocol_role('mxc_avatar')) + (SELECT count(*) FROM file WHERE id=$2)`,
+			actor, file).Scan(&left))
+		require.Zero(t, left, "the avatar slot, its Matrix locator and the file go together")
+	}
 
 	_, err := p.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
  VALUES($1,platform_id(),'users-admin'),($1,platform_id(),'support')`, p.admin)
@@ -67,8 +83,8 @@ func TestRoomChangeMarks(t *testing.T) {
 }
 
 // A direct or group room shows an actor without a role too: a ban outlives the banned member's credential, and the rows
-// a member sent stay after it leaves. So a continuing sync reads the room again after the banned actor's rename,
-// parking and restore, and after a departed member's erasure scrubs its rows (#325, #22); another room is kept.
+// a member sent stay after it leaves. So a continuing sync reads the room again after the banned actor's rename, new
+// avatar, parking and restore, and after a departed member's erasure scrubs its rows (#325, #22); another room is kept.
 func TestRoomChangeMarksReachActorsWithoutARole(t *testing.T) {
 	p := newProducerFixture(t)
 	ctx := t.Context()
@@ -110,6 +126,14 @@ func TestRoomChangeMarksReachActorsWithoutARole(t *testing.T) {
 	rereads(t, room, func() {
 		require.NoError(t, p.svc.Actor.UpdateActor(p.as(banned), app.UpdateActorInput{ID: banned,
 			Profile: &app.ProfilePatch{DisplayName: ptr("Renamed Banned")}}))
+	})
+	var bucket uuid.UUID
+	require.NoError(t, p.pool.QueryRow(ctx, `SELECT entity_bucket($1)`, banned).Scan(&bucket))
+	avatar := p.upload(t, bucket, banned, "image/png", 400, 400)
+	rereads(t, room, func() {
+		_, err := (&app.FileAttachService{Repository: p.store}).Attach(p.as(banned),
+			app.FileAttachment{Owner: banned, File: avatar, Destination: "avatar"})
+		require.NoError(t, err)
 	})
 	rereads(t, room, func() {
 		require.NoError(t, p.svc.ActorLifecycle.Park(p.as(p.admin), banned, app.ParkActorRequest{Mode: app.ParkKept}))
