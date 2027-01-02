@@ -162,14 +162,20 @@ func publicConfigDeferredFields(t *testing.T, pool *pgxpool.Pool) {
 		require.JSONEq(t, string(whole[i].Type), string(kind.Type))
 		require.Equal(t, "null", string(kind.Timing))
 	}
-	seen := map[int]bool{}
-	for i, payload := range deferred[1:] {
-		require.Equal(t, "timing", payload.Label)
+	// each payload names one kind's object path, every kind exactly once
+	pathIndex := func(payload *graphql.Response, seen map[int]bool) int {
 		require.Len(t, payload.Path, 3)
 		require.Equal(t, ast.Path{ast.PathName("config"), ast.PathName("notificationKinds")}, payload.Path[:2])
 		index := int(payload.Path[2].(ast.PathIndex))
+		require.Less(t, index, len(whole))
 		require.False(t, seen[index])
 		seen[index] = true
+		return index
+	}
+	seen := map[int]bool{}
+	for i, payload := range deferred[1:] {
+		require.Equal(t, "timing", payload.Label)
+		index := pathIndex(payload, seen)
 		require.JSONEq(t, `{"timing":`+string(whole[index].Timing)+`}`, string(payload.Data))
 		require.Empty(t, payload.Errors)
 		require.Equal(t, i < len(whole)-1, *payload.HasNext)
@@ -177,8 +183,10 @@ func publicConfigDeferredFields(t *testing.T, pool *pgxpool.Pool) {
 
 	invalid := run(`{config{notificationKinds{type ... @defer(label:"bad"){debounce(channel:"sms"){quiet}}}}}`)
 	require.Len(t, invalid, 1+len(whole))
+	failed := map[int]bool{}
 	for _, payload := range invalid[1:] {
 		require.Equal(t, "bad", payload.Label)
+		pathIndex(payload, failed)
 		require.Equal(t, "null", string(payload.Data))
 		require.NotEmpty(t, payload.Errors)
 	}

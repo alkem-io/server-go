@@ -211,15 +211,21 @@ func (d *detailRows) ReadActorAccounts(_ context.Context, actors, hosted, plans 
 			account = d.account
 		}
 		rows[id] = &ViewerAccount{ID: account, CanAcceptTransfer: details, AssignmentsAllowed: details}
-		switch {
-		case slices.Contains(hosted, id):
-			rows[id].Hosted.Spaces = []uuid.UUID{d.space}
-			d.calls = append(d.calls, "hosted")
-		case slices.Contains(plans, id):
+		// like the store, an actor in both lists gets both fields; the call keeps one label, hosted first
+		label := ""
+		if details {
+			label = "details"
+		}
+		if slices.Contains(plans, id) {
 			rows[id].Assignments = []SpacePlanAssignment{}
-			d.calls = append(d.calls, "plans")
-		case details:
-			d.calls = append(d.calls, "details")
+			label = "plans"
+		}
+		if slices.Contains(hosted, id) {
+			rows[id].Hosted.Spaces = []uuid.UUID{d.space}
+			label = "hosted"
+		}
+		if label != "" {
+			d.calls = append(d.calls, label)
 		}
 	}
 	return rows, nil
