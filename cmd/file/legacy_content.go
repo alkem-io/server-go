@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/alkem-io/server-go/internal/fileref"
@@ -83,7 +84,7 @@ func (h *legacyHandler) fileContent(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "invalid document ID")
 		return
 	}
-	file, reader, err := h.download.OpenInternalFile(r.Context(), id)
+	file, reader, err := h.download.OpenInternalFile(r.Context(), id, nil)
 	if errors.Is(err, domain.ErrNotFound) {
 		writeJSONError(w, http.StatusNotFound, "document not found")
 		return
@@ -107,18 +108,35 @@ func (h *legacyHandler) blobContent(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid content hash")
 		return
 	}
+	// A renderer names the cached size level it needs and the image MIME it verified (#245); the bytes are then that copy.
+	query, served := r.URL.Query(), "application/octet-stream"
+	level := query.Get("size")
+	if query.Has("size") {
+		served = app.NormalizeMIME(query.Get("mime"))
+		if _, known := app.ImageSizeLevel(level); !known || !strings.HasPrefix(served, "image/") {
+			writeJSONError(w, http.StatusBadRequest, "invalid size level or image MIME")
+			return
+		}
+	}
 	file, err := h.store.LegacyBlobByHash(r.Context(), hash)
 	if err != nil {
 		h.readError(w, err, "blob not found")
 		return
 	}
-	reader, err := h.download.OpenInternalBlob(r.Context(), file)
+	file.MIME = served
+	file, reader, err := h.download.OpenInternalBlob(r.Context(), file, level)
 	if err != nil {
 		h.readError(w, err, "blob not found")
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	h.streamContent(w, r, reader, file, "application/octet-stream")
+	if file.SizeLevel == "" {
+		h.streamContent(w, r, reader, file, served)
+		return
+	}
+	defer func() { _ = reader.Close() }()
+	w.Header().Set("Content-Type", file.MIME)
+	http.ServeContent(w, r, "", time.Time{}, reader)
 }
 
 func (h *legacyHandler) streamContent(w http.ResponseWriter, r *http.Request, reader app.BlobReader, file app.FileDownload, mime string) {

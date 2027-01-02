@@ -856,6 +856,7 @@ func collectPostReadFields(op *graphql.OperationContext, collected []graphql.Col
 		Columns: contains("columns") || contains("columnPolicy") || slices.Contains(board, "columns"),
 		Tasks:   slices.Contains(board, "tasks"), Reactors: slices.Contains(react, "reactors"), ReactionFields: react,
 		Spaces:     slices.Contains(fields["SpacesContent"], "spaces"),
+		LinkFiles:  slices.Contains(fields["Link"], "file"),
 		PollVoters: slices.Contains(options, "voters"),
 		PollVotes: slices.Contains(poll, "totalVotes") || slices.Contains(poll, "myVotes") ||
 			slices.ContainsFunc(options, func(name string) bool {

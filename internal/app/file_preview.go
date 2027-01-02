@@ -43,7 +43,7 @@ func (s *OfficePreviewService) Refresh(ctx context.Context, document, file uuid.
 	if onlyMissing && target.Preview != nil {
 		return nil
 	}
-	input, source, err := s.Files.OpenInternalFile(ctx, target.Content)
+	input, source, err := s.Files.OpenInternalFile(ctx, target.Content, nil)
 	if err != nil {
 		return err
 	}

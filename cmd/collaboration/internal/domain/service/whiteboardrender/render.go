@@ -24,13 +24,16 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
 const (
-	// An OOM would terminate the collaboration pod, disconnecting all live editors.
-	// Against the 1 GiB pod limit, four 4096×4096 16-bit image renders peak
-	// below 750 MiB RSS. Allow up to 16 MiB of compressed input per decoder.
+	// An OOM would terminate the collaboration pod, disconnecting all live editors. The loader reads each raster image as a
+	// cached size level no larger than the screen box, which the file service makes for every image type it accepts, or as
+	// stored when it is already within its level. The decoder takes no stored image with more pixels than a screen copy: it
+	// would be an original the file service did not scale (#245). Allow up to 16 MiB of compressed input per decoder. A
+	// vector keeps its own path: rasterised at its own size, up to 16 megapixels, and fitted to the preview's width.
 	maxSourceBytes  = 16 << 20
 	maxSourcePixels = 16 << 20
 	// The heaviest acceptance boards exceed 96 MiB of Aster allocations.
@@ -44,8 +47,9 @@ const (
 	maxLiveElements = 10000
 )
 
-// AssetLoader reads one saved opaque locator up to the supplied byte limit.
-type AssetLoader func(context.Context, string, int64) (mime string, contents []byte, err error)
+// AssetLoader reads one saved opaque locator up to the supplied byte limit; need is the pixel size the whole image is drawn at
+// on the output, for the loader to read the smallest cached size level that covers it.
+type AssetLoader func(ctx context.Context, locator string, need image.Point, maxBytes int64) (mime string, contents []byte, err error)
 
 const ErrInvalidScene = logging.Diagnostic("saved whiteboard cannot be rendered")
 
@@ -61,17 +65,21 @@ type Crop struct{ X, Y, Width, Height float64 }
 
 // RenderCrop applies a valid manual crop or fits the whole board when it is outside the saved export.
 func RenderCrop(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader) ([]byte, error) {
-	return render(ctx, doc, crop, load, sceneWidth, sceneHeight, nil)
+	return render(ctx, doc, crop, load, previewSize, nil)
 }
 
 // RenderPreview keeps valid elements and reports the reason for each degradation.
 func RenderPreview(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, report func(error)) ([]byte, error) {
-	return render(ctx, doc, crop, load, sceneWidth, sceneHeight, report)
+	return render(ctx, doc, crop, load, previewSize, report)
 }
 
+// The preview is the card's 1800×720 banner, whatever the board's shape.
 const sceneWidth, sceneHeight = 1800, 720
 
-func render(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, width, height int, report func(error)) (out []byte, err error) {
+func previewSize(float64, float64) (int, int) { return sceneWidth, sceneHeight }
+
+// render draws the scene at the pixel size output gives for the shown view's width and height in scene units.
+func render(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, output func(float64, float64) (int, int), report func(error)) (out []byte, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			out, err = nil, renderPanic(recovered)
@@ -90,10 +98,10 @@ func render(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, wid
 	}
 	defer func() { _ = engine.Close() }()
 	assets.engine = engine
-	return rasterizeScene(ctx, doc, items, engine, crop, assets, width, height, report)
+	return rasterizeScene(ctx, doc, items, engine, crop, assets, output, report)
 }
 
-func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, engine *aster.Converter, crop *Crop, assets assetImages, width, height int, report func(error)) ([]byte, error) {
+func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, engine *aster.Converter, crop *Crop, assets assetImages, output func(float64, float64) (int, int), report func(error)) ([]byte, error) {
 	frames, labels := structuralElements(items)
 	ids, err := sceneElementIDs(items, labels, report)
 	if err != nil {
@@ -125,6 +133,9 @@ func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, eng
 		p.svg.writef(`<rect x="%g" y="%g" width="%g" height="%g" fill="#ffffff"/>`, x, y, viewportWidth, viewportHeight)
 		p.svg.writef(`<clipPath id="export"><rect x="%g" y="%g" width="%d" height="%d"/></clipPath><g clip-path="url(#export)">`, left, top, w, h)
 	}
+	width, height := output(viewportWidth, viewportHeight)
+	// The viewBox meets the output: one scene unit is drawn at this many output pixels.
+	p.assets.needs = imageNeeds(items, assets.locations, min(float64(width)/viewportWidth, float64(height)/viewportHeight))
 	p.svg.writef(`<rect x="%g" y="%g" width="%d" height="%d" fill="%s"/>`, left, top, w, h, background)
 	if err := p.paint(ctx, items); err != nil {
 		return nil, err
@@ -311,18 +322,46 @@ func (b boardImages) Load(_ context.Context, key string) ([]byte, error) {
 }
 
 type preparedAsset struct {
-	key  string
-	size image.Point
-	err  error
+	key    string
+	size   image.Point
+	vector bool
+	err    error
 }
 
 type assetImages struct {
 	locations *yjs.YMap
 	engine    *aster.Converter
 	load      AssetLoader
+	needs     map[string]image.Point
 	images    map[string]preparedAsset
 	loader    boardImages
 	bytes     int
+}
+
+// imageNeeds is the pixel size each saved image locator is drawn at on the output, the largest over its elements: the element's
+// box at scale output pixels per scene unit, widened to the whole image where a crop shows part of it.
+func imageNeeds(items []savedElement, locations *yjs.YMap, scale float64) map[string]image.Point {
+	// Whole pixels, rounded up; a saved value outside the plane's range is left to the painter to refuse.
+	pixels := func(length float64) int {
+		if !(length*scale > 0) {
+			return 0
+		}
+		return int(math.Ceil(min(length*scale, 1e7)))
+	}
+	needs := make(map[string]image.Point)
+	for _, e := range items {
+		locator, ok := locations.Get(e.FileID).(string)
+		if e.Type != "image" || !ok {
+			continue
+		}
+		width, height := e.Width, e.Height
+		if c := e.Crop; c != nil && c.Width > 0 && c.Height > 0 {
+			width, height = c.NaturalWidth*e.Width/c.Width, c.NaturalHeight*e.Height/c.Height
+		}
+		need := needs[locator]
+		needs[locator] = image.Pt(max(need.X, pixels(width)), max(need.Y, pixels(height)))
+	}
+	return needs
 }
 
 func (a *assetImages) get(ctx context.Context, id string) (preparedAsset, error) {
@@ -333,18 +372,21 @@ func (a *assetImages) get(ctx context.Context, id string) (preparedAsset, error)
 	if cached, ok := a.images[locator]; ok {
 		return cached, cached.err
 	}
-	mime, raw, err := a.load(ctx, locator, maxSourceBytes)
-	if err != nil {
-		return preparedAsset{}, err
+	mime, raw, err := a.load(ctx, locator, a.needs[locator], maxSourceBytes)
+	if err == nil && (len(raw) == 0 || len(raw) > maxSourceBytes) {
+		err = logging.Diagnostic("whiteboard asset is empty or exceeds the stored byte limit").Annotate(ErrInvalidScene)
 	}
-	if len(raw) == 0 || len(raw) > maxSourceBytes {
-		return preparedAsset{}, logging.Diagnostic("whiteboard asset is empty or exceeds the stored byte limit").Annotate(ErrInvalidScene)
+	if err != nil {
+		if errors.Is(err, ErrInvalidScene) { // unreadable for every placement of the locator; cancellation and transport errors are not kept
+			a.images[locator] = preparedAsset{err: err}
+		}
+		return preparedAsset{}, err
 	}
 	data, size, err := normalizeAsset(ctx, a.engine, mime, raw)
 	if err == nil && len(data) > maxPreparedBytes-a.bytes {
 		err = logging.Diagnostic("prepared whiteboard images exceed the render memory bound").Annotate(ErrInvalidScene)
 	}
-	result := preparedAsset{size: size, err: err}
+	result := preparedAsset{size: size, vector: mime == "image/svg+xml", err: err}
 	if err == nil {
 		result.key = "image-" + strconv.Itoa(len(a.loader))
 		a.loader[result.key] = data
@@ -358,6 +400,7 @@ func normalizeAsset(ctx context.Context, engine *aster.Converter, mime string, r
 	if err := ctx.Err(); err != nil {
 		return nil, image.Point{}, err
 	}
+	maxPixels, fit := screenPixels, 0
 	if mime == "image/svg+xml" {
 		if err := checkAssetSVG(string(raw)); err != nil {
 			return nil, image.Point{}, logging.Diagnostic("validate stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
@@ -370,11 +413,14 @@ func normalizeAsset(ctx context.Context, engine *aster.Converter, mime string, r
 			return nil, image.Point{}, logging.Diagnostic("rasterize stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
 		}
 		raw, mime = output, "image/png"
+		maxPixels, fit = maxSourcePixels, sceneWidth
 	}
-	return normalizeRaster(ctx, mime, raw)
+	return normalizeRaster(ctx, mime, raw, maxPixels, fit)
 }
 
-func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, image.Point, error) {
+// normalizeRaster decodes a raster of at most maxPixels pixels into the PNG the scene embeds, fitted to fit pixels on its
+// longer side when fit is set.
+func normalizeRaster(ctx context.Context, mime string, raw []byte, maxPixels, fit int) ([]byte, image.Point, error) {
 	var cfg image.Config
 	var err error
 	if mime == "image/avif" {
@@ -389,12 +435,12 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, imag
 	if err != nil {
 		return nil, image.Point{}, logging.Diagnostic("decode stored image header").Wrap(errors.Join(ErrInvalidScene, err))
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxSourcePixels/cfg.Height {
-		return nil, image.Point{}, logging.Diagnostic("stored image exceeds the 16-megapixel decode bound").Annotate(ErrInvalidScene)
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxPixels/cfg.Height {
+		return nil, image.Point{}, logging.Diagnostic("stored image has no pixels or more than its decode bound").Annotate(ErrInvalidScene)
 	}
 	var decoded image.Image
 	if mime == "image/avif" {
-		decoded, err = avif.Decode(bytes.NewReader(raw), avif.Options{AutoRotate: true, FrameSizeLimit: maxSourcePixels})
+		decoded, err = avif.Decode(bytes.NewReader(raw), avif.Options{AutoRotate: true, FrameSizeLimit: maxPixels})
 	} else {
 		decoded, _, err = image.Decode(bytes.NewReader(raw))
 	}
@@ -402,7 +448,7 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, imag
 		return nil, image.Point{}, logging.Diagnostic("decode stored image pixels").Wrap(errors.Join(ErrInvalidScene, err))
 	}
 	size := decoded.Bounds().Size()
-	if scale := float64(sceneWidth) / float64(max(size.X, size.Y)); scale < 1 {
+	if scale := float64(fit) / float64(max(size.X, size.Y)); fit > 0 && scale < 1 {
 		scaled := image.NewRGBA(image.Rect(0, 0, max(1, int(math.Round(float64(size.X)*scale))), max(1, int(math.Round(float64(size.Y)*scale)))))
 		draw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), decoded, decoded.Bounds(), draw.Src, nil)
 		decoded = scaled
@@ -414,6 +460,12 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte) ([]byte, imag
 	err = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pngData, decoded)
 	return pngData.Bytes(), size, err
 }
+
+// A size level's copy has at most the screen box's pixels, in either orientation.
+var (
+	screenLevel, _ = app.ImageSizeLevel("screen")
+	screenPixels   = screenLevel.Width * screenLevel.Height
+)
 
 func must(err error) {
 	if err != nil {

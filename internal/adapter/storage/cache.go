@@ -129,10 +129,12 @@ func (c *Cache) OpenVariant(ctx context.Context, level string, blob app.Blob, so
 			return err
 		}
 		defer func() { _ = source.Close() }()
-		if c.saveVariant(ctx, key, source, size, downscale) {
+		// a warm original is opened unchecked; the copy that is kept is made only from the stored hash and size
+		unchanged, err := c.saveVariant(ctx, key, app.NewVerifiedFileReader(source, blob.Hash, blob.Size), size, downscale)
+		if unchanged {
 			c.keepOriginalFits(blob.Name, level)
 		}
-		return nil
+		return err
 	})
 	if err != nil || reader != nil {
 		return reader, reader != nil, err
@@ -160,32 +162,37 @@ func (c *Cache) keepOriginalFits(name, level string) {
 	}
 }
 
-// saveVariant reports an unchanged original so a warm request can reuse that outcome.
+// saveVariant reports an unchanged original so a warm request can reuse that outcome. A source that is not the stored
+// original (its rest is read after the downscale, which may stop early) keeps no copy and fails the read.
 func (c *Cache) saveVariant(ctx context.Context, key string, source io.Reader, size app.ImageLevel,
 	downscale func(context.Context, io.Reader, io.Writer, app.ImageLevel) (bool, error),
-) bool {
+) (bool, error) {
 	target, name := c.location(key)
 	path := target.blobPath(name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return false
+		return false, nil
 	}
 	temp, err := os.CreateTemp(c.store.directory, stagePrefix+"*")
 	if err != nil {
-		return false
+		return false, nil
 	}
 	defer func() { _ = os.Remove(temp.Name()) }()
 	scaled, err := downscale(ctx, source, temp, size)
+	if _, verify := io.Copy(io.Discard, source); verify != nil {
+		_ = temp.Close()
+		return false, verify
+	}
 	info, statErr := temp.Stat()
 	if closeErr := temp.Close(); err != nil || statErr != nil || closeErr != nil || info.Size() > c.limit {
-		return false
+		return false, nil
 	}
 	if !scaled {
-		return true
+		return true, nil
 	}
 	if err := os.Rename(temp.Name(), path); err == nil {
 		_ = c.remember(ctx, key, info.Size())
 	}
-	return false
+	return false, nil
 }
 
 func (c *Cache) cached(ctx context.Context, name string) (app.BlobReader, bool) {

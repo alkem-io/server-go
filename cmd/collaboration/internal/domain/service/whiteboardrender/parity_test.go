@@ -58,7 +58,7 @@ func TestPackagedRendererMatchesSavedBrowserCorpus(t *testing.T) {
 			if err := yjs.ApplyUpdateV2(doc, f.Snapshot, nil); err != nil {
 				t.Fatal(err)
 			}
-			load := func(_ context.Context, locator string, _ int64) (string, []byte, error) {
+			load := func(_ context.Context, locator string, _ image.Point, _ int64) (string, []byte, error) {
 				if raw, ok := f.Assets[locator]; ok {
 					if strings.HasPrefix(raw, "<svg") {
 						return "image/svg+xml", []byte(raw), nil
@@ -78,7 +78,7 @@ func TestPackagedRendererMatchesSavedBrowserCorpus(t *testing.T) {
 			defer cancel()
 			// Only the full-board output is shipped; ignore the historical card oracle.
 			expected := f.Outputs[0]
-			img, err := render(ctx, doc, nil, load, expected.Width, expected.Height, nil)
+			img, err := render(ctx, doc, nil, load, func(float64, float64) (int, int) { return expected.Width, expected.Height }, nil)
 			if f.Mode == "missing-index" {
 				if err == nil || img != nil {
 					t.Fatal("missing index must fail closed")

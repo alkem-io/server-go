@@ -589,7 +589,8 @@ func (q *Queries) DetachFileReferences(ctx context.Context, arg DetachFileRefere
 
 const DownloadFile = `-- name: DownloadFile :many
 WITH download AS MATERIALIZED (
- SELECT f.id,f.content_hash,f.mime,f.size,f.name,f.owner_entity_id,b.name AS blob_name
+ SELECT f.id,f.content_hash,f.mime,f.size,f.name,f.owner_entity_id,b.name AS blob_name,
+  COALESCE((f.content_metadata->>'imageWidth')::int,0) AS image_width,COALESCE((f.content_metadata->>'imageHeight')::int,0) AS image_height
  FROM file f JOIN blob b ON b.content_hash=f.content_hash WHERE f.id=$4 AND b.committed
 ), named_targets AS MATERIALIZED (
  -- The present replicas' targets are read by name and the enabled ones kept after: with t.enabled in this read, the
@@ -607,7 +608,7 @@ SELECT f.content_hash,f.mime,
  CASE WHEN f.content_hash=$1::bytea THEN '' ELSE f.name END::text AS original_name,
  COALESCE(o.name,'')::text AS name,COALESCE(o.extension,'')::text AS extension,
  COALESCE(o.detect_extension,false)::boolean AS detect_extension,(o.name IS NOT NULL)::boolean AS has_occurrence,
- t.names AS targets
+ t.names AS targets,f.image_width::int AS image_width,f.image_height::int AS image_height
 FROM download f LEFT JOIN read_targets t ON true
 LEFT JOIN LATERAL (
  SELECT ''::text AS name, ''::text AS extension, false AS detect_extension
@@ -655,6 +656,8 @@ type DownloadFileRow struct {
 	DetectExtension bool
 	HasOccurrence   bool
 	Targets         []string
+	ImageWidth      int32
+	ImageHeight     int32
 }
 
 // After the Core verdict, read the committed file, selected public filename and ordered read targets in one snapshot.
@@ -689,6 +692,8 @@ func (q *Queries) DownloadFile(ctx context.Context, arg DownloadFileParams) ([]D
 			&i.DetectExtension,
 			&i.HasOccurrence,
 			&i.Targets,
+			&i.ImageWidth,
+			&i.ImageHeight,
 		); err != nil {
 			return nil, err
 		}

@@ -142,8 +142,10 @@ WITH input AS MATERIALIZED (
  UNION SELECT i.id,'READ'::public.authz_privilege FROM spaces_item i WHERE i.custom
  UNION SELECT c.id,'UPDATE'::public.authz_privilege FROM collection_selection c
 ), verdict AS MATERIALIZED (
- SELECT v.* FROM public.authz_evaluate(ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d
-  ORDER BY d.target,d.privilege),false) AS v(target,privilege,allowed,proofs)
+ -- a batch with nothing to decide (no response, transition, contributor or space to check) asks the evaluator nothing
+ SELECT v.* FROM (SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d
+  ORDER BY d.target,d.privilege) AS list) d,public.authz_evaluate(d.list,false) AS v(target,privilege,allowed,proofs)
+ WHERE cardinality(d.list)>0
 ), editable_selection AS MATERIALIZED (
  SELECT c.id,COALESCE(array_agg(x.id ORDER BY x.sort_order,x.id) FILTER(WHERE x.id IS NOT NULL),ARRAY[]::uuid[]) AS ids
  FROM collection_selection c LEFT JOIN collection_refs x ON x.post=c.id
@@ -358,8 +360,10 @@ WITH input AS MATERIALIZED (
  UNION SELECT s.id,t.privilege FROM want w,row s
   JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=s.state AND t.privilege IS NOT NULL WHERE w.events
 ), verdict AS MATERIALIZED (
- SELECT v.* FROM public.authz_evaluate(ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d
-  ORDER BY d.target,d.privilege),false) AS v(target,privilege,allowed,proofs)
+ -- a batch with nothing to decide (no response, transition, contributor or space to check) asks the evaluator nothing
+ SELECT v.* FROM (SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d
+  ORDER BY d.target,d.privilege) AS list) d,public.authz_evaluate(d.list,false) AS v(target,privilege,allowed,proofs)
+ WHERE cardinality(d.list)>0
 ), post_content_roles AS MATERIALIZED (
  -- Resolve the selected declarations once, even when several posts use the same kind.
  SELECT array_agg(k.kind ORDER BY k.kind) AS kinds,array_agg(k.options#>>'{content,role}' ORDER BY k.kind) AS roles

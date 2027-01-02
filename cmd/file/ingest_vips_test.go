@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"image"
@@ -112,6 +113,11 @@ func TestTrustedVerbatimImageKeepsBytesAndMeasuresDimensions(t *testing.T) {
 	put(&tooLarge, http.StatusUnprocessableEntity, `"code":"PIXEL_BUDGET_EXCEEDED"`)
 	put(bytes.NewReader(pngBytes.Bytes()[:24]), http.StatusUnprocessableEntity, "image processing failed")
 }
+
+// avifFixture is a synthetic 2600x1500 RGBA gradient, larger than every size level (#245).
+//
+//go:embed testdata/avif-2600x1500-alpha.avif
+var avifFixture []byte
 
 func TestFileImageDownscaleUsesTheOrdinaryReadAndCache(t *testing.T) {
 	pool := testkitPool(t)
@@ -229,6 +235,23 @@ func TestFileImageDownscaleUsesTheOrdinaryReadAndCache(t *testing.T) {
 	defer jxlVariant.Close()
 	require.Equal(t, vips.ImageTypeJXL, jxlVariant.OriginalFormat())
 	require.LessOrEqual(t, jxlVariant.Width()*jxlVariant.Height(), 104960)
+	// An AVIF image's three size levels are WebP, keeping its alpha: the image's libheif decodes AVIF but has no AV1 encoder
+	// (#245).
+	avifAddress, _ := seed(avifFixture, "image/avif")
+	for _, level := range []struct {
+		name          string
+		width, height int
+	}{{"small", 426, 246}, {"card", 986, 569}, {"screen", 2496, 1440}} {
+		code, avifHeaders, avifBytes := fetch(t, avifAddress+"?size="+level.name)
+		require.Equal(t, http.StatusOK, code, level.name)
+		require.Equal(t, "image/webp", avifHeaders.Get("Content-Type"), level.name)
+		require.Contains(t, avifHeaders.Get("ETag"), "-"+level.name, "a cached copy, not the stored bytes")
+		avifVariant, err := vips.NewImageFromBuffer(avifBytes)
+		require.NoError(t, err, level.name)
+		require.Equal(t, []any{vips.ImageTypeWEBP, true, level.width, level.height},
+			[]any{avifVariant.OriginalFormat(), avifVariant.HasAlpha(), avifVariant.Width(), avifVariant.Height()}, level.name)
+		avifVariant.Close()
+	}
 
 	for _, query := range []string{"size=large", "size=small&size=card"} {
 		invalid, _, _ := fetch(t, address+"?"+query)
