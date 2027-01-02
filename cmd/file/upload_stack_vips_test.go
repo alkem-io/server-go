@@ -39,7 +39,7 @@ func TestRequestUploadThenPublishANormalizedImage(t *testing.T) {
 	storageRoot := t.TempDir()
 	owner := uploadingUser(t, pool)
 	signer := fileEnv(t)
-	base := startFileContainer(t, pool, storageRoot)
+	base, _ := startFileContainer(t, pool, storageRoot)
 	input, err := os.ReadFile("../../internal/adapter/imaging/testdata/heic-orientation-6.heic")
 	require.NoError(t, err)
 	original, err := vips.NewImageFromBuffer(input)
@@ -91,7 +91,7 @@ func TestRequestUploadThenPublishANormalizedImageInEveryVisualSlot(t *testing.T)
 	pool := testkit.RegistryDatabase(t)
 	owner := uploadingUser(t, pool)
 	signer := fileEnv(t)
-	base := startFileContainer(t, pool, t.TempDir())
+	base, _ := startFileContainer(t, pool, t.TempDir())
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
 	uploads := &app.UploadService{Repository: postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), Signer: signer, MaxFileSize: 1 << 20}
 	_, err := pool.Exec(ctx, `UPDATE entity_type_config SET options=jsonb_set(options,'{visual_constraints}',(

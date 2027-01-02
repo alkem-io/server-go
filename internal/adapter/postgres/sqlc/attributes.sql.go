@@ -67,12 +67,11 @@ func (q *Queries) AttributeDeclarations(ctx context.Context, arg AttributeDeclar
 const UpsertEntityAttributes = `-- name: UpsertEntityAttributes :exec
 INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
 SELECT $1::uuid,a.id,v.value,$2::uuid
-FROM unnest($3::text[]) WITH ORDINALITY AS r(namespace,n) JOIN unnest($4::text[]) WITH ORDINALITY AS m(name,n) USING(n)
-JOIN unnest($5::jsonb[]) WITH ORDINALITY AS v(value,n) USING(n)
+FROM ROWS FROM (unnest($3::text[]),unnest($4::text[]),unnest($5::jsonb[])) AS v(namespace,name,value)
 JOIN (
  SELECT id,namespace,name FROM attribute_type
  WHERE namespace=ANY($3::text[]) AND name=ANY($4::text[]) OFFSET 0
-) a ON a.namespace=r.namespace AND a.name=m.name
+) a ON a.namespace=v.namespace AND a.name=v.name
 ON CONFLICT (entity_id,attribute_type_id) DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=now()
 `
 

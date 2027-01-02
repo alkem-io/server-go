@@ -49,8 +49,8 @@ func showOnline(show bool) map[string]json.RawMessage {
 	return map[string]json.RawMessage{"chat_presence": json.RawMessage(fmt.Sprintf(`{"show_online":%t}`, show))}
 }
 
-// toggleShowOnline stores a new chat_presence preference after the poll's first read and wakes the poll, as any later
-// commit hint does while a long poll waits; the PUT itself sends none. The page already returned keeps its own map.
+// toggleShowOnline stores a new chat_presence preference after the poll's first read and wakes the poll, as the
+// PUT's own commit hint does while a long poll waits. The page already returned keeps its own map.
 func toggleShowOnline(stored *map[string]json.RawMessage, wakes slidingTestWake, show bool) func() {
 	return func() {
 		*stored = showOnline(show)

@@ -80,7 +80,7 @@ ORDER BY e.id LIMIT sqlc.arg(page)::int;
 -- name: SearchCategoryRows :many
 -- The platform's seeded search categories with their settings as stored (settings.type_set is decoded in Go).
 SELECT c.value, c.settings FROM choice c
-JOIN choice_set s ON s.id=c.choice_set_id AND s.owner_entity_id=public.platform_id()
+JOIN choice_set s ON s.id=c.choice_set_id AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=public.platform_id()
 JOIN attribute_type t ON t.id=s.attribute_type_id AND t.namespace='core' AND t.name='search_categories'
 ORDER BY c.sort_order, c.value;
 
@@ -99,7 +99,7 @@ FROM entity_type_allowed_hierarchy h;
 -- The entity owning the choice set a core/stage choice belongs to; no row when the id is no stage.
 SELECT s.owner_entity_id FROM choice_set s
 WHERE s.id=(SELECT c.choice_set_id FROM choice c WHERE c.id=sqlc.arg(stage)::uuid)
- AND s.attribute_type_id=(SELECT t.id FROM attribute_type t WHERE t.namespace='core' AND t.name='stage');
+ AND EXISTS(SELECT FROM attribute_type t WHERE t.id=s.attribute_type_id AND t.namespace='core' AND t.name='stage');
 
 -- name: SearchScopeMembers :many
 -- The given actors holding the scope's declared entry role.
@@ -137,6 +137,6 @@ WITH requested AS MATERIALIZED (
 )
 SELECT p.id AS pack_id, COALESCE(r.id,p.id)::uuid AS node_id, COALESCE(r.kind::text,'')::text AS kind
 FROM pack_ids i
-CROSS JOIN LATERAL (SELECT id FROM innovation_pack WHERE id=i.pack_id AND listed OFFSET 0) p
+JOIN innovation_pack p ON p.id=i.pack_id AND p.listed
 LEFT JOIN requested r ON r.pack_id=p.id
 ORDER BY r.rank;

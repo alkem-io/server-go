@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -25,6 +26,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
@@ -35,11 +38,11 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// fileEnv gives the file container its upload verification key, that of a fresh signer as core's UPLOAD_KEY_ID pair, and a
-// free internal listener address.
+// fileEnv gives the file container its upload verification key, that of a fresh signer as core's UPLOAD_KEY_ID pair, and an
+// internal listener on port 0.
 func fileEnv(t *testing.T) *httpadapter.UploadTokenCodec {
 	t.Helper()
-	t.Setenv("FILE_INTERNAL_ADDRESS", freeAddress(t))
+	t.Setenv("FILE_INTERNAL_ADDRESS", "127.0.0.1:0")
 	t.Setenv("FILE_REPLICA_INTERVAL", "10s")
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -157,8 +160,6 @@ func TestUploadStoresTheTicketFileOnce(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"allowed":true}`))
 	}))
-	_, port, err := net.SplitHostPort(freeAddress(t))
-	require.NoError(t, err)
 	databaseURL, err := url.Parse(pool.Config().ConnString())
 	require.NoError(t, err)
 	databaseURL.Path = "/" + pool.Config().ConnConfig.Database
@@ -168,13 +169,9 @@ func TestUploadStoresTheTicketFileOnce(t *testing.T) {
 	cacheDir := t.TempDir()
 	t.Setenv("FILE_CACHE_DIR", cacheDir)
 	t.Setenv("FILE_CACHE_BYTES", "1048576")
-	t.Setenv("FILE_PORT", port)
+	t.Setenv("FILE_PORT", "0")
 	t.Setenv("FILE_STORAGE_CREDENTIALS", "")
-	ctx, cancel := context.WithCancel(t.Context())
-	result := make(chan error, 1)
-	go func() { result <- run(ctx, zap.NewNop()) }()
-	base := "http://127.0.0.1:" + port
-	require.Eventually(t, func() bool { return get(base+"/live") == http.StatusOK }, 10*time.Second, 20*time.Millisecond)
+	base, _ := serveFileTestContainer(t)
 	target := base + requested.URL
 
 	created := putFile(t, target, requested.Token, "application/pdf", content)
@@ -265,13 +262,6 @@ func TestUploadStoresTheTicketFileOnce(t *testing.T) {
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT attachment_state FROM file WHERE id=$1`, claims.FileID).Scan(&state))
 	require.Equal(t, "attached", state, "recreating the file re-executes the attachment grant")
 	require.Equal(t, http.StatusNotFound, get(base+"/internal/files"), "the public listener serves no internal route")
-	cancel()
-	select {
-	case err := <-result:
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("file server did not stop")
-	}
 }
 
 // abortStartedUpload sends a recognizable prefix through a real connection, then closes the
@@ -299,8 +289,9 @@ func abortStartedUpload(t *testing.T, target, token string) {
 	require.GreaterOrEqual(t, reply.StatusCode, http.StatusBadRequest)
 }
 
-// startFileContainer runs the file container against the pool with an allow-all core and one fs target at storageRoot.
-func startFileContainer(t *testing.T, pool *pgxpool.Pool, storageRoot string) string {
+// startFileContainer runs the file container against the pool with an allow-all core and one fs target at storageRoot; it
+// returns the public and the internal base URL.
+func startFileContainer(t *testing.T, pool *pgxpool.Pool, storageRoot string) (public, internal string) {
 	t.Helper()
 	return startFileContainerAt(t, pool, storageRoot, t.TempDir())
 }
@@ -311,18 +302,24 @@ func testkitPool(t *testing.T) *pgxpool.Pool {
 	return testkit.RegistryDatabase(t)
 }
 
-func startFileContainerAt(t *testing.T, pool *pgxpool.Pool, storageRoot, cacheDirectory string) string {
+func startFileContainerAt(t *testing.T, pool *pgxpool.Pool, storageRoot, cacheDirectory string) (public, internal string) {
 	t.Helper()
-	return serveFileTestContainer(t, fileContainerEnv(t, pool, storageRoot, cacheDirectory))
+	fileContainerEnv(t, pool, storageRoot, cacheDirectory)
+	return serveFileTestContainer(t)
 }
 
-func serveFileTestContainer(t *testing.T, port string) string {
+func serveFileTestContainer(t *testing.T) (public, internal string) {
 	t.Helper()
-	return serveFileTestContainerLogged(t, port, zap.NewNop())
+	return serveFileTestContainerLogged(t, zap.NewNop())
 }
 
-func serveFileTestContainerLogged(t *testing.T, port string, logger *zap.Logger) string {
+// serveFileTestContainerLogged runs the file container with the environment set so far and returns the public and the
+// internal base URL, from the port each "file server listening" line reports: both listeners take port 0, so the kernel
+// picks each port at the bind and no other process can take it first (#440).
+func serveFileTestContainerLogged(t *testing.T, logger *zap.Logger) (public, internal string) {
 	t.Helper()
+	observed, logs := observer.New(zap.InfoLevel)
+	logger = logger.WithOptions(zap.WrapCore(func(core zapcore.Core) zapcore.Core { return zapcore.NewTee(core, observed) }))
 	ctx, cancel := context.WithCancel(t.Context())
 	result := make(chan error, 1)
 	go func() { result <- run(ctx, logger) }()
@@ -335,41 +332,23 @@ func serveFileTestContainerLogged(t *testing.T, port string, logger *zap.Logger)
 			t.Error("file server did not stop")
 		}
 	})
-	base := "http://127.0.0.1:" + port
-	// the two listeners bind in their own goroutines, so a live public listener does not mean the internal one accepts yet
+	// Each listener logs once it is bound, and a bound listener queues connections until it serves them.
+	bound := map[string]string{}
 	require.Eventually(t, func() bool {
-		if get(base+"/live") != http.StatusOK {
-			return false
+		for _, entry := range logs.FilterMessage("file server listening").All() {
+			fields := entry.ContextMap()
+			listener, _ := fields["listener"].(string)
+			port, _ := fields["port"].(int64)
+			bound[listener] = "http://127.0.0.1:" + strconv.FormatInt(port, 10)
 		}
-		conn, err := net.DialTimeout("tcp", os.Getenv("FILE_INTERNAL_ADDRESS"), time.Second) //nolint:gosec // mounted test listener
-		if err == nil {
-			_ = conn.Close()
-		}
-		return err == nil
+		return len(bound) == 2
 	}, 10*time.Second, 20*time.Millisecond)
-	return base
+	return bound["public"], bound["internal"]
 }
 
-// fileContainerEnv points a file container at the test database, one fs target, a stub core and the cache directory; it
-// returns the public port.
-func fileContainerEnv(t *testing.T, pool *pgxpool.Pool, storageRoot, cacheDirectory string) string {
-	t.Helper()
-	return configureFileContainer(t, pool, storageRoot, cacheDirectory, freeAddress(t))
-}
-
-// fileProcessEnv selects two distinct ports below the ephemeral range. The child binds both after the probes close.
-func fileProcessEnv(t *testing.T, pool *pgxpool.Pool, storageRoot, cacheDirectory string) string {
-	t.Helper()
-	public := listenBelowEphemeral(t)
-	defer func() { require.NoError(t, public.Close()) }()
-	internal := listenBelowEphemeral(t)
-	defer func() { require.NoError(t, internal.Close()) }()
-	t.Setenv("FILE_INTERNAL_ADDRESS", internal.Addr().String())
-	return configureFileContainer(t, pool, storageRoot, cacheDirectory, public.Addr().String())
-}
-
-// configureFileContainer points the file server at its test database, FS target, stub Core and cache.
-func configureFileContainer(t *testing.T, pool *pgxpool.Pool, storageRoot, cacheDirectory, publicAddress string) string {
+// fileContainerEnv points the file server at its test database, one fs target, a stub core and the cache directory, with
+// its public listener on port 0.
+func fileContainerEnv(t *testing.T, pool *pgxpool.Pool, storageRoot, cacheDirectory string) {
 	t.Helper()
 	_, err := pool.Exec(t.Context(), `INSERT INTO storage_target(name,kind,endpoint) VALUES('upload','fs',$1)`, storageRoot)
 	require.NoError(t, err)
@@ -377,8 +356,6 @@ func configureFileContainer(t *testing.T, pool *pgxpool.Pool, storageRoot, cache
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"allowed":true}`))
 	}))
-	_, port, err := net.SplitHostPort(publicAddress)
-	require.NoError(t, err)
 	databaseURL, err := url.Parse(pool.Config().ConnString())
 	require.NoError(t, err)
 	databaseURL.Path = "/" + pool.Config().ConnConfig.Database
@@ -387,9 +364,8 @@ func configureFileContainer(t *testing.T, pool *pgxpool.Pool, storageRoot, cache
 	t.Setenv("CORE_INTERNAL_URL", "http://"+core)
 	t.Setenv("FILE_CACHE_DIR", cacheDirectory)
 	t.Setenv("FILE_CACHE_BYTES", "1048576")
-	t.Setenv("FILE_PORT", port)
+	t.Setenv("FILE_PORT", "0")
 	t.Setenv("FILE_STORAGE_CREDENTIALS", "")
-	return port
 }
 
 // TestUploadKeepsPersistedNamesAndChargesQuotaAtPublication is the mounted replay, expiry and quota witness:
@@ -401,7 +377,7 @@ func TestUploadKeepsPersistedNamesAndChargesQuotaAtPublication(t *testing.T) {
 	storageRoot := t.TempDir()
 	owner := uploadingUser(t, pool)
 	signer := fileEnv(t)
-	base := startFileContainer(t, pool, storageRoot)
+	base, _ := startFileContainer(t, pool, storageRoot)
 	uploads := &app.UploadService{Repository: postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), Signer: signer, MaxFileSize: 1 << 20}
 	actor := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
 	pdf := func(label string) []byte {
@@ -488,7 +464,7 @@ func TestUploadCompletesInlineGrantWithoutCheckingPermissionAgain(t *testing.T) 
 	pool := testkit.RegistryDatabase(t)
 	owner := uploadingUser(t, pool)
 	signer := fileEnv(t)
-	base := startFileContainer(t, pool, t.TempDir())
+	base, _ := startFileContainer(t, pool, t.TempDir())
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
 	uploads := &app.UploadService{Repository: postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), Signer: signer, MaxFileSize: 1 << 20}
 	content := []byte("%PDF-1.4\n% inline grant\n%%EOF\n")

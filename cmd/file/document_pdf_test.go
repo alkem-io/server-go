@@ -39,7 +39,7 @@ func TestDocumentDownloadServesEachKindsOnePath(t *testing.T) {
 	actor := uploadingUser(t, pool)
 	ctx := t.Context()
 	root := t.TempDir()
-	port := fileContainerEnv(t, pool, root, t.TempDir())
+	fileContainerEnv(t, pool, root, t.TempDir())
 	target, err := storage.OpenLocal(ctx, root)
 	require.NoError(t, err)
 	document := func(kind, name string) uuid.UUID {
@@ -155,10 +155,10 @@ func TestDocumentDownloadServesEachKindsOnePath(t *testing.T) {
 	t.Setenv("WOPI_TOKEN_SECRET", "document-pdf-fixture")
 	t.Setenv("WOPI_PROOF_VALIDATION", "false")
 	t.Setenv("COLLAB_INTERNAL_URL", collab.URL)
-	serveFileTestContainer(t, port)
+	base, _ := serveFileTestContainer(t)
 	// the reader's download as its forwarded actor, legacy's memo download
 	fetch := func(as uuid.UUID, id string) (int, http.Header, []byte) {
-		return download(t, "http://127.0.0.1:"+port+"/api/private/rest/document/"+id+"/pdf",
+		return download(t, base+"/api/private/rest/document/"+id+"/pdf",
 			map[string]string{middleware.ForwardedActorIDHeader: as.String()})
 	}
 	reader := func(as uuid.UUID, id uuid.UUID) (int, http.Header, []byte) { return fetch(as, id.String()) }
