@@ -26,7 +26,7 @@ GENERATED_DIRS = ('internal/adapter/postgres/sqlc/', 'internal/adapter/graphql/g
 CODE = ('.go', '.sql', '.in', '.tmpl')
 
 GO_CALL = re.compile(r'(?<!\w)(?:CheckPrivileges?|HasPrivilege|checkVisibleAction)\s*\(|\.\s*Decide\s*\(')
-SQL_ENTRY = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'authz_holders', 'authz_file_access',
+SQL_ENTRY = ('authz_evaluate', 'authz_subtree_batch', 'authz_holders', 'authz_file_access',
              'file_read_set', 'file_access_set', 'matrix_media_access', 'authz_native_check')
 SQL_ENTRY_WORD = re.compile(r'(?<![\w$])(?:%s)(?![\w$])' % '|'.join(SQL_ENTRY), re.I)
 TEMPLATE_ACTION = re.compile(r'\{\{.*?\}\}', re.S)

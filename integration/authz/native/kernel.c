@@ -4445,6 +4445,18 @@ emit_decisions(Frame *F, ReturnSetInfo *rsi, Q *q, int nq, const Proofs *proof,
         MemoryContextDelete(scratch);
 }
 
+typedef struct Demand { pg_uuid_t id; int p; Oid poid; } Demand;
+
+static int
+demand_cmp(const void *a, const void *b)
+{
+    const Demand *x = a, *y = b;
+    int c = memcmp(x->id.data, y->id.data, UUID_LEN);
+
+    AZ_POLL();
+    return c ? c : x->p - y->p;
+}
+
 /* single question and many nodes: (subject, demands[], p_proofs) */
 PG_FUNCTION_INFO_V1(authz_native_check);
 Datum
@@ -4455,7 +4467,8 @@ authz_native_check(PG_FUNCTION_ARGS)
     ReturnSetInfo *rsi;
     Datum *el;
     bool *nulls;
-    int nq, nk = 0, *qi;
+    int nd, nq = 0, nk = 0, *qi;
+    Demand *d;
     Q *q, *qk;
     GNode **t;
     NodeList tg = {0};
@@ -4477,7 +4490,28 @@ authz_native_check(PG_FUNCTION_ARGS)
     rsi = graph_check_result(fcinfo);
 
     subject_load(F, PG_GETARG_DATUM(0));
-    array_of(PG_GETARG_DATUM(1), &el, &nulls, &nq);
+    array_of(PG_GETARG_DATUM(1), &el, &nulls, &nd);
+    d = palloc_array(Demand, Max(nd, 1));
+    each_for (int i = 0, (i < nd), (i++))
+    {
+        HeapTupleHeader h;
+        bool tn, pn;
+        Datum tgt, pr;
+
+        if (nulls[i])
+            ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("authorization demand is NULL")));
+        h = DatumGetHeapTupleHeader(el[i]);
+        tgt = GetAttributeByNum(h, 1, &tn);
+        pr = GetAttributeByNum(h, 2, &pn);
+        if (tn || pn)
+            ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("authorization demand is incomplete")));
+        d[i] = (Demand) {*DatumGetUUIDP(tgt), enum_idx(&F->e_priv, DatumGetObjectId(pr)), DatumGetObjectId(pr)};
+    }
+    AZ_POLL();
+    qsort(d, nd, sizeof(Demand), demand_cmp);
+    each_for (int i = 0, (i < nd), (i++))
+        if (i == 0 || demand_cmp(d + i - 1, d + i) != 0)
+            d[nq++] = d[i];
     if (explain)
     {
         proof = (Proofs) {0};
@@ -4494,19 +4528,8 @@ authz_native_check(PG_FUNCTION_ARGS)
     t = palloc(Max(nq, 1) * sizeof(GNode *));
     each_for (int i = 0, (i < nq), (i++))
     {
-        HeapTupleHeader h;
-        bool tn, pn;
-        Datum tgt, pr;
-
-        if (nulls[i])
-            ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("authorization demand is NULL")));
-        h = DatumGetHeapTupleHeader(el[i]);
-        tgt = GetAttributeByNum(h, 1, &tn);
-        pr = GetAttributeByNum(h, 2, &pn);
-        if (tn || pn)
-            ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("authorization demand is incomplete")));
-        t[i] = node_get(F, DatumGetUUIDP(tgt));
-        q[i] = (Q) {1, t[i], enum_idx(&F->e_priv, DatumGetObjectId(pr)), DatumGetObjectId(pr), ST_NONE};
+        t[i] = node_get(F, &d[i].id);
+        q[i] = (Q) {1, t[i], d[i].p, d[i].poid, ST_NONE};
         nl_push(&tg, t[i]);
     }
     nl_uniq(F, &tg);
