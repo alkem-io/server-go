@@ -246,11 +246,10 @@ A classic sync that continues from its delivery record (below) builds the state 
 - a group's new name, avatar, member or power level;
 - an actor's new display name, or a new, removed or deleted avatar, which marks every room that shows the actor;
 - an actor's parking, which marks, in the statement that drops its roles, the rooms where it held them and the rooms its bans name, and its restore, which marks the rooms where its bans show it again;
-- an actor's erasure, which marks every room whose messages from it it blanks, also rooms it left;
 - a guest's upgrade to a user, which marks the rooms where the user then holds a role;
 - the reader's own tags and `m.marked_unread` flag on a room.
 
-A `message` row never changes its `tx` (`trg_message_identity`), so a write that changes a stored message marks its room. A migration that changes what the rules grant in these rooms marks the rooms it affects in its own transaction.
+A `message` row never changes its `tx` (`trg_message_identity`), so a change to a stored message reaches a client that holds it only through a new row, such as an edit or a redaction. An actor's erasure adds none: as with Synapse's erasure, which sends nothing, a client that already holds the actor's messages keeps its copy, and every later read gets the blanked bodies. A migration that changes what the rules grant in these rooms marks the rooms it affects in its own transaction.
 
 A membership change needs no mark, since it writes a member event. A mark wakes no sync. A full read runs for an initial sync, a classic `full_state=true`, a reconnect and a position whose delivery record does not match.
 

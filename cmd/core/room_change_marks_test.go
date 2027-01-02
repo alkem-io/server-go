@@ -82,9 +82,10 @@ func TestRoomChangeMarks(t *testing.T) {
 	})
 }
 
-// A direct or group room shows an actor without a role too: a ban outlives the banned member's credential, and the rows
-// a member sent stay after it leaves. So a continuing sync reads the room again after the banned actor's rename, new
-// avatar, parking and restore, and after a departed member's erasure scrubs its rows (#325, #22); another room is kept.
+// A direct or group room shows an actor without a role too: a ban outlives the banned member's credential. So a
+// continuing sync reads the room again after the banned actor's rename, new avatar, parking and restore (#325, #22);
+// another room is kept. An erasure blanks a departed member's rows without a new one: as with Synapse's erasure, a client
+// that holds them keeps its copy, so a continuing sync sends nothing for the room, and every later read gets the blank.
 func TestRoomChangeMarksReachActorsWithoutARole(t *testing.T) {
 	p := newProducerFixture(t)
 	ctx := t.Context()
@@ -103,7 +104,7 @@ func TestRoomChangeMarksReachActorsWithoutARole(t *testing.T) {
  FROM attribute_type t WHERE t.namespace='native' AND t.name='member' AND t.kind='message'`, room, actor, viewer, membership, at)
 		require.NoError(t, err)
 	}
-	rereads := func(t *testing.T, room uuid.UUID, write func()) {
+	continuing := func(t *testing.T, room uuid.UUID, write func()) map[uuid.UUID]bool {
 		t.Helper()
 		first, err := p.store.ReadConversationSync(p.as(viewer), app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}})
 		require.NoError(t, err)
@@ -116,8 +117,12 @@ func TestRoomChangeMarksReachActorsWithoutARole(t *testing.T) {
 		next, err := p.store.ReadConversationSync(p.as(viewer), app.ConversationSyncRead{ConversationRooms: []uuid.UUID{},
 			Since: &first.Next, KeepDelivered: true, DeliveredMembers: served})
 		require.NoError(t, err)
-		require.True(t, next.Reread[room], "the continuing sync reads the room that shows the actor")
 		require.False(t, next.Reread[unrelated], "a room that does not show the actor is kept")
+		return next.Reread
+	}
+	rereads := func(t *testing.T, room uuid.UUID, write func()) {
+		t.Helper()
+		require.True(t, continuing(t, room, write)[room], "the continuing sync reads the room that shows the actor")
 	}
 
 	banned, _ := convOtherActor(t, p.pool, "shown-banned", "Shown Banned")
@@ -147,7 +152,11 @@ func TestRoomChangeMarksReachActorsWithoutARole(t *testing.T) {
  FROM attribute_type t WHERE t.namespace='native' AND t.name='text' AND t.kind='message'`, left, departed)
 	require.NoError(t, err)
 	member(left, departed, "leave", 2)
-	rereads(t, left, func() {
+	require.False(t, continuing(t, left, func() {
 		require.NoError(t, p.svc.ActorLifecycle.Park(p.as(p.admin), departed, app.ParkActorRequest{Mode: app.ParkScrub}))
-	})
+	})[left], "the scrub adds no row, so the continuing sync sends nothing for the room")
+	var bodies int64
+	require.NoError(t, p.pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE sender_id=$1 AND payload-ARRAY['refs']<>'{}'`,
+		departed).Scan(&bodies))
+	require.Zero(t, bodies, "every later read gets the blanked body")
 }

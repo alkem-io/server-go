@@ -259,10 +259,9 @@ func (t *transaction) scrubActorMessageBodies(ctx context.Context, ids []uuid.UU
 	if err != nil || len(messages) == 0 {
 		return err
 	}
-	keys, rooms := make([]uuid.UUID, len(messages)), make(map[uuid.UUID]struct{})
+	keys := make([]uuid.UUID, len(messages))
 	versions, scrubbed := make([]string, len(messages)), make([][]byte, len(messages))
 	for i, message := range messages {
-		rooms[message.ScopeID] = struct{}{}
 		payload, err := json.Marshal(struct {
 			Refs json.RawMessage `json:"refs"`
 		}{Refs: message.Refs})
@@ -272,10 +271,7 @@ func (t *transaction) scrubActorMessageBodies(ctx context.Context, ids []uuid.UU
 		keys[i], versions[i], scrubbed[i] = message.ID, message.Version, payload
 	}
 	count, err := t.q.ScrubActorMessageBody(ctx, sqlc.ScrubActorMessageBodyParams{Ids: keys, Versions: versions, Scrubbed: scrubbed, Actors: ids})
-	if err := lifecycleRowsChanged(count, len(messages), err); err != nil {
-		return err
-	}
-	return t.q.MarkRoomChanges(ctx, slices.Collect(maps.Keys(rooms))) // the rooms the scrubbed rows are in, left ones too (#325)
+	return lifecycleRowsChanged(count, len(messages), err)
 }
 
 func (t *transaction) scrubActorAuditEntries(ctx context.Context, ids []uuid.UUID) error {

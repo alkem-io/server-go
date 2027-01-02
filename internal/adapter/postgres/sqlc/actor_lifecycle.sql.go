@@ -426,7 +426,7 @@ func (q *Queries) ReadActorLifecycleState(ctx context.Context, arg ReadActorLife
 }
 
 const ReadActorMessageBodies = `-- name: ReadActorMessageBodies :many
-SELECT m.id,m.scope_id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
+SELECT m.id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
 FROM message m JOIN attribute_type k ON k.id=m.kind_id
 WHERE m.sender_id=ANY($1::uuid[]) AND k.options->>'channel'='timeline'
   AND m.payload-ARRAY['refs']<>'{}'
@@ -434,7 +434,6 @@ WHERE m.sender_id=ANY($1::uuid[]) AND k.options->>'channel'='timeline'
 
 type ReadActorMessageBodiesRow struct {
 	ID      uuid.UUID
-	ScopeID uuid.UUID
 	Version string
 	Refs    []byte
 }
@@ -448,12 +447,7 @@ func (q *Queries) ReadActorMessageBodies(ctx context.Context, actors []uuid.UUID
 	var items []ReadActorMessageBodiesRow
 	for rows.Next() {
 		var i ReadActorMessageBodiesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ScopeID,
-			&i.Version,
-			&i.Refs,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.Version, &i.Refs); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -176,7 +176,7 @@ UPDATE membership_request SET email=NULL,answers=NULL,message=NULL
 WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]);
 
 -- name: ReadActorMessageBodies :many
-SELECT m.id,m.scope_id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
+SELECT m.id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
 FROM message m JOIN attribute_type k ON k.id=m.kind_id
 WHERE m.sender_id=ANY(sqlc.arg(actors)::uuid[]) AND k.options->>'channel'='timeline'
   AND m.payload-ARRAY['refs']<>'{}';
