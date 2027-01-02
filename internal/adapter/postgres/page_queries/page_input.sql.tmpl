@@ -1,7 +1,7 @@
-{{$card := or (eq . "cards") (eq . "inbox")}}{{if ne . "inbox"}}WITH RECURSIVE {{end}}{{if not $card}}route AS MATERIALIZED (
+WITH RECURSIVE {{if ne . "cards"}}route AS MATERIALIZED (
  SELECT p.id,p.depth FROM public.entity_by_path(sqlc.narg(handles)::text[]) p(id,entity_type,handle,depth) ORDER BY p.depth DESC LIMIT 1
 ), {{end}}input AS MATERIALIZED (
- SELECT {{if not $card}}COALESCE(sqlc.narg(root)::uuid,(SELECT r.id FROM route r)){{else}}sqlc.narg(root)::uuid{{end}} AS root,sqlc.arg(require_root)::boolean AS require_root,
+ SELECT {{if ne . "cards"}}COALESCE(sqlc.narg(root)::uuid,(SELECT r.id FROM route r)){{else}}sqlc.narg(root)::uuid{{end}} AS root,sqlc.arg(require_root)::boolean AS require_root,
   -- a node document's lists walk, to their own bound, below a root of the type declaring them (010 R42, R45), never another
   GREATEST(sqlc.arg(max_depth)::integer,v.list_depth) AS max_depth,
   sqlc.arg(include_root)::boolean AS include_root,v.valid AS filters_valid,
@@ -9,13 +9,13 @@
   CASE WHEN v.valid AND cardinality(sqlc.narg(kinds)::text[])=0 AND sqlc.narg(kind_types)::text[] IS NULL THEN '{}'
    WHEN v.valid THEN sqlc.narg(types)::text[]::public.authz_entity_type[] END AS types,
   CASE WHEN v.valid THEN sqlc.narg(kinds)::text[]::public.authz_entity_kind[] END AS kinds,sqlc.narg(after)::uuid AS after,
-  {{if eq . "inbox"}}(SELECT count(*) FROM card_keys){{else}}CASE WHEN v.list_depth IS NULL THEN sqlc.arg(first)::bigint ELSE sqlc.arg(list_first)::bigint END{{end}} AS first,
+  CASE WHEN v.list_depth IS NULL THEN sqlc.arg(first)::bigint ELSE sqlc.arg(list_first)::bigint END AS first,
   -- stop descent at these types below the root, listing their faces only if selected
   CASE WHEN v.valid THEN COALESCE(sqlc.narg(stop_at)::text[],'{}')::public.authz_entity_type[] END AS stop_at,
   CASE WHEN v.valid THEN sqlc.narg(kind_types)::text[]::public.authz_entity_type[] END AS kind_types,sqlc.arg(welcome_only)::boolean AS welcome_only,
   sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.arg(can)::text[] AS can,
   sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,sqlc.arg(parents)::boolean AS parents,sqlc.arg(list)::boolean AS list,sqlc.narg(statuses)::text[] AS statuses,
-  sqlc.arg(leads)::boolean AS leads,sqlc.narg(actors)::uuid[] AS actors,{{if eq . "inbox"}}ARRAY(SELECT k.id FROM card_keys k){{else}}sqlc.narg(ids)::uuid[]{{end}} AS ids,
+  sqlc.arg(leads)::boolean AS leads,sqlc.narg(actors)::uuid[] AS actors,sqlc.narg(ids)::uuid[] AS ids,
   sqlc.arg(filter_keys)::text[] AS filter_keys,sqlc.narg(order_name)::text AS order_name,sqlc.arg(host)::boolean AS host,sqlc.arg(total)::boolean AS total,sqlc.arg(membership)::boolean AS membership,sqlc.narg(most_active_days)::bigint AS most_active_days,
   sqlc.arg(recent)::boolean AS recent,sqlc.arg(newest)::boolean AS newest,sqlc.narg(list_public)::boolean AS list_public,sqlc.arg(include_children)::boolean AS include_children,
   sqlc.narg(list_account)::uuid AS list_account,sqlc.narg(list_account_of)::uuid AS account_of,sqlc.narg(host_rule)::public.authz_privilege AS host_rule,
@@ -30,5 +30,5 @@
   AND (sqlc.narg(kinds)::text[] IS NULL OR sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[])
   AND (sqlc.narg(kind_types)::text[] IS NULL OR sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[])
   AND (sqlc.narg(stop_at)::text[] IS NULL OR sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) AS valid,
-  {{if not $card}}(SELECT (sqlc.narg(depths)::integer[])[array_position(sqlc.narg(depth_types)::text[],e.entity_type::text)]
+  {{if ne . "cards"}}(SELECT (sqlc.narg(depths)::integer[])[array_position(sqlc.narg(depth_types)::text[],e.entity_type::text)]
    FROM entity e WHERE e.id=sqlc.narg(root)::uuid){{else}}NULL::integer{{end}} AS list_depth) v

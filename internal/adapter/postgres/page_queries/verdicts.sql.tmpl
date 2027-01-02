@@ -1,9 +1,5 @@
 ), demands AS MATERIALIZED (
- SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d{{if and . (eq . "inbox")}}
-  -- a verdict the statement's page already decided, for the same target and privilege, is taken from it, never asked twice
-  WHERE ((d.target,d.privilege) IN (SELECT s.target,s.privilege FROM source_verdict s)) IS NOT TRUE{{end}}) AS list
+ SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d) AS list
 ), verdict AS MATERIALIZED (
  SELECT v.target,v.privilege FROM demands d,public.authz_evaluate(d.list,false) v(target,privilege,allowed,proofs)
- WHERE cardinality(d.list)>0 AND v.allowed{{if and . (eq . "inbox")}}
- UNION ALL SELECT s.target,s.privilege FROM source_verdict s
- WHERE s.allowed AND ((s.target,s.privilege) IN (SELECT d.target,d.privilege FROM demand d)) IS TRUE{{end}}
+ WHERE cardinality(d.list)>0 AND v.allowed

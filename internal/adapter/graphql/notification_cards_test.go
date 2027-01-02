@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -279,24 +278,23 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	require.Equal(t, []string{"NotificationInbox"}, capture.statements(), "an unselected reference reads nothing beyond the inbox")
 	require.Less(t, without.Extensions.SQLQueries, wholePage, "an unselected reference reads nothing beyond the inbox")
 
-	// the card page reads its page and its cards' faces in one statement (#467), then one read per kind of content, and
-	// answers as the generic path (TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind); a card selecting a field
-	// outside the card envelope reads ReadKeyedFaces after the page
+	// the card page reads ReadCardFaces, which answers as ReadKeyedFaces (TestKeyedCardFacesAnswerAsTheKeyedRead); a card
+	// selecting a field outside the card envelope reads ReadKeyedFaces
 	_ = capture.take("ReadKeyedFaces")
 	_ = capture.statements()
 	read(f.member, 20)
-	// the card inbox request the Pi measured (#419 fields, first:20) runs the card statement and one read per kind of content,
-	// and no other named statement
-	require.Equal(t, []string{"NotificationCards", "ReadDocumentFaces", "ReadPlainPostFace"}, capture.statements(),
-		"the measured card inbox request reads its page and faces in one statement")
-	require.True(t, capture.take("NotificationCards"), "the card page reads the card statement")
+	// the card inbox request the Pi measured (#419 fields, first:20) runs the inbox, the card face read and one read per kind
+	// of content, and no other named statement
+	require.Equal(t, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPlainPostFace"}, capture.statements(),
+		"the measured card inbox request keeps its statements")
+	require.True(t, capture.take("ReadCardFaces"), "the card page reads the card face read")
 	require.False(t, capture.take("ReadKeyedFaces"), "the card page reads no ReadKeyedFaces")
 	tagged := strings.Replace(notificationCardsDocument, "space{id url about{displayName}}", "space{id url about{displayName} tags}", 1)
 	require.NotEqual(t, notificationCardsDocument, tagged)
 	response := f.do(t, f.member, tagged, map[string]any{"first": 20})
 	require.Empty(t, response.Errors, "%+v", response.Errors)
 	require.True(t, capture.take("ReadKeyedFaces"), "a card selecting a field outside the card envelope reads ReadKeyedFaces")
-	require.False(t, capture.take("NotificationCards"), "a card selecting a field outside the card envelope reads no card statement")
+	require.False(t, capture.take("ReadCardFaces"), "a card selecting a field outside the card envelope reads no card face read")
 
 	// the root's budget covers the page that selects all three references
 	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
@@ -309,19 +307,11 @@ func TestNotificationCardsHydrateTheWholePageOverHTTP(t *testing.T) {
 	testkit.AssertBudget(t, notificationCardsDocument, "a page of 17 inbox cards with actor, space and subject", samples)
 }
 
-// genericInbox is the inbox repository without its card statement: a card selection reads its faces after the page.
-type genericInbox struct{ app.NotificationRepository }
-
-func (genericInbox) NotificationCards(context.Context, uuid.UUID, app.NotificationInboxQuery, app.SpaceSelection) (*app.NotificationCardPage, error) {
-	return nil, nil
-}
-
-// The card statement answers every card as the generic path does (#467): a page whose subjects are posts of every content
-// kind, a document post, a poll the viewer voted on, a form's response (its form faced only for the response's url), a post
-// in a space the member cannot read and a notification naming no refs, read by the member and by the space's admin.
-// The card path reads its page and faces in one statement, and then the generic path's own post and document reads: the
-// verdicts it returns decide in Go which fields each post shows, as they do after the generic path's inbox and face reads.
-func TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind(t *testing.T) {
+// A card page answers every post kind (#467): a page whose subjects are posts of every content kind, a document post, a poll
+// the viewer voted on, a form's response (its form faced only for the response's url), a post in a space the member cannot
+// read and a notification naming no refs, read by the member and by the space's admin. The page, its cards' faces and the
+// post and document reads are separate statements: the face verdicts decide in Go which fields each post shows.
+func TestNotificationCardsAnswerEveryPostKind(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
@@ -391,32 +381,24 @@ func TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind(t *testing.T) {
 	require.NoError(t, err)
 	store.SetRegistry(registry)
 	reader := &app.SubtreeService{Repository: store, Faces: store, Accounts: store}
-	handler := func(repo app.NotificationRepository) http.Handler {
-		return graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(), Resolvers: &resolver.Resolver{
-			Svc: &app.Services{Subtree: reader, Notifications: &app.NotificationService{Repo: repo, Reader: reader}}}}), true, false)
-	}
-	cards, generic := handler(store.Notifications()), handler(genericInbox{store.Notifications()})
-	read := func(caller uuid.UUID, with http.Handler, document string) (json.RawMessage, []string) {
-		f.handler = with
+	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(), Resolvers: &resolver.Resolver{
+		Svc: &app.Services{Subtree: reader, Notifications: &app.NotificationService{Repo: store.Notifications(), Reader: reader}}}}), true, false)
+	read := func(caller uuid.UUID, document string) (json.RawMessage, []string) {
 		_ = capture.statements()
 		response := f.do(t, caller, document, map[string]any{"first": 20})
 		require.Empty(t, response.Errors, "%+v", response.Errors)
 		return response.Data["notifications"], capture.statements()
 	}
-	read(f.member, cards, notificationCardsDocument) // the first request of a handler loads its lazily read declarations
-	read(f.member, generic, notificationCardsDocument)
 	for _, caller := range []uuid.UUID{f.member, f.admin} {
-		got, statements := read(caller, cards, notificationCardsDocument)
-		want, genericStatements := read(caller, generic, notificationCardsDocument)
-		require.Subset(t, genericStatements, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPostFace"},
-			"the generic path reads the faces after the page, the full post read for contributors and spaces posts")
-		content := slices.DeleteFunc(slices.Clone(genericStatements), func(name string) bool { return name == "NotificationInbox" || name == "ReadCardFaces" })
-		require.Equal(t, slices.Sorted(slices.Values(append(content, "NotificationCards"))), statements,
-			"the card page reads its page and faces in one statement, then the generic path's post and document reads")
-		require.JSONEq(t, string(want), string(got), "the card statement answers as the generic path")
+		got, statements := read(caller, notificationCardsDocument)
+		require.Subset(t, statements, []string{"NotificationInbox", "ReadCardFaces", "ReadDocumentFaces", "ReadPostFace"},
+			"the page, then its cards' faces, then the full post read for contributors and spaces posts and the document read")
 		shown, edges := cardSubjects(t, got)
 		require.Equal(t, len(subjects)+1, edges)
-		if caller == f.admin { // the author of every post: the comparison covers the arms the two paths read differently
+		if caller == f.member {
+			require.NotContains(t, shown, subjects[len(subjects)-1], "the member's card does not show the hidden space's post")
+		}
+		if caller == f.admin { // the author of every post
 			for _, id := range []uuid.UUID{subjects[5], subjects[6], form, response, poll, holder} {
 				require.Contains(t, shown, id, "the contributors, spaces, form, response, poll and document cards are shown")
 			}
@@ -427,17 +409,15 @@ func TestNotificationCardsAnswerAsTheGenericPathForEveryPostKind(t *testing.T) {
 		}
 	}
 	// the collection fields beside the content: the member sees the hidden CUSTOM target only as hasHiddenSpaces, the editor
-	// reads its selection; both paths answer alike
+	// reads its selection
 	collections := map[uuid.UUID]map[uuid.UUID]string{
 		f.member: {subjects[6]: `{"hasHiddenSpaces":true,"selectedIds":null}`, subjects[5]: `{"selectedIds":null}`},
 		f.admin: {subjects[6]: `{"hasHiddenSpaces":false,"selectedIds":["` + hidden.String() + `"]}`,
 			subjects[5]: `{"selectedIds":["` + f.member.String() + `"]}`},
 	}
 	for caller, expected := range collections {
-		got, statements := read(caller, cards, collectionCardsDocument)
-		want, _ := read(caller, generic, collectionCardsDocument)
-		require.Contains(t, statements, "NotificationCards", "the collection fields stay inside the card envelope")
-		require.JSONEq(t, string(want), string(got), "the card statement answers the collection fields as the generic path")
+		got, statements := read(caller, collectionCardsDocument)
+		require.Contains(t, statements, "ReadCardFaces", "the collection fields stay inside the card envelope")
 		shown, _ := cardSubjects(t, got)
 		for id, content := range expected {
 			require.JSONEq(t, content, string(shown[id]))

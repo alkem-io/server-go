@@ -1,13 +1,12 @@
  UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY(sqlc.narg(actor_fields)::text[]){{if or (eq . "post-faces") (eq . "keyed-post-faces") (eq . "poll-post-faces")}}
   OR r.entity_type='post' AND 'post.can.privileges'=ANY(sqlc.arg(can)::text[]){{end}}
-  THEN enum_range(NULL::public.authz_privilege){{if or (eq . "keyed-post-faces") (eq . "poll-post-faces") (eq . "inbox-faces")}}{{/*
-  one rule for an actor named by a key: explicit late keys, a poll's voters, a card's actor */}}{{if eq . "keyed-post-faces"}}
+  THEN enum_range(NULL::public.authz_privilege){{if eq . "keyed-post-faces"}}
   -- Explicit late actor keys need READ_META for identity; selected fields add their declared privileges.
   -- the explicit keys and the page-faced types are each one set for the statement, never a probe per reference
-  WHEN r.ref='actor' AND r.id=ANY((SELECT i.actors FROM input i)::uuid[]){{else if eq . "poll-post-faces"}}
-  WHEN r.ref='actor' AND r.id IN (SELECT id FROM poll_only_actor){{else}}
-  -- a card's actor is named by its card's key: READ_META for identity; selected fields add their declared privileges
-  WHEN r.ref='actor'{{end}}
+  WHEN r.ref='actor' AND r.id=ANY((SELECT i.actors FROM input i)::uuid[])
+   AND r.entity_type<>ALL(ARRAY(SELECT d.entity_type FROM face_declaration d WHERE d.read_meta_fields IS NOT NULL))
+  THEN '{READ_META}'::public.authz_privilege[]{{end}}{{if eq . "poll-post-faces"}}
+  WHEN r.ref='actor' AND r.id IN (SELECT id FROM poll_only_actor)
    AND r.entity_type<>ALL(ARRAY(SELECT d.entity_type FROM face_declaration d WHERE d.read_meta_fields IS NOT NULL))
   THEN '{READ_META}'::public.authz_privilege[]{{end}} ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM refs r WHERE r.ref NOT IN ('child','room_ref'){{if or (eq . "post-faces") (eq . "keyed-post-faces") (eq . "poll-post-faces")}}

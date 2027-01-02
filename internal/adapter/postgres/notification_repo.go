@@ -777,28 +777,21 @@ func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid
 		}
 		result := make([]app.NotificationRow, len(rows))
 		for i, row := range rows {
-			if result[i], err = notificationRow(row); err != nil {
-				return nil, err
+			if row.HasContact {
+				var payload map[string]json.RawMessage
+				if err := json.Unmarshal(row.Payload, &payload); err != nil {
+					return nil, err
+				}
+				payload["message"], _ = json.Marshal(row.ContactBody)
+				row.Payload, _ = json.Marshal(payload)
 			}
+			messageText := cardText(row.HasMessageText, row.MessageText, row.MessageMediaType, row.MessageFilename)
+			result[i] = app.NotificationRow{ID: row.ID, Type: row.Type, Category: row.Category,
+				Payload: row.Payload, MessageText: messageText, MessageMediaType: row.MessageMediaType,
+				State: row.State, CreatedAt: row.CreatedAt, ReadAt: row.ReadAt}
 		}
 		return result, nil
 	})
-}
-
-// notificationRow is an inbox row as the read surface serves it: a contact request carries its message in its payload.
-func notificationRow(row sqlc.NotificationInboxRow) (app.NotificationRow, error) {
-	if row.HasContact {
-		var payload map[string]json.RawMessage
-		if err := json.Unmarshal(row.Payload, &payload); err != nil {
-			return app.NotificationRow{}, err
-		}
-		payload["message"], _ = json.Marshal(row.ContactBody)
-		row.Payload, _ = json.Marshal(payload)
-	}
-	messageText := cardText(row.HasMessageText, row.MessageText, row.MessageMediaType, row.MessageFilename)
-	return app.NotificationRow{ID: row.ID, Type: row.Type, Category: row.Category,
-		Payload: row.Payload, MessageText: messageText, MessageMediaType: row.MessageMediaType,
-		State: row.State, CreatedAt: row.CreatedAt, ReadAt: row.ReadAt}, nil
 }
 
 func (r *notificationRepo) MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error {

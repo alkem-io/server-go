@@ -27,9 +27,6 @@ const pageMax = 100
 type NotificationRepository interface {
 	ResetPushBadgeCount(context.Context) error
 	NotificationInbox(ctx context.Context, recipient uuid.UUID, query NotificationInboxQuery) ([]NotificationRow, error)
-	// NotificationCards reads an inbox page and the faces of its first rows' references in one statement, or answers nil when
-	// the selection is outside the card envelope.
-	NotificationCards(ctx context.Context, recipient uuid.UUID, query NotificationInboxQuery, selection SpaceSelection) (*NotificationCardPage, error)
 	NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, limit int) ([]NotificationPreviewRecipient, error)
 	MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error
 	ListPush(ctx context.Context, userID uuid.UUID) ([]PushSub, error)
@@ -46,12 +43,6 @@ type NotificationInboxQuery struct {
 	MessageText      bool
 	MessageMediaKind bool
 	Payload          bool
-}
-
-// NotificationCardPage is an inbox page and the faces of its first rows' references.
-type NotificationCardPage struct {
-	Rows    []NotificationRow
-	Listing *SubtreeListing
 }
 
 type NotificationCategoryCount struct {
@@ -198,20 +189,11 @@ func (s *NotificationService) Notifications(ctx context.Context, first int, afte
 }
 
 // readPage reads the inbox rows and, when the selection names a ref, faces the distinct refs of the page's rows in one batch.
-// A selection inside the card envelope reads both in the read's opening statement (#467); any other reads the faces after
-// the page. Either way the faces' verdicts then decide which fields each post shows, and its content is read after that.
+// The page and the faces stay two statements: the notification tables are vacuumed and analysed often, and each time every
+// cached plan reading them is planned again, so the faces are kept out of that plan (#467).
 func (s *NotificationService) readPage(ctx context.Context, recipient uuid.UUID, first int, query NotificationInboxQuery, selection SpaceSelection, out *NotificationPageResult) error {
-	var cards *NotificationCardPage
-	var err error
-	if selection.Fields != nil {
-		if cards, err = s.Repo.NotificationCards(ctx, recipient, query, selection); err != nil {
-			return err
-		}
-	}
-	var rows []NotificationRow
-	if cards != nil {
-		rows = cards.Rows
-	} else if rows, err = s.Repo.NotificationInbox(ctx, recipient, query); err != nil {
+	rows, err := s.Repo.NotificationInbox(ctx, recipient, query)
+	if err != nil {
 		return err
 	}
 	out.HasNext = len(rows) > first
@@ -233,11 +215,9 @@ func (s *NotificationService) readPage(ctx context.Context, recipient uuid.UUID,
 	if len(ids) == 0 {
 		return nil
 	}
-	var listing *SubtreeListing
-	if cards != nil {
-		listing = cards.Listing
-	} else if listing, err = s.Reader.Repository.ReadSubtreePage(ctx, SubtreeQuery{IDs: slices.Collect(maps.Keys(ids)), Keyed: true, Selection: selection}, nil, nil, len(ids)); err != nil {
-		// the refs are explicit keys with no subtree or list to page: the keyed statement faces them without the walk and list arms
+	// the refs are explicit keys with no subtree or list to page: the keyed statement faces them without the walk and list arms
+	listing, err := s.Reader.Repository.ReadSubtreePage(ctx, SubtreeQuery{IDs: slices.Collect(maps.Keys(ids)), Keyed: true, Selection: selection}, nil, nil, len(ids))
+	if err != nil {
 		return err
 	}
 	out.Headers = listing.Headers
