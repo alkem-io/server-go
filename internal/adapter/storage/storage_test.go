@@ -654,6 +654,35 @@ func TestVariantCanServeTheOriginalWhenLocalStorageCannotHoldIt(t *testing.T) {
 	require.ErrorContains(t, err, "no present replica")
 }
 
+// A level's copy is kept, so it is made only from the stored original: a warm cached original that no longer matches its hash
+// and size (changed on disk after its verified write) builds no copy and fails the read, even when the downscale stops early.
+func TestVariantIsNotBuiltFromACachedOriginalThatChanged(t *testing.T) {
+	ctx := t.Context()
+	target, err := NewLocal(ctx, t.TempDir())
+	require.NoError(t, err)
+	blob := fixtureSeedBlob(t, target, "original pixels")
+	sources := []app.BlobStorage{target}
+	directory := t.TempDir()
+	cache, err := NewCache(ctx, directory, 64, fixtureCachePolicy(), NewCacheLedgerForTest(blob))
+	require.NoError(t, err)
+	warm, err := cache.Open(ctx, blob, sources)
+	require.NoError(t, err)
+	_, err = io.ReadAll(warm)
+	require.NoError(t, errors.Join(err, warm.Close()))
+	cached := filepath.Join(directory, BlobPath(blob.Name))
+	require.NoError(t, os.WriteFile(cached, []byte("original PIXELS"), 0o600), "same length, other bytes")
+	head := func(_ context.Context, in io.Reader, out io.Writer, _ app.ImageLevel) (bool, error) {
+		_, err := io.ReadFull(in, make([]byte, 4)) // a downscale may stop before the end of its source
+		if err == nil {
+			_, err = io.WriteString(out, "small")
+		}
+		return true, err
+	}
+	_, _, err = cache.OpenVariant(ctx, "small", blob, sources, head)
+	require.ErrorContains(t, err, "hash or size mismatch")
+	require.NoFileExists(t, filepath.Join(directory, "small", BlobPath(blob.Name)), "no copy of the changed original is kept")
+}
+
 func TestVariantWithinBudgetReusesTheVerifiedOriginal(t *testing.T) {
 	ctx := t.Context()
 	target, err := NewLocal(ctx, t.TempDir())
