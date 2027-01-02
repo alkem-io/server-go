@@ -265,7 +265,7 @@ func TestUserCredentialPointWithAccountAndDirectory(t *testing.T) {
 	require.Contains(t, string(point.Data), `"oidcProviders":["github"]`)
 	require.Contains(t, string(point.Data), `"host":{"credentialTypes":null,"oidcProviders":null}`)
 	require.Contains(t, string(point.Data), `"canAcceptTransfer":`)
-	require.Equal(t, 7, point.Extensions.SQL, "the six-statement composed account query adds one credential read")
+	require.Equal(t, 6, point.Extensions.SQL, "the five-statement composed account query (plans read with the accounts) adds one credential read")
 
 	const cards = `query($id:UUID!){actors(filter:{ids:[$id]}){edges{node{id}}}}`
 	const list = `query($id:UUID!){actors(filter:{ids:[$id]}){edges{node{id ... on User{credentialTypes oidcProviders}}}}}`

@@ -101,8 +101,9 @@ const ReadCatalogueCreation = `-- name: ReadCatalogueCreation :one
 WITH licensing_subjects AS MATERIALIZED (
  SELECT a.id,NULL::public.authz_privilege[] AS privileges FROM account a WHERE a.id=$2::uuid
 ), licensing_configs AS MATERIALIZED (
+ -- by key: the registry's types whose options declare an entitlement map
  SELECT c.options->'entitlement' AS map,c.creation_rules
- FROM entity_type_config c WHERE (c.options ? 'entitlement')=(SELECT true WHERE EXISTS(SELECT FROM licensing_subjects))
+ FROM entity_type_config c WHERE c.entity_type=ANY(CASE WHEN EXISTS(SELECT FROM licensing_subjects) THEN $3::public.authz_entity_type[] END)
 
 ), licensing_grants AS MATERIALIZED (
   -- compute one set of creation and entitlement rows from the requested accounts and their evaluated grants.
@@ -150,8 +151,9 @@ WHERE rule.parent_type='account'
 `
 
 type ReadCatalogueCreationParams struct {
-	EntityType AuthzEntityType
-	Account    uuid.UUID
+	EntityType     AuthzEntityType
+	Account        uuid.UUID
+	LicensingTypes []AuthzEntityType
 }
 
 type ReadCatalogueCreationRow struct {
@@ -165,7 +167,7 @@ type ReadCatalogueCreationRow struct {
 // The account create verdict uses its declared privilege. The canonical
 // account rows supply availability independently of the caller's read projection.
 func (q *Queries) ReadCatalogueCreation(ctx context.Context, arg ReadCatalogueCreationParams) (ReadCatalogueCreationRow, error) {
-	row := q.db.QueryRow(ctx, ReadCatalogueCreation, arg.EntityType, arg.Account)
+	row := q.db.QueryRow(ctx, ReadCatalogueCreation, arg.EntityType, arg.Account, arg.LicensingTypes)
 	var i ReadCatalogueCreationRow
 	err := row.Scan(
 		&i.Privilege,

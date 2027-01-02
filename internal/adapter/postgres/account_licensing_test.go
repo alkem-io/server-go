@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -20,6 +22,14 @@ var accountLicensingConfigsSQL string
 func TestAccountLicensingGrantSet(t *testing.T) {
 	t.Parallel()
 	db := testkit.RegistryDatabase(t)
+	registry, err := LoadRegistryDeclarations(t.Context(), pgscope.New(db), kind.GeneratedMirror())
+	require.NoError(t, err)
+	// the registry's licensing types, as the product statements receive them, sent as text for this raw pool
+	types := make([]string, len(registry.licensingTypes))
+	for i, typ := range registry.licensingTypes {
+		types[i] = string(typ)
+	}
+	configs := strings.NewReplacer("{{.}}", "true", "sqlc.arg(licensing_types)", "$3::text[]").Replace(accountLicensingConfigsSQL)
 	var account uuid.UUID
 	require.NoError(t, db.QueryRow(t.Context(), `SELECT
  (create_user_graph(NULL,'quota-grants@example.test','Quota','Grants','Quota grants')->>'account_id')::uuid`).Scan(&account))
@@ -30,10 +40,10 @@ func TestAccountLicensingGrantSet(t *testing.T) {
 		var permitted bool
 		err := db.QueryRow(t.Context(), `WITH licensing_subjects AS MATERIALIZED (
  SELECT $1::uuid AS id,$2::text[]::public.authz_privilege[] AS privileges
- `+strings.ReplaceAll(accountLicensingConfigsSQL, "{{.}}", "true")+accountLicensingSQL+`)
+ `+configs+accountLicensingSQL+`)
  SELECT array_agg(ROW(kind,name,permitted,available,remaining)::text ORDER BY kind,name),
   bool_or(permitted)
- FROM licensing WHERE kind IS NOT NULL`, account, held).Scan(&rows, &permitted)
+ FROM licensing WHERE kind IS NOT NULL`, account, held, types).Scan(&rows, &permitted)
 		require.NoError(t, err)
 		require.NotEmpty(t, rows)
 		return rows, permitted
