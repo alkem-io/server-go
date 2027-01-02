@@ -61,6 +61,14 @@ func TestKeywordsMatchWholeWords(t *testing.T) {
 	}
 }
 
+// A keyword's wildcard matches within one line of the body, not across a line break, as in Synapse (CodeRabbit on #450).
+func TestKeywordWildcardStaysOnOneLine(t *testing.T) {
+	rules := NewPushRules(PushSettings{Content: []PushRule{{ID: "ab", Enabled: true, Pattern: "a*b", Actions: notifyHighlight}}}, uuid.New(), "")
+	for body, match := range map[string]bool{"a to b": true, "a\nb": false} {
+		require.Equal(t, match, rules.Outcome(PushEvent{Type: "m.room.message", Body: body, HasMentions: true}, PushRoom{}).Highlight, body)
+	}
+}
+
 // Only the actions the decision reads are stored: anything else is refused.
 func TestUnknownPushActionsAreRefused(t *testing.T) {
 	for _, refused := range []string{`["coalesce"]`, `[{"set_tweak":"volume","value":3}]`, `[{"set_tweak":"sound","value":1}]`, `{}`, `null`} {

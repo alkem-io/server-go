@@ -228,7 +228,7 @@ func compileConditions(rule PushRule) (pushRule, error) {
 		if condition.Pattern == nil {
 			continue
 		}
-		text := "(?is)^" + globText(*condition.Pattern) + "$"
+		text := "(?i)^" + globText(*condition.Pattern) + "$"
 		if condition.Key == "content.body" {
 			text = wordGlob(globText(*condition.Pattern))
 		}
@@ -349,6 +349,8 @@ func globText(glob string) string {
 
 // wordGlob matches the text as a whole word of the body, case-insensitively, as Synapse matches content.body. Its word
 // characters are Unicode letters and digits, as Synapse's are: Go's \b and \W are ASCII, so "foo" would be a word of "éfoo".
+// A wildcard does not cross a line break: Synapse's glob compiler (rust/src/push/utils.rs glob_to_regex) sets case
+// insensitivity only, not dot-all.
 func wordGlob(text string) string {
-	return `(?is)(?:^|[^\pL\pN_])` + text + `(?:[^\pL\pN_]|$)`
+	return `(?i)(?:^|[^\pL\pN_])` + text + `(?:[^\pL\pN_]|$)`
 }
