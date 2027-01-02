@@ -219,7 +219,7 @@ func (st *syncStream) deliver(ctx context.Context, s *slidingRoutes, sess Sessio
 		return err
 	}
 	st.claimed = true
-	if err := st.open(ctx, s, sess); err != nil {
+	if err := st.open(ctx, s, sess, p.delivery.oldStream != uuid.Nil); err != nil {
 		return err
 	}
 	news = news || p.extensions[presenceExtension] != nil
@@ -235,14 +235,17 @@ func (st *syncStream) deliver(ctx context.Context, s *slidingRoutes, sess Sessio
 	return st.event("sync", st.pos, page)
 }
 
-// open starts the response once the opening has claimed the record, and wakes the actor's syncs, so that an older
-// stream of the connection, on any Core, finds the record taken and closes.
-func (st *syncStream) open(ctx context.Context, s *slidingRoutes, sess Session) error {
+// open starts the response once the opening has claimed the record. An opening that took the record from another
+// stream wakes the actor's syncs, so that the older stream, on any Core, finds the record taken and closes. After a
+// catch-up or a released stream the record names no stream, and the actor's other syncs need no step.
+func (st *syncStream) open(ctx context.Context, s *slidingRoutes, sess Session, replaced bool) error {
 	if st.started {
 		return nil
 	}
-	if err := s.Deliveries.WakeActorSyncs(ctx, sess.ActorID); err != nil {
-		return err
+	if replaced {
+		if err := s.Deliveries.WakeActorSyncs(ctx, sess.ActorID); err != nil {
+			return err
+		}
 	}
 	header := st.w.Header()
 	header.Set("Content-Type", "text/event-stream")

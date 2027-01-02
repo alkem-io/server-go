@@ -81,7 +81,7 @@ func (s *Store) ReleaseMatrixDeliveryStream(ctx context.Context, key, stream uui
 }
 
 // WakeActorSyncs wakes every waiting sync and stream of the actor, on every Core, once committed (#22): a stream that
-// opened or was changed, or a sign-out the actor's streams must see at once.
+// took another stream's connection or was changed, or a sign-out the actor's streams must see at once.
 func (s *Store) WakeActorSyncs(ctx context.Context, actor uuid.UUID) error {
 	return mapErr(s.source.PlatformWrite(ctx, s.transactionBound, func(ctx context.Context, view *pgscope.View) error {
 		return s.BindView(view).q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{

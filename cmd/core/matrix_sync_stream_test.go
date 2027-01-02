@@ -167,6 +167,22 @@ func (c *snapshotCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 
 func (*snapshotCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// settledSnapshots waits until no snapshot read has come for a while, and returns how many there were.
+func (s *streamTestStack) settledSnapshots(t *testing.T) int32 {
+	t.Helper()
+	var snapshots int32
+	settled := 0
+	require.Eventually(t, func() bool {
+		now := s.snapshots.reads.Load()
+		if now != snapshots {
+			snapshots, settled = now, 0
+		}
+		settled++
+		return settled > 10
+	}, 3*time.Second, 30*time.Millisecond)
+	return snapshots
+}
+
 type streamTestStack struct {
 	matrixMediaStack
 	f              *producerFixture
@@ -317,16 +333,7 @@ func TestMatrixSyncStreamSendsEachChangeOnce(t *testing.T) {
 	require.Contains(t, string(markers.Data), "m.receipt")
 	require.NotContains(t, string(markers.Data), "only once", "the message is not sent again")
 
-	var snapshots int32
-	settled := 0
-	require.Eventually(t, func() bool { // the markers' wakes are read and answered before the typist starts
-		now := s.snapshots.reads.Load()
-		if now != snapshots {
-			snapshots, settled = now, 0
-		}
-		settled++
-		return settled > 10
-	}, 3*time.Second, 30*time.Millisecond)
+	snapshots := s.settledSnapshots(t) // the markers' wakes are read and answered before the typist starts
 	typing := "/_matrix/client/v3/rooms/" + url.PathEscape(s.ids.Room(s.room)) + "/typing/" + url.PathEscape(s.ids.User(s.writer))
 	s.call(t, s.core, http.MethodPut, typing, "uploader", "application/json", []byte(`{"typing":true,"timeout":1500}`), http.StatusOK)
 	typist := stream.next(t, time.Second)
@@ -341,8 +348,8 @@ func TestMatrixSyncStreamSendsEachChangeOnce(t *testing.T) {
 	require.Equal(t, snapshots, s.snapshots.reads.Load(), "a typist and its expiry read no snapshot")
 }
 
-// One connection has one record and one stream (#22). A stream opened for the connection on the other Core takes it over,
-// and the older stream closes without a word; a live change reaches the stream that holds the connection, and one no
+// One connection has one record and one stream (#22). An opening after a catch-up wakes no other stream of the actor. A
+// stream opened for the connection on the other Core takes it over, and the older stream closes without a word at once; a live change reaches the stream that holds the connection, and one no
 // stream holds answers 404. An expired record resets its stream, and a fresh catch-up on the same connection, before any
 // sweep, starts over in the same record.
 func TestMatrixSyncStreamKeepsOneRecordAndOneStreamPerConnection(t *testing.T) {
@@ -353,6 +360,12 @@ func TestMatrixSyncStreamKeepsOneRecordAndOneStreamPerConnection(t *testing.T) {
 	body := `{"conn_id":"tab-1","lists":{"chats":{"ranges":[[0,0]],"timeline_limit":1}}}`
 	older := openSyncStream(t, s.server.URL, bearer("alice"), body, s.catchUp(t, "alice", body), "")
 	opening := older.next(t, time.Second)
+	quiet := s.settledSnapshots(t)
+	besideBody := strings.Replace(body, "tab-1", "tab-3", 1)
+	beside := openSyncStream(t, s.server.URL, bearer("alice"), besideBody, s.catchUp(t, "alice", besideBody), "")
+	beside.next(t, time.Second)
+	require.Equal(t, quiet+2, s.settledSnapshots(t), "a catch-up and its opening read a snapshot each and wake no other stream")
+	beside.cancel()
 	newer := openSyncStream(t, replica.URL, bearer("alice"), body, "", opening.ID)
 	newer.next(t, time.Second)
 	older.closes(t, "the older stream is replaced")
