@@ -160,7 +160,8 @@ type postBlueprintChoiceSet struct {
 }
 
 type postBlueprint struct {
-	Nodes []struct {
+	responsePolicy postResponseDefinition
+	Nodes          []struct {
 		Profile struct {
 			Name                 *string `json:"display_name"`
 			Tagline, Description *string
@@ -498,7 +499,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 	if err != nil {
 		return body, plan, decl, err
 	}
-	if err := validateBlueprintCarriers(ctx, r.Schemas(), normalized.Blueprint, false, source != nil); err != nil {
+	if err := validateBlueprintCarriers(ctx, r.Schemas(), normalized.Blueprint, false, source != nil, &body.responsePolicy); err != nil {
 		return body, plan, decl, err
 	}
 	if source == nil && !embedded {
@@ -531,19 +532,19 @@ func newPost(schemas *kind.Schemas, publish *bool, parent *PostCreationParent, b
 	node := body.Nodes[0]
 	post := SpaceBodyPost{
 		Kind: data.Kind, SortOrder: order, Settings: node.Data.Settings, BoardFraming: data.BoardFraming,
-		ResponsePolicy: node.Data.ResponsePolicy, ResponseDefaults: node.Data.ResponseDefaults,
-		Schedule: node.Data.EventWrite, OccurredAt: time.Now().UTC(), DueAt: node.Data.DueAt,
+		ResponseDefaults: node.Data.ResponseDefaults,
+		Schedule:         node.Data.EventWrite, OccurredAt: time.Now().UTC(), DueAt: node.Data.DueAt,
 		Draft: publish != nil && !*publish && parent.AuthoringScope == nil, CommentsEnabled: node.Data.CommentsEnabled,
 	}
 	if err := normalizeNewPost(schemas, &post); err != nil {
 		return post, nil, err
 	}
 	framing := cmp.Or(post.BoardFraming, post.Kind)
-	allowed, policy, audience, err := normalizePostResponseDefinition(schemas, post.Kind, framing, data.AllowedResponseTypes, data.ResponseKind, post.ResponsePolicy, true, copied)
+	policy, audience, err := body.responsePolicy.store(framing, true, copied)
 	if err != nil {
 		return post, nil, err
 	}
-	post.AllowedResponseTypes = allowed
+	post.AllowedResponseTypes = body.responsePolicy.allowed
 	post.ResponsePolicy = policy
 	if post.CommentsEnabled == nil && parent.Type == "post" {
 		var settings struct {
@@ -747,44 +748,30 @@ func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, a
 	return nil
 }
 
-func splitResponseAudience(postKind string, raw json.RawMessage, requireFormAudience, openCopiedForm bool) (*string, json.RawMessage, error) {
-	var policy map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &policy); err != nil {
-		return nil, nil, err
-	}
+func splitResponseAudience(framing string, policy map[string]any, requireFormAudience, openCopiedForm bool) (*string, error) {
 	read, present := policy["read"]
 	if !present {
-		if requireFormAudience && postKind == "form" {
-			return nil, nil, invalidCarrier("form reader audience", domain.ErrInvalid)
+		if requireFormAudience && framing == "form" {
+			return nil, invalidCarrier("form reader audience", domain.ErrInvalid)
 		}
-		return nil, raw, nil
+		return nil, nil
 	}
-	if postKind != "form" {
-		return nil, nil, domain.ErrInvalid
-	}
-	var value string
-	if err := json.Unmarshal(read, &value); err != nil {
-		return nil, nil, err
-	}
+	value, _ := read.(string)
 	audience, ok := map[string]string{"all": "member", "admins": "admin", "own": ""}[value]
-	if !ok {
-		return nil, nil, domain.ErrInvalid
+	if framing != "form" || !ok {
+		return nil, domain.ErrInvalid
 	}
 	delete(policy, "read")
 	if openCopiedForm {
-		policy["accept_new"] = json.RawMessage("true")
+		policy["accept_new"] = true
 	}
-	stored, err := json.Marshal(policy)
-	return &audience, stored, err
+	return &audience, nil
 }
 
 func normalizeNewPost(schemas *kind.Schemas, p *SpaceBodyPost) error {
 	var err error
 	if len(p.Settings) == 0 {
 		p.Settings = json.RawMessage("{}")
-	}
-	if len(p.ResponsePolicy) == 0 {
-		p.ResponsePolicy = json.RawMessage("{}")
 	}
 	if p.Settings, err = schemas.Normalize("post_kind", cmp.Or(p.BoardFraming, p.Kind), p.Settings); err != nil {
 		return invalidCarrier("post settings", err)

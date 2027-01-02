@@ -109,29 +109,8 @@ func overlayPostDefinition(source, supplied json.RawMessage) (json.RawMessage, e
 		return nil, err
 	}
 	if selected != nil {
-		framing := cmp.Or(definition.BoardFraming, definition.Kind)
-		original, err := normalizePostResponseTypes(definition.Kind, framing, definition.AllowedResponseTypes, definition.ResponseKind, definition.ResponsePolicy)
-		if err != nil {
+		if err := overlayPostResponses(definition, data, patch, selected); err != nil {
 			return nil, err
-		}
-		if slices.ContainsFunc(selected, func(t string) bool { return !slices.Contains(original, t) }) {
-			return nil, errPostResponseKind
-		}
-		data["allowed_response_types"], data["response_kind"] = patch["allowed_response_types"], patch["response_kind"]
-		delete(patch, "allowed_response_types")
-		delete(patch, "response_kind")
-		data["response_policy"], err = narrowPostDocumentPolicy(framing, selected, definition.ResponsePolicy)
-		if err != nil {
-			return nil, err
-		}
-		if policy := patch["response_policy"]; len(policy) != 0 {
-			if _, err := normalizePostResponseTypes(definition.Kind, framing, selected, nil, policy); err != nil {
-				return nil, err
-			}
-			patch["response_policy"], err = narrowPostDocumentPolicy(framing, selected, policy)
-			if err != nil {
-				return nil, err
-			}
 		}
 	}
 	if raw := patch["settings"]; definition.Kind == "task_board" && raw != nil && string(raw) != "null" {
@@ -155,4 +134,48 @@ func overlayPostDefinition(source, supplied json.RawMessage) (json.RawMessage, e
 		}
 	}
 	return json.Marshal(data)
+}
+
+func overlayPostResponses(definition creationPostData, data, patch map[string]json.RawMessage, selected []string) error {
+	framing := cmp.Or(definition.BoardFraming, definition.Kind)
+	originalPolicy, err := decodePostResponseDefinition(framing, definition.ResponsePolicy)
+	if err != nil {
+		return err
+	}
+	original, err := normalizePostResponseTypes(definition.Kind, definition.AllowedResponseTypes, definition.ResponseKind, originalPolicy.documents)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(selected, func(t string) bool { return !slices.Contains(original, t) }) {
+		return errPostResponseKind
+	}
+	data["allowed_response_types"], data["response_kind"] = patch["allowed_response_types"], patch["response_kind"]
+	delete(patch, "allowed_response_types")
+	delete(patch, "response_kind")
+	data["response_policy"], err = originalPolicy.overlayPolicy(selected, definition.ResponsePolicy)
+	if err != nil {
+		return err
+	}
+	if raw := patch["response_policy"]; len(raw) != 0 {
+		policy, err := decodePostResponseDefinition(framing, raw)
+		if err != nil {
+			return err
+		}
+		if _, err := normalizePostResponseTypes(definition.Kind, selected, nil, policy.documents); err != nil {
+			return err
+		}
+		patch["response_policy"], err = policy.overlayPolicy(selected, raw)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *postResponseDefinition) overlayPolicy(allowed []string, original json.RawMessage) (json.RawMessage, error) {
+	if len(d.documents) == 0 {
+		return original, nil
+	}
+	d.narrow(allowed)
+	return json.Marshal(d.base)
 }

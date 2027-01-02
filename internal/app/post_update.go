@@ -417,36 +417,11 @@ func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationReposi
 	if !state.Authoring && !slices.Equal(allowed, state.AllowedResponseTypes) {
 		return errPostImmutableResponses
 	}
-	current := state.ResponsePolicy
-	if input.replaceResponse {
-		current = nil
-	}
-	policy, err := mergePostSetting(current, input.ResponsePolicy)
+	definition, err := resolvePostPolicyEdit(s.Schemas, state, input, framing, selected, allowed)
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(policy)
-	if err != nil {
-		return err
-	}
-	// A list-only edit can drop the stored Office restriction along with Office admission.
-	if selected != nil && !input.replaceResponse && !slices.Contains(selected, "collabora_document") {
-		patch, err := json.Marshal(input.ResponsePolicy)
-		if err != nil {
-			return err
-		}
-		explicit, err := responseDocumentTypes(framing, patch)
-		if err != nil {
-			return err
-		}
-		if len(explicit) == 0 {
-			raw, err = narrowPostDocumentPolicy(framing, selected, raw)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	allowed, stored, audience, err := normalizePostResponseDefinition(s.Schemas, state.Kind, framing, allowed, input.legacyResponseKind, raw, input.replaceResponse, false)
+	stored, audience, err := definition.store(framing, input.replaceResponse, false)
 	if err != nil {
 		return err
 	}
@@ -454,9 +429,8 @@ func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationReposi
 	if err != nil {
 		return err
 	}
-	currentOrdinary := PostOrdinarySettings(framing, stored)
-	restriction, _ := responseDocumentTypes(framing, stored)
-	subsetChanged := !slices.Equal(previous, restriction)
+	allowed = definition.allowed
+	subsetChanged := !slices.Equal(previous, definition.documents)
 	if !state.Authoring && subsetChanged {
 		return errPostImmutableResponses
 	}
@@ -465,12 +439,51 @@ func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationReposi
 		input.AllowedResponseTypes = allowed
 	}
 	if input.AllowedResponseTypes != nil || subsetChanged {
-		input.responseDocumentPolicy = &PostDocumentPolicy{ResponseTypes: allowed, ResponsePolicy: currentOrdinary}
+		input.responseDocumentPolicy = &PostDocumentPolicy{ResponseTypes: allowed, ResponsePolicy: PostOrdinarySettings(framing, stored)}
 	}
 	if audience != nil {
 		return r.ReaderAudience(ctx, state.ID, *audience)
 	}
 	return nil
+}
+
+func resolvePostPolicyEdit(schemas *kind.Schemas, state *PostWriteState, input *UpdatePostInput, framing string, selected, allowed []string) (postResponseDefinition, error) {
+	current := state.ResponsePolicy
+	if input.replaceResponse {
+		current = nil
+	}
+	policy, err := mergePostSetting(current, input.ResponsePolicy)
+	if err != nil {
+		return postResponseDefinition{}, err
+	}
+	// The patch is map[string]any at the public boundary. Marshal its merged values
+	// to JSON once so the schema sees JSON arrays and numbers, including typed inputs.
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		return postResponseDefinition{}, err
+	}
+	definition, err := decodePostResponseDefinition(framing, raw)
+	if err != nil {
+		return postResponseDefinition{}, err
+	}
+	// A list-only edit can drop the stored Office restriction along with Office admission.
+	if selected != nil && !input.replaceResponse && !slices.Contains(selected, "collabora_document") {
+		patch, err := json.Marshal(input.ResponsePolicy)
+		if err != nil {
+			return postResponseDefinition{}, err
+		}
+		explicit, err := decodePostResponseDefinition(framing, patch)
+		if err != nil {
+			return postResponseDefinition{}, err
+		}
+		if len(explicit.documents) == 0 {
+			definition.narrow(selected)
+		}
+	}
+	if err := definition.normalize(schemas, state.Kind, framing, allowed, input.legacyResponseKind); err != nil {
+		return postResponseDefinition{}, err
+	}
+	return definition, nil
 }
 
 func mergePostSetting(stored json.RawMessage, patch map[string]any) (map[string]any, error) {

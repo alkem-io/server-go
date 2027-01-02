@@ -54,10 +54,10 @@ type creationPostData struct {
 
 // ValidateBlueprintCarriers checks stored carrier shapes for every node, independently of the root type.
 func ValidateBlueprintCarriers(ctx context.Context, tx Transaction, blueprint json.RawMessage) error {
-	return validateBlueprintCarriers(ctx, tx.PostCreation().Schemas(), blueprint, false, false)
+	return validateBlueprintCarriers(ctx, tx.PostCreation().Schemas(), blueprint, false, false, nil)
 }
 
-func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw json.RawMessage, input, copied bool) error {
+func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw json.RawMessage, input, copied bool, rootPost *postResponseDefinition) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -71,8 +71,12 @@ func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw j
 	}
 	for _, node := range envelope.Nodes {
 		if node.Type == "post" {
-			if err := validateCreationPostData(schemas, node.Data, copied); err != nil {
+			policy, err := validateCreationPostData(schemas, node.Data, copied)
+			if err != nil {
 				return err
+			}
+			if rootPost != nil && node.Key == envelope.Root {
+				*rootPost = policy
 			}
 		}
 		for _, attribute := range node.Attributes {
@@ -88,16 +92,16 @@ func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw j
 	return validateCreationChoiceSets(schemas, envelope.ChoiceSets)
 }
 
-func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage, copied bool) error {
+func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage, copied bool) (postResponseDefinition, error) {
 	var data creationPostData
 	if json.Unmarshal(raw, &data) != nil {
-		return domain.ErrInvalid
+		return postResponseDefinition{}, domain.ErrInvalid
 	}
 	if len(data.Settings) == 0 {
 		data.Settings = json.RawMessage("{}")
 	}
 	if err := schemas.Validate("post_kind", cmp.Or(data.BoardFraming, data.Kind), data.Settings); err != nil {
-		return invalidCarrier("post settings", err)
+		return postResponseDefinition{}, invalidCarrier("post settings", err)
 	}
 	if len(data.ResponseDefaults) > 0 && string(data.ResponseDefaults) != "null" {
 		defaults := data.ResponseDefaults
@@ -109,20 +113,16 @@ func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage, copied
 			defaults, _ = json.Marshal(form)
 		}
 		if err := kind.ValidatePostResponseDefaults(schemas, cmp.Or(data.BoardFraming, data.Kind), defaults); err != nil {
-			return invalidResponseDefaults(err)
+			return postResponseDefinition{}, invalidResponseDefaults(err)
 		}
 	}
-	if len(data.ResponsePolicy) == 0 {
-		data.ResponsePolicy = json.RawMessage("{}")
-	}
 	framing := cmp.Or(data.BoardFraming, data.Kind)
-	if _, err := normalizePostResponseTypes(data.Kind, framing, data.AllowedResponseTypes, data.ResponseKind, data.ResponsePolicy); err != nil {
-		return err
+	policy, err := decodePostResponseDefinition(framing, data.ResponsePolicy)
+	if err != nil {
+		return policy, err
 	}
-	if _, err := normalizeResponsePolicy(schemas, framing, data.ResponsePolicy); err != nil {
-		return invalidCarrier("response policy", err)
-	}
-	return nil
+	err = policy.normalize(schemas, data.Kind, framing, data.AllowedResponseTypes, data.ResponseKind)
+	return policy, err
 }
 
 func validateCreationChoiceSets(schemas *kind.Schemas, choiceSets []creationChoiceSet) error {

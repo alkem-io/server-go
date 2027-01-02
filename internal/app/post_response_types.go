@@ -1,9 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"slices"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/kind"
@@ -86,33 +89,46 @@ func decodeResponseTypeSelection(value any) ([]string, error) {
 	return selected, nil
 }
 
-func normalizePostResponseDefinition(schemas *kind.Schemas, postKind, framing string, allowed []string, legacy *string, raw json.RawMessage, requireAudience, openCopiedForm bool) ([]string, json.RawMessage, *string, error) {
-	allowed, err := normalizePostResponseTypes(postKind, framing, allowed, legacy, raw)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	raw, err = normalizeResponsePolicy(schemas, framing, raw)
-	if err != nil {
-		return nil, nil, nil, invalidCarrier("response policy", err)
-	}
-	raw, err = narrowPostDocumentPolicy(framing, allowed, raw)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	audience, policy, err := splitResponseAudience(framing, raw, requireAudience, openCopiedForm)
-	return allowed, policy, audience, err
+type postResponseDefinition struct {
+	base, ordinary     map[string]any
+	documents, allowed []string
 }
 
-func normalizePostResponseTypes(postKind, framing string, allowed []string, legacy *string, policy json.RawMessage) ([]string, error) {
-	documents, err := responseDocumentTypes(framing, policy)
+func decodePostResponseDefinition(framing string, raw json.RawMessage) (postResponseDefinition, error) {
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	base, ok := value.(map[string]any)
+	if err != nil || !ok && value != nil {
+		return postResponseDefinition{}, errPostDocumentType
+	}
+	ordinary, err := postOrdinaryPolicy(framing, base)
 	if err != nil {
-		return nil, err
+		return postResponseDefinition{}, err
 	}
-	var documentChoices []string
-	for _, doc := range documents {
-		documentChoices = append(documentChoices, postDocumentResponseType(doc))
+	documents, err := documentTypesFromPolicy(ordinary)
+	return postResponseDefinition{base: base, ordinary: ordinary, documents: documents}, err
+}
+
+func (d *postResponseDefinition) normalize(schemas *kind.Schemas, postKind, framing string, allowed []string, legacy *string) error {
+	var err error
+	d.allowed, err = normalizePostResponseTypes(postKind, allowed, legacy, d.documents)
+	if err != nil {
+		return err
 	}
-	allowed, err = compatibleResponseTypes(postKind, allowed, legacy, documentChoices)
+	if err := d.validatePolicy(schemas, framing); err != nil {
+		return invalidCarrier("response policy", err)
+	}
+	return nil
+}
+
+func normalizePostResponseTypes(postKind string, allowed []string, legacy *string, documents []string) ([]string, error) {
+	documentChoices := make([]string, len(documents))
+	for i, doc := range documents {
+		documentChoices[i] = postDocumentResponseType(doc)
+	}
+	allowed, err := compatibleResponseTypes(postKind, allowed, legacy, documentChoices)
 	if err != nil {
 		return nil, err
 	}
@@ -207,46 +223,40 @@ func PostOrdinarySettings(framing string, raw json.RawMessage) json.RawMessage {
 	return fields.Ordinary
 }
 
-func normalizeResponsePolicy(schemas *kind.Schemas, framing string, raw json.RawMessage) (json.RawMessage, error) {
-	var policies map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &policies); err != nil {
-		return nil, err
+func (d *postResponseDefinition) validatePolicy(schemas *kind.Schemas, framing string) error {
+	if _, present := d.base["allowed_document_types"]; framing == "form" && present {
+		return errPostDocumentType
 	}
-	if framing == "form" && policies["allowed_document_types"] != nil {
-		return nil, errPostDocumentType
+	ordinary, present := d.base["ordinary"]
+	if present && framing != "form" {
+		return domain.ErrInvalid
 	}
-	ordinary, present := policies["ordinary"]
-	if !present {
-		return schemas.Normalize("entity_type", "post.response_policy", raw)
+	delete(d.base, "ordinary")
+	var value any
+	if d.base != nil {
+		value = d.base
 	}
-	if framing != "form" {
-		return nil, domain.ErrInvalid
+	if err := schemas.NormalizeValue("entity_type", "post.response_policy", value); err != nil || !present {
+		return err
 	}
-	delete(policies, "ordinary")
-	base, err := json.Marshal(policies)
+	if err := schemas.NormalizeValue("entity_type", "post.response_policy", ordinary); err != nil {
+		return err
+	}
+	if _, present := d.ordinary["read"]; present {
+		return domain.ErrInvalid
+	}
+	d.base["ordinary"] = ordinary
+	return nil
+}
+
+func (d *postResponseDefinition) store(framing string, requireAudience, openCopiedForm bool) (json.RawMessage, *string, error) {
+	d.narrow(d.allowed)
+	audience, err := splitResponseAudience(framing, d.base, requireAudience, openCopiedForm)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	base, err = schemas.Normalize("entity_type", "post.response_policy", base)
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(base, &policies); err != nil {
-		return nil, err
-	}
-	ordinary, err = schemas.Normalize("entity_type", "post.response_policy", ordinary)
-	if err != nil {
-		return nil, err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(ordinary, &fields); err != nil {
-		return nil, err
-	}
-	if fields["read"] != nil {
-		return nil, domain.ErrInvalid
-	}
-	policies["ordinary"] = ordinary
-	return json.Marshal(policies)
+	raw, err := json.Marshal(d.base)
+	return raw, audience, err
 }
 
 func AdmitPostResponseDocument(allowed []string, policy json.RawMessage, docType string) error {
@@ -263,35 +273,39 @@ func AdmitPostResponseDocument(allowed []string, policy json.RawMessage, docType
 	return nil
 }
 
-func narrowPostDocumentPolicy(framing string, allowed []string, raw json.RawMessage) (json.RawMessage, error) {
-	policy, ordinary, err := decodePostResponsePolicy(framing, raw)
-	if err != nil {
-		return raw, err
+func (d *postResponseDefinition) narrow(allowed []string) {
+	if len(d.documents) == 0 {
+		return
 	}
-	documents, err := documentTypesFromPolicy(ordinary)
-	if err != nil || len(documents) == 0 {
-		return raw, err
-	}
-	office := slices.DeleteFunc(documents, func(doc string) bool { return !slices.Contains(officeResponseTypes, doc) })
+	office := slices.DeleteFunc(d.documents, func(doc string) bool { return !slices.Contains(officeResponseTypes, doc) })
 	// Omit the canonical full group. A restriction or a different full order changes the legacy projection.
 	if len(office) == 0 || slices.Equal(office, officeResponseTypes) || !slices.Contains(allowed, "collabora_document") {
-		delete(ordinary, "allowed_document_types")
+		delete(d.ordinary, "allowed_document_types")
+		d.documents = nil
 	} else {
-		ordinary["allowed_document_types"] = office
+		d.ordinary["allowed_document_types"] = office
+		d.documents = office
 	}
-	return json.Marshal(policy)
 }
 
 func decodePostResponsePolicy(framing string, raw json.RawMessage) (policy, ordinary map[string]any, err error) {
 	policy, err = mergePostSetting(raw, nil)
-	if err != nil || framing != "form" {
-		return policy, policy, err
+	if err != nil {
+		return nil, nil, err
+	}
+	ordinary, err = postOrdinaryPolicy(framing, policy)
+	return policy, ordinary, err
+}
+
+func postOrdinaryPolicy(framing string, policy map[string]any) (map[string]any, error) {
+	if framing != "form" {
+		return policy, nil
 	}
 	ordinary, ok := policy["ordinary"].(map[string]any)
 	if !ok && policy["ordinary"] != nil {
-		return nil, nil, errPostDocumentType
+		return nil, errPostDocumentType
 	}
-	return policy, ordinary, nil
+	return ordinary, nil
 }
 
 // postLegacyDocumentTypes projects the old subtype list from the ordinary list and its Office restriction.
