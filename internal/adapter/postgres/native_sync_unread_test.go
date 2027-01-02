@@ -111,7 +111,11 @@ func TestMatrixClassicUnreadUsesCurrentRoomAndThreadReceipts(t *testing.T) {
 	mark(viewer, "m.read.private", whole, "{}")
 	mark(viewer, "m.read", main, `{"thread_id":"main"}`)
 	threadBody := fmt.Sprintf(`{"thread_id":%q}`, matrixclient.Event(rootA))
+	trace.names = nil
 	mark(viewer, "m.read.private", thread, threadBody)
+	// A thread receipt is one marker statement, placement included, beside the session's identity and the D1 outbox row.
+	require.Equal(t, []string{"raw SQL", "SetMessageIdentity", "NativeMessageIdentityMatches", "WriteMatrixReadMarker",
+		"StampOutboxAuthoring", "InsertOutbox"}, trace.names, "no placement or ancestor read of its own")
 	mark(viewer, "m.read", whole, threadBody)
 	mark(other, "m.read.private", latest, "{}")
 	request(viewer, http.MethodPost, roomPath+"/read_markers", fmt.Sprintf(`{"m.fully_read":%q}`, matrixclient.Event(latest)), http.StatusOK)
@@ -131,6 +135,7 @@ func TestMatrixClassicUnreadUsesCurrentRoomAndThreadReceipts(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(out.Body.Bytes(), &body))
 		require.Equal(t, 1, countReadQuery(trace.names, "NativeSyncUnread"), "both readable rooms are one count query")
+		require.Zero(t, countReadQuery(trace.names, "PushRuleReaders"), "the count uses the rooms and tags the sync read, no reader read")
 		require.NotContains(t, body.Rooms.Join, ids.Room(hidden))
 		require.Contains(t, body.Rooms.Join, ids.Room(vacant))
 		require.Empty(t, body.Rooms.Join[ids.Room(vacant)])

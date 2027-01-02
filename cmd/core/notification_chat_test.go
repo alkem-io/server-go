@@ -649,6 +649,22 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		mute(quiet, true)
 	})
 
+	// A ring outside a direct or group room rings no one (#265).
+	t.Run("a_ring_outside_a_chat_rings_no_one", func(t *testing.T) {
+		forum := peekForumRoom(t, pool, sender)
+		caller := app.WithMessageIdentity(app.WithActor(ctx, app.ActorContext{Requester: sender, Effective: sender}),
+			app.MessageIdentity{DeviceID: "MUTE-SEND", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
+		_, err := store.WriteCallEvent(caller, app.CallEvent{Room: forum, Type: "org.matrix.msc4075.rtc.notification", Txn: "forum-ring",
+			Content:  json.RawMessage(fmt.Sprintf(`{"notification_type":"ring","m.mentions":{"user_ids":[%q]}}`, stack.ids.User(recipient))),
+			Mentions: &app.MessageMentions{ActorIDs: []uuid.UUID{recipient}}})
+		require.NoError(t, err, "a forum may carry a ring signal")
+		intake(forum)
+		var rung int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			WHERE o.aggregate_id=$1 AND d.purpose=$2`, forum, kind.ChatCallPurpose).Scan(&rung))
+		require.Zero(t, rung)
+	})
+
 	// Keywords and the account toggles are standard push rules (#375, seed decision 2026-12-29): a keyword alerts through
 	// a mentions-only room, a default rule turned off or changed to not notify stops its alerts, and the master rule stops
 	// every alert.
@@ -1020,6 +1036,24 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		_, prio = pushedAs("pusher-keyword", `{"msgtype":"m.text","body":"a foo"}`)
 		require.Equal(t, "high", prio, "the keyword highlights the push")
 		require.Equal(t, app.ConversationUnread{Notifications: counted.Notifications + 2, Highlights: counted.Highlights + 1}, groupUnread(), "and the count")
+		// A display name is matched literally, punctuation and all, by the push and the count alike.
+		_, err = pool.Exec(ctx, `UPDATE profile SET display_name='Dr. Who (ok)?' WHERE entity_id=$1`, recipient)
+		require.NoError(t, err)
+		counted = groupUnread()
+		_, prio = pushedAs("pusher-name-pattern", `{"msgtype":"m.text","body":"hello DrX Who (ok)!"}`)
+		require.Equal(t, "low", prio, "the name's dot is no wildcard")
+		_, prio = pushedAs("pusher-name-literal", `{"msgtype":"m.text","body":"hello Dr. Who (ok)?"}`)
+		require.Equal(t, "high", prio, "the name with its punctuation highlights")
+		require.Equal(t, app.ConversationUnread{Notifications: counted.Notifications + 2, Highlights: counted.Highlights + 1}, groupUnread(), "and the count")
+		_, err = pool.Exec(ctx, `UPDATE profile SET display_name=$2 WHERE entity_id=$1`, recipient, recipientName)
+		require.NoError(t, err)
+		// A keyword of wildcards alone matches an empty body, which is present, in the push and the count alike.
+		put("content/anything", `{"pattern":"*","actions":["notify",{"set_tweak":"highlight"}]}`)
+		counted = groupUnread()
+		_, prio = pushedAs("pusher-empty-body", `{"msgtype":"m.text","body":""}`)
+		require.Equal(t, "high", prio, "a wildcard keyword highlights an empty body")
+		require.Equal(t, app.ConversationUnread{Notifications: counted.Notifications + 1, Highlights: counted.Highlights + 1}, groupUnread(), "and the count")
+		stack.call(t, stack.core, http.MethodDelete, rules+"content/anything", "recipient", "", nil, http.StatusOK)
 		// An edit is judged by its own text, though a later edit lands before the intake reads it.
 		put("override/.m.rule.suppress_edits/enabled", `{"enabled":false}`)
 		edited := stack.send(t, otherGroup, "pusher-edited", plain, http.StatusOK)

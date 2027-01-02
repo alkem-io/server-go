@@ -352,6 +352,11 @@ func TestPushAppsShareOneAppleKeyEachOnItsOwnHostAndTopic(t *testing.T) {
 	}
 	transports, err := loadNotificationTransports(t.Context(), nil, providers, nil, matrixclient.MatrixIDs{Server: "alkemio.test"}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
+	// No sender's client sets a deadline of its own: each call has the user's 30 seconds alone (TestPushCallHasThirtySeconds).
+	require.Zero(t, transports.senders["apns"].client.Timeout)
+	for id := range providers.Apps {
+		require.Zero(t, transports.apps[id].send.client.Timeout, id)
+	}
 	room, event := uuid.New(), uuid.New()
 	message := app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/", Room: &room, Event: &event, Purpose: kind.ChatPusherPurpose}
 	client := alkemio.Client() // every test host serves the same certificate
@@ -365,6 +370,32 @@ func TestPushAppsShareOneAppleKeyEachOnItsOwnHostAndTopic(t *testing.T) {
 	}
 	require.ElementsMatch(t, want, got, "each app on its own host and topic")
 	require.Len(t, signed, 1, "every app of the key sends the key's one token")
+}
+
+// Each provider call has the user's 30 seconds, no less (the user's decision of 2026-12-30: "30 seconds per attempt, 3
+// resends, then give up.").
+func TestPushCallHasThirtySeconds(t *testing.T) {
+	t.Parallel()
+	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
+	left := make(chan time.Duration, 1)
+	transports := notificationTransports{store: store, blocksEmail: emptyTestEmailBlacklist, senders: testSenders(map[string]any{
+		"apns": func(ctx context.Context, _, _ string, _ json.RawMessage, _ app.PushMessage) error {
+			deadline, _ := ctx.Deadline()
+			left <- time.Until(deadline)
+			return nil
+		}})}
+	_, err := pool.Exec(ctx, `INSERT INTO push_subscription(user_id,transport_id,endpoint,status,last_active_at)
+	 SELECT $1,id,'thirty-token','active',now() FROM attribute_type WHERE namespace='push' AND name='transport.apns'`, recipient)
+	require.NoError(t, err)
+	row := app.NotificationDelivery{Recipient: &recipient, DestinationKey: recipient.String(), Purpose: "space_communication_updates",
+		Channel: "push", Payload: json.RawMessage(`{"title":"Update","body":"One push","url":"/"}`)}
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`,
+		recipient).Scan(&row.OutboxID))
+	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
+	 VALUES($1,$2,$3,'actor','push',$4)`, row.OutboxID, row.Purpose, recipient, row.Payload)
+	require.NoError(t, err)
+	require.NoError(t, transports.send(ctx, row))
+	require.InDelta(t, float64(30*time.Second), float64(<-left), float64(2*time.Second), "the call's deadline is 30 seconds away")
 }
 
 // A call whose outcome is unknown is sent again over a fresh connection, 4 calls in all, after which the push is given up
