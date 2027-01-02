@@ -36,7 +36,12 @@ func (p NotificationPurpose) EffectiveChannels(override map[string]*bool) map[st
 	return values
 }
 
+// ChannelEnabled is whether the purpose sends on the channel. A channel the purpose no longer has sends nothing, whatever
+// an earlier preference chose, so a digest window opened before it was removed ends empty (chat push digests, #450).
 func (p NotificationPurpose) ChannelEnabled(channel string, override *bool) bool {
+	if !slices.Contains(p.Channels, channel) {
+		return false
+	}
 	if override != nil && !slices.Contains(p.Locked, channel) {
 		return *override
 	}

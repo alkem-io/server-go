@@ -88,13 +88,13 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 }
 
 type notificationPurposePlan struct {
-	render       kind.NotificationRenderer
-	replaceKey   *uuid.UUID
-	push         *kind.ChatPush
-	decisions    map[uuid.UUID]kind.PushActions
-	excludePush  *uuid.UUID
-	supersededBy string
-	noEmail      bool
+	render      kind.NotificationRenderer
+	replaceKey  *uuid.UUID
+	push        *kind.ChatPush
+	decisions   map[uuid.UUID]kind.PushActions
+	excludePush *uuid.UUID
+	noEmail     bool
+	noPush      bool // a group chat's mention: the bell's alone
 	app.NotificationPurpose
 	Debounce        app.NotificationTimings `json:"debounce"`
 	ActorKinds      map[string][]string     `json:"channels_by_actor_kind"`
@@ -119,8 +119,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 		}
 		return nil, nil, fmt.Errorf("notification source %q has no purposes: %w", event.Kind, domain.ErrKindUnbound)
 	}
-	// A filter must name one of the source's purposes, but every purpose is still resolved:
-	// another purpose's immediate notice can supersede the filtered digest.
+	// A filter must name one of the source's purposes; every purpose is still resolved, as at intake, sharing one rule read.
 	if purposeFilter != "" && !slices.ContainsFunc(purposes, func(purpose sqlc.NotificationEventPurposesRow) bool {
 		return purpose.Name == purposeFilter
 	}) {
@@ -146,7 +145,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 		}
 		plan := notificationPurposePlan{render: render,
 			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, push: audience.Push, decisions: decisions,
-			supersededBy: audience.SupersededBy, noEmail: audience.NoEmail}
+			noEmail: audience.NoEmail, noPush: audience.NoPush}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
 		}
@@ -171,10 +170,10 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 // decision kept for the render. The recipients, the people the event mentions and those with a live pusher are sets.
 func (s *BoundStore) ruledRecipients(ctx context.Context, rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) ([]sqlc.NotificationRecipientDecisionsRow, error) {
 	var push *kind.ChatPush
-	pushersOnly := false
+	devicesOnly := false
 	for _, plan := range plans {
 		if plan.push != nil {
-			push, pushersOnly = plan.push, pushersOnly || plan.push.PushersOnly
+			push, devicesOnly = plan.push, devicesOnly || plan.push.DevicesOnly
 		}
 	}
 	seen := make(map[uuid.UUID]bool)
@@ -188,7 +187,7 @@ func (s *BoundStore) ruledRecipients(ctx context.Context, rows []sqlc.Notificati
 	if len(actors) == 0 {
 		return rows, nil
 	}
-	readers, notifies, pushers, err := s.ruleReads(ctx, push, actors, rooms, pushersOnly)
+	readers, notifies, devices, err := s.ruleReads(ctx, push, actors, rooms, devicesOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -207,13 +206,14 @@ func (s *BoundStore) ruledRecipients(ctx context.Context, rows []sqlc.Notificati
 	}
 	return slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool {
 		ruled := plans[row.PurposeID].push
-		return ruled != nil && (!decisions[row.RecipientID].Notify || ruled.PushersOnly && !pushers[row.RecipientID])
+		return ruled != nil && (!decisions[row.RecipientID].Notify || ruled.DevicesOnly && !devices[row.RecipientID])
 	}), nil
 }
 
 // ruleReads reads what the event's recipients' rules need: their rules and room levels, whether the sender may notify
-// the whole room when the event asks to, and who has a live pusher when a purpose reaches only them.
-func (s *BoundStore) ruleReads(ctx context.Context, push *kind.ChatPush, actors, rooms []uuid.UUID, pushersOnly bool) (map[[2]uuid.UUID]pushReader, map[[2]uuid.UUID]bool, map[uuid.UUID]bool, error) {
+// the whole room when the event asks to, and who has a live push registration (a Matrix pusher, for a receipt's counts)
+// when a purpose reaches only them.
+func (s *BoundStore) ruleReads(ctx context.Context, push *kind.ChatPush, actors, rooms []uuid.UUID, devicesOnly bool) (map[[2]uuid.UUID]pushReader, map[[2]uuid.UUID]bool, map[uuid.UUID]bool, error) {
 	var readers map[[2]uuid.UUID]pushReader
 	var err error
 	if !push.CountsOnly { // a receipt's counts go to every reader with a live pusher
@@ -223,15 +223,15 @@ func (s *BoundStore) ruleReads(ctx context.Context, push *kind.ChatPush, actors,
 	if err == nil && push.Event.AsksRoom() {
 		notifies, err = s.notifiersOf(ctx, map[[2]uuid.UUID]bool{{push.Room, push.Sender}: true}, map[uuid.UUID]bool{push.Room: push.Messaging})
 	}
-	pushers := map[uuid.UUID]bool{}
-	if err == nil && pushersOnly {
+	devices := map[uuid.UUID]bool{}
+	if err == nil && devicesOnly {
 		var live []uuid.UUID
-		live, err = s.q.ActorsWithPushers(ctx, actors)
+		live, err = s.q.ActorsWithPushDevices(ctx, sqlc.ActorsWithPushDevicesParams{Actors: actors, PushersOnly: push.CountsOnly})
 		for _, actor := range live {
-			pushers[actor] = true
+			devices[actor] = true
 		}
 	}
-	return readers, notifies, pushers, err
+	return readers, notifies, devices, err
 }
 
 func (s *BoundStore) notificationReads() kind.NotificationReads {
@@ -452,34 +452,13 @@ type notificationTarget struct {
 	channel string
 }
 
-// A digest target gives way only when the same recipient has an immediate
-// target on the same channel, after the shared preference and admission checks.
+// notificationTargets is each recipient's channels after the shared preference and admission checks.
 func notificationTargets(rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
 	var targets []notificationTarget
 	for _, row := range rows {
 		targets = plans[row.PurposeID].appendTargets(targets, row)
 	}
-	return preferImmediateNotices(targets, plans)
-}
-
-func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
-	if !slices.ContainsFunc(targets, func(t notificationTarget) bool { return plans[t.row.PurposeID].supersededBy != "" }) {
-		return targets
-	}
-	type key struct {
-		recipient        uuid.UUID
-		channel, purpose string
-	}
-	immediate := make(map[key]bool)
-	for _, target := range targets {
-		plan := plans[target.row.PurposeID]
-		if plan.render != nil && plan.Debounce[target.channel].Mode == "immediate" {
-			immediate[key{target.row.RecipientID, target.channel, target.row.Purpose}] = true
-		}
-	}
-	return slices.DeleteFunc(targets, func(target notificationTarget) bool {
-		return immediate[key{target.row.RecipientID, target.channel, plans[target.row.PurposeID].supersededBy}]
-	})
+	return targets
 }
 
 func (p notificationPurposePlan) appendTargets(targets []notificationTarget, row sqlc.NotificationRecipientDecisionsRow) []notificationTarget {
@@ -487,7 +466,7 @@ func (p notificationPurposePlan) appendTargets(targets []notificationTarget, row
 	overrides := map[string]*bool{"inapp": row.InApp, "email": row.Email, "push": row.Push}
 	for _, channel := range p.Channels {
 		if !p.ChannelEnabled(channel, overrides[channel]) || restricted && !slices.Contains(channels, channel) ||
-			channel == "push" && p.excludePush != nil && row.RecipientID == *p.excludePush ||
+			channel == "push" && (p.noPush || p.excludePush != nil && row.RecipientID == *p.excludePush) ||
 			channel == "email" && (p.noEmail || row.Address == nil || *row.Address == "") {
 			continue
 		}
@@ -777,7 +756,7 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	for i, room := range rooms {
 		ids[i], names[room.ID] = room.ID, room.Name
 	}
-	unread, err := s.readUnread(ctx, recipient, ids, roomKind == "group" && channel == "push")
+	unread, err := s.readUnread(ctx, recipient, ids)
 	result := make([]kind.NotificationUnreadRoom, 0, len(unread))
 	for _, id := range ids { // in the rooms' order
 		if count := unread[[2]uuid.UUID{id, uuid.Nil}]; count.Notifications > 0 {

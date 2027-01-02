@@ -66,10 +66,12 @@ func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
 	require.Equal(t, app.NotificationTiming{Quiet: 1200, Max: 3600}, byType["user_conversation_message_group"].Timing)
 	require.Equal(t, app.NotificationTiming{Quiet: 300}, byType["space_collaboration_callout_reaction"].Timing)
 	require.Zero(t, byType["post_published"].Timing)
-	require.ElementsMatch(t, []string{"email", "push"}, byType["user_conversation_message_direct"].Channels)
+	// A chat's digest is an e-mail only: each chat event is one push of its own (the user, 2027-01-02, #450).
+	for _, chat := range []string{"user_conversation_message_direct", "user_conversation_message_group"} {
+		require.Equal(t, []string{"email"}, byType[chat].Channels, chat)
+		require.Zero(t, byType[chat].Push, chat)
+	}
 	require.Zero(t, byType["user_conversation_message_direct"].InApp)
-	require.Equal(t, app.NotificationTiming{Quiet: 5, Max: 60}, byType["user_conversation_message_direct"].Push)
-	require.Equal(t, app.NotificationTiming{Quiet: 5, Max: 120}, byType["user_conversation_message_group"].Push)
 	require.Equal(t, []string{"email"}, byType["password_changed"].Locked)
 	require.Zero(t, byType["password_changed"].Push)
 	require.Equal(t, []string{"email"}, byType["second_factor_changed"].Locked)
@@ -85,7 +87,7 @@ func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
 	require.Equal(t, []string{"push"}, byType["user_conversation_call"].Channels)
 	require.Equal(t, []string{"push"}, byType["user_conversation_call"].Locked)
 	require.Zero(t, byType["user_conversation_call"].Push)
-	// A Matrix pusher's per-event push follows its owner's Matrix push rules, not the settings (#375).
+	// A chat event's push follows its owner's Matrix push rules, not the settings (#375, #450).
 	require.Equal(t, []string{"push"}, byType["user_conversation_event"].Channels)
 	require.Equal(t, []string{"push"}, byType["user_conversation_event"].Locked)
 	require.Zero(t, byType["user_conversation_event"].Push)

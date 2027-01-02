@@ -135,17 +135,17 @@ func TestFCMSendsHTTPV1AlertAndKeepsBindingOnNotFound(t *testing.T) {
 	}
 }
 
-// Android keeps one tray entry per tag, so a tagged push replaces the older unattended one.
+// Android keeps one tray entry per tag; a chat event's push is tagged by its event, so it replaces only its own entry.
 func TestFCMCarriesReplaceTagToAndroid(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 		body, err := io.ReadAll(request.Body)
 		assert.NoError(t, err)
-		assert.JSONEq(t, `{"message":{"token":"device-token","notification":{"title":"Team chat","body":"2 new messages"},"data":{"url":"https://example.test/?chat=room"},"android":{"notification":{"tag":"messaging-digest-group"}}}}`, string(body))
+		assert.JSONEq(t, `{"message":{"token":"device-token","notification":{"title":"Team chat","body":"Ann sent a message"},"data":{"url":"https://example.test/?chat=room"},"android":{"notification":{"tag":"0b6a3c1e-5d2f-4c4e-9f0a-7d1b2c3d4e5f"}}}}`, string(body))
 	}))
 	defer server.Close()
 	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"}))}
-	digest := json.RawMessage(`{"title":"Team chat","body":"2 new messages","url":"https://example.test/?chat=room","tag":"messaging-digest-group"}`)
-	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(digest)))
+	event := json.RawMessage(`{"title":"Team chat","body":"Ann sent a message","url":"https://example.test/?chat=room","tag":"0b6a3c1e-5d2f-4c4e-9f0a-7d1b2c3d4e5f"}`)
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(event)))
 }
 
 func TestFCMRefusedTokenExchangeBeforeProviderDispatch(t *testing.T) {
@@ -246,8 +246,8 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 	defer server.Close()
 	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", App: true,
 		Matrix: matrixclient.MatrixIDs{Server: "alkemio.test"}, Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"}))}
-	chat, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=x", Tag: "messaging-digest-direct",
-		Room: &room, Purpose: "user_conversation_message_direct"})
+	chat, _ := json.Marshal(app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/?chat=x", Tag: event.String(),
+		Room: &room, Event: &event, Purpose: "user_conversation_event"})
 	expired := time.Now().Add(-time.Minute).UnixMilli()
 	ring, _ := json.Marshal(app.PushMessage{URL: "/?chat=x", Room: &room, Event: &event, Caller: &caller,
 		Purpose: "user_conversation_call", Expires: &expired})
@@ -264,8 +264,8 @@ func TestFCMConfiguredAppCarriesRoomAndRingsCalls(t *testing.T) {
 	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, decoded(activity)))
 	require.Len(t, bodies, 3)
 	assert.JSONEq(t, `{"message":{"token":"device-token","android":{"priority":"high"},
-		"data":{"type":"message","purpose":"user_conversation_message_direct","room_id":"!`+room.String()+`:alkemio.test",
-		"tag":"messaging-digest-direct"}}}`, bodies[0])
+		"data":{"type":"message","purpose":"user_conversation_event","room_id":"!`+room.String()+`:alkemio.test",
+		"event_id":"$`+event.String()+`","tag":"`+event.String()+`"}}}`, bodies[0])
 	var call struct {
 		Message struct {
 			Android map[string]string `json:"android"`

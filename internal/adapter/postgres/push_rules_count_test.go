@@ -66,7 +66,7 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			return bound.countUnread(ctx, viewer, []uuid.UUID{room}, readers, byThread, false)
+			return bound.countUnread(ctx, viewer, []uuid.UUID{room}, readers, byThread)
 		})
 		require.NoError(t, err)
 		return counts
@@ -254,48 +254,6 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 		loneReaction := event("reaction", nil, ptr(event("replace", nil, &lone, `{"body":"edited root"}`)), `{"key":"+1"}`)
 		require.Equal(t, http.StatusOK, receipt(loneReaction, loneThread), "the root's edit's reaction ends its walk at the root")
 		settings(func(*kind.PushSettings) {})
-	})
-	t.Run("a group push digest leaves out a message its mention push covered", func(t *testing.T) {
-		room := create(viewer, member)
-		text(room, admin, "hello", nil)
-		var message uuid.UUID
-		at++
-		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
- SELECT $1,$2,id,$3,jsonb_build_object('body','hi Ada','mentions',jsonb_build_object('actors',jsonb_build_array($4::text)),
-  'refs','{"actors":[],"subjects":[]}'::jsonb) FROM attribute_type WHERE namespace='native' AND kind='message' AND name='text' RETURNING id`,
-			room, at, admin, viewer).Scan(&message))
-		digest := func(coverMentions bool) int64 {
-			t.Helper()
-			counts, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[[2]uuid.UUID]unreadCount, error) {
-				return bound.readUnread(ctx, viewer, []uuid.UUID{room}, coverMentions)
-			})
-			require.NoError(t, err)
-			return counts[[2]uuid.UUID{room, uuid.Nil}].Notifications
-		}
-		require.Equal(t, int64(2), digest(true))
-		for _, pushed := range []struct {
-			state, outcome, age string
-			covers              bool
-		}{
-			{"sending", "", "0", true}, {"sent", "", "0", true}, {"sent_unknown", "outcome_unknown", "0", true},
-			{"dead_letter", "outcome_unknown", "0", true}, {"dead_letter", "exhausted", "0", false},
-			{"suppressed", "endpoint_gone", "0", false}, {"sent", "", "8", false},
-		} {
-			_, err := pool.Exec(ctx, `WITH source AS (INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,
-			 jsonb_build_object('message_id',$2::text)) RETURNING id)
-			 INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,state,outcome,attempts,created_at)
-			 SELECT id,'mention',$3,'actor','push',$4,NULLIF($5,''),1,now()-make_interval(days=>$6::int) FROM source`,
-				room, message, viewer, pushed.state, pushed.outcome, pushed.age)
-			require.NoError(t, err)
-			want := int64(2)
-			if pushed.covers {
-				want = 1
-			}
-			require.Equal(t, want, digest(true), "%s %s %s days old", pushed.state, pushed.outcome, pushed.age)
-			require.Equal(t, int64(2), digest(false), "the e-mail digest, a sync and the gateway count it whatever its push")
-			_, err = pool.Exec(ctx, `DELETE FROM notification_delivery WHERE recipient_id=$1 AND purpose='mention'`, viewer)
-			require.NoError(t, err)
-		}
 	})
 	t.Run("a group of two matches the one-to-one rule", func(t *testing.T) {
 		pair, three := create(viewer), create(viewer, member)

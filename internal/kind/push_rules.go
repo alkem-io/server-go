@@ -58,10 +58,11 @@ type PushSettings struct {
 	Actions map[string]json.RawMessage `json:"actions,omitempty"`
 }
 
-// PushActions is what a rule's actions say.
+// PushActions is what a rule's actions say, and whether the rule that decided is a mention rule (a named or authorized
+// room mention, or a legacy body mention), which labels the event's push as the mention it is.
 type PushActions struct {
-	Notify, Highlight bool
-	Sound             string
+	Notify, Highlight, Mention bool
+	Sound                      string
 }
 
 var ErrPushActions = errors.New("invalid push rule actions")
@@ -141,6 +142,7 @@ type pushRule struct {
 	pattern    *regexp.Regexp // a content rule's, against the body
 	actions    PushActions
 	legacy     bool // a body mention rule, skipped when the event carries m.mentions
+	mention    bool // a mention rule
 }
 
 type pushCondition struct {
@@ -150,7 +152,9 @@ type pushCondition struct {
 	glob          *regexp.Regexp
 }
 
-var legacyMentionRules = map[string]bool{".m.rule.contains_display_name": true, ".m.rule.contains_user_name": true, ".m.rule.roomnotif": true}
+// mentionRules is the default mention rules, true for a legacy body rule.
+var mentionRules = map[string]bool{".m.rule.is_user_mention": false, ".m.rule.is_room_mention": false,
+	".m.rule.contains_display_name": true, ".m.rule.contains_user_name": true, ".m.rule.roomnotif": true}
 
 // ordered is the person's global ruleset before the room rules go in: the defaults with their changes and the reader's
 // user name, and their keywords before the default content rule. Rendering and the decision both start from it.
@@ -220,7 +224,8 @@ func NewPushRules(settings PushSettings, reader uuid.UUID, displayName string) P
 }
 
 func compileConditions(rule PushRule) (pushRule, error) {
-	c := pushRule{legacy: legacyMentionRules[rule.ID]}
+	c := pushRule{legacy: mentionRules[rule.ID]}
+	_, c.mention = mentionRules[rule.ID]
 	if len(rule.Conditions) == 0 {
 		return c, nil
 	}
@@ -267,7 +272,9 @@ func (r PushRules) Outcome(event PushEvent, room PushRoom) PushActions {
 func (r PushRules) first(rules []pushRule, event PushEvent) (PushActions, bool) {
 	for _, rule := range rules {
 		if r.matches(rule, event) {
-			return rule.actions, true
+			actions := rule.actions
+			actions.Mention = rule.mention
+			return actions, true
 		}
 	}
 	return PushActions{}, false

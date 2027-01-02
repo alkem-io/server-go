@@ -142,19 +142,20 @@ DELETE FROM push_subscription p USING attribute_type t
 WHERE p.app = sqlc.arg('app')::text AND p.keys ? 'pushkey' AND p.keys->>'pushkey' = sqlc.arg('pushkey')::text
   AND p.user_id <> sqlc.arg('actor')::uuid AND t.id = p.transport_id AND t.options->>'class' = 'pusher';
 
--- name: ActorsWithPushers :many
--- The recipients with an active Matrix pusher the send would use: only they get the per-event Matrix push purpose. A
--- pusher bound to a device whose grant is no longer live is no pusher (NotificationPushTargets). Each recipient's
--- registrations are read by its key.
+-- name: ActorsWithPushDevices :many
+-- The recipients with an active push registration the send would use, of any class or, pushers_only, a Matrix pusher:
+-- only they get a chat event's push, and only a pusher's owner a read receipt's counts. A registration bound to a device
+-- whose grant is no longer live is none (NotificationPushTargets). Each recipient's registrations are read by its key.
 SELECT requested.id::uuid AS user_id
 FROM (SELECT DISTINCT unnest(sqlc.arg('actors')::uuid[]) AS id) requested
 CROSS JOIN LATERAL (
     SELECT FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
-    WHERE p.user_id = requested.id AND p.status = 'active' AND t.options->>'class' = 'pusher'
+    WHERE p.user_id = requested.id AND p.status = 'active'
+      AND (t.options->>'class' = 'pusher' OR NOT sqlc.arg('pushers_only')::boolean)
       AND (p.device_id IS NULL OR EXISTS (
         SELECT FROM entity_actor_attribute a
         WHERE a.entity_id = requested.id AND a.actor_id = requested.id AND a.state_key = p.device_id
           AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
           AND a.value->>'state' = 'live'))
     LIMIT 1
-) pusher;
+) device;

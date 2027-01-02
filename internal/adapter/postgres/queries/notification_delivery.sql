@@ -88,15 +88,3 @@ WHERE d.recipient_id=sqlc.arg(recipient)::uuid AND d.channel='push' AND d.state=
       WHERE a.actor_id=sqlc.arg(recipient)::uuid AND a.entity_id=a.actor_id AND a.state_key=''
         AND t.namespace='core' AND t.name='notification_badge_opened' AND t.kind='actor_state'
   ));
-
--- name: CoveredMentionPushes :many
--- Of the messages a group chat's push digest is about to count, those a mention push reached the recipient with at once
--- (S29-GROUP-MENTION-APP-PUSH): the push digest leaves them out, so nobody is told twice, until the mention is older than
--- the window. A mention push still pending or of unknown outcome covers its message too; a suppressed one or one that
--- definitely failed does not, so the digest tells of the message. The recipient's deliveries are read by their key.
-SELECT DISTINCT (o.payload->>'message_id')::uuid AS message_id
-FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
-WHERE d.recipient_id=sqlc.arg(recipient)::uuid AND d.purpose='mention' AND d.channel='push'
-  AND d.created_at>statement_timestamp()-make_interval(days=>sqlc.arg(window_days)::int)
-  AND d.state<>'suppressed' AND d.outcome IS DISTINCT FROM 'exhausted'
-  AND (o.payload->>'message_id')::uuid=ANY(sqlc.arg(messages)::uuid[]);

@@ -19,7 +19,7 @@ INSERT INTO public.attribute_type (namespace, name, kind, allowed_entity_types, 
  ('core', 'user_conversation_call', 'notification', '{}', NULL, 'value',
   '{"locked":["push"],"category":"messages","channels":["push"],"debounce":{"push":{"max":0,"mode":"immediate","quiet":0}},"defaults":{"push":true},"support_fallback":false,"channels_by_actor_kind":{"guest":[]},"source_kinds":["chat.call.ringing.v1"]}', false),
  ('core', 'user_conversation_event', 'notification', '{}', NULL, 'value',
-  '{"locked":["push"],"category":"messages","channels":["push"],"debounce":{"push":{"max":0,"mode":"immediate","quiet":0}},"defaults":{"push":true},"support_fallback":false,"channels_by_actor_kind":{"guest":[]},"source_kinds":["chat.message.changed.v1","chat.message.text.changed.v1","chat.call.ringing.v1","chat.receipt.advanced.v1"]}', false),
+  '{"locked":["push"],"category":"messages","channels":["push"],"debounce":{"push":{"max":0,"mode":"immediate","quiet":0}},"defaults":{"push":true},"support_fallback":false,"channels_by_actor_kind":{"guest":[]},"source_kinds":["chat.message.changed.v1","chat.message.text.changed.v1","chat.receipt.advanced.v1"]}', false),
  ('native', 'push_rules', 'actor_state', '{}', '{"type":"object","properties":{"content":{"type":"array","items":{"type":"object"}},"enabled":{"type":"object","additionalProperties":{"type":"boolean"}},"actions":{"type":"object","additionalProperties":{"type":"array"}}},"additionalProperties":false}', 'value', '{"clone":false,"internal":true,"self_keyed":true,"keyed":true}', true),
  ('push', 'transport.matrix', 'setting', '{}', '{"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string"}}}', 'value',
   '{"class":"pusher","adapter":"matrix","internal":true}', false);
@@ -35,9 +35,19 @@ UPDATE public.entity_type_config
 SET options=jsonb_set(options #- '{notifications,push,max_per_minute}','{notifications,push,max_subscriptions_per_user}','20')
 WHERE entity_type='platform';
 -- A push is exhausted by its endpoints' calls, which a later claim resumes, on any claim; an e-mail still by its five
--- claims. A push given up after a call whose answer was never known keeps that apart from a definite failure: the group
--- chat's push digest leaves out a message whose mention push may have been shown (public server-go #450).
+-- claims. A push given up after a call whose answer was never known keeps that apart from a definite failure, as it may
+-- have been shown (public server-go #450).
 ALTER TABLE public.notification_delivery DROP CONSTRAINT notification_delivery_check4,
   ADD CONSTRAINT notification_delivery_check4 CHECK (outcome IS DISTINCT FROM 'exhausted' OR attempts=5 OR channel='push'),
   DROP CONSTRAINT notification_delivery_check5,
   ADD CONSTRAINT notification_delivery_check5 CHECK (state<>'dead_letter' OR COALESCE(outcome IN ('expired','exhausted','outcome_unknown'),false));
+-- A chat event is one push to each live registration of every class, under the reader's rules (the user, 2027-01-02:
+-- '"My recommendation: follow everyone else" yes'), so direct and group chats have no push digest: their digests
+-- are e-mail only, and their old push toggles govern nothing (public server-go #450).
+UPDATE public.attribute_type SET options=jsonb_set(options #- '{debounce,push}' #- '{defaults,push}','{channels}','["email"]')
+WHERE namespace='core' AND kind='notification' AND name IN ('user_conversation_message_direct','user_conversation_message_group');
+-- A group chat's mention is no push of its own either, the message's one push carrying it: one still queued at the
+-- upgrade ends unsent, superseded. A comment's mention and every e-mail stay queued (public server-go #450).
+UPDATE public.notification_delivery d SET state='suppressed',outcome='superseded',destination=NULL,payload=NULL,updated_at=now()
+FROM public.outbox o JOIN public.room r ON r.id=o.aggregate_id
+WHERE o.id=d.outbox_id AND r.kind='group' AND d.purpose='mention' AND d.channel='push' AND d.state='sending';

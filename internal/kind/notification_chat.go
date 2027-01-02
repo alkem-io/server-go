@@ -19,7 +19,7 @@ const ChatNotificationSourceKind = "chat.message.changed.v1"
 const ChatMentionPurpose = "mention"
 
 // ChatCallPurpose rings whom a ringing call signal's ring rules reach, on their call-capable registrations (#265);
-// ChatPusherPurpose tells a Matrix pusher's gateway of each event its owner's rules notify them of (#375).
+// ChatPusherPurpose is each chat event a reader's rules notify them of, one push to each live registration (#375, #450).
 const (
 	ChatCallPurpose   = "user_conversation_call"
 	ChatPusherPurpose = "user_conversation_event"
@@ -54,7 +54,7 @@ type ChatPush struct {
 	Room, Sender uuid.UUID
 	Messaging    bool        // a direct or group room
 	Event        StoredEvent // MentionsMe is set per recipient
-	PushersOnly  bool        // only recipients with a Matrix pusher take it
+	DevicesOnly  bool        // only recipients with a live push registration take it (a Matrix pusher for CountsOnly)
 	CountsOnly   bool        // a read receipt's counts, which no rule decides
 }
 
@@ -158,17 +158,16 @@ func chatParticipants(roomKind string) chatRecipients {
 		audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
 			when(room.Kind == roomKind && room.AuthorType != "virtual_contributor" && room.AuthorType != "agent")
 		audience.Push = chatPush(fact, room)
-		if room.Kind == roomKind && roomKind == "group" && len(fact.Mentioned) > 0 {
-			audience.SupersededBy = ChatMentionPurpose
-		}
 		return audience
 	}
 }
 
 func mentionedUsers(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
 	audience := recipientsNamed(fact.Mentioned...).users().except(room.Author).when(room.Kind != "direct")
-	if room.Kind == "group" { // no setting of its own yet: in-app and push follow "You are mentioned", and it sends no e-mail
-		audience.Push, audience.NoEmail = chatPush(fact, room), true
+	// A group chat's mention is the bell's alone: in-app, following "You are mentioned", with no e-mail, and no push of its
+	// own: the message's one push carries the mention (the user, 2027-01-02: '"My recommendation: follow everyone else" yes').
+	if room.Kind == "group" {
+		audience.Push, audience.NoEmail, audience.NoPush = chatPush(fact, room), true, true
 	}
 	return audience
 }
@@ -181,13 +180,15 @@ func ringRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ Co
 	return audience
 }
 
-// A pusher's gateway hears of each message sent or edited, and each ring, in a direct or group room that its owner's
-// rules notify them of (#375). A removed edit's text change names no edit: no event was sent, so none is pushed.
+// Each message sent or edited in a direct or group room that the reader's rules notify them of is one push to each of
+// their live registrations, a configured app's, the Alkemio app's, a browser's and a Matrix pusher's alike, as stock
+// Matrix clients are pushed (#375; the user, 2027-01-02: '"My recommendation: follow everyone else" yes'). A removed
+// edit's text change names no edit: no event was sent, so none is pushed.
 func pusherRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
 	audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
 		when((room.Kind == "direct" || room.Kind == "group") && (fact.Operation != "" || fact.Edit != nil))
 	audience.Push = chatPush(fact, room)
-	audience.Push.PushersOnly = true
+	audience.Push.DevicesOnly = true
 	return audience
 }
 
@@ -205,7 +206,7 @@ func receiptCounts(event OutboxEvent) (NotificationAudience, NotificationRendere
 		return NotificationAudience{}, nil, err
 	}
 	audience := recipientsNamed(receipt.Reader).users()
-	audience.Push = &ChatPush{Room: receipt.Room, PushersOnly: true, CountsOnly: true}
+	audience.Push = &ChatPush{Room: receipt.Room, DevicesOnly: true, CountsOnly: true}
 	return audience, func(_ context.Context, input NotificationRenderInput) (json.RawMessage, error) {
 		if input.Channel != "push" {
 			return nil, domain.ErrInvalid
@@ -214,32 +215,46 @@ func receiptCounts(event OutboxEvent) (NotificationAudience, NotificationRendere
 	}, nil
 }
 
-// ringCopy is a ring's push: its room, event, caller, video intent and end, and no name (contract §3.3).
+// ringCopy is a ring's push: its room, event, caller, video intent and end, and no name (contract §3.3). One ring decision
+// reaches a call-capable app and a Matrix pusher alike.
 func ringCopy(_ context.Context, _ NotificationFaces, _ string, fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) (NotificationRenderer, error) {
-	payload, err := json.Marshal(map[string]any{"title": "", "body": "", "url": "/?chat=" + fact.Room.String(), "room": fact.Room,
-		"event": fact.Message, "caller": room.Author, "video": fact.Video, "expires": fact.Expires})
 	return func(_ context.Context, input NotificationRenderInput) (json.RawMessage, error) {
 		if input.Channel != "push" {
 			return nil, domain.ErrInvalid
 		}
-		return payload, nil
-	}, err
+		return json.Marshal(map[string]any{"title": "", "body": "", "url": "/?chat=" + fact.Room.String(), "room": fact.Room,
+			"event": fact.Message, "caller": room.Author, "video": fact.Video, "expires": fact.Expires,
+			"high": input.Push.Highlight || input.Push.Sound != ""}) // high: a Matrix pusher's gateway priority
+	}, nil
 }
 
-// pusherCopy names the pushed event, an edit's own id for an edit, gives it high priority when the recipient's rules
-// sound or highlight it, as a homeserver does, and carries a ring's end, after which no call sends it.
-func pusherCopy(_ context.Context, _ NotificationFaces, _ string, fact ChatNotificationFact, _ ChatNotificationSource, _ ContentNotificationSource) (NotificationRenderer, error) {
+// pusherCopy is a chat event's one push: its room and event (an edit's own id), high priority when the reader's rules
+// sound or highlight it, as a homeserver does, and for the Alkemio app and browsers a copy naming the chat, tagged by the
+// event so that no two events replace each other. An event a mention rule decided is labelled as the mention it is, with
+// the mention copy; a keyword alone is no mention.
+func pusherCopy(ctx context.Context, read NotificationFaces, _ string, fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) (NotificationRenderer, error) {
 	event := fact.Message
 	if fact.Edit != nil {
 		event = *fact.Edit
+	}
+	faces, err := read(ctx, room.Author)
+	author := strings.Join(strings.Fields(faces[room.Author].DisplayName), " ")
+	title, body, mentioned := author, "sent you a message", author+" mentioned you"
+	if room.Kind == "group" {
+		title = cmp.Or(groupChatName(room.RoomName), "a group chat")
+		body, mentioned = author+" sent a message", mentioned+" in "+title
 	}
 	return func(_ context.Context, input NotificationRenderInput) (json.RawMessage, error) {
 		if input.Channel != "push" {
 			return nil, domain.ErrInvalid
 		}
-		return json.Marshal(map[string]any{"title": "", "body": "", "url": "", "room": fact.Room, "event": event,
-			"high": input.Push.Highlight || input.Push.Sound != "", "expires": fact.Expires})
-	}, nil
+		push := map[string]any{"title": title, "body": body, "url": "/?chat=" + fact.Room.String(), "tag": event,
+			"room": fact.Room, "event": event, "high": input.Push.Highlight || input.Push.Sound != ""}
+		if input.Push.Mention {
+			push["title"], push["body"], push["purpose"] = "You were mentioned", mentioned, ChatMentionPurpose
+		}
+		return json.Marshal(push)
+	}, err
 }
 
 func replyRecipient(_ ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
@@ -306,31 +321,22 @@ func chatDigest(roomKind, purpose string) NotificationDue {
 		if total == 1 {
 			word = "message"
 		}
-		path, title := "/?chat="+room.ID.String(), room.Name
-		body, subject := "sent you "+count+" "+word, title+" sent you "+count+" "+word
+		subject := room.Name + " sent you " + count + " " + word
 		if total == 1 {
-			subject = title + " sent you a message"
+			subject = room.Name + " sent you a message"
 		}
 		if roomKind == "group" {
-			body, subject = count+" new "+word, count+" new "+word+" in "+title
+			subject = count + " new " + word + " in " + room.Name
 			if total == 1 {
-				subject = "New message in " + title
+				subject = "New message in " + room.Name
 			}
 		}
 		if len(rooms) > 1 {
-			path, title = "/?chat=all", "New messages"
 			place := "from " + strconv.Itoa(len(rooms)) + " people"
 			if roomKind == "group" {
 				place = "in " + strconv.Itoa(len(rooms)) + " conversations"
 			}
-			body, subject = count+" messages "+place, count+" new messages "+place
-		}
-		if input.Channel == "push" {
-			push := map[string]any{"title": title, "body": body, "url": path, "tag": "messaging-digest-" + roomKind}
-			if len(rooms) == 1 { // a configured app opens the room; a digest has no one event
-				push["room"] = room.ID
-			}
-			return json.Marshal(push)
+			subject = count + " new messages " + place
 		}
 		return renderNotificationEmail(purpose, "", noticeCopy{Subject: NotificationFace{DisplayName: subject},
 			FirstName: firstName, SubjectURL: origin, UnreadRooms: rooms, Preferences: origin + "/user/me/settings/notifications"})

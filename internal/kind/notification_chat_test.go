@@ -37,7 +37,7 @@ func TestChatMentionRecipients(t *testing.T) {
 	}
 }
 
-func TestGroupChatMentionReplacesTheDigestForTheMentioned(t *testing.T) {
+func TestGroupChatMentionIsTheBells(t *testing.T) {
 	room, parent, author, mentioned, message := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	resolve := func(purpose, roomKind, roomName string, mentions ...uuid.UUID) (NotificationAudience, NotificationRenderer) {
 		t.Helper()
@@ -82,22 +82,50 @@ func TestGroupChatMentionReplacesTheDigestForTheMentioned(t *testing.T) {
 	_, render = resolve("mention", "comments", "Design team", mentioned)
 	require.NotContains(t, rendered(render, "inapp"), "chat_name", "other notices keep their payload")
 
-	group, _ := resolve("user_conversation_message_group", "group", "Design team", mentioned)
-	require.Equal(t, ChatMentionPurpose, group.SupersededBy)
-	group, _ = resolve("user_conversation_message_group", "group", "Design team")
-	require.Empty(t, group.SupersededBy, "a message that mentions nobody keeps the digest")
-	direct, _ := resolve("user_conversation_message_direct", "direct", "Ada", mentioned)
-	require.Empty(t, direct.SupersededBy)
+	group, _ := resolve("mention", "group", "Design team", mentioned)
+	require.True(t, group.NoPush, "a group chat's mention is the bell's: the message's one push carries it")
+	comment, _ := resolve("mention", "comments", "Design team", mentioned)
+	require.False(t, comment.NoPush, "a comment's mention still pushes")
+}
+
+// A chat event's one push names the chat and is tagged by its event; a mention rule's decision labels it a mention
+// ("follow everyone else", the user, 2027-01-02).
+func TestChatEventPushLabelsAMention(t *testing.T) {
+	room, author, message := uuid.New(), uuid.New(), uuid.New()
+	faces := func(_ context.Context, ids ...uuid.UUID) (map[uuid.UUID]NotificationFace, error) {
+		require.Equal(t, []uuid.UUID{author}, ids)
+		return map[uuid.UUID]NotificationFace{author: {DisplayName: " Ada  Lovelace "}}, nil
+	}
+	for _, test := range []struct {
+		kind, name string
+		push       PushActions
+		want       string
+	}{
+		{"group", "Design team", PushActions{Notify: true}, `"title":"Design team","body":"Ada Lovelace sent a message","high":false`},
+		{"group", "group-conversation-3-members", PushActions{Notify: true, Highlight: true, Mention: true},
+			`"title":"You were mentioned","body":"Ada Lovelace mentioned you in a group chat","purpose":"mention","high":true`},
+		{"group", "", PushActions{Notify: true, Highlight: true}, `"title":"a group chat","body":"Ada Lovelace sent a message","high":true`},
+		{"direct", "", PushActions{Notify: true, Sound: "default", Mention: true},
+			`"title":"You were mentioned","body":"Ada Lovelace mentioned you","purpose":"mention","high":true`},
+	} {
+		render, err := pusherCopy(t.Context(), faces, "", ChatNotificationFact{Room: room, Message: message},
+			ChatNotificationSource{Kind: test.kind, RoomName: test.name, Author: author}, ContentNotificationSource{})
+		require.NoError(t, err)
+		raw, err := render(t.Context(), NotificationRenderInput{Channel: "push", Push: test.push})
+		require.NoError(t, err)
+		require.JSONEq(t, `{"url":"/?chat=`+room.String()+`","tag":"`+message.String()+`","room":"`+room.String()+`","event":"`+message.String()+`",`+
+			test.want+`}`, string(raw), "%s %s", test.kind, test.name)
+	}
 }
 
 func TestChatDigestNamesTheRoom(t *testing.T) {
 	recipient := uuid.New()
 	for _, test := range []struct {
-		roomKind, name, title, subject string
+		roomKind, name, subject string
 	}{
-		{"group", "", "a group chat", "New message in a group chat"},
-		{"group", "group-conversation-3-members", "a group chat", "New message in a group chat"},
-		{"direct", "Ada  Lovelace", "Ada Lovelace", "Ada Lovelace sent you a message"},
+		{"group", "", "New message in a group chat"},
+		{"group", "group-conversation-3-members", "New message in a group chat"},
+		{"direct", "Ada  Lovelace", "Ada Lovelace sent you a message"},
 	} {
 		t.Run(test.roomKind+"/"+test.name, func(t *testing.T) {
 			purpose := "user_conversation_message_" + test.roomKind
@@ -106,11 +134,6 @@ func TestChatDigestNamesTheRoom(t *testing.T) {
 			reads := NotificationReads{Unread: func(context.Context, uuid.UUID, string, string, string) ([]NotificationUnreadRoom, string, error) {
 				return []NotificationUnreadRoom{{ID: uuid.New(), Name: test.name, Count: 1}}, "Recipient", nil
 			}}
-			push, err := handler.Due(t.Context(), NotificationRenderInput{Recipient: &recipient, Channel: "push"}, "https://platform.test", reads)
-			require.NoError(t, err)
-			var fields map[string]string
-			require.NoError(t, json.Unmarshal(push, &fields))
-			require.Equal(t, test.title, fields["title"])
 			raw, err := handler.Due(t.Context(), NotificationRenderInput{Recipient: &recipient, Channel: "email"}, "https://platform.test", reads)
 			require.NoError(t, err)
 			var message []byte

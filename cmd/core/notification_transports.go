@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -255,7 +256,7 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	}
 	var message app.PushMessage
 	_ = json.Unmarshal(row.Payload, &message)
-	message.Purpose = row.Purpose
+	message.Purpose = cmp.Or(message.Purpose, row.Purpose) // a chat event a mention rule decided is labelled a mention
 	sends, badge, counts := s.choose(targets, row.Purpose, message.Type())
 	if err := s.completeMessage(ctx, &message, *row.Recipient, badge, counts); err != nil {
 		return err
@@ -418,7 +419,7 @@ func (r pushRoute) badge() bool {
 	return r.target.Live && r.target.Class == "native" && (r.target.App == nil && r.target.Adapter == "apns" || r.target.App != nil && !r.app.voip)
 }
 
-// route resolves a registration once. A Matrix pusher takes the per-event Matrix push only, which nothing else takes
+// route resolves a registration once. A Matrix pusher takes a chat event, a ring and a receipt's counts, and nothing else
 // (#375). iOS ends an app whose VoIP push reports no call, and only a configured app knows what a call push is.
 func (s notificationTransports) route(target app.NotificationPushTarget, purpose, pushType string) pushRoute {
 	pusher := target.Class == "pusher"
@@ -431,12 +432,13 @@ func (s notificationTransports) route(target app.NotificationPushTarget, purpose
 		r.app = s.alkemio
 	}
 	r.listed = r.app.types == nil || r.app.types[pushType]
-	switch {
-	case pusher != (purpose == kind.ChatPusherPurpose):
-	case purpose == kind.ChatCallPurpose:
-		r.fits = r.app.voip || r.app.fcm
+	switch purpose {
+	case kind.ChatCallPurpose: // one ring decision rings a call-capable app and a Matrix pusher
+		r.fits = pusher || r.app.voip || r.app.fcm
+	case kind.ChatPusherPurpose: // a chat event reaches every class; a receipt's counts, no message, only pushers
+		r.fits = pusher || pushType == app.PushTypeMessage && !r.app.voip
 	default:
-		r.fits = !r.app.voip
+		r.fits = !pusher && !r.app.voip
 	}
 	r.covers = r.fits && r.listed && target.Live && r.send.over != nil
 	return r

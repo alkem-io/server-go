@@ -98,7 +98,7 @@ type unreadCount struct {
 
 // readUnread counts one reader's unread events in the rooms, reading their state of each room first: the digest's and
 // the gateway's count. A sync has that state already and counts with it.
-func (s *BoundStore) readUnread(ctx context.Context, reader uuid.UUID, rooms []uuid.UUID, coverMentions bool) (map[[2]uuid.UUID]unreadCount, error) {
+func (s *BoundStore) readUnread(ctx context.Context, reader uuid.UUID, rooms []uuid.UUID) (map[[2]uuid.UUID]unreadCount, error) {
 	actors := make([]uuid.UUID, len(rooms))
 	for i := range actors {
 		actors[i] = reader
@@ -107,19 +107,15 @@ func (s *BoundStore) readUnread(ctx context.Context, reader uuid.UUID, rooms []u
 	if err != nil {
 		return nil, err
 	}
-	return s.countUnread(ctx, reader, rooms, readers, false, coverMentions)
+	return s.countUnread(ctx, reader, rooms, readers, false)
 }
 
 // countUnread counts the reader's unread events in the rooms under their push rules, by room and, byThread, by thread
 // lane (#375). Each unread row is decoded as the intake decodes a new event and judged once; a room without the reader's
-// state counts nothing. coverMentions leaves out the messages a mention push already told the reader of: only a group
-// chat's push digest asks for it.
+// state counts nothing.
 func (s *BoundStore) countUnread(ctx context.Context, reader uuid.UUID, rooms []uuid.UUID, readers map[[2]uuid.UUID]pushReader,
-	byThread, coverMentions bool) (map[[2]uuid.UUID]unreadCount, error) {
+	byThread bool) (map[[2]uuid.UUID]unreadCount, error) {
 	rows, err := s.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{Recipient: reader, Rooms: rooms, CallTypes: kind.MatrixCallTypes})
-	if err == nil && coverMentions {
-		rows, err = s.uncoveredRows(ctx, reader, rows)
-	}
 	if err != nil {
 		return nil, fmt.Errorf("read Matrix unread counts: %w", err)
 	}
@@ -160,27 +156,6 @@ func (s *BoundStore) countUnread(ctx context.Context, reader uuid.UUID, rooms []
 		counts[key] = count
 	}
 	return counts, nil
-}
-
-// mentionCoverDays is how long a mention push keeps its message out of the push digest: "a mention unread for more than
-// 7 days counts in the push digest again" (S29-GROUP-MENTION-APP-PUSH, public server-go #367).
-const mentionCoverDays = 7
-
-// uncoveredRows drops the unread rows whose message a mention push reached the reader with, read as one set.
-func (s *BoundStore) uncoveredRows(ctx context.Context, reader uuid.UUID, rows []sqlc.NativeSyncUnreadRow) ([]sqlc.NativeSyncUnreadRow, error) {
-	if len(rows) == 0 {
-		return rows, nil
-	}
-	messages := make([]uuid.UUID, len(rows))
-	for i, row := range rows {
-		messages[i] = row.MessageID
-	}
-	covered, err := s.q.CoveredMentionPushes(ctx, sqlc.CoveredMentionPushesParams{Recipient: reader, WindowDays: mentionCoverDays, Messages: messages})
-	skip := make(map[uuid.UUID]bool, len(covered))
-	for _, id := range covered {
-		skip[id] = true
-	}
-	return slices.DeleteFunc(rows, func(row sqlc.NativeSyncUnreadRow) bool { return skip[row.MessageID] }), err
 }
 
 // count is what the reader's rules say of an unread event. A ringing call signal or a legacy invite counts once,
@@ -239,7 +214,7 @@ func (s *Store) MatrixPushCounts(ctx context.Context, owner uuid.UUID) (app.Matr
 		for i, room := range rooms {
 			ids[i] = room.ID
 		}
-		unread, err := bound.readUnread(ctx, owner, ids, false)
+		unread, err := bound.readUnread(ctx, owner, ids)
 		for _, count := range unread {
 			if count.Notifications > 0 {
 				counts.Unread++

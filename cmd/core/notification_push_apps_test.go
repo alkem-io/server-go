@@ -149,8 +149,9 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 		require.NoError(t, worker.Drain(ctx))
 	}
 
-	deliver("user_conversation_message_direct", map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(),
-		"tag": "messaging-digest-direct", "room": room})
+	// A chat event's one push, tagged by its event (the user, 2027-01-02: '"My recommendation: follow everyone else" yes').
+	deliver(kind.ChatPusherPurpose, map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(),
+		"tag": event.String(), "room": room, "event": event, "high": true})
 	chat := take()
 	require.ElementsMatch(t, []string{"default-token", "alert-token", "fcm-token"}, keys(chat), "no chat push reaches PushKit")
 	legacy := chat["default-token"]
@@ -162,10 +163,11 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	messenger, badge := chat["alert-token"].body, legacy.body["aps"].(map[string]any)["badge"]
 	assert.Equal(t, map[string]any{"aps": map[string]any{"alert": map[string]any{"title": "Alkemio", "body": "New message"}, "badge": badge,
 		"sound": "default", "mutable-content": float64(1), "thread-id": "!" + room.String() + ":alkemio.test"},
-		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "purpose": "user_conversation_message_direct", "unread_count": badge}, messenger)
+		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "event_id": "$" + event.String(), "purpose": kind.ChatPusherPurpose,
+		"unread_count": badge}, messenger)
 	assert.Equal(t, map[string]any{"token": "fcm-token", "android": map[string]any{"priority": "high"}, "data": map[string]any{
-		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "purpose": "user_conversation_message_direct",
-		"unread_count": fmt.Sprint(badge), "tag": "messaging-digest-direct"}}, chat["fcm-token"].body["message"], "FCM gets a data-only message")
+		"type": "message", "room_id": "!" + room.String() + ":alkemio.test", "event_id": "$" + event.String(), "purpose": kind.ChatPusherPurpose,
+		"unread_count": fmt.Sprint(badge), "tag": event.String()}}, chat["fcm-token"].body["message"], "FCM gets a data-only message")
 	var late, removed int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE endpoint IN ('late-token','late-voip-token')),
 	 count(*) FILTER (WHERE endpoint='removed-app-token') FROM push_subscription WHERE user_id=$1`, recipient).Scan(&late, &removed))
@@ -186,7 +188,14 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	assert.Equal(t, 1, rebound, "the re-registered row survives the stale retirement")
 	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE endpoint='rebound-token'`)
 	require.NoError(t, err)
-	assertNotificationDeliveryState(t, ctx, pool, "user_conversation_message_direct", "sent", "", 1)
+	assertNotificationDeliveryState(t, ctx, pool, kind.ChatPusherPurpose, "sent", "", 1)
+	// An event a mention rule decided is labelled as the mention on the same one push, with the mention's purpose.
+	deliver(kind.ChatPusherPurpose, map[string]any{"title": "You were mentioned", "body": "Ann mentioned you", "url": "/?chat=" + room.String(),
+		"tag": event.String(), "room": room, "event": event, "high": true, "purpose": kind.ChatMentionPurpose})
+	labelled := take()
+	require.ElementsMatch(t, []string{"default-token", "alert-token", "fcm-token"}, keys(labelled), "one push to each registration")
+	assert.Equal(t, kind.ChatMentionPurpose, labelled["alert-token"].body["purpose"])
+	assert.Equal(t, kind.ChatMentionPurpose, labelled["fcm-token"].body["message"].(map[string]any)["data"].(map[string]any)["purpose"])
 
 	expires := time.Now().Add(30 * time.Second).UnixMilli()
 	deliver(kind.ChatCallPurpose, map[string]any{"title": "", "body": "", "url": "/?chat=" + room.String(), "room": room, "event": event,
@@ -244,8 +253,9 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	require.NoError(t, err)
 	transports.apps[alertApp] = alert
 	worker.Send = transports.send
-	chatPush := map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(), "room": room}
-	deliver("user_conversation_message_direct", chatPush)
+	chatPush := map[string]any{"title": "Ann", "body": "sent you a message", "url": "/?chat=" + room.String(), "tag": event.String(),
+		"room": room, "event": event}
+	deliver(kind.ChatPusherPurpose, chatPush)
 	require.ElementsMatch(t, []string{"alert-token", "fcm-token"}, keys(take()), "a chat goes to the messenger, not the Alkemio app")
 	notice := map[string]any{"title": "Update", "body": "A new update", "url": "/space"}
 	deliver("space_communication_updates", notice)
@@ -260,7 +270,7 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE endpoint='alert-token'`)
 	require.NoError(t, err)
 	register("apns", "late-alert-token", &alertApp, &phone) // the logged-out phone's: retired unsent, it covers nothing
-	deliver("user_conversation_message_direct", chatPush)
+	deliver(kind.ChatPusherPurpose, chatPush)
 	require.ElementsMatch(t, []string{"default-token", "fcm-token"}, keys(take()), "with the messenger gone the Alkemio app takes the chat")
 	// An Alkemio app registration on a platform with no Alkemio sender (an app-only APNs setup) covers nothing, so the
 	// messenger takes the notice it could not send (CodeRabbit on bfce257).
@@ -337,7 +347,7 @@ func TestPushAppsShareOneAppleKeyEachOnItsOwnHostAndTopic(t *testing.T) {
 	transports, err := loadNotificationTransports(t.Context(), nil, providers, nil, matrixclient.MatrixIDs{Server: "alkemio.test"}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	room, event := uuid.New(), uuid.New()
-	message := app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/", Room: &room, Event: &event, Purpose: "user_conversation_message_direct"}
+	message := app.PushMessage{Title: "Ann", Body: "sent you a message", URL: "/", Room: &room, Event: &event, Purpose: kind.ChatPusherPurpose}
 	client := alkemio.Client() // every test host serves the same certificate
 	require.NoError(t, transports.senders["apns"].over(client)(t.Context(), "alkemio-token", "delivery", nil, message, nil))
 	for id := range providers.Apps {

@@ -136,8 +136,17 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		return textPairs(t, ctx, pool, `SELECT recipient_id::text||' '||purpose||' '||channel,COALESCE(payload->>'body','')
 			FROM notification_delivery WHERE outbox_id=$1`, id)
 	}
+	// A group chat's mention is the bell's and no push of its own: the edit's one push to a member's browser carries it (the
+	// user, 2027-01-02: '"My recommendation: follow everyone else" yes').
+	browsers := func(actors ...uuid.UUID) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `INSERT INTO push_subscription(user_id,transport_id,endpoint,status,last_active_at)
+			SELECT member.id,t.id,'edit-browser-'||member.id,'active',now() FROM unnest($1::uuid[]) member(id)
+			JOIN attribute_type t ON t.namespace='push' AND t.name='transport.webpush'`, actors)
+		require.NoError(t, err)
+	}
 	groupMention := func(actor uuid.UUID) map[string]string {
-		return map[string]string{actor.String() + " mention push": "Edit author mentioned you in Cut 1 probe"}
+		return map[string]string{actor.String() + " " + kind.ChatPusherPurpose + " push": "Edit author mentioned you in Cut 1 probe"}
 	}
 
 	t.Run("a_group_edit_notifies_the_newly_mentioned", func(t *testing.T) {
@@ -151,6 +160,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		require.NoError(t, creation.AssignRole(ctx, workerActor, admin, org, "admin"))
 		room := convRoom(t, pool, author, mentioned, false)
 		members(room, muted, admin)
+		browsers(mentioned, muted, admin)
 		stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/pushrules/global/override/"+url.PathEscape(stack.ids.Room(room)),
 			"muted", "application/json", muteRuleBody(stack.ids.Room(room)), http.StatusOK)
 		event := original(room, "edit-group-original")
@@ -178,6 +188,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		second, _ := convOtherActor(t, pool, "edit-again-c", "Edit second")
 		room := convRoom(t, pool, author, first, false)
 		members(room, second)
+		browsers(first, second)
 		event := original(room, "edit-again-original")
 		id := edit(room, event, "edit-again-first", "mentions the first", []uuid.UUID{first}, []uuid.UUID{first})
 		require.Equal(t, groupMention(first), deliveries(id))
@@ -205,11 +216,12 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		require.NotContains(t, string(message), "before the edit", "the email quotes no text the edit removed")
 	})
 
-	t.Run("the_pending_digest_leaves_out_an_edit_mention", func(t *testing.T) {
+	t.Run("the_email_digest_covers_an_edit_mention", func(t *testing.T) {
 		mentioned, _ := convOtherActor(t, pool, "edit-digest-b", "Edit digest mentioned")
 		other, _ := convOtherActor(t, pool, "edit-digest-c", "Edit digest other")
 		room := convRoom(t, pool, author, mentioned, false)
 		members(room, other)
+		browsers(mentioned)
 		_, err := pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
 			SELECT member.id,p.id,false,true,true FROM unnest($1::uuid[]) member(id)
 			CROSS JOIN attribute_type p WHERE p.namespace='core' AND p.name='user_conversation_message_group'`, []uuid.UUID{mentioned, other})
@@ -231,14 +243,16 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 			return textPairs(t, ctx, pool, `SELECT channel,COALESCE(payload->>'body','') FROM notification_delivery
 				WHERE recipient_id=$1 AND purpose='user_conversation_message_group'`, actor)
 		}
-		require.Equal(t, map[string]string{"email": ""}, digests(mentioned), "the mention reached the member by push, so only the email digest covers it")
-		require.Equal(t, map[string]string{"email": "", "push": "1 new message"}, digests(other))
+		for _, actor := range []uuid.UUID{mentioned, other} {
+			require.Equal(t, map[string]string{"email": ""}, digests(actor), "a group chat's digest is an e-mail, with no push digest beside it")
+		}
 	})
 
 	// Last: it erases the shared author.
 	t.Run("erasing_the_author_suppresses_the_edit_mention_delivery", func(t *testing.T) {
 		mentioned, _ := convOtherActor(t, pool, "edit-erased-b", "Edit erased mentioned")
 		room := convRoom(t, pool, author, mentioned, false)
+		browsers(mentioned)
 		event := original(room, "edit-erased-original")
 		id := edit(room, event, "edit-erased-edit", "edited before erasure", []uuid.UUID{mentioned}, []uuid.UUID{mentioned})
 		require.Equal(t, groupMention(mentioned), deliveries(id))

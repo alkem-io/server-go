@@ -73,45 +73,6 @@ func (q *Queries) ClaimNotificationDelivery(ctx context.Context, arg ClaimNotifi
 	return i, err
 }
 
-const CoveredMentionPushes = `-- name: CoveredMentionPushes :many
-SELECT DISTINCT (o.payload->>'message_id')::uuid AS message_id
-FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
-WHERE d.recipient_id=$1::uuid AND d.purpose='mention' AND d.channel='push'
-  AND d.created_at>statement_timestamp()-make_interval(days=>$2::int)
-  AND d.state<>'suppressed' AND d.outcome IS DISTINCT FROM 'exhausted'
-  AND (o.payload->>'message_id')::uuid=ANY($3::uuid[])
-`
-
-type CoveredMentionPushesParams struct {
-	Recipient  uuid.UUID
-	WindowDays int32
-	Messages   []uuid.UUID
-}
-
-// Of the messages a group chat's push digest is about to count, those a mention push reached the recipient with at once
-// (S29-GROUP-MENTION-APP-PUSH): the push digest leaves them out, so nobody is told twice, until the mention is older than
-// the window. A mention push still pending or of unknown outcome covers its message too; a suppressed one or one that
-// definitely failed does not, so the digest tells of the message. The recipient's deliveries are read by their key.
-func (q *Queries) CoveredMentionPushes(ctx context.Context, arg CoveredMentionPushesParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, CoveredMentionPushes, arg.Recipient, arg.WindowDays, arg.Messages)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var message_id uuid.UUID
-		if err := rows.Scan(&message_id); err != nil {
-			return nil, err
-		}
-		items = append(items, message_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const FinishNotificationDelivery = `-- name: FinishNotificationDelivery :exec
 UPDATE notification_delivery SET state=$1::text, outcome=$2::text,
     attempts=CASE WHEN $2::text='exhausted' AND channel<>'push' THEN 5 ELSE attempts END,
