@@ -15,6 +15,21 @@ import (
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
 )
 
+// deadlines records how long each request's context had left when it was sent, by method and path.
+type deadlines struct {
+	next http.RoundTripper
+	left map[string]time.Duration
+}
+
+func (d *deadlines) RoundTrip(r *http.Request) (*http.Response, error) {
+	if at, ok := r.Context().Deadline(); ok {
+		d.left[r.Method+" "+r.URL.Path] = time.Until(at)
+	}
+	return d.next.RoundTrip(r)
+}
+
+// TestPreviewUsesCanonicalFileHTTP also checks the calls' deadlines: the metadata read, the create and the replace
+// each get their own 30 s, and content reads have none but their caller's.
 func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 	bucket, actor, preview := uuid.New(), uuid.New(), uuid.New()
 	hash := strings.Repeat("a", 64)
@@ -65,7 +80,10 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	files, err := NewPreviewFiles(Config{BaseURL: server.URL, Actor: actor, HTTPClient: server.Client()})
+	client := server.Client()
+	sent := &deadlines{next: client.Transport, left: map[string]time.Duration{}}
+	client.Transport = sent
+	files, err := NewPreviewFiles(Config{BaseURL: server.URL, Actor: actor, HTTPClient: client})
 	require.NoError(t, err)
 	id, err := files.CreatePreview(t.Context(), bucket, "text/plain", []byte("markdown"))
 	require.NoError(t, err)
@@ -83,6 +101,11 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 	require.Equal(t, []string{"image/jpeg", "scaled"}, []string{served, string(raw)}, "the size level's bytes as the file service serves them")
 	_, _, err = files.ReadPreviewAsset(t.Context(), row.ContentHash, "image/bmp", "card", 3)
 	require.ErrorIs(t, err, port.ErrPreviewFileTooLarge, "an answer above the read bound is told apart from a transport failure")
+	for _, call := range []string{"POST /internal/file", "PUT /internal/file/" + preview.String() + "/content",
+		"GET /internal/file/" + preview.String() + "/meta"} {
+		require.InDelta(t, float64(30*time.Second), float64(sent.left[call]), float64(5*time.Second), "%s has its own 30 s deadline", call)
+	}
+	require.NotContains(t, sent.left, "GET /internal/blob/"+hash+"/content", "content reads end only with their caller")
 }
 
 // TestPreviewReadEndsWithItsCallerNotATimer reads a level through a client whose fixed timer

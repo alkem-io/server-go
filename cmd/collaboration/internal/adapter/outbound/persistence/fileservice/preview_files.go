@@ -10,12 +10,17 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
 	"github.com/alkem-io/server-go/internal/logging"
 )
+
+// previewCallTimeout bounds each metadata read, preview create and preview replace on its own: they move small
+// bodies, and a file service that accepts one and never answers would otherwise hold the preview worker.
+const previewCallTimeout = 30 * time.Second
 
 type previewFiles struct {
 	base   string
@@ -36,7 +41,7 @@ func NewPreviewFiles(cfg Config) (port.PreviewFiles, error) {
 		client = *cfg.HTTPClient
 	}
 	// A cold size level is made while its reader waits, and a large photo takes longer than a
-	// fixed timer allows; each call ends with its caller's context instead.
+	// fixed timer allows; content reads end with their caller's context instead.
 	client.Timeout = 0
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &previewFiles{base: base, client: &client, actor: cfg.Actor}, nil
@@ -51,6 +56,8 @@ func (f *previewFiles) LookupPreviewAsset(ctx context.Context, id uuid.UUID) (po
 }
 
 func (f *previewFiles) metadata(ctx context.Context, path string) (port.PreviewFile, error) {
+	ctx, cancel := context.WithTimeout(ctx, previewCallTimeout)
+	defer cancel()
 	raw, _, err := f.exchange(ctx, http.MethodGet, path, "", nil, 16<<10)
 	if err != nil {
 		return port.PreviewFile{}, err
@@ -85,6 +92,8 @@ func (f *previewFiles) ReplacePreview(ctx context.Context, id uuid.UUID, mediaTy
 	if id == uuid.Nil || previewFilename(mediaType) == "" || len(body) == 0 || len(body) > 8<<20 {
 		return errors.New("invalid preview ID or output size")
 	}
+	ctx, cancel := context.WithTimeout(ctx, previewCallTimeout)
+	defer cancel()
 	_, _, err := f.exchange(ctx, http.MethodPut, "/internal/file/"+id.String()+"/content", mediaType, body, 0)
 	return err
 }
@@ -94,6 +103,8 @@ func (f *previewFiles) CreatePreview(ctx context.Context, bucket uuid.UUID, medi
 	if bucket == uuid.Nil || name == "" || len(body) == 0 || len(body) > 8<<20 {
 		return uuid.Nil, errors.New("invalid preview bucket or output size")
 	}
+	ctx, cancel := context.WithTimeout(ctx, previewCallTimeout)
+	defer cancel()
 	return createFile(ctx, f.client, f.base, bucket.String(), f.actor, name, mediaType, 8<<20, true, body)
 }
 
