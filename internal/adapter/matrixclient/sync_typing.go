@@ -28,6 +28,40 @@ func waitForSync(ctx context.Context, wake <-chan bool, timeout, typistExpiry <-
 	return timedOut, reread, slot.take(ctx)
 }
 
+// pollSync is a sync's one wait, whatever its protocol or delivery (#22). step reads the position's news (from the
+// database again when reread, otherwise only the typists) and says whether it has anything to send; final says that no
+// wait follows, so step need not decide. Without news it waits for a wake of the reader's rooms, the earliest typist's
+// expiry or the timeout, after which the last read answers.
+func (c *conversationRoutes) pollSync(ctx context.Context, actor uuid.UUID, req *app.ConversationSyncRead, wait time.Duration,
+	step func(reread, final bool) (send bool, typistsUntil time.Time, err error),
+) error {
+	var ready <-chan bool
+	if req.Since != nil && wait > 0 {
+		wake, watch, cancel := c.wakes.SubscribeActor(actor)
+		ready, req.WatchRooms = wake, watch
+		if req.SnapshotOnly {
+			watch(nil)
+		}
+		defer cancel()
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for reread := true; ; {
+		final := wait == 0 || req.Since == nil
+		send, typistsUntil, err := step(reread, final)
+		if err != nil || send || final {
+			return err
+		}
+		var timedOut bool
+		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
+			return err
+		}
+		if timerAnswers(timedOut, reread, &wait) { // its position is the next start
+			return nil
+		}
+	}
+}
+
 func awaitSync(ctx context.Context, wake <-chan bool, timeout, typistExpiry <-chan time.Time) (timedOut, reread bool, err error) {
 	select {
 	case <-ctx.Done():

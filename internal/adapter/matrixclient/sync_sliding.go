@@ -93,7 +93,12 @@ func (s *slidingRoutes) sync(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	page, err := s.read(r.Context(), r, sess, body, mode)
+	wait, err := s.syncWait(r.URL.Query())
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	page, err := s.read(r.Context(), sess, body, mode, r.URL.Query().Get("pos"), wait)
 	if err != nil {
 		if r.Context().Err() == nil {
 			s.fail(w, "sliding sync", err)
@@ -237,20 +242,17 @@ func (c slidingRoomConfig) fullRoster() bool {
 		!slices.ContainsFunc(c.RequiredState, func(pair []string) bool { return pair[0] == "m.room.member" && pair[1] == "$LAZY" })
 }
 
-func (s *slidingRoutes) read(ctx context.Context, r *http.Request, sess Session, selection *slidingSelection, mode string) (map[string]any, error) {
-	query := r.URL.Query()
+// read answers one sliding batch after the position token, waiting up to wait for news. It knows no transport: a POST
+// passes its query's pos and timeout, and it is the same read whatever delivers the batch (#22).
+func (s *slidingRoutes) read(ctx context.Context, sess Session, selection *slidingSelection, mode, token string, wait time.Duration,
+) (map[string]any, error) {
 	var cursor conversationCursor
-	token := query.Get("pos")
 	if token != "" && (s.Tokens.open(token, slidingPosition, &cursor) != nil || cursor.Snapshot == "" || cursor.Delivery == uuid.Nil) {
 		return nil, unknownSlidingPosition()
 	}
 	if cursor.RoomScope != selection.roomScope {
 		// A changed room set restarts the connection, as classic does. The client keeps the presence it was sent.
 		cursor, token = conversationCursor{PresenceAcks: cursor.PresenceAcks}, ""
-	}
-	wait, err := s.syncWait(query)
-	if err != nil {
-		return nil, err
 	}
 	delivery, err := startSyncDelivery(ctx, s.Deliveries, cursor, sess.DeviceID, slidingPosition, selection.request.ConnID)
 	if err != nil {
@@ -288,45 +290,25 @@ func unknownSlidingPosition() *Error {
 func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.ConversationSyncRead,
 	selection *slidingSelection, delivery *syncDelivery, wait time.Duration, prior conversationCursor,
 ) (map[string]any, error) {
-	var ready <-chan bool
-	if req.Since != nil && wait > 0 {
-		wake, watch, cancel := s.wakes.SubscribeActor(sess.ActorID)
-		ready, req.WatchRooms = wake, watch
-		if req.SnapshotOnly {
-			watch(nil)
-		}
-		defer cancel()
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	var page app.ConversationSyncPage
-	reread := true
-	for {
+	var rooms, extensions map[string]any
+	err := s.pollSync(ctx, sess.ActorID, &req, wait, func(reread, _ bool) (changed bool, typistsUntil time.Time, err error) {
 		if reread { // a typing-only wake renders the snapshot already read with the current typists
-			var err error
 			if page, err = s.reader.ReadConversationSync(ctx, req); err != nil {
-				return nil, err
+				return false, typistsUntil, err
 			}
 			if req.Since != nil && !page.Next.SameCluster(req.Since) {
-				return nil, unknownSlidingPosition()
+				return false, typistsUntil, unknownSlidingPosition()
 			}
 		}
 		delivery.next.Rooms = delivery.next.Rooms[:0]
-		rooms, extensions, typistsUntil, changed, err := s.render(ctx, sess, page, selection, delivery, prior.AccountAcks)
-		if err != nil {
-			return nil, err
-		}
-		if wait == 0 || req.Since == nil || changed {
-			return s.respond(ctx, sess, page, selection, delivery, prior, rooms, extensions)
-		}
-		var timedOut bool
-		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
-			return nil, err
-		}
-		if timerAnswers(timedOut, reread, &wait) { // its position is the next start
-			return s.respond(ctx, sess, page, selection, delivery, prior, rooms, extensions)
-		}
+		rooms, extensions, typistsUntil, changed, err = s.render(ctx, sess, page, selection, delivery, prior.AccountAcks)
+		return changed, typistsUntil, err
+	})
+	if err != nil {
+		return nil, err
 	}
+	return s.respond(ctx, sess, page, selection, delivery, prior, rooms, extensions)
 }
 
 // render also names the earliest expiry among the typists it shows, when the wait ends to drop that typist.
