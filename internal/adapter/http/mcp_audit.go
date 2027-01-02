@@ -22,7 +22,7 @@ import (
 var mcpAuditAnomalies = []audit.Outcome{
 	audit.OutcomeFailed, audit.OutcomeRefused, audit.OutcomeDriftDetected,
 	audit.OutcomeDriftResolutionFailed, audit.OutcomeSecuritySignalFailed,
-	// The history importer preserves these outcomes outside email_change.
+	// Imported audit history keeps these outcomes outside email_change.
 	"new_address_notification_failed", "global_admin_notification_failed", "space_admin_notification_failed",
 	"session_invalidation_failed", "second_factor_reset_failed", "rejected_validation", "rejected_conflict",
 }

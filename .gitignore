@@ -27,7 +27,6 @@ deploy/poc/.generated/
 /file-backup-service
 /fixture
 /gen-*
-/importer
 /kratos-capture
 /migrate
 /native-messaging

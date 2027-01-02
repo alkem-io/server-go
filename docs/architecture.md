@@ -34,10 +34,6 @@ Build properties that matter when changing the Dockerfile:
 - Every runtime image runs as the non-root user `65532`. The migration image is
   `FROM scratch`; the capture image is distroless.
 
-`cmd/importer`, the one-time loader of the previous platform's data, is retired. Its source
-stays in the tree for reference, but no image, build, lint or test run includes it
-(`scripts/go-packages.sh` selects the active packages).
-
 PostgreSQL itself is a separate image, built from `integration/authz/native/Dockerfile`:
 the official PostgreSQL 18 image plus the native authorization extension described under
 [Authorization](#authorization).
@@ -137,6 +133,8 @@ no `go.mod`; it is part of the root module.
   actors in step with Kratos identities
   ([Identity and sessions](identity-and-sessions.md)). The no-new-trigger rule covers the
   Alkemio database only; these triggers live in Kratos's database.
+
+The one-off legacy importer was removed after the production migration (2026-12-14); see git history.
 
 ## External components
 
