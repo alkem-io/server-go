@@ -18,9 +18,8 @@ this page is the short index. When the code and this map disagree, the code wins
 | `migration` | `/bin/alkemio-migrate` | `cmd/tools/migrate` | the only path that applies migrations; Core only checks them |
 | `kratos-capture` | `/bin/kratos-capture` | `cmd/kratos-capture` | installs and verifies the identity-change capture in the Kratos database |
 
-The other `cmd/tools/*` mains are build-time generators and gates run by the Makefile. `cmd/importer`, the retired
-one-time loader of legacy data, stays for reference only: `scripts/go-packages.sh` leaves it out of builds, checks and
-tests.
+The other `cmd/tools/*` mains are build-time generators and gates run by the Makefile. The one-off legacy importer was
+removed after the production migration (2026-12-14); see git history.
 
 ## Listeners and calls between processes
 
@@ -81,6 +80,9 @@ only `internal/config` reads the environment.
   order.
   The order matters: sqlc reads its schema from `migrations/`, gqlgen reads the generated connection types.
 - `make drift-checks` regenerates and fails on any diff in generated paths.
+- `make openapi` regenerates the root `openapi.yaml`, Core's REST surface, with go-apispec (a `go.mod` tool). It is
+  not part of `generate` or `drift-checks`, and the file is never edited by hand; go-apispec does not yet find every
+  route.
 - `make check-gates` runs the source gates under `cmd/tools/check-*`, `scripts/check-*.py` and
   `tools/gates/`. `make check-gate-selftests` tests the gate scripts themselves.
 - `make schema-check` applies the migration chain to a throwaway PostgreSQL, compares the result with `db/schema.sql`

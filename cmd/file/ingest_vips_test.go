@@ -33,8 +33,7 @@ func TestTrustedVerbatimImageKeepsBytesAndMeasuresDimensions(t *testing.T) {
 	pool := testkitPool(t)
 	bucket := uploadingUser(t, pool)
 	t.Setenv("IMAGE_PIXEL_BUDGET", "60")
-	startFileContainer(t, pool, t.TempDir())
-	base := "http://" + os.Getenv("FILE_INTERNAL_ADDRESS")
+	_, base := startFileContainer(t, pool, t.TempDir())
 	client := h2cClient()
 
 	var pngBytes bytes.Buffer
@@ -124,16 +123,14 @@ func TestFileImageDownscaleUsesTheOrdinaryReadAndCache(t *testing.T) {
 	pool := testkitPool(t)
 	actor := uploadingUser(t, pool)
 	root, cache := t.TempDir(), t.TempDir()
-	port := fileContainerEnv(t, pool, root, cache)
-	internalListen := freeAddress(t)
-	t.Setenv("FILE_INTERNAL_ADDRESS", internalListen)
+	fileContainerEnv(t, pool, root, cache)
 	var denied atomic.Bool
 	core := startCore(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]bool{"allowed": !denied.Load()})
 	}))
 	t.Setenv("CORE_INTERNAL_URL", "http://"+core)
-	base := serveFileTestContainer(t, port)
+	base, internal := serveFileTestContainer(t)
 	seed := func(content []byte, mime string) (string, string) {
 		t.Helper()
 		hash := sha256.Sum256(content)
@@ -170,7 +167,7 @@ func TestFileImageDownscaleUsesTheOrdinaryReadAndCache(t *testing.T) {
 	revalidate.Header.Set("If-None-Match", `"different", W/`+headers.Get("ETag"))
 	revalidated, _ := wopiTestResponse(t, revalidate)
 	require.Equal(t, http.StatusNotModified, revalidated)
-	status, _, counters := fetch(t, "http://"+internalListen+"/internal/debug/vars")
+	status, _, counters := fetch(t, internal+"/internal/debug/vars")
 	require.Equal(t, http.StatusOK, status)
 	var observed struct {
 		Operations map[string]int `json:"document_operations_total"`

@@ -143,7 +143,7 @@ func TestCoreEventCreateUsesCalendarCreateAcrossCohorts(t *testing.T) {
 	require.Nil(t, gotStage, "an event is in no flow state")
 	require.Equal(t, "2026-12-01", day)
 
-	// The type is the platform's core.event_type vocabulary, as the importer writes it: an imported type is replaced, not
+	// The type is the platform's core.event_type vocabulary, as imported posts store it: an imported type is replaced, not
 	// kept beside the new one, and a value outside the vocabulary is refused.
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO label(entity_id,value_id,sort_order) SELECT $1,c.id,0 FROM choice c
  JOIN choice_set s ON s.id=c.choice_set_id JOIN attribute_type a ON a.id=s.attribute_type_id
@@ -1210,7 +1210,7 @@ func TestCorePostPageBatchesTaskBoards(t *testing.T) {
 		require.Empty(t, codes)
 		boards[i], boardCardKinds[board] = board, cardKind
 		if ownerKind == "text" {
-			// The importer converts the board owner and preserves its text response kind.
+			// The legacy import converted the board owner and kept its text response kind.
 			_, err := f.pool.Exec(t.Context(), `UPDATE post SET content_kind='task_board' WHERE id=$1`, board)
 			require.NoError(t, err)
 			var set uuid.UUID
@@ -3182,7 +3182,7 @@ SELECT create_entity_with_profile('post',$1,'standing-spaces','Spaces',p_created
 }
 
 // TestCorePostTagsEditReplacesEveryVocabulary: a post's tags are its labels in every core.tags vocabulary, as subtree
-// serves them. An imported post keeps them in its own vocabulary (cmd/importer/about/children_write.sql:25-36), a native
+// serves them. An imported post keeps them in its own vocabulary, a native
 // one in the platform's; updatePost(tags:) replaces that one set, as legacy replaces the tagset's tags
 // (tagset.service.ts:115-124), keeping the post's other vocabularies; a member without UPDATE changes nothing.
 func TestCorePostTagsEditReplacesEveryVocabulary(t *testing.T) {

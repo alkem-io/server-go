@@ -59,7 +59,7 @@ WITH requests AS MATERIALIZED (
 ), readable AS MATERIALIZED (
  SELECT c.* FROM candidates c JOIN grants g ON g.origin=c.id AND 'READ'=ANY(g.privileges)
  JOIN requests r ON r.key=c.key
- WHERE r.parent IS NULL OR EXISTS(SELECT 1 FROM grants owner_grant WHERE owner_grant.origin=r.parent AND 'READ'=ANY(owner_grant.privileges))
+ WHERE r.parent IS NULL OR r.parent IN (SELECT owner_grant.origin FROM grants owner_grant WHERE 'READ'=ANY(owner_grant.privileges))
 ), ranked AS MATERIALIZED (
  SELECT c.*,row_number() OVER (PARTITION BY c.key ORDER BY
  CASE WHEN r.ordering='MANUAL' THEN c.sort_order END,
@@ -126,7 +126,7 @@ WITH requests AS MATERIALIZED (
 ), totals AS (
  SELECT key,count(*) AS total FROM readable GROUP BY key
 )
-SELECT r.key,(r.parent IS NULL OR EXISTS(SELECT FROM grants g WHERE g.origin=r.parent AND 'READ'=ANY(g.privileges)))::boolean AS readable,
+SELECT r.key,(r.parent IS NULL OR r.parent IN (SELECT g.origin FROM grants g WHERE 'READ'=ANY(g.privileges)))::boolean AS readable,
  COALESCE(totals.total,0)::bigint AS total,
  NULL::text[] AS tag_values,
  c.id,COALESCE(c.task,false)::boolean AS task,c.parent_id,
@@ -251,7 +251,7 @@ WITH requests AS MATERIALIZED (
 ), readable AS MATERIALIZED (
  SELECT c.* FROM candidates c JOIN grants g ON g.origin=c.id AND 'READ'=ANY(g.privileges)
  JOIN requests r ON r.key=c.key
- WHERE r.parent IS NULL OR EXISTS(SELECT 1 FROM grants owner_grant WHERE owner_grant.origin=r.parent AND 'READ'=ANY(owner_grant.privileges))
+ WHERE r.parent IS NULL OR r.parent IN (SELECT owner_grant.origin FROM grants owner_grant WHERE 'READ'=ANY(owner_grant.privileges))
 ), tag_counts AS MATERIALIZED (
  -- Reuse the stage's READ verdicts on the full filtered set, before applying a cursor.
  SELECT t.key,array_agg(t.value)::text[] AS values
@@ -296,7 +296,7 @@ WITH requests AS MATERIALIZED (
 ), totals AS (
  SELECT key,count(*) AS total FROM readable GROUP BY key
 )
-SELECT r.key,(r.parent IS NULL OR EXISTS(SELECT FROM grants g WHERE g.origin=r.parent AND 'READ'=ANY(g.privileges)))::boolean AS readable,
+SELECT r.key,(r.parent IS NULL OR r.parent IN (SELECT g.origin FROM grants g WHERE 'READ'=ANY(g.privileges)))::boolean AS readable,
  COALESCE(totals.total,0)::bigint AS total,
  (CASE WHEN sqlc.arg(include_tag_counts)::boolean AND COALESCE(c.rank,1)=1 AND NOT COALESCE(c.task,false)
     AND item.kind='base' THEN COALESCE(tag_counts.values,'{}'::text[]) END)::text[] AS tag_values,

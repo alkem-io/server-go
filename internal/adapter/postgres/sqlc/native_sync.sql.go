@@ -338,12 +338,10 @@ WITH joined AS MATERIALIZED (
   WHERE r.is_conversation
 ), profile_targets AS (
   SELECT h.actor_id FROM heroes h UNION SELECT bound_actor()
-), numbered AS (
-  SELECT actor_id,(row_number() OVER (ORDER BY actor_id)-1)/100 AS batch FROM profile_targets
 ), readable_profiles AS MATERIALIZED (
-  SELECT verdict.target FROM (
-    SELECT array_agg(ROW(actor_id,'READ_META')::public.authz_demand) AS demands FROM numbered GROUP BY batch
-  ) b CROSS JOIN LATERAL public.authz_evaluate(b.demands,false) verdict(target,privilege,allowed,proofs)
+  SELECT verdict.target
+  FROM public.authz_evaluate(ARRAY(SELECT ROW(actor_id,'READ_META')::public.authz_demand FROM profile_targets),false)
+   verdict(target,privilege,allowed,proofs)
   WHERE verdict.allowed
 )
 SELECT r.id, r.is_conversation::boolean AS is_conversation,

@@ -9180,7 +9180,7 @@ input ActorFilter {
   nameOrEmail:       String # names or email, with the existing email search authority
   ids:               [UUID!]
   types:             [String!]
-  terms:             String # display name, and a user's first and last name in the admin listing
+  terms:             String # display name; an organization's URL name, and its contact email, domain and website under READ_ORGANIZATION_DETAILS; a user's first and last name in the admin listing
   email:             String
   verification:      VerificationState
   hasAccount:        Boolean

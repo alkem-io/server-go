@@ -35,13 +35,15 @@ func serveCoreHTTP(ctx context.Context, public, internal *http.Server, logger *z
 	defer func() { _ = internalListener.Close() }()
 	failures := make(chan error, 2)
 	go func() {
-		logger.Info("http server listening", zap.String("address", publicListener.Addr().String()))
+		logger.Info("http server listening", zap.String("address", publicListener.Addr().String()),
+			zap.Int("port", publicListener.Addr().(*net.TCPAddr).Port))
 		if err := public.Serve(publicListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			failures <- logging.Diagnostic("serve public HTTP").Wrap(err)
 		}
 	}()
 	go func() {
-		logger.Info("internal h2c server listening", zap.String("address", internalListener.Addr().String()))
+		logger.Info("internal h2c server listening", zap.String("address", internalListener.Addr().String()),
+			zap.Int("port", internalListener.Addr().(*net.TCPAddr).Port))
 		if err := internal.Serve(internalListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			failures <- logging.Diagnostic("serve internal HTTP").Wrap(err)
 		}

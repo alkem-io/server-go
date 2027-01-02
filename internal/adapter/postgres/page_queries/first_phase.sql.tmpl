@@ -1,0 +1,13 @@
+), phase_set AS MATERIALIZED (
+ -- the default phase set of each page subspace: the spaces' sets are read once by the spaces' keys (the fence keeps the
+ -- scan on those keys alone), then the stage set named default is kept
+ SELECT s.id,s.owner FROM (SELECT s.id,s.owner_entity_id AS owner,s.attribute_type_id,s.name FROM choice_set s
+  WHERE s.owner_entity_id=ANY(ARRAY(SELECT n.id FROM node n WHERE n.entity_type='space' AND n.parent<>public.platform_id(){{if .}} AND {{.}}{{end}}
+   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))) OFFSET 0) s
+ WHERE s.name='default' AND s.attribute_type_id=(SELECT st.id FROM attribute_type st WHERE st.namespace='core' AND st.name='stage')
+), first_phase AS MATERIALIZED (
+ -- each set's first phase, the sets' phases read once by the sets' keys
+ SELECT DISTINCT ON (s.owner) s.owner AS id,c.settings->'sidebar' AS sidebar
+ FROM choice c JOIN phase_set s ON s.id=c.choice_set_id
+ WHERE c.choice_set_id=ANY(ARRAY(SELECT s.id FROM phase_set s))
+ ORDER BY s.owner,c.sort_order,c.id

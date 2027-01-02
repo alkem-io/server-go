@@ -854,6 +854,62 @@ func TestDirectoryPagesReadableFaces(t *testing.T) {
 	require.Equal(t, 4, answer.Extensions.SQL, "SET, the directory page, the relation rows and one face page")
 }
 
+// The directory meets terms in an organization's display name and URL name for every caller, and in its contact email,
+// domain and website only where the caller holds READ_ORGANIZATION_DETAILS on it (rule PAG-09; #322, #326): seeded for
+// the registered audience, so a guest and a signed-out visitor never confirm those fields by searching them.
+func TestDirectoryOrganizationSearchFields(t *testing.T) {
+	t.Parallel()
+	f := newProfileFixture(t)
+	ctx := t.Context()
+	token := "zq" + uuid.NewString()[:6]
+	org := func(handle, name, domain, website, email string) (id uuid.UUID) {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_organization($1,$2,p_domain=>$3,p_website=>$4,p_contact_email=>$5,
+ p_created_by=>$6,p_creator_roles=>false)->>'organization_id')::uuid`, handle, name, domain, website, email, f.operator).Scan(&id))
+		return id
+	}
+	byName := org("org-search-1", "Org search "+token, "org-search-1.test", "https://org-search-1.test", "contact@org-search-1.test")
+	byHandle := org("org-search-"+token, "Org search 2", "org-search-2.test", "https://org-search-2.test", "contact@org-search-2.test")
+	byEmail := org("org-search-3", "Org search 3", "org-search-3.test", "https://org-search-3.test", "contact-"+token+"@org-search-3.test")
+	byDomain := org("org-search-4", "Org search 4", token+".test", "https://org-search-4.test", "contact@org-search-4.test")
+	byWebsite := org("org-search-5", "Org search 5", "org-search-5.test", "https://www."+strings.ToUpper(token)+".test", "contact@org-search-5.test")
+	var guest uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_guest_graph('Directory guest',$1,now()+interval '1 hour')`, uuid.NewString()).Scan(&guest))
+	search := func(viewer *uuid.UUID) []uuid.UUID {
+		answer, _ := f.ask(t, viewer, `query($terms:String){actors(filter:{types:["organization"],terms:$terms}){edges{node{id}}}}`,
+			map[string]any{"terms": strings.ToUpper(token)})
+		require.Empty(t, answer.Errors)
+		var data struct {
+			Actors struct{ Edges []struct{ Node identified } }
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &data))
+		got := make([]uuid.UUID, 0, len(data.Actors.Edges))
+		for _, edge := range data.Actors.Edges {
+			got = append(got, edge.Node.ID)
+		}
+		return got
+	}
+	named := []uuid.UUID{byName, byHandle}
+	require.Equal(t, []uuid.UUID{byName, byHandle, byEmail, byDomain, byWebsite}, search(&f.outsider), "registered: every field")
+	require.Equal(t, named, search(&guest), "guest: display name and URL name")
+	require.Equal(t, named, search(nil), "signed out: display name and URL name")
+	// each field matches under its own declared read privilege: re-declared to one a registered user lacks, website stops
+	tag, err := f.pool.Exec(ctx, `UPDATE entity_type_config SET read_field_privileges=ARRAY(SELECT CASE WHEN p.field::text='website'
+ THEN ROW(p.field,'PLATFORM_SETTINGS_ADMIN')::public.authz_read_field_privilege ELSE p END FROM unnest(read_field_privileges) p)
+ WHERE entity_type='organization'`)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	f.pool.Reset()
+	f.traced.Reset()
+	require.Equal(t, []uuid.UUID{byName, byHandle, byEmail, byDomain}, search(&f.outsider), "website under a privilege the registered user lacks")
+	// the match follows the privilege, not the audience: without its grant a registered user meets the names only
+	tag, err = f.pool.Exec(ctx, `DELETE FROM grant_rule WHERE target_type='organization' AND privilege='READ_ORGANIZATION_DETAILS'`)
+	require.NoError(t, err)
+	require.Positive(t, tag.RowsAffected(), "the seeded registered READ_ORGANIZATION_DETAILS")
+	f.pool.Reset() // type-level rules are built once per backend: ask on fresh ones
+	f.traced.Reset()
+	require.Equal(t, named, search(&f.outsider), "registered without READ_ORGANIZATION_DETAILS")
+}
+
 // A relation list is complete past the public page size: the node's listed ids are a keyed face set,
 // bounded by their own number, never by SpacesPageSize.
 func TestNodeListsPastPageSize(t *testing.T) {

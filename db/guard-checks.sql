@@ -1519,7 +1519,7 @@ DO $$
 DECLARE a uuid; f uuid;
 BEGIN
   SELECT q.a,q.f INTO STRICT a,f FROM seed_guard_matrix q;
-  IF (SELECT owner_entity_id FROM file WHERE id=f) IS NOT NULL OR NOT (SELECT can_read FROM matrix_media_access(a,'mxc://core/matrix-guard'))
+  IF (SELECT owner_entity_id FROM file WHERE id=f) IS NOT NULL OR NOT (SELECT can_read FROM matrix_media_access(a,ARRAY(SELECT q.loc FROM seed_guard_matrix q)))
  THEN
     RAISE EXCEPTION 'MXC location granted staging access or hid creator'; END IF;
   RAISE NOTICE 'ok matrix_location_staging_creator_only';
@@ -1530,7 +1530,7 @@ BEGIN
   SELECT q.a,q.f INTO STRICT a,f FROM seed_guard_matrix q;
   UPDATE file SET created_at=now()-interval '2 days',touched_at=now()-interval '2 days' WHERE id=f;
   -- the grace ends staging, not the creator's own read.
-  IF (SELECT can_read FROM matrix_media_access(a,'mxc://core/matrix-guard')) IS DISTINCT FROM true THEN
+  IF (SELECT can_read FROM matrix_media_access(a,ARRAY(SELECT q.loc FROM seed_guard_matrix q))) IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'creator lost their staged MXC after the grace'; END IF;
   UPDATE file SET created_at=now(),touched_at=now() WHERE id=f;
   RAISE NOTICE 'ok matrix_staging_creator_reads_after_grace';
@@ -1545,7 +1545,7 @@ BEGIN
   DELETE FROM storage_bucket WHERE entity_id=tmp_owner;
   UPDATE link SET owner_entity_id=tmp_owner WHERE id=loc;
   PERFORM set_config('app.requester',b::text,true),set_config('app.actor',b::text,true);
-  IF (SELECT can_read FROM matrix_media_access(b,'mxc://core/matrix-guard')) IS DISTINCT FROM false THEN
+  IF (SELECT can_read FROM matrix_media_access(b,ARRAY(SELECT q.loc FROM seed_guard_matrix q))) IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'foreign staging owner readable'; END IF;
   PERFORM set_config('app.requester',a::text,true),set_config('app.actor',a::text,true);
   UPDATE link SET owner_entity_id=a WHERE id=loc;
@@ -1556,7 +1556,7 @@ DO $$
 DECLARE a uuid;
 BEGIN
   SELECT q.a INTO STRICT a FROM seed_guard_matrix q;
-  IF (SELECT can_read FROM matrix_media_access(a,'mxc://core/matrix-foreign-creator')) THEN
+  IF (SELECT can_read FROM matrix_media_access(a,ARRAY(SELECT id FROM link WHERE uri='mxc://core/matrix-foreign-creator'))) THEN
     RAISE EXCEPTION 'foreign creator dedup granted upload preview'; END IF;
   RAISE NOTICE 'ok matrix_foreign_creator_dedup_denied';
 END $$;
@@ -1610,16 +1610,16 @@ BEGIN
  VALUES (room_loc_,room_,public.link_protocol_role('mxc_avatar'),room_uri_,room_file_),
         (actor_loc_,a,public.link_protocol_role('mxc_avatar'),actor_uri_,actor_file_);
  PERFORM set_config('app.requester',a::text,true); PERFORM set_config('app.actor',a::text,true);
- IF (SELECT can_read FROM matrix_media_access(a,room_uri_)) IS DISTINCT FROM true
-  OR (SELECT can_read FROM matrix_media_access(a,actor_uri_)) IS DISTINCT FROM true THEN
+ IF (SELECT can_read FROM matrix_media_access(a,ARRAY[room_loc_])) IS DISTINCT FROM true
+  OR (SELECT can_read FROM matrix_media_access(a,ARRAY[actor_loc_])) IS DISTINCT FROM true THEN
   RAISE EXCEPTION 'room reader or actor lost the current Matrix avatar'; END IF;
  PERFORM set_config('app.requester',b::text,true); PERFORM set_config('app.actor',b::text,true);
- IF (SELECT can_read FROM matrix_media_access(b,room_uri_)) IS DISTINCT FROM false THEN
+ IF (SELECT can_read FROM matrix_media_access(b,ARRAY[room_loc_])) IS DISTINCT FROM false THEN
   RAISE EXCEPTION 'non-reader obtained the room avatar'; END IF;
  PERFORM set_config('app.requester',a::text,true); PERFORM set_config('app.actor',a::text,true);
  UPDATE profile SET avatar_file_id=NULL WHERE entity_id=room_;
  UPDATE file SET created_by=NULL WHERE id=room_file_; -- a room reader, not the creator
- IF (SELECT can_read FROM matrix_media_access(a,room_uri_)) IS DISTINCT FROM false THEN
+ IF (SELECT can_read FROM matrix_media_access(a,ARRAY[room_loc_])) IS DISTINCT FROM false THEN
   RAISE EXCEPTION 'room reader obtained an obsolete avatar'; END IF;
  RAISE NOTICE 'ok matrix_avatar_requires_current_slot_and_reader';
 END $$;
@@ -2155,7 +2155,7 @@ BEGIN
  RAISE EXCEPTION 'rollback fixture' USING ERRCODE='P0099';
 EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL; END $$;
 -- A credential carries only a role credential_allowed_role declares for its resource type (and parent
--- type); any actor kind may hold it. The holders trigger refuses an insert (AKR01), and the importer, which disables both triggers, counts its load with the same predicate and fails closed.
+-- type); any actor kind may hold it. The holders trigger refuses an insert (AKR01), and the legacy import, which disabled both triggers, counted its load with the same predicate and failed closed.
 -- Outbox delivery is code, not a declared value; every outbox kind requires authoring.
 DO $$ DECLARE id_ uuid:=platform_id(); original_ text; value_ text;
 BEGIN
@@ -2709,7 +2709,7 @@ BEGIN
    VALUES(s0,sha256(('profile-slot-'||i)::bytea),'image/png',1,x.slot,a,jsonb_build_object('format','image/png','format_version',1)) RETURNING id INTO f;
   INSERT INTO slot_files VALUES(x.slot,f);
  END LOOP;
- -- as the app writes them: the slot reference and the file's owner in one transaction (the importer the same)
+ -- as the app writes them: the slot reference and the file's owner in one transaction (the legacy import the same)
  UPDATE profile SET avatar_file_id=(SELECT file FROM slot_files WHERE slot='avatar'),banner_file_id=(SELECT file FROM slot_files WHERE slot='banner'),
   banner_wide_file_id=(SELECT file FROM slot_files WHERE slot='banner_wide'),card_file_id=(SELECT file FROM slot_files WHERE slot='card')
   WHERE entity_id=s0;
@@ -2745,7 +2745,7 @@ BEGIN
   CROSS JOIN LATERAL unnest(q.accesses) r JOIN slot_files sf ON sf.file=r.id;
  SELECT jsonb_object_agg(sf.slot,jsonb_build_array(o.readable,o.owner_readable,o.matches)) INTO o
   FROM slot_files sf CROSS JOIN LATERAL public.authz_file_occurrence(sf.file,s0,sf.slot) o;
- IF (SELECT can_read FROM matrix_media_access('00000000-0000-0000-0000-000000000008',space_uri_))
+ IF (SELECT can_read FROM matrix_media_access('00000000-0000-0000-0000-000000000008',ARRAY[space_loc_]))
    IS DISTINCT FROM true THEN RAISE EXCEPTION 'space avatar denied at READ_META'; END IF;
  PERFORM set_config('app.requester',a::text,true); PERFORM set_config('app.actor',a::text,true);
  SELECT jsonb_object_agg(sf.slot,r.can_read) INTO w
@@ -2796,7 +2796,7 @@ BEGIN
   OR mo IS DISTINCT FROM '{"avatar":[true,true,1],"banner":[true,true,1],"banner_wide":[true,true,1],"card":[true,true,1],
    "attachment":[true,true,1]}'::jsonb THEN
   RAISE EXCEPTION 'assertion failed: READ-only delegate meta % read % files % occurrence %',dmeta,drd,m,mo; END IF;
- IF (SELECT can_read FROM matrix_media_access(a,space_uri_)) IS DISTINCT FROM false THEN
+ IF (SELECT can_read FROM matrix_media_access(a,ARRAY[space_loc_])) IS DISTINCT FROM false THEN
   RAISE EXCEPTION 'READ-only delegate bypassed the declared avatar field privilege'; END IF;
  UPDATE entity_actor_attribute SET authz_delegation_mask=ROW(false,ARRAY['READ']::public.authz_privilege[],ARRAY[other_owner_],NULL)
  WHERE entity_id=delegate_ AND actor_id=a AND authz_delegation_mask IS DISTINCT FROM NULL;
@@ -2815,7 +2815,7 @@ BEGIN
  FROM attribute_type WHERE authz_masks_acting;
  PERFORM set_config('app.requester',creator_::text,true);
  IF EXISTS(SELECT FROM public.authz_evaluate(ARRAY[ROW(s0,'READ'),ROW(s0,'READ_META')]::public.authz_demand[]) WHERE allowed)
-  OR (SELECT can_read FROM matrix_media_access(a,space_uri_)) IS DISTINCT FROM false THEN
+  OR (SELECT can_read FROM matrix_media_access(a,ARRAY[space_loc_])) IS DISTINCT FROM false THEN
   RAISE EXCEPTION 'space avatar exposed without READ or READ_META'; END IF;
  RAISE NOTICE 'ok matrix_space_avatar_read_meta_and_read_delegate';
  IF meta IS DISTINCT FROM true OR rd IS DISTINCT FROM false
@@ -4558,7 +4558,7 @@ BEGIN
 END $$;
 ROLLBACK;
 
--- The factory and importer share the declared lifecycle.
+-- The factory and the legacy import share the declared lifecycle.
 BEGIN;
 DO $$
 DECLARE req uuid:=uuidv7();

@@ -17,11 +17,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -88,8 +88,12 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 	t.Helper()
 	owner := testkit.RegistryDatabase(t)
 	ctx := t.Context()
-	address := fmt.Sprintf("http://localhost:%d", runtimeStartupPort(t))
-	internal := fmt.Sprintf("127.0.0.1:%d", runtimeStartupPort(t))
+	// Core's public origin and internal address go into its own settings and those of Hydra and Kratos before Core binds its
+	// port 0, so they name forwarders, which follow Core once its listening lines name the ports it bound (#440).
+	public, private := testkit.Forward(t), testkit.Forward(t)
+	_, publicPort, err := net.SplitHostPort(public.Address)
+	require.NoError(t, err)
+	address, internal := "http://localhost:"+publicPort, private.Address
 	var capture *testkit.KratosCaptureFixture
 	switch {
 	case registration:
@@ -119,8 +123,8 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 	require.NoError(t, err)
 	for key, value := range map[string]string{
 		"DATABASE_URL": runtimeURL, "KRATOS_CAPTURE_DATABASE_URL": capture.CaptureDSN, "IDENTITY_CAPTURE_POLL_INTERVAL": "1s",
-		"DB_TRANSACTION_TIMEOUT": "30s", "CAPABILITY_CONSUMER_BACKOFF": "1s,5s,30s,2m,10m", "PORT": strings.TrimPrefix(address, "http://localhost:"),
-		"CORE_INTERNAL_ADDRESS": internal, "KRATOS_OIDC_ENABLED_PROVIDERS": "", "IDENTITY_ENABLED": "true", "ENVIRONMENT": "test", "ENABLE_NON_INTERACTIVE_LOGIN": "false",
+		"DB_TRANSACTION_TIMEOUT": "30s", "CAPABILITY_CONSUMER_BACKOFF": "1s,5s,30s,2m,10m", "PORT": "0",
+		"CORE_INTERNAL_ADDRESS": "127.0.0.1:0", "KRATOS_OIDC_ENABLED_PROVIDERS": "", "IDENTITY_ENABLED": "true", "ENVIRONMENT": "test", "ENABLE_NON_INTERACTIVE_LOGIN": "false",
 		"SESSION_SIGNING_KEY": strings.Repeat("ab", 32), "PRE_AUTH_COOKIE_SIGNING_KEY": strings.Repeat("cd", 32),
 		"OIDC_HTTP_TIMEOUT": "5s", "OIDC_SESSION_COOKIE_SECURE": "false",
 		"OIDC_SESSION_COOKIE_IDLE_TTL_S": "3600", "OIDC_SESSION_COOKIE_ABSOLUTE_TTL_S": "10800",
@@ -162,6 +166,8 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 			t.Error("core did not finish shutting down")
 		}
 	})
+	public.To(loggedCoreAddress(t, output, "http server listening"))
+	private.To(loggedCoreAddress(t, output, "internal h2c server listening"))
 	client := &http.Client{Timeout: time.Second}
 	awaitCoreStartup(t, client, address, done, output)
 	if revocation {
@@ -225,6 +231,7 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 	require.NotEmpty(t, assertion)
 	runtimeStartupRequest(t, client, "http://"+internal+gatewayGraphQL, nil, assertion, space, actor, true)
 	gateway := runtimeStartupFileAccess(t, owner, runtimeURL, address, internal, capture.PublicURL, cookie, space, actor)
+	runtimeStartupCalendarDownload(t, owner, gateway, cookie, space, actor)
 	runtimeStartupRefresh(t, address, cookies.Store, cookie, sid, hydraContainer)
 	t.Run("Kratos login backoff through Traefik", func(t *testing.T) {
 		runtimeStartupLoginBackoff(t, gateway, capture.AdminURL, rdb)
@@ -298,6 +305,38 @@ func runtimeStartupCaptureBackendLoss(t *testing.T, client *http.Client, address
 	require.Contains(t, string(logs), "PostgreSQL SQLSTATE 57P01")
 }
 
+// runtimeStartupCalendarDownload follows an event's calendar link through the gateway with the browser's session: the
+// reader gets the ICS file from Core's mounted route, and a request without the session is sent to sign in (#91).
+func runtimeStartupCalendarDownload(t *testing.T, owner *pgxpool.Pool, gateway string, cookie *http.Cookie, space, actor uuid.UUID) {
+	t.Helper()
+	var event uuid.UUID
+	require.NoError(t, owner.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,starts_on,roll_up,published_by)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Runtime event',NULL,NULL,$2),'event','2030-05-02',false,$2) RETURNING id`,
+		space, actor).Scan(&event))
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(session *http.Cookie) (int, http.Header, string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gateway+app.CalendarICSPath(event), nil)
+		require.NoError(t, err)
+		if session != nil {
+			request.AddCookie(session)
+		}
+		response, err := client.Do(request)
+		require.NoError(t, err)
+		defer func() { _ = response.Body.Close() }()
+		body, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		return response.StatusCode, response.Header, string(body)
+	}
+	code, header, body := get(cookie)
+	require.Equal(t, http.StatusOK, code, body)
+	require.Equal(t, "text/calendar; charset=utf-8", header.Get("Content-Type"))
+	require.Contains(t, body, "UID:"+event.String()+"\r\n")
+	code, header, _ = get(nil)
+	require.Equal(t, http.StatusFound, code)
+	require.Equal(t, "/login?returnUrl="+url.QueryEscape(app.CalendarICSPath(event)), header.Get("Location"))
+}
+
 func runtimeStartupGateway(t *testing.T, core, private, files, kratos, cookieName string) string {
 	t.Helper()
 	routes, err := os.ReadFile("../../deploy/dev/traefik.yml")
@@ -305,13 +344,39 @@ func runtimeStartupGateway(t *testing.T, core, private, files, kratos, cookieNam
 	directory := t.TempDir()
 	configuration := strings.NewReplacer("http://kratos:4433", kratos, "http://file:4003", files).Replace(string(routes))
 	require.NoError(t, os.WriteFile(filepath.Join(directory, "routes.yml"), []byte(configuration), 0600)) // #nosec G703 -- fixed filename in a private test fixture.
-	listen := fmt.Sprintf("127.0.0.1:%d", runtimeStartupPort(t))
 	image := "traefik:v3.8.0@sha256:cd3078e07dfe0c551b1df6fca2697c52f35da0a18c7bd81da4d3b1f012405098"
-	testkit.StartDockerFixture(t, "core-runtime-gateway-"+uuid.NewString(), directory, "/etc/runtime",
+	name := "core-runtime-gateway-" + uuid.NewString()
+	testkit.StartDockerFixture(t, name, directory, "/etc/runtime",
 		"-e", "DEV_CORE_UPSTREAM="+core, "-e", "DEV_CORE_PRIVATE_UPSTREAM="+private, "-e", "DEV_CLIENT_UPSTREAM="+core,
 		"-e", "OIDC_SESSION_COOKIE_NAME="+cookieName,
-		image, "--entrypoints.web.address="+listen, "--providers.file.filename=/etc/runtime/routes.yml")
-	gateway := "http://" + listen
+		image, "--entrypoints.web.address=127.0.0.1:0", "--providers.file.filename=/etc/runtime/routes.yml")
+	// Traefik binds port 0 but names no port in its log, so the gateway's port is read from the one socket it listens on
+	// (#440): its descriptors name the socket's inode, and the network's TCP table the inode's local port.
+	var port int64
+	require.Eventually(t, func() bool {
+		state, err := exec.CommandContext(t.Context(), "docker", "exec", name, "sh", "-c",
+			`cd /proc/$(pidof traefik) && for f in fd/*; do readlink "$f"; done; cat net/tcp`).Output() // #nosec G204 -- reads the fixture's own sockets.
+		if err != nil {
+			return false
+		}
+		lines := strings.Split(string(state), "\n")
+		sockets := map[string]bool{}
+		for _, line := range lines {
+			if inode, ok := strings.CutPrefix(line, "socket:["); ok {
+				sockets[strings.TrimSuffix(inode, "]")] = true
+			}
+		}
+		for _, line := range lines {
+			// sl, local address, remote address, state (0A: listening), queues, timer, retransmits, uid, timeout, inode
+			if fields := strings.Fields(line); len(fields) > 9 && fields[3] == "0A" && sockets[fields[9]] {
+				_, local, _ := strings.Cut(fields[1], ":")
+				port, err = strconv.ParseInt(local, 16, 32)
+				return err == nil
+			}
+		}
+		return false
+	}, 10*time.Second, 50*time.Millisecond)
+	gateway := "http://127.0.0.1:" + strconv.FormatInt(port, 10)
 	client := &http.Client{Timeout: time.Second}
 	require.Eventually(t, func() bool {
 		response, err := client.Get(gateway + "/healthz")
@@ -936,7 +1001,7 @@ func runtimeStartupFileAccess(t *testing.T, owner *pgxpool.Pool, runtimeURL, add
 	var attached, unattached uuid.UUID
 	imported := func(statement string, arguments ...any) {
 		t.Helper()
-		// Cut 1 serves imported files, written as cmd/importer/files writes them: one bulk transaction, triggers off.
+		// Cut 1 serves imported files, written as the legacy import wrote them: one bulk transaction, triggers off.
 		require.NoError(t, pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role=replica`); err != nil {
 				return err
@@ -975,22 +1040,12 @@ func runtimeStartupFileAccess(t *testing.T, owner *pgxpool.Pool, runtimeURL, add
 	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "github.com/alkem-io/server-go/cmd/file") // #nosec G204 -- fixed package and temporary output.
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, "build cmd/file: %s", output)
-	filePort := runtimeStartupPort(t)
 	server := exec.CommandContext(ctx, binary) // #nosec G204 -- the binary built above.
 	server.Env = append(os.Environ(), "DATABASE_URL="+runtimeURL, "DB_TRANSACTION_TIMEOUT=30s", "CORE_INTERNAL_URL=http://"+internal,
-		"FILE_CACHE_DIR="+t.TempDir(), "FILE_CACHE_BYTES=1048576", "FILE_PORT="+strconv.Itoa(filePort), "FILE_STORAGE_CREDENTIALS=",
-		"UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t), "FILE_REPLICA_INTERVAL=10s", "FILE_INTERNAL_ADDRESS=127.0.0.1:"+strconv.Itoa(runtimeStartupPort(t)))
-	var serverLog strings.Builder
-	server.Stdout, server.Stderr = &serverLog, &serverLog
-	require.NoError(t, server.Start())
-	t.Cleanup(func() {
-		_ = server.Process.Signal(syscall.SIGTERM)
-		_ = server.Wait()
-		if t.Failed() {
-			t.Log(serverLog.String())
-		}
-	})
-	files := fmt.Sprintf("http://127.0.0.1:%d", filePort)
+		"FILE_CACHE_DIR="+t.TempDir(), "FILE_CACHE_BYTES=1048576", "FILE_STORAGE_CREDENTIALS=",
+		"UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t), "FILE_REPLICA_INTERVAL=10s")
+	filePublic, _ := testkit.StartFileServer(t, server)
+	files := "http://" + filePublic
 	client := &http.Client{Timeout: 5 * time.Second}
 	get := func(method, url string, session *http.Cookie) (int, http.Header, string) {
 		t.Helper()
@@ -1176,27 +1231,15 @@ func runtimeStartupRegisterClient(t *testing.T, client *http.Client, endpoint st
 	require.Len(t, ids, 1, "identical metadata names one provider client")
 }
 
+// runtimeStartupNATS starts a NATS fixture on port 0 and returns its URL, from the port its startup line names (#440).
 func runtimeStartupNATS(t *testing.T) string {
 	t.Helper()
-	return runtimeStartupNATSOnPort(t, runtimeStartupPort(t))
-}
-
-func runtimeStartupNATSOnPort(t *testing.T, listenPort int) string {
-	t.Helper()
 	const image = "nats:2.11-alpine@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00"
-	port := strconv.Itoa(listenPort)
-	address := net.JoinHostPort("127.0.0.1", port)
-	testkit.StartDockerFixture(t, "core-runtime-nats-"+uuid.NewString(), t.TempDir(), "/runtime-fixture",
-		image, "nats-server", "-a", "127.0.0.1", "-p", port, "-js", "-sd", "/tmp/jetstream")
-	dialer := &net.Dialer{Timeout: time.Second}
-	require.Eventually(t, func() bool {
-		conn, err := dialer.DialContext(t.Context(), "tcp", address)
-		if err != nil {
-			return false
-		}
-		return conn.Close() == nil
-	}, 15*time.Second, 50*time.Millisecond)
-	return "nats://" + address
+	name := "core-runtime-nats-" + uuid.NewString()
+	testkit.StartDockerFixture(t, name, t.TempDir(), "/runtime-fixture",
+		image, "nats-server", "-a", "127.0.0.1", "-p", "-1", "-js", "-sd", "/tmp/jetstream")
+	bound := testkit.FixtureLogMatch(t, name, regexp.MustCompile(`(?s)Listening for client connections on (127\.0\.0\.1:\d+).*Server is ready`))
+	return "nats://" + bound[1]
 }
 
 func runtimeStartupHydra(t *testing.T, origin string, hook bool) (string, string, string) {
@@ -1243,6 +1286,30 @@ func runtimeStartupHydra(t *testing.T, origin string, hook bool) (string, string
 	return issuer, admin, container
 }
 
+// loggedCoreAddress waits for Core's listening line with message in its JSON output and returns the address it bound.
+func loggedCoreAddress(t *testing.T, output *os.File, message string) string {
+	t.Helper()
+	var port int
+	require.Eventually(t, func() bool {
+		log, err := os.ReadFile(output.Name())
+		if !assert.NoError(t, err) { // the condition runs off the test goroutine, so it must not stop the test
+			return false
+		}
+		for line := range bytes.SplitSeq(log, []byte("\n")) {
+			var entry struct {
+				Message string
+				Port    int
+			}
+			if json.Unmarshal(line, &entry) == nil && entry.Message == message && entry.Port != 0 {
+				port = entry.Port
+				return true
+			}
+		}
+		return false
+	}, 30*time.Second, 20*time.Millisecond)
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+}
+
 // awaitCoreStartup returns once core answers ready. Boot takes two to three seconds with the race detector and more than
 // five on a busy runner, so the limit only catches a boot that hangs; a boot that fails ends the wait at once. Core's own
 // log goes to a file, so both failures print it.
@@ -1277,6 +1344,8 @@ func awaitCoreStartup(t *testing.T, client *http.Client, address string, done ch
 	}
 }
 
+// runtimeStartupPort probes a free port for Hydra, whose settings refuse port 0 (serve.*.port has the minimum 1) and
+// whose issuer names its own public port.
 func runtimeStartupPort(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

@@ -189,7 +189,7 @@ func TestReplicationRestartsAfterProcessExit(t *testing.T) {
 	owner := uploadingUser(t, pool)
 	signer := fileEnv(t)
 	t.Setenv("FILE_REPLICA_INTERVAL", "20ms")
-	port := fileProcessEnv(t, pool, t.TempDir(), t.TempDir())
+	fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
 	staging, _, err := storage.OpenStages(t.Context(), t.TempDir())
 	require.NoError(t, err)
 	s3, proxyURL, network := replicaMinIO(t, endpoint, staging)
@@ -202,8 +202,7 @@ func TestReplicationRestartsAfterProcessExit(t *testing.T) {
 	require.NoError(t, err)
 	t.Setenv("FILE_STORAGE_CREDENTIALS", string(credentials))
 
-	base := "http://127.0.0.1:" + port
-	first := startReplicaProcess(t, base)
+	first, base := startReplicaProcess(t)
 	network.mode.Store(replicaHung)
 	content := []byte("%PDF-1.4\n% crash witness " + uuid.NewString() + "\n%%EOF\n")
 	actor := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
@@ -217,8 +216,8 @@ func TestReplicationRestartsAfterProcessExit(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the running file service never began its S3 put")
 	}
-	require.NoError(t, first.command.Process.Kill())
-	<-first.done
+	require.NoError(t, first.Process.Kill())
+	_, _ = first.Process.Wait()
 
 	hash := sha256.Sum256(content)
 	var attempt int
@@ -230,7 +229,7 @@ func TestReplicationRestartsAfterProcessExit(t *testing.T) {
 	_, err = pool.Exec(t.Context(), `UPDATE blob_replica SET updated_at=now()-interval '1 day' WHERE target='second' AND content_hash=$1`, hash[:])
 	require.NoError(t, err)
 	network.mode.Store(replicaHealthy)
-	startReplicaProcess(t, base)
+	startReplicaProcess(t)
 	require.Eventually(t, func() bool {
 		err := pool.QueryRow(t.Context(), `SELECT attempts,state FROM blob_replica WHERE target='second' AND content_hash=$1`, hash[:]).Scan(&attempt, &state)
 		return err == nil && attempt == 2 && state == "present"
@@ -243,32 +242,14 @@ func TestReplicationRestartsAfterProcessExit(t *testing.T) {
 	require.Equal(t, content, data)
 }
 
-type replicaProcess struct {
-	command *exec.Cmd
-	done    chan struct{}
-}
-
-func startReplicaProcess(t *testing.T, base string) replicaProcess {
+// startReplicaProcess runs the file binary's entry in a child of this test binary, so the test can kill it; it returns the
+// child and its public base URL.
+func startReplicaProcess(t *testing.T) (*exec.Cmd, string) {
 	t.Helper()
 	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunReplicaProcess$") //nolint:gosec // this test binary
 	command.Env = append(os.Environ(), "FILE_TEST_RUN_REPLICA_PROCESS=1")
-	command.Stdout, command.Stderr = os.Stdout, os.Stderr
-	require.NoError(t, command.Start())
-	done := make(chan struct{})
-	go func() {
-		_ = command.Wait()
-		close(done)
-	}()
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-			_ = command.Process.Kill()
-			<-done
-		}
-	})
-	require.Eventually(t, func() bool { return get(base+"/live") == http.StatusOK }, 10*time.Second, 20*time.Millisecond)
-	return replicaProcess{command: command, done: done}
+	public, _ := testkit.StartFileServer(t, command)
+	return command, "http://" + public
 }
 
 func TestRunReplicaProcess(t *testing.T) {

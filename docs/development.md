@@ -7,8 +7,6 @@ the checks enforce.
 
 One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
 (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`) and the Kratos capture installer (`cmd/kratos-capture`).
-The legacy importer (`cmd/importer`) is retired: its source stays in the tree for reference, and
-`scripts/go-packages.sh` leaves it out of every build, check, test run and image.
 
 ## Prerequisites and toolchain
 
@@ -20,10 +18,12 @@ The legacy importer (`cmd/importer`) is retired: its source stays in the tree fo
 | `psql` (PostgreSQL 18 client) | — | `make migrate-version`, schema checks against an external database |
 | sqlc | pinned in `scripts/ci/check.sh` (`sqlc` case) | `make sqlc` |
 | gqlgen | pinned in `go.mod`, run through `tools/gqlgen` | `make gqlgen` |
+| go-apispec | the `tool` directive in `go.mod` | `make openapi` |
 | golangci-lint v2 | pinned in `scripts/ci/check.sh` and `.github/workflows/ci.yml` | `make lint`, `make vips-check` |
 | libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file` and `internal/adapter/imaging` with the `vips` build tag |
 
-gqlgen needs no separate installation: `make gqlgen` runs it with `go run`. sqlc and golangci-lint must be on
+gqlgen and go-apispec need no separate installation: `make gqlgen` runs gqlgen with `go run`, and `make openapi`
+runs go-apispec with `go tool`, built against the module's own `golang.org/x/tools`. sqlc and golangci-lint must be on
 `PATH`.
 
 Core, Collaboration and the migrator build with `CGO_ENABLED=0`. Code that needs libvips is behind the `vips`
@@ -85,8 +85,7 @@ containers. In host mode, add `-f deploy/local/compose.host.yml` and start Core 
 `deploy/local/update.sh` pulls, migrates and restarts the stack. Elasticsearch is opt-in through the Compose
 profile `search`.
 
-`deploy/import` holds the retired importer's source-preparation scripts, kept with it for reference, and
-`deploy/elasticsearch` the API key definition for the search alias and its indices.
+`deploy/elasticsearch` holds the API key definition for the search alias and its indices.
 
 ## Configuration
 
@@ -142,7 +141,7 @@ Run `make <target>` from the repository root.
 
 | Target | What it does |
 |---|---|
-| `build` | `go build` of the active packages (`scripts/go-packages.sh`: every package but the retired importer). |
+| `build` | `go build` of every package in the module (`scripts/go-packages.sh`). |
 | `run` | Runs Core from source with `ALKEMIO_CONFIG_PATH`. |
 | `test` | The suite of the active packages with the race detector, then the Python tests under `bench/etl`. Requires live services (see [Tests](#tests)). |
 | `test-coverage`, `check-coverage` | The suite with a coverage profile; `check-coverage` also applies the ratchet and runs the `bench/etl` tests. |
@@ -150,6 +149,7 @@ Run `make <target>` from the repository root.
 | `test-collaboration-e2e` | Installs the JavaScript client's packages and runs the `e2e`-tagged Collaboration tests; fails when one is skipped. Needs Node. |
 | `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
 | `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-privileges`, `gen-connections`, `sqlc`, `gqlgen`. |
+| `openapi` | Regenerates the root `openapi.yaml`, Core's REST surface, with go-apispec. Not part of `generate` or `drift-checks`. |
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |
 | `check-gates` | All source gates that need no database. |
 | `check-gate-selftests` | Unit tests of the gate scripts in `tools/gates`. |
@@ -174,6 +174,7 @@ Generated files are never edited by hand. Change the source, run the generator, 
 | `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
 | `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
 | `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |
+| `make openapi` (go-apispec; the packages are the Makefile's `OPENAPI_PACKAGES`, the title and licence `apispec.yaml`) | Core's route registrations and handlers in `cmd/core`, `internal/adapter/http` and `internal/adapter/matrixclient` | `openapi.yaml`, not yet complete: go-apispec misses routes and paths (its open issues are listed in #434). The File and Collaboration specs have their own targets |
 
 Add the migration SQL before running `make generate`. sqlc reads the migration files and gqlgen reads the
 generated connection types.
@@ -248,6 +249,33 @@ Run migrations before starting the new Core: Core requires the fingerprint in th
 its latest embedded version's, so it refuses to start on a database at an earlier version as well as on a
 mismatch (`migrations.Check`, `cmd/core/boot.go`).
 
+### Restoring a database
+
+Several tables store the ID of the transaction that wrote a row, as `xid8`: `message.tx`, `read_marker.tx`,
+`room.change_tx`, `audit_entry.recorded_tx` and the `admitted_tx` columns. Matrix sync tests them against the snapshot
+in a client's sync token ([messaging](messaging-and-matrix.md)), and the audit trail takes an actor's latest entry by
+`recorded_tx`. Both are right only while the cluster's transaction counter is past every stored value.
+
+Prefer a physical copy: a base backup (`pg_basebackup`), a volume snapshot or `pg_upgrade` keeps the counter. A logical
+copy (`pg_dump`, then `pg_restore`) restored into the cluster it was dumped from is safe too, as that counter is already
+past every value. Restored into any other cluster, the values are ahead of its counter (#464). Every idle sync then sends
+again each room that holds such a row, and a new audit entry sorts before the restored ones.
+
+After a logical restore into another cluster, and before Core serves, run `deploy/advance-xid.sh <postgres-container>`;
+`deploy/local/restore-acc.sh` and `make dev-qa-up` run it. It does nothing when the counter is already past every stored
+value. Otherwise it stops PostgreSQL, runs `pg_resetwal -e <epoch> -x <xid>` and starts it again:
+
+- `<epoch>` is the epoch of the largest stored value plus one, so the 64-bit counter passes every stored value.
+- `<xid>` is the start of the cluster's next `pg_xact` segment: its own next transaction ID from `pg_controldata`,
+  rounded up to a multiple of 1,048,576, the value the `pg_resetwal` manual gives as safe. The 32-bit counter moves less
+  than one segment, so no row needs freezing first.
+
+Setting the counter just past the largest value in its own epoch is not safe in general. When the source cluster's
+counter was far ahead, the 32-bit counter jumps by more than 2^31, and PostgreSQL then stops assigning transaction IDs to
+prevent wraparound. No row changes either way, so the restored rows keep their order, the audit order with them. A
+cluster outside Docker takes the same two arguments by hand; infrastructure-operations has the Kubernetes form
+(`phoenix/base/postgres-advance-xid.sh`).
+
 ### The Go seed in Core
 
 The migration holds the schema and the declaration rows. Initial data is created by Go code in
@@ -264,9 +292,7 @@ rejects that list in production mode.
 
 ## Legacy data importer
 
-`cmd/importer` loaded the legacy server's data once, for the production migration, and is retired. Its
-source, SQL and tests stay in the tree for reference, with `deploy/import`; `scripts/go-packages.sh` keeps it
-out of builds, lint, tests, coverage and images.
+The one-off legacy importer was removed after the production migration (2026-12-14); see git history.
 
 ## Quality gates
 
@@ -347,7 +373,7 @@ below the number in `coverage.baseline`. The baseline is raised as coverage impr
 | `sql-objects` | `tools/gates/gates.py` | The number of SQL functions and triggers and the total function body lines may not grow compared with the merge base. |
 | `kernel-loops` | `tools/gates/gates.py` | Every loop in `integration/authz/native/kernel.c` uses one of the pinned loop macros, so data-dependent loops check for query cancellation on each iteration. |
 | `sql-plan-baseline` | `tools/gates/gates.py` | `internal/adapter/postgres/sql-plan-baseline.tsv`, an optional list of query-plan exceptions, may not gain or widen entries compared with the merge base. The file does not exist today, so there are no exceptions. |
-| `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly: in any file type through one of its SQL entry points `authz_evaluate`, `authz_evaluate_bound`, `authz_subtree_batch`, `authz_holders`, `authz_file_access`, `matrix_media_access` or `authz_native_check`, and in Go code through `.Decide(`. SQL names are matched case-insensitively and a call may span lines; comments never count, and Go string contents count only for the SQL entry points, which sqlc output and the scope package hold in strings. Tracked files only, test files and Markdown aside. A listed file or prefix that no longer has a call fails, and the list can only shrink or narrow against the merge base. |
+| `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly: in any file type through one of its SQL entry points `authz_evaluate`, `authz_evaluate_bound`, `authz_subtree_batch`, `authz_holders`, `authz_file_access`, `matrix_media_access` or `authz_native_check`, and in Go code through `.Decide(`. SQL names are matched case-insensitively and a call may span lines; comments never count, and Go string contents count only for the SQL entry points, which sqlc output and the scope package hold in strings. Tracked files only, test files and Markdown aside. In a numbered migration, a `CREATE FUNCTION`, `GRANT` or `REVOKE` statement that `db/schema.sql` holds verbatim, and a `DROP FUNCTION` statement, define rather than call. A listed file or prefix that no longer has a call fails, and the list can only shrink or narrow against the merge base. |
 
 The `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`; `GATE_BASE` defaults to
 `origin/develop`. CI sets it to the pull request's target branch and `GATE_BRANCH` to its source branch.
@@ -432,8 +458,8 @@ Every job has a time limit.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Pushes five images tagged with the commit SHA to the project's container registry (Scaleway) and rolls out Core, File and Collaboration. Manual runs select dev, test or sandbox. |
-| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the project's container registry. |
+| `build-push-deploy.yml` | push to `develop`, or manual | Pushes every image `scripts/ci/deploy.sh` names to the project's container registry (Scaleway), tagged with the commit SHA (PostgreSQL as below), and rolls each one out: PostgreSQL when its image changed, the capture through the Kratos release, then Core, File and Collaboration. Manual runs select dev, test or sandbox. |
+| `build-push-postgres.yml` | called by `build-push-deploy.yml` | Builds and pushes PostgreSQL with the native extension to the project's container registry, tagged with the last commit that changed `integration/authz/native/**` or this workflow; skipped when that tag is already pushed. |
 | `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs the workflow file as it is in the pull request and checks out no code. |
 | `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, kratos-capture). |
 | `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |

@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -707,4 +709,30 @@ func TestVariantWithinBudgetReusesTheVerifiedOriginal(t *testing.T) {
 		require.NoFileExists(t, filepath.Join(directory, level, BlobPath(blob.Name)))
 	}
 	require.EqualValues(t, 3, calls.Load(), "each level measures the original once")
+}
+
+// TestStageNameIsTheNamingFunctionOfTheStagedBytes: a native blob's name comes from the naming function over the staged
+// bytes (today their lowercase hex SHA-256), computed beside the content hash, not copied from it.
+func TestStageNameIsTheNamingFunctionOfTheStagedBytes(t *testing.T) {
+	local, err := NewLocal(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	stage, err := local.Stage(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, stage.Discard()) })
+	_, err = io.WriteString(stage, "native bytes")
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte("native bytes"))
+	require.Equal(t, hex.EncodeToString(digest[:]), stage.Name())
+	require.NoError(t, ValidateBlobName(stage.Name()))
+	require.NoError(t, local.Put(t.Context(), stage.Name(), stage))
+	_, err = os.Stat(BlobFileForTest(local.directory, stage.Name()))
+	require.NoError(t, err, "the native blob lives at its name's path")
+}
+
+// TestCacheRefusesAnInvalidBlobName: a cache entry path is computed only from a valid name.
+func TestCacheRefusesAnInvalidBlobName(t *testing.T) {
+	cache, err := NewCache(t.Context(), t.TempDir(), 64, fixtureCachePolicy(), NewCacheLedgerForTest())
+	require.NoError(t, err)
+	_, err = cache.Open(t.Context(), app.Blob{Name: "../escape", Size: 1}, nil)
+	require.ErrorContains(t, err, "invalid blob name")
 }

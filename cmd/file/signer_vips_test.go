@@ -9,13 +9,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +32,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 // devTrust is the quickstart's dev trust settings (legacy's quickstart-services.yml:56-69).
@@ -55,8 +54,8 @@ func TestATaggedFileContainerServesTheGatewayWithItsSettings(t *testing.T) {
 		t.Setenv(key, value)
 	}
 	root := t.TempDir()
-	public := serveFileTestContainer(t, fileContainerEnv(t, pool, root, t.TempDir()))
-	internal := "http://" + os.Getenv("FILE_INTERNAL_ADDRESS")
+	fileContainerEnv(t, pool, root, t.TempDir())
+	public, internal := serveFileTestContainer(t)
 	answer := func(client *http.Client, url string) (int, string) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil) //nolint:gosec // test listeners
@@ -120,38 +119,28 @@ func TestSigningJourneyAgainstTheReferenceMock(t *testing.T) {
 	pool := testkitPool(t)
 	ctx := t.Context()
 	root := t.TempDir()
-	port := fileProcessEnv(t, pool, root, t.TempDir())
-	for _, address := range []string{net.JoinHostPort("127.0.0.1", port), os.Getenv("FILE_INTERNAL_ADDRESS")} {
-		_, listenPort, err := net.SplitHostPort(address)
-		require.NoError(t, err)
-		number, err := strconv.Atoi(listenPort)
-		require.NoError(t, err)
-		require.Less(t, number, 32768, "the subprocess listener must be below the ephemeral range")
-	}
+	fileContainerEnv(t, pool, root, t.TempDir())
+	// The provider's return goes into the settings before the first process binds its port 0, so it names a forwarder.
+	provider := testkit.Forward(t)
 	for key, value := range devTrust {
 		t.Setenv(key, value)
 	}
 	t.Setenv("TRUST_GATEWAY_BASE_URL", mock)
 	t.Setenv("TRUST_GATEWAY_PUBLIC_BASE_URL", mock)
 	t.Setenv("TRUST_GATEWAY_TSA_URL", mock+"/tsr")
-	t.Setenv("TRUST_GATEWAY_REDIRECT_URI", "http://127.0.0.1:"+port+"/oauth/cleverbase/callback")
+	t.Setenv("TRUST_GATEWAY_REDIRECT_URI", "http://"+provider.Address+"/oauth/cleverbase/callback")
 	t.Setenv("TRUST_GATEWAY_RETURN_URL", "http://core.invalid/")
 	// process starts the built cmd/file binary with the environment set so far: its own listeners, the one database.
-	process := func(port string) {
+	process := func() (public, internal string) {
 		file := exec.CommandContext(ctx, binary) //nolint:gosec // the binary under test
-		file.Env, file.Stdout, file.Stderr = os.Environ(), os.Stdout, os.Stderr
-		require.NoError(t, file.Start())
-		t.Cleanup(func() { _ = file.Process.Kill(); _ = file.Wait() })
-		require.Eventually(t, func() bool { return get("http://127.0.0.1:"+port+"/live") == http.StatusOK }, 10*time.Second, 20*time.Millisecond)
+		file.Env = os.Environ()
+		return testkit.StartFileServer(t, file)
 	}
-	process(port)
-	internal := "http://" + os.Getenv("FILE_INTERNAL_ADDRESS")
-	_, other, err := net.SplitHostPort(freeAddress(t)) // the second process, where the provider's return lands
-	require.NoError(t, err)
-	t.Setenv("FILE_PORT", other)
-	t.Setenv("FILE_INTERNAL_ADDRESS", freeAddress(t))
+	first, firstInternal := process()
+	provider.To(first)
+	internal := "http://" + firstInternal
 	t.Setenv("FILE_CACHE_DIR", t.TempDir())
-	process(other)
+	other, _ := process() // the second process, where the provider's return is moved
 
 	signer, identity := uploadingUser(t, pool), uuid.New()
 	var space, document uuid.UUID
@@ -204,7 +193,7 @@ func TestSigningJourneyAgainstTheReferenceMock(t *testing.T) {
 		}
 		return resp.StatusCode, next, body
 	}
-	// consent follows the mock's immediate redirects to the provider's return, which names the first process; at moves it.
+	// consent follows the mock's immediate redirects to the provider's return, which reaches the first process; at moves it.
 	consent := func(next string) string {
 		t.Helper()
 		for range 8 {
@@ -216,7 +205,7 @@ func TestSigningJourneyAgainstTheReferenceMock(t *testing.T) {
 		return ""
 	}
 	at := func(callback, process string) string {
-		return strings.Replace(callback, "127.0.0.1:"+port+"/", "127.0.0.1:"+process+"/", 1)
+		return strings.Replace(callback, provider.Address+"/", process+"/", 1)
 	}
 
 	session, err := documents.RequestSignature(as, document)
@@ -238,12 +227,12 @@ func TestSigningJourneyAgainstTheReferenceMock(t *testing.T) {
 	require.NotContains(t, string(handle), "%PDF", "the handle is sealed at rest")
 	service := consent(session.RedirectURL)
 	_, next, _ := get(at(service, other)) // the second process resumes the service authorization, the first the credential's
-	_, next, _ = get(at(consent(next), port))
+	_, next, _ = get(at(consent(next), first))
 	back, err := url.Parse(next)
 	require.NoError(t, err)
 	require.Equal(t, "http://core.invalid/space/contract?signingAttemptId="+session.Attestation.ID.String(), back.String(),
 		"the journey completes and the return lands on the document's page")
-	code, _, body := get(at(service, port))
+	code, _, body := get(at(service, first))
 	require.Equal(t, http.StatusBadRequest, code)
 	require.Contains(t, string(body), "unknown_state", "the provider's state is consumed once across the two processes")
 	attempt := session.Attestation.ID
@@ -262,7 +251,7 @@ func TestSigningJourneyAgainstTheReferenceMock(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, reads, allowed.Allowed, "the published file opens to its creator only while the attempt is pending")
 	}
-	code, _, signed := download(t, "http://127.0.0.1:"+port+"/api/files/"+result.String(), map[string]string{middleware.ForwardedActorIDHeader: signer.String()})
+	code, _, signed := download(t, "http://"+first+"/api/files/"+result.String(), map[string]string{middleware.ForwardedActorIDHeader: signer.String()})
 	require.Equal(t, http.StatusOK, code)
 	completed, err := documents.CompleteSignature(as, attempt)
 	require.NoError(t, err)

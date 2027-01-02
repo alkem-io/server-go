@@ -31,6 +31,8 @@ reviews:
     - "!migrations/0001_initial.up.sql"
     - "!go.sum"
     - "!**/testdata/**"
+    # #468 deletes the importer; review the remaining files
+    - "!cmd/importer/**"
   path_instructions:
     - path: "db/schema.sql"
       instructions: |

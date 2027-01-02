@@ -294,12 +294,14 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  FROM actor_declaration cfg
  WHERE cfg.entity_type IN (SELECT a.entity_type FROM actor_set a)
 ), bound_field AS MATERIALIZED (
- -- Attribute bindings and privileges are shared by all selected actors of the same type.
- SELECT b.entity_type,f.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
- FROM actor_attribute_bindings b
+ -- Attribute bindings and privileges are shared by all selected actors of the same type. Only the bindings the requested
+ -- fields match read their attribute type: the fenced match keeps that order whatever the statistics (#62).
+ SELECT b.entity_type,b.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
+ FROM (SELECT b.entity_type,b.binding,f.field FROM actor_attribute_bindings b
+  JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
+   ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
+  OFFSET 0) b
  CROSS JOIN LATERAL (SELECT t.read_privilege,t.allowed_entity_types FROM attribute_type t WHERE t.id=(b.binding).attribute_type_id OFFSET 0) t
- JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
-  ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
 ), home_reference_rules AS MATERIALIZED (
  -- Expand the declared reference slots and privileges once per type.
  SELECT cfg.entity_type,unnest((cfg.read_projection).reference_bindings) AS ref
@@ -774,7 +776,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  -- the faces whose archived fact is true, read once by the keys of the faces of the types that declare it
  SELECT f.entity_id AS id FROM entity_fact f
  WHERE f.fact_id='archived' AND (f.value).boolean_value AND f.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
-  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'))))
+  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'
+   AND t.entity_type=ANY(ARRAY(SELECT DISTINCT x.entity_type FROM faces x))))))
 ), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,sqlc.arg(banner_meta)::boolean AS banner,
   sqlc.narg(meta_sections)::uuid[] AS sections,sqlc.narg(meta_choices)::uuid[] AS choices,sqlc.narg(meta_links)::uuid[] AS links FROM input i
@@ -1522,7 +1525,8 @@ SELECT c.* FROM (SELECT c.entity_type,c.is_actor,c.options,c.requires_profile,c.
  -- the faces whose archived fact is true, read once by the keys of the faces of the types that declare it
  SELECT f.entity_id AS id FROM entity_fact f
  WHERE f.fact_id='archived' AND (f.value).boolean_value AND f.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
-  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'))))
+  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'
+   AND t.entity_type=ANY(ARRAY(SELECT DISTINCT x.entity_type FROM faces x))))))
 ), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,sqlc.arg(banner_meta)::boolean AS banner,
   sqlc.narg(meta_sections)::uuid[] AS sections,sqlc.narg(meta_choices)::uuid[] AS choices,sqlc.narg(meta_links)::uuid[] AS links FROM input i
@@ -1790,8 +1794,10 @@ WITH RECURSIVE route AS MATERIALIZED (
  SELECT u.*,count(*) FILTER (WHERE u.space) OVER (ORDER BY u.step DESC)::integer AS spaces
  FROM up u
 ), face_declaration AS MATERIALIZED (
+ -- Seek each chain type once: an equality scan can otherwise re-read the tiny registry for every type. The types come
+ -- from entity rows, whose entity_type references entity_type_config, so each seek lands on the type itself.
  SELECT c.* FROM (SELECT DISTINCT u.entity_type FROM up u WHERE u.id<>u.link) k
- CROSS JOIN LATERAL (SELECT c.* FROM entity_type_config c WHERE c.entity_type=k.entity_type OFFSET 0) c
+ CROSS JOIN LATERAL (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.entity_type ORDER BY c.entity_type LIMIT 1) c
 ), seeds AS MATERIALIZED (
  SELECT u.id,u.link,u.entity_type,u.handle,u.created_at,
   CASE WHEN u.id<>r.id THEN 'parent' WHEN c.read_meta_fields IS NOT NULL THEN 'page'
@@ -1813,12 +1819,14 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM face_declaration cfg
  WHERE cfg.entity_type IN (SELECT a.entity_type FROM actor_set a)
 ), bound_field AS MATERIALIZED (
- -- Attribute bindings and privileges are shared by all selected actors of the same type.
- SELECT b.entity_type,f.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
- FROM actor_attribute_bindings b
+ -- Attribute bindings and privileges are shared by all selected actors of the same type. Only the bindings the requested
+ -- fields match read their attribute type: the fenced match keeps that order whatever the statistics (#62).
+ SELECT b.entity_type,b.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
+ FROM (SELECT b.entity_type,b.binding,f.field FROM actor_attribute_bindings b
+  JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
+   ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
+  OFFSET 0) b
  CROSS JOIN LATERAL (SELECT t.read_privilege,t.allowed_entity_types FROM attribute_type t WHERE t.id=(b.binding).attribute_type_id OFFSET 0) t
- JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
-  ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'
 ), read_field_type AS MATERIALIZED (
  -- Expand each type's declarations before joining them to its node and actor faces.
  SELECT k.entity_type,k.actor,(f.rule).field AS field,(f.rule).privilege AS privilege,(f.rule).field=ANY(f.platform_read_fields) AS platform_scoped,
@@ -1923,6 +1931,19 @@ WITH RECURSIVE route AS MATERIALIZED (
  JOIN entity_route_declarations r ON r.child_type=k.child_type
   AND CASE WHEN r.via_type IS NULL THEN k.parent_type=ANY(r.parent_types) AND k.depth>=COALESCE(r.min_level,k.depth)
    AND k.depth<=COALESCE(r.max_level,k.depth) ELSE r.via_type=k.parent_type END
+), phase_set AS MATERIALIZED (
+ -- the default phase set of each page subspace: the spaces' sets are read once by the spaces' keys (the fence keeps the
+ -- scan on those keys alone), then the stage set named default is kept
+ SELECT s.id,s.owner FROM (SELECT s.id,s.owner_entity_id AS owner,s.attribute_type_id,s.name FROM choice_set s
+  WHERE s.owner_entity_id=ANY(ARRAY(SELECT n.id FROM node n WHERE n.entity_type='space' AND n.parent<>public.platform_id()
+   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))) OFFSET 0) s
+ WHERE s.name='default' AND s.attribute_type_id=(SELECT st.id FROM attribute_type st WHERE st.namespace='core' AND st.name='stage')
+), first_phase AS MATERIALIZED (
+ -- each set's first phase, the sets' phases read once by the sets' keys
+ SELECT DISTINCT ON (s.owner) s.owner AS id,c.settings->'sidebar' AS sidebar
+ FROM choice c JOIN phase_set s ON s.id=c.choice_set_id
+ WHERE c.choice_set_id=ANY(ARRAY(SELECT s.id FROM phase_set s))
+ ORDER BY s.owner,c.sort_order,c.id
 ), root_status AS MATERIALIZED (
  SELECT r.root,(f.value).string_value AS status
  FROM (SELECT DISTINCT n.root FROM node n WHERE n.entity_type='space') r
@@ -1987,13 +2008,10 @@ LEFT JOIN fact_of f ON f.id=n.id AND 'settings'=ANY(t.allowed_fields)
 LEFT JOIN LATERAL (SELECT CASE WHEN 'settings'=ANY(t.allowed_fields) THEN s.settings END AS settings,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN s.sort_order END AS sort_order
  FROM space s WHERE s.id=n.id AND n.entity_type='space' AND t.allowed_fields&&'{settings,sortOrder}' OFFSET 0) s ON true
--- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does (set in Go)
-LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
- WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
-  JOIN attribute_type sa ON sa.id=cs.attribute_type_id AND sa.namespace='core' AND sa.name='stage'
-  WHERE cs.owner_entity_id=n.id AND cs.name='default' AND s.settings IS NOT NULL AND n.parent<>public.platform_id()
-   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))
- ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
+-- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does (set in Go); the
+-- first phases are mapped once for the statement (a phase without a sidebar maps to JSON null)
+CROSS JOIN LATERAL (SELECT p ? n.id::text AS found,p->n.id::text AS sidebar FROM (SELECT CASE WHEN s.settings IS NOT NULL
+ THEN (SELECT jsonb_object_agg(f.id,f.sidebar) FROM first_phase f) END) x(p)) fp
 LEFT JOIN LATERAL (SELECT CASE WHEN 'contentKind'=ANY(t.allowed_fields) THEN po.content_kind END AS content_kind,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN po.sort_order END AS sort_order
  FROM post po WHERE po.id=n.id AND n.entity_type='post' AND t.allowed_fields&&'{contentKind,sortOrder}' OFFSET 0) po ON true
