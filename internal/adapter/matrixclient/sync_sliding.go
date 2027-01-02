@@ -292,7 +292,7 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 ) (map[string]any, error) {
 	var page app.ConversationSyncPage
 	var rooms, extensions map[string]any
-	err := s.pollSync(ctx, sess.ActorID, &req, wait, func(reread, _ bool) (changed bool, typistsUntil time.Time, err error) {
+	err := s.pollSync(ctx, sess.ActorID, &req, wait, func(ctx context.Context, reread, _ bool) (changed bool, typistsUntil time.Time, err error) {
 		if reread { // a typing-only wake renders the snapshot already read with the current typists
 			if page, err = s.reader.ReadConversationSync(ctx, req); err != nil {
 				return false, typistsUntil, err

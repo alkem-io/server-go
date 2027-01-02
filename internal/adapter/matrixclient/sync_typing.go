@@ -33,7 +33,7 @@ func waitForSync(ctx context.Context, wake <-chan bool, timeout, typistExpiry <-
 // wait follows, so step need not decide. Without news it waits for a wake of the reader's rooms, the earliest typist's
 // expiry or the timeout, after which the last read answers.
 func (c *conversationRoutes) pollSync(ctx context.Context, actor uuid.UUID, req *app.ConversationSyncRead, wait time.Duration,
-	step func(reread, final bool) (send bool, typistsUntil time.Time, err error),
+	step func(ctx context.Context, reread, final bool) (send bool, typistsUntil time.Time, err error),
 ) error {
 	var ready <-chan bool
 	if req.Since != nil && wait > 0 {
@@ -48,7 +48,7 @@ func (c *conversationRoutes) pollSync(ctx context.Context, actor uuid.UUID, req 
 	defer timer.Stop()
 	for reread := true; ; {
 		final := wait == 0 || req.Since == nil
-		send, typistsUntil, err := step(reread, final)
+		send, typistsUntil, err := step(ctx, reread, final)
 		if err != nil || send || final {
 			return err
 		}
