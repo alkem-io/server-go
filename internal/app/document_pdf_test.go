@@ -21,7 +21,7 @@ func (s pdfSources) DocumentPDFSource(_ context.Context, id uuid.UUID) (app.Docu
 
 type unreadableFiles struct{}
 
-func (unreadableFiles) OpenInternalFile(context.Context, uuid.UUID) (app.FileDownload, app.BlobReader, error) {
+func (unreadableFiles) OpenInternalFile(context.Context, uuid.UUID, func(int, int) (int, int)) (app.FileDownload, app.BlobReader, error) {
 	return app.FileDownload{}, nil, domain.ErrUnavailable
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -26,6 +27,7 @@ import (
 type previewFilesFixture struct {
 	assets map[uuid.UUID]port.PreviewFile
 	hashes []string
+	levels []string
 	blob   []byte
 	err    error
 }
@@ -37,12 +39,12 @@ func (f *previewFilesFixture) LookupPreviewAsset(_ context.Context, id uuid.UUID
 	return port.PreviewFile{}, port.ErrPreviewFileMissing
 }
 
-func (f *previewFilesFixture) ReadPreviewAsset(_ context.Context, hash string, _ int64) ([]byte, error) {
-	f.hashes = append(f.hashes, hash)
+func (f *previewFilesFixture) ReadPreviewAsset(_ context.Context, hash, mime, level string, _ int64) (string, []byte, error) {
+	f.hashes, f.levels = append(f.hashes, hash), append(f.levels, level)
 	if f.blob != nil || f.err != nil {
-		return f.blob, f.err
+		return mime, f.blob, f.err
 	}
-	return []byte("asset"), nil
+	return mime, []byte("asset"), nil
 }
 
 func savedPreviewImage(t *testing.T) (*ycrdt.Doc, *previewFilesFixture, uuid.UUID, string) {
@@ -104,14 +106,14 @@ type slowPreviewFiles struct {
 	preview []byte
 }
 
-func (s *slowPreviewFiles) ReadPreviewAsset(ctx context.Context, hash string, limit int64) ([]byte, error) {
+func (s *slowPreviewFiles) ReadPreviewAsset(ctx context.Context, hash, mime, level string, limit int64) (string, []byte, error) {
 	timer := time.NewTimer(7 * time.Second)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return "", nil, ctx.Err()
 	case <-timer.C:
-		return s.previewFilesFixture.ReadPreviewAsset(ctx, hash, limit)
+		return s.previewFilesFixture.ReadPreviewAsset(ctx, hash, mime, level, limit)
 	}
 }
 
@@ -197,9 +199,10 @@ func TestWhiteboardPreviewAssetRequiresTrustedOwnerAndHash(t *testing.T) {
 		{"unpublished", id.String(), func(f *port.PreviewFile) { f.Temporary = true }},
 		{"wrong MIME", id.String(), func(f *port.PreviewFile) { f.MIME = "text/html" }},
 		{"claims different ID", id.String(), func(f *port.PreviewFile) { f.ID = uuid.New() }},
-		{"oversized asset", id.String(), func(f *port.PreviewFile) { f.Size = 6000 }},
+		{"oversized vector asset", id.String(), func(f *port.PreviewFile) { f.MIME, f.Size = "image/svg+xml", 6000 }},
 		{"missing hash", id.String(), func(f *port.PreviewFile) { f.ContentHash = "" }},
 		{"trusted", id.String(), nil},
+		{"trusted photo larger than the byte bound, read as a size level", id.String(), func(f *port.PreviewFile) { f.Size = 6000 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := base
@@ -208,10 +211,11 @@ func TestWhiteboardPreviewAssetRequiresTrustedOwnerAndHash(t *testing.T) {
 			}
 			files := &previewFilesFixture{assets: map[uuid.UUID]port.PreviewFile{id: row}}
 			src := previewFileSource{files: files, bucket: bucket, checkpoint: checkpoint}
-			asset, err := src.asset(t.Context(), tc.locator, 100)
-			if tc.name == "trusted" {
-				if err != nil || asset.mime != "image/png" || string(asset.bytes) != "asset" || !slices.Equal(files.hashes, []string{row.ContentHash}) {
-					t.Fatalf("trusted asset = %v, %v; reads %v", asset, err, files.hashes)
+			asset, err := src.asset(t.Context(), tc.locator, image.Pt(64, 48), 100)
+			if strings.HasPrefix(tc.name, "trusted") {
+				if err != nil || asset.mime != "image/png" || string(asset.bytes) != "asset" || !slices.Equal(files.hashes, []string{row.ContentHash}) ||
+					!slices.Equal(files.levels, []string{"screen"}) {
+					t.Fatalf("trusted asset = %v, %v; reads %v at %v", asset, err, files.hashes, files.levels)
 				}
 			} else if err == nil || len(files.hashes) != 0 {
 				t.Fatalf("unsafe asset validated or triggered a hash read: %v, reads %v", err, files.hashes)
@@ -228,8 +232,10 @@ func TestPreviewAssetMetadataControlsContentRead(t *testing.T) {
 	}{
 		{"image/x-png", "image/png", 5},
 		{"image/jfif", "image/jpeg", 5},
-		{"image/png", "", 4},
-		{"image/png", "", 6},
+		{"image/png", "image/png", 4}, // a raster's size level has its own byte size
+		{"image/svg+xml", "image/svg+xml", 5},
+		{"image/svg+xml", "", 4}, // a vector image is read as stored
+		{"image/svg+xml", "", 6},
 	} {
 		file := port.PreviewFile{
 			ID: id, BucketID: bucket,
@@ -237,7 +243,7 @@ func TestPreviewAssetMetadataControlsContentRead(t *testing.T) {
 		}
 		fixture := &previewFilesFixture{assets: map[uuid.UUID]port.PreviewFile{id: file}}
 		source := previewFileSource{files: fixture, bucket: bucket, checkpoint: uuid.New()}
-		got, err := source.asset(t.Context(), id.String(), 10)
+		got, err := source.asset(t.Context(), id.String(), image.Pt(64, 48), 10)
 		if tc.expected == "" {
 			if err == nil || len(got.bytes) != 0 {
 				t.Fatalf("mismatched size returned image bytes: %v, %v", got, err)
@@ -245,5 +251,74 @@ func TestPreviewAssetMetadataControlsContentRead(t *testing.T) {
 		} else if err != nil || got.mime != tc.expected || string(got.bytes) != "asset" {
 			t.Fatalf("registered %q did not produce %q: %v, %v", tc.stored, tc.expected, got, err)
 		}
+	}
+}
+
+// TestLargePhotoRendersFromTheSizeLevelItIsDrawnAt: a 50-megapixel photo stored above the 16 MiB byte bound renders in the
+// signing PDF and the preview, read as the smallest cached size level covering the pixels its box is drawn at, never as its
+// original: about 1346×1077 on the board-shaped PDF page at 150 DPI, 720×576 on the 1800×720 preview. A small or unmeasured image
+// is read at the screen level, which the file service serves as the stored bytes or fits to it (#245).
+func TestLargePhotoRendersFromTheSizeLevelItIsDrawnAt(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		size          int64
+		levels        []string
+	}{
+		{"large photo in a small box", 8660, 5773, 22 << 20, []string{"screen", "card"}},
+		{"small image in a large box", 30, 24, 96, []string{"screen", "screen"}},
+		{"unmeasured image", 0, 0, 96, []string{"screen", "screen"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, fixture, bucket, _ := savedPreviewImage(t)
+			for id, file := range fixture.assets {
+				file.Size, file.ImageWidth, file.ImageHeight = tc.size, tc.width, tc.height
+				fixture.assets[id] = file
+			}
+			source := previewFileSource{files: fixture, bucket: bucket}
+			if _, err := whiteboardrender.RenderPDF(t.Context(), doc, source.load); err != nil {
+				t.Fatalf("signing PDF refused: %v", err)
+			}
+			if _, err := whiteboardrender.RenderPreview(t.Context(), doc, nil, source.load, func(err error) {
+				t.Errorf("preview omitted the photo: %v", err)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(fixture.levels, tc.levels) {
+				t.Fatalf("read at levels %v, want %v", fixture.levels, tc.levels)
+			}
+		})
+	}
+}
+
+// TestOriginalAboveTheByteBoundIsAnUnreadableImage: a file service that could not write a level's copy answers the original,
+// which can exceed the 16 MiB bound. That image is unreadable: the preview marks it and draws the rest, and signing refuses
+// it. A transport failure is not: it fails both renders, to be retried (#245).
+func TestOriginalAboveTheByteBoundIsAnUnreadableImage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		err        error
+		unreadable bool
+	}{
+		{"original above the bound", fmt.Errorf("read: %w", port.ErrPreviewFileTooLarge), true},
+		{"transport failure", errors.New("connection reset by peer"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, fixture, bucket, _ := savedPreviewImage(t)
+			for id, file := range fixture.assets {
+				file.Size, file.ImageWidth, file.ImageHeight = 22<<20, 8660, 5773
+				fixture.assets[id] = file
+			}
+			fixture.err = tc.err
+			source := previewFileSource{files: fixture, bucket: bucket}
+			if _, err := whiteboardrender.RenderPDF(t.Context(), doc, source.load); err == nil || errors.Is(err, whiteboardrender.ErrInvalidScene) != tc.unreadable {
+				t.Fatalf("signing PDF answered %v, unreadable image %v", err, tc.unreadable)
+			}
+			marked := 0
+			_, err := whiteboardrender.RenderPreview(t.Context(), doc, nil, source.load, func(error) { marked++ })
+			if (err == nil) != tc.unreadable || marked != map[bool]int{true: 1}[tc.unreadable] {
+				t.Fatalf("preview answered %v with %d marked images, unreadable image %v", err, marked, tc.unreadable)
+			}
+		})
 	}
 }

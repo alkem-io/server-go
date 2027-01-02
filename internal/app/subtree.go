@@ -90,6 +90,12 @@ func (s SpaceSelection) MetaSelection() ([]string, FacetFilters) {
 	return fields, append(slices.Clone(s.Facets), s.ProjectedFacets...)
 }
 
+// ShowsLinkFiles reports whether a selected field shows a link role's file: a face's or an actor's facets, or a post content
+// link's Link.file. A face's own links show theirs through links.file.
+func (s SpaceSelection) ShowsLinkFiles() bool {
+	return s.PostFields.LinkFiles || slices.Contains(s.Fields, "facets") || slices.Contains(s.ActorFields, "facets")
+}
+
 // SubtreeQuery is one subtree, node, resolve or subspace read; a hidden or unknown required root is null.
 type SubtreeQuery struct {
 	hub                      *hubPageDetails

@@ -64,6 +64,9 @@ func mountSavedRead(router *chi.Mux, pattern, contentType string, timeout time.D
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, timeout)
 			defer cancel()
+		} else {
+			// A read on its caller's deadline is not ended first by the private listener's write bound (a recorder has none to clear).
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		}
 		body, err := read(ctx, model.DocumentID(documentID.String()))
 		if ctx.Err() != nil {

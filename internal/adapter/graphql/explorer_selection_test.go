@@ -151,7 +151,7 @@ func publicConfigDeferredFields(t *testing.T, pool *pgxpool.Pool) {
 	require.Len(t, plain, 1)
 	require.Nil(t, plain[0].HasNext)
 	whole := decode(plain[0]).Config.NotificationKinds
-	require.Len(t, whole, 50)
+	require.Len(t, whole, 52)
 
 	deferred := run(`{config{notificationKinds{type ... @defer(label:"timing"){timing:debounce(channel:"email"){quiet max}}}}}`)
 	require.Len(t, deferred, 1+len(whole))

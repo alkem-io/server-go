@@ -15,8 +15,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/logging"
 )
+
+// previewCallTimeout bounds each metadata read, preview create and preview replace on its own: they move small
+// bodies, and a file service that accepts one and never answers would otherwise hold one of the preview worker's
+// render goroutines.
+const previewCallTimeout = 30 * time.Second
 
 type previewFiles struct {
 	base   string
@@ -32,10 +38,13 @@ func NewPreviewFiles(cfg Config) (port.PreviewFiles, error) {
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("preview file-service needs a trusted HTTP base URL")
 	}
-	client := http.Client{Timeout: 5 * time.Second}
+	var client http.Client
 	if cfg.HTTPClient != nil {
 		client = *cfg.HTTPClient
 	}
+	// A cold size level is made while its reader waits, and a large photo takes longer than a
+	// fixed timer allows; content reads take the File service's own bound on making a level instead.
+	client.Timeout = 0
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &previewFiles{base: base, client: &client, actor: cfg.Actor}, nil
 }
@@ -49,7 +58,9 @@ func (f *previewFiles) LookupPreviewAsset(ctx context.Context, id uuid.UUID) (po
 }
 
 func (f *previewFiles) metadata(ctx context.Context, path string) (port.PreviewFile, error) {
-	raw, err := f.exchange(ctx, http.MethodGet, path, "", nil, 16<<10)
+	ctx, cancel := context.WithTimeout(ctx, previewCallTimeout)
+	defer cancel()
+	raw, _, err := f.exchange(ctx, http.MethodGet, path, "", nil, 16<<10)
 	if err != nil {
 		return port.PreviewFile{}, err
 	}
@@ -60,14 +71,26 @@ func (f *previewFiles) metadata(ctx context.Context, path string) (port.PreviewF
 	return file, nil
 }
 
-// ReadPreviewAsset reads bounded immutable bytes through the internal blob route.
-func (f *previewFiles) ReadPreviewAsset(ctx context.Context, hash string, maxBytes int64) ([]byte, error) {
+// ReadPreviewAsset reads bounded immutable bytes through the internal blob route, as the cached copy at level when one is named.
+func (f *previewFiles) ReadPreviewAsset(ctx context.Context, hash, mime, level string, maxBytes int64) (string, []byte, error) {
 	if len(hash) != 64 || strings.IndexFunc(hash, func(r rune) bool {
 		return (r < '0' || r > '9') && (r < 'a' || r > 'f')
 	}) >= 0 || maxBytes <= 0 || maxBytes > 32<<20 {
-		return nil, errors.New("invalid asset hash or read bound")
+		return "", nil, errors.New("invalid asset hash or read bound")
 	}
-	return f.exchange(ctx, http.MethodGet, "/internal/blob/"+hash+"/content", "", nil, maxBytes)
+	// File bounds the making of a missing level by BlobObjectTimeout, and the read takes that bound too: the preview worker
+	// has no caller to end a read that a File service accepted and never answers.
+	ctx, cancel := context.WithTimeout(ctx, app.BlobObjectTimeout)
+	defer cancel()
+	path := "/internal/blob/" + hash + "/content"
+	if level != "" {
+		path += "?" + url.Values{"size": {level}, "mime": {mime}}.Encode()
+	}
+	raw, served, err := f.exchange(ctx, http.MethodGet, path, "", nil, maxBytes)
+	if level == "" {
+		served = mime
+	}
+	return served, raw, err
 }
 
 // ReplacePreview changes bytes behind the ID without allocating a new row.
@@ -75,7 +98,9 @@ func (f *previewFiles) ReplacePreview(ctx context.Context, id uuid.UUID, mediaTy
 	if id == uuid.Nil || previewFilename(mediaType) == "" || len(body) == 0 || len(body) > 8<<20 {
 		return errors.New("invalid preview ID or output size")
 	}
-	_, err := f.exchange(ctx, http.MethodPut, "/internal/file/"+id.String()+"/content", mediaType, body, 0)
+	ctx, cancel := context.WithTimeout(ctx, previewCallTimeout)
+	defer cancel()
+	_, _, err := f.exchange(ctx, http.MethodPut, "/internal/file/"+id.String()+"/content", mediaType, body, 0)
 	return err
 }
 
@@ -84,6 +109,8 @@ func (f *previewFiles) CreatePreview(ctx context.Context, bucket uuid.UUID, medi
 	if bucket == uuid.Nil || name == "" || len(body) == 0 || len(body) > 8<<20 {
 		return uuid.Nil, errors.New("invalid preview bucket or output size")
 	}
+	ctx, cancel := context.WithTimeout(ctx, previewCallTimeout)
+	defer cancel()
 	return createFile(ctx, f.client, f.base, bucket.String(), f.actor, name, mediaType, 8<<20, true, body)
 }
 
@@ -98,10 +125,11 @@ func previewFilename(mediaType string) string {
 	}
 }
 
-func (f *previewFiles) exchange(ctx context.Context, method, path, contentType string, data []byte, limit int64) ([]byte, error) {
+// exchange answers the response body within limit and its content type.
+func (f *previewFiles) exchange(ctx context.Context, method, path, contentType string, data []byte, limit int64) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, method, f.base+path, bytes.NewReader(data))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -109,36 +137,36 @@ func (f *previewFiles) exchange(ctx context.Context, method, path, contentType s
 	logging.ForwardCorrelation(req)
 	res, err := f.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { _ = res.Body.Close() }()
 	switch res.StatusCode {
 	case http.StatusCreated:
 		if method != http.MethodPost {
-			return nil, errors.New("unexpected create status for preview read or replacement")
+			return nil, "", errors.New("unexpected create status for preview read or replacement")
 		}
 	case http.StatusOK, http.StatusNoContent:
 		if method == http.MethodPost {
-			return nil, errors.New("missing created-preview response")
+			return nil, "", errors.New("missing created-preview response")
 		}
 	case http.StatusNotFound:
-		return nil, logging.Diagnostic("preview file is missing").Annotate(port.ErrPreviewFileMissing)
+		return nil, "", logging.Diagnostic("preview file is missing").Annotate(port.ErrPreviewFileMissing)
 	case http.StatusConflict:
-		return nil, logging.Diagnostic("preview file mutation conflicts").Annotate(port.ErrPreviewFileConflict)
+		return nil, "", logging.Diagnostic("preview file mutation conflicts").Annotate(port.ErrPreviewFileConflict)
 	default:
-		return nil, logging.Diagnostic(fmt.Sprintf("preview file-service status %d", res.StatusCode))
+		return nil, "", logging.Diagnostic(fmt.Sprintf("preview file-service status %d", res.StatusCode))
 	}
 	if limit == 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if int64(len(raw)) > limit {
-		return nil, errors.New("preview response exceeded byte bound")
+		return nil, "", logging.Diagnostic("preview response exceeded byte bound").Annotate(port.ErrPreviewFileTooLarge)
 	}
-	return raw, nil
+	return raw, res.Header.Get("Content-Type"), nil
 }
 
 var _ port.PreviewFiles = (*previewFiles)(nil)

@@ -117,7 +117,7 @@ func cardFaces(p sqlc.ReadSubtreePageParams) bool {
 	rest := p
 	rest.Ids, rest.First, rest.Fields, rest.ActorFields, rest.Can, rest.Parents, rest.CommentRooms = nil, 0, nil, nil, nil, false, false
 	rest.ReferencePaths, rest.MetaTiers, rest.MetaChoiceTypes, rest.MetaLinkTiers = nil, nil, nil, nil
-	rest.MetaSections, rest.MetaChoices, rest.MetaLinks, rest.VideoCallBaseUrl = nil, nil, nil, ""
+	rest.MetaSections, rest.MetaChoices, rest.MetaLinks, rest.MetaLinkFiles, rest.VideoCallBaseUrl = nil, nil, nil, nil, ""
 	set, err := json.Marshal(rest)
 	return err == nil && string(set) == string(noPageParams)
 }
@@ -127,7 +127,7 @@ func cardFaces(p sqlc.ReadSubtreePageParams) bool {
 func cardFacesParams(p sqlc.ReadSubtreePageParams) sqlc.ReadCardFacesParams {
 	return sqlc.ReadCardFacesParams{Fields: p.Fields, Can: p.Can, ActorFields: p.ActorFields, Parents: p.Parents,
 		CommentRooms: p.CommentRooms, ReferencePaths: p.ReferencePaths, MetaTiers: p.MetaTiers, MetaChoiceTypes: p.MetaChoiceTypes,
-		MetaLinkTiers: p.MetaLinkTiers, MetaSections: p.MetaSections, MetaChoices: p.MetaChoices, MetaLinks: p.MetaLinks,
+		MetaLinkTiers: p.MetaLinkTiers, MetaSections: p.MetaSections, MetaChoices: p.MetaChoices, MetaLinks: p.MetaLinks, MetaLinkFiles: p.MetaLinkFiles,
 		Ids: p.Ids, First: p.First}
 }
 
@@ -189,6 +189,9 @@ func (s *Store) fullPageParams(query *app.SubtreeQuery, after *uuid.UUID, order 
 		params.BannerMeta, params.MetaSections, params.MetaChoices, params.MetaLinks = faces.banner, faces.sections, faces.choices, faces.links
 		actors := s.meta.selectFacets(query.Selection.ActorFields, query.Selection.ActorFacets)
 		params.ActorBannerMeta, params.ActorMetaSections, params.ActorMetaChoices, params.ActorMetaLinks = actors.banner, actors.sections, actors.choices, actors.links
+		if !query.Selection.ShowsLinkFiles() { // a post content link without its file reads no file
+			params.MetaLinkFiles = new(bool)
+		}
 	}
 	return params, fields
 }
