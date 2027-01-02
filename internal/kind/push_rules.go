@@ -58,8 +58,8 @@ type PushSettings struct {
 	Actions map[string]json.RawMessage `json:"actions,omitempty"`
 }
 
-// PushActions is what a rule's actions say, and whether the rule that decided is a mention rule (a named or authorized
-// room mention, or a legacy body mention), which labels the event's push as the mention it is.
+// PushActions is what a rule's actions say, and whether the event is a mention (it names the reader or is an authorized
+// room mention, whichever rule notifies, or a legacy body mention rule decided), which labels the event's push.
 type PushActions struct {
 	Notify, Highlight, Mention bool
 	Sound                      string
@@ -266,6 +266,7 @@ func (r PushRules) Outcome(event PushEvent, room PushRoom) PushActions {
 	if !actions.Notify {
 		return PushActions{}
 	}
+	actions.Mention = actions.Mention || targeted // named in m.mentions or an authorized room mention, whichever rule notifies
 	return actions
 }
 

@@ -185,10 +185,10 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	require.NoError(t, err)
 	stale := targets[slices.IndexFunc(targets, func(target app.NotificationPushTarget) bool { return target.Endpoint == "rebound-token" })]
 	require.False(t, stale.Live)
-	_, err = pool.Exec(ctx, `UPDATE push_subscription SET device_id=NULL WHERE endpoint='rebound-token'`) // a web session's subscribePush
+	// A web session's subscribePush binds it again, off the device.
+	_, err = pool.Exec(ctx, `UPDATE push_subscription SET device_id=NULL,binding=uuidv7() WHERE endpoint='rebound-token'`)
 	require.NoError(t, err)
-	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{
-		ID: stale.ID, TransportID: stale.TransportID, Gone: true, Device: stale.Device, App: stale.App, Keys: stale.Keys}))
+	require.NoError(t, store.RecordNotificationPush(ctx, app.NotificationPushFeedback{ID: stale.ID, Binding: stale.Binding, Gone: true}))
 	var rebound int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE endpoint='rebound-token'`).Scan(&rebound))
 	assert.Equal(t, 1, rebound, "the re-registered row survives the stale retirement")
@@ -479,7 +479,7 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`,
 		recipient).Scan(&outboxID))
 	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload,state,attempts,destination)
-	 SELECT $1,'interrupted',$2,'actor','push','{"title":"Update","body":"One push","url":"/"}','sent_unknown',1,jsonb_build_object(p.id::text,'{"calls":1,"answered":0}'::jsonb)
+	 SELECT $1,'interrupted',$2,'actor','push','{"title":"Update","body":"One push","url":"/"}','sent_unknown',1,jsonb_build_object(p.binding::text,'{"calls":1,"answered":0}'::jsonb)
 	 FROM push_subscription p WHERE p.user_id=$2`, outboxID, recipient)
 	require.NoError(t, err)
 	require.NoError(t, worker.Drain(ctx))

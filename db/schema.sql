@@ -2568,7 +2568,8 @@ CREATE TABLE push_subscription (
   last_active_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   app        text,                                   -- configured push app id (push_apps); NULL = the deployment default (#264)
-  device_id  text                                    -- Matrix device of a device-bound registration; deleted with its grant (#270)
+  device_id  text,                                   -- Matrix device of a device-bound registration; deleted with its grant (#270)
+  binding    uuid NOT NULL DEFAULT uuidv7()          -- new at each registration: push progress and feedback name it (#450)
 );
 CREATE INDEX idx_push_subscription_user ON push_subscription(user_id);
 CREATE INDEX idx_push_subscription_status ON push_subscription(transport_id, status, last_active_at); -- retention sweep (#413)

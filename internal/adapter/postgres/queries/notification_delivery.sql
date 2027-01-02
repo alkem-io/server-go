@@ -30,7 +30,10 @@ WITH candidate AS (
                 WHERE NOT EXISTS (SELECT FROM entity e WHERE e.id=r.id::uuid)
                    OR EXISTS (SELECT FROM parked_actor p WHERE p.id=r.id::uuid)),
         CASE WHEN o.id IS NULL OR (d.recipient_id IS NOT NULL AND NOT public.actor_active(d.recipient_id))
-             THEN 'source_or_actor_erased' END)::text AS suppression
+             THEN 'source_or_actor_erased'
+             -- an edit's push whose edit is gone since is sent for nothing, never for the base event (#450)
+             WHEN d.channel='push' AND o.payload ? 'edit_id' AND message_redacted((o.payload->>'edit_id')::uuid)
+             THEN 'source_removed' END)::text AS suppression
     FROM notification_delivery d LEFT JOIN outbox o ON o.id=d.outbox_id
     WHERE (d.state='sent_unknown' OR (d.state='sending' AND (d.attempts=0 OR d.outcome='provider_failed')))
       AND d.attempts<sqlc.arg(max_attempts)::smallint

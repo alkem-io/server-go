@@ -640,17 +640,16 @@ func (s *Store) NotificationPushTargets(ctx context.Context, recipient uuid.UUID
 		rows, err := bound.q.NotificationPushTargets(ctx, recipient)
 		targets := make([]app.NotificationPushTarget, 0, len(rows))
 		for _, row := range rows {
-			targets = append(targets, app.NotificationPushTarget{ID: row.ID, TransportID: row.TransportID, Adapter: row.Adapter, Class: row.Class,
+			targets = append(targets, app.NotificationPushTarget{ID: row.ID, Binding: row.Binding, TransportID: row.TransportID, Adapter: row.Adapter, Class: row.Class,
 				Endpoint: row.Endpoint, Keys: row.Keys, App: row.App, Device: row.DeviceID, Live: row.Live})
 		}
 		return targets, mapErr(err)
 	})
 }
 
-func (s *Store) RecordNotificationPush(ctx context.Context, recipient uuid.UUID, f app.NotificationPushFeedback) error {
+func (s *Store) RecordNotificationPush(ctx context.Context, f app.NotificationPushFeedback) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		return bound.q.RecordNotificationPush(ctx, sqlc.RecordNotificationPushParams{ID: f.ID, Actor: recipient, TransportID: f.TransportID,
-			DeviceID: f.Device, App: f.App, Keys: f.Keys, Browser: f.Browser, Gone: f.Gone})
+		return bound.q.RecordNotificationPush(ctx, sqlc.RecordNotificationPushParams{ID: f.ID, Binding: f.Binding, Browser: f.Browser, Gone: f.Gone})
 	})
 }
 

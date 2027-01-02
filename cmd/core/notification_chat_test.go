@@ -717,7 +717,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		n, _ := silentMention(otherGroup, "toggle-mention-three")
 		require.Zero(t, n, "a group of three's mention notifies no one with those rules off")
 		n, labelled = silentMention(pair, "toggle-mention-pair")
-		require.Equal(t, []int{1, 0}, []int{n, labelled}, "a group of two's mention notifies through the one-to-one rule, which is no mention rule")
+		require.Equal(t, []int{1, 1}, []int{n, labelled}, "a group of two's mention notifies through the one-to-one rule and is labelled a mention all the same (DESIGN-v3 D)")
 		rules(http.MethodPut, "override/.m.rule.is_user_mention/enabled", `{"enabled":true}`)
 		rules(http.MethodPut, "underride/.m.rule.message/enabled", `{"enabled":true}`)
 

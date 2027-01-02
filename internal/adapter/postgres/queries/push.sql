@@ -20,6 +20,7 @@ ON CONFLICT(endpoint) DO UPDATE SET
     keys = EXCLUDED.keys,
     app = EXCLUDED.app,
     device_id = EXCLUDED.device_id,
+    binding = EXCLUDED.binding, -- bound again: a push's progress and feedback about the earlier binding no longer apply
     user_agent = COALESCE(EXCLUDED.user_agent, push_subscription.user_agent),
     status = CASE WHEN sqlc.arg('class')::text = 'browser' AND push_subscription.status = 'disabled'
                   THEN 'disabled' ELSE 'active' END,
@@ -89,27 +90,23 @@ WITH live_devices AS MATERIALIZED (
     WHERE a.entity_id=$1::uuid AND a.actor_id=$1::uuid AND a.value->>'state'='live'
       AND a.attribute_type_id=(SELECT id FROM attribute_type WHERE namespace='core' AND name='matrix_device')
 )
-SELECT d.id,d.transport_id,(t.options->>'adapter')::text AS adapter,(t.options->>'class')::text AS class,d.endpoint,d.keys,d.app,
-       d.device_id,(d.device_id IS NULL OR d.device_id IN (SELECT state_key FROM live_devices))::boolean AS live
+SELECT d.id,d.binding,d.transport_id,(t.options->>'adapter')::text AS adapter,(t.options->>'class')::text AS class,d.endpoint,d.keys,
+       d.app,d.device_id,(d.device_id IS NULL OR d.device_id IN (SELECT state_key FROM live_devices))::boolean AS live
 FROM push_subscription d JOIN attribute_type t ON t.id=d.transport_id
 WHERE d.user_id=$1::uuid AND d.status='active';
 
 -- name: RecordNotificationPush :exec
--- Feedback applies to the registration as the send read it, its owner, binding, app and keys: one registered again
--- meanwhile (by another actor, on another device, for another app, or with new keys) stays as it is. Each write target
--- carries the whole check, so a row changed after the statement's snapshot is checked again as it is now.
+-- Feedback applies to the registration's binding the send read: one registered again meanwhile (by another actor, on
+-- another device, for another app, with new keys, or the same device renewing it) has a new binding and stays as it
+-- is. Each write target checks the binding, so a row bound again after the statement's snapshot is checked as it is now.
 WITH retired AS (
     DELETE FROM push_subscription d
-    WHERE d.id=sqlc.arg(id)::uuid AND NOT sqlc.arg(browser)::boolean AND d.user_id=sqlc.arg(actor)::uuid
-      AND d.transport_id=sqlc.arg(transport_id)::uuid AND d.device_id IS NOT DISTINCT FROM sqlc.narg(device_id)::text
-      AND d.app IS NOT DISTINCT FROM sqlc.narg(app)::text AND COALESCE(d.keys,'null'::jsonb)=COALESCE(sqlc.narg(keys)::jsonb,'null'::jsonb)
+    WHERE d.id=sqlc.arg(id)::uuid AND d.binding=sqlc.arg(binding)::uuid AND NOT sqlc.arg(browser)::boolean
 )
 UPDATE push_subscription d
 SET status=CASE WHEN sqlc.arg(gone)::boolean THEN 'expired' ELSE d.status END,
     last_active_at=CASE WHEN sqlc.arg(gone)::boolean THEN d.last_active_at ELSE statement_timestamp() END
-WHERE d.id=sqlc.arg(id)::uuid AND sqlc.arg(browser)::boolean AND d.status='active' AND d.user_id=sqlc.arg(actor)::uuid
-  AND d.transport_id=sqlc.arg(transport_id)::uuid AND d.device_id IS NOT DISTINCT FROM sqlc.narg(device_id)::text
-  AND d.app IS NOT DISTINCT FROM sqlc.narg(app)::text AND COALESCE(d.keys,'null'::jsonb)=COALESCE(sqlc.narg(keys)::jsonb,'null'::jsonb);
+WHERE d.id=sqlc.arg(id)::uuid AND d.binding=sqlc.arg(binding)::uuid AND sqlc.arg(browser)::boolean AND d.status='active';
 
 -- name: ListMatrixPushers :many
 -- The caller's Matrix pushers on its live devices (GET /pushers); the caller's live devices are read once.

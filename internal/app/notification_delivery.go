@@ -189,6 +189,8 @@ func deliveryResult(attempts, limit int16, err error) (string, *string) {
 		return "suppressed", new("ring_ended")
 	case errors.Is(err, ErrNotificationSendUnknown):
 		return "sent_unknown", new("outcome_unknown")
+	case attempts >= limit && errors.Is(err, ErrNotificationPushDelivered):
+		return "sent", nil
 	case attempts >= limit && errors.Is(err, ErrNotificationPushUncertain):
 		return "dead_letter", new("outcome_unknown")
 	case attempts >= limit:
@@ -201,6 +203,10 @@ func deliveryResult(attempts, limit int16, err error) (string, *string) {
 type NotificationSender func(ctx context.Context, endpoint, deliveryKey string, keys, payload json.RawMessage) error
 
 var ErrNotificationSendUnknown = errors.New("notification provider outcome unknown")
+
+// ErrNotificationPushDelivered is a push's failure beside an endpoint that took it: it is tried again while claims are
+// left, and is sent at the last.
+var ErrNotificationPushDelivered = errors.New("notification push failed beside a delivered endpoint")
 
 // ErrNotificationPushUncertain is a push's failure beside an endpoint whose call outcome is unknown: it is tried again
 // while claims are left, and ends as unknown, not exhausted.
@@ -280,6 +286,7 @@ type NotificationAddress struct {
 
 type NotificationPushTarget struct {
 	ID          uuid.UUID
+	Binding     uuid.UUID // new at each registration: the push's progress and feedback name it (#450)
 	TransportID uuid.UUID
 	Adapter     string
 	Class       string
@@ -291,9 +298,6 @@ type NotificationPushTarget struct {
 }
 
 type NotificationPushFeedback struct {
-	ID, TransportID uuid.UUID
-	Browser, Gone   bool
-	Device          *string // the registration the send read: a row registered again since is kept
-	App             *string
-	Keys            json.RawMessage
+	ID, Binding   uuid.UUID // the binding the send read: a registration bound again since is kept
+	Browser, Gone bool
 }

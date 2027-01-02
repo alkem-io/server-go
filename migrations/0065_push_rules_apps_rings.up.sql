@@ -2,6 +2,10 @@
 -- that device, so the send picks the app's sender and the device's logout deletes it (public server-go #264, #270).
 -- Nullable columns without defaults change only the catalog.
 ALTER TABLE public.push_subscription ADD COLUMN app text, ADD COLUMN device_id text;
+-- Each registration's current binding, new at each registration of it: a push's endpoint progress and its feedback
+-- name the binding, so a registration bound again, even the same device renewing it, starts afresh and a late answer
+-- about the earlier binding leaves it (public server-go #450).
+ALTER TABLE public.push_subscription ADD COLUMN binding uuid NOT NULL DEFAULT uuidv7();
 -- A Matrix pusher is found by its app id and pushkey: POST /pushers/set ends other people's pushers of the same pair
 -- (public server-go #375).
 CREATE INDEX idx_push_subscription_pusher ON public.push_subscription(app, (keys->>'pushkey')) WHERE keys ? 'pushkey';

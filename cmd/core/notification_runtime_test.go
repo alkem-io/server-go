@@ -401,7 +401,7 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	require.NoError(t, err)
 	t.Cleanup(traced.Close)
 	store := postgres.NewStore(pgscope.New(traced), config.DefaultCorePolicy())
-	requests := make(chan string, 4)
+	requests := make(chan string, 16)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		path := request.URL.Path
 		requests <- path
@@ -477,15 +477,19 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	require.NoError(t, worker.Drain(app.WithSQLStats(ctx, idle)))
 	require.Equal(t, 6, idle.Controls()) // a drain's recovery, due read and empty claim
 	// The push adds its claim, targets and finish (the badge reads outside a transaction), each of the 4 endpoints'
-	// reservation and answer of its call (two keyed writes of its progress), the feedback of the 3 gone or browser
-	// endpoints as each settles, and the due read and claim that follow as the push settles.
-	require.Equal(t, idle.Controls()+2*(3+2*4+3)+4, stats.Controls())
+	// reservation and answer of its call (two keyed writes of its progress) and the feedback of the 3 gone or browser
+	// endpoints as each settles. FCM fails with calls left, so the push is claimed 3 times more, each its claim, targets,
+	// finish and FCM's two writes, the browser that took it skipped, until FCM's calls are used up. Each of the 4 claims
+	// is followed, as it settles, by a due read and a claim.
+	require.Equal(t, idle.Controls()+2*(3+2*4+3)+2*3*(3+2)+4*4, stats.Controls())
 	close(requests)
 	var paths []string
 	for path := range requests {
 		paths = append(paths, path)
 	}
-	require.ElementsMatch(t, []string{"/web/current", "/web/expired", "/3/device/old-apns", "/v1/projects/fixture/messages:send"}, paths)
+	fcm := "/v1/projects/fixture/messages:send"
+	require.ElementsMatch(t, []string{"/web/current", "/web/expired", "/3/device/old-apns", fcm, fcm, fcm, fcm}, paths,
+		"the endpoints that answered are not called again; the failing one gets its 4 calls")
 	var sent bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT state='sent' AND destination IS NULL AND payload IS NULL
 	 FROM notification_delivery WHERE outbox_id=$1`, outboxID).Scan(&sent))
@@ -528,37 +532,37 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	rebound, err := notifications.SubscribePush(recipientCtx, app.PushRegistration{Transport: "apns", Endpoint: old.Endpoint})
 	require.NoError(t, err)
 	require.Equal(t, old.ID, rebound.ID)
-	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{ID: old.ID, TransportID: old.TransportID, Gone: true}))
+	require.NoError(t, store.RecordNotificationPush(ctx, app.NotificationPushFeedback{ID: old.ID, Binding: old.Binding, Gone: true}))
 	targets, err = store.NotificationPushTargets(ctx, recipient)
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	require.Equal(t, "apns", targets[0].Adapter)
-	// Feedback applies to the registration as the send read it: one registered again meanwhile for another app stays.
+	// Feedback applies to the binding the send read: the same device renewing its registration binds it again, and an
+	// answer about the earlier binding leaves it, as it leaves one another actor has taken over since.
 	renewed := targets[0]
-	_, err = pool.Exec(ctx, `UPDATE push_subscription SET app='renewed-app' WHERE id=$1`, renewed.ID)
+	again, err := notifications.SubscribePush(recipientCtx, app.PushRegistration{Transport: "apns", Endpoint: renewed.Endpoint})
 	require.NoError(t, err)
-	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{ID: renewed.ID, TransportID: renewed.TransportID, Gone: true}))
+	require.Equal(t, renewed.ID, again.ID)
+	require.NoError(t, store.RecordNotificationPush(ctx, app.NotificationPushFeedback{ID: renewed.ID, Binding: renewed.Binding, Gone: true}))
 	targets, err = store.NotificationPushTargets(ctx, recipient)
 	require.NoError(t, err)
 	require.Len(t, targets, 1, "a stale answer leaves the renewed registration")
-	// Nor one another actor has taken over since the send read it: each write checks the owner on the row as it is now.
+	require.NotEqual(t, renewed.Binding, targets[0].Binding, "renewing a registration binds it again")
 	var other uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_user_graph(NULL,$1,'Other','Owner','Other Owner')->>'user_id')::uuid`,
 		uuid.NewString()+"@test.invalid").Scan(&other))
-	_, err = pool.Exec(ctx, `UPDATE push_subscription SET user_id=$2 WHERE id=$1`, renewed.ID, other)
+	taken, err := notifications.SubscribePush(app.WithActor(ctx, app.ActorContext{Requester: other, Effective: other}),
+		app.PushRegistration{Transport: "apns", Endpoint: renewed.Endpoint})
 	require.NoError(t, err)
-	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{ID: renewed.ID, TransportID: renewed.TransportID,
-		Gone: true, App: targets[0].App}))
-	var taken int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE id=$1 AND user_id=$2`, renewed.ID, other).Scan(&taken))
-	require.Equal(t, 1, taken, "an answer for the earlier owner leaves the registration another actor took over")
-	_, err = pool.Exec(ctx, `UPDATE push_subscription SET user_id=$2 WHERE id=$1`, renewed.ID, recipient)
+	require.Equal(t, renewed.ID, taken.ID)
+	require.NoError(t, store.RecordNotificationPush(ctx, app.NotificationPushFeedback{ID: renewed.ID, Binding: targets[0].Binding, Gone: true}))
+	owned, err := store.NotificationPushTargets(ctx, other)
 	require.NoError(t, err)
-	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{ID: renewed.ID, TransportID: renewed.TransportID,
-		Gone: true, App: targets[0].App}))
-	targets, err = store.NotificationPushTargets(ctx, recipient)
+	require.Len(t, owned, 1, "an answer for the earlier owner leaves the registration another actor took over")
+	require.NoError(t, store.RecordNotificationPush(ctx, app.NotificationPushFeedback{ID: owned[0].ID, Binding: owned[0].Binding, Gone: true}))
+	owned, err = store.NotificationPushTargets(ctx, other)
 	require.NoError(t, err)
-	require.Empty(t, targets, "its own answer retires it")
+	require.Empty(t, owned, "its own answer retires it")
 
 	_, err = pool.Exec(ctx, "DELETE FROM push_subscription WHERE user_id=$1", recipient)
 	require.NoError(t, err)
@@ -590,6 +594,13 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	require.NoError(t, err)
 	require.NoError(t, worker.Drain(ctx))
 	assertNotificationDeliveryState(t, ctx, pool, "lookup_failed_after_unknown", "dead_letter", "outcome_unknown", fixtureDeliveryPolicy.Attempts)
+	// A failed read beside a device that took the push is tried again, and at the last claim the push is sent.
+	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload,destination)
+ VALUES($1,'lookup_failed_after_acceptance',$2,'actor','push',$3,jsonb_build_object($4::text,'{"calls":1,"answered":1,"outcome":"accepted"}'::jsonb))`,
+		outboxID, recipient, content, uuid.New())
+	require.NoError(t, err)
+	require.NoError(t, worker.Drain(ctx))
+	assertNotificationDeliveryState(t, ctx, pool, "lookup_failed_after_acceptance", "sent", "", fixtureDeliveryPolicy.Attempts)
 }
 
 func TestNotificationProviderStartupRequiresDeclaredAdapters(t *testing.T) {

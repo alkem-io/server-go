@@ -244,9 +244,9 @@ type settlement struct {
 
 // sendPush sends the push to each of the recipient's registrations on its own, so a hung endpoint holds only its own
 // send (the user: "(B) Send each push independently."). Each endpoint's calls are kept in the claimed row as they are
-// made, so a later claim resumes them. Any registration taking it is a sent push; an endpoint with calls left after a
-// failure is tried again on a later claim; otherwise the push is given up, as unknown when a call's answer was never
-// known. What earlier claims saved counts too, a registration removed since and a failed read included.
+// made, so a later claim resumes them. An endpoint with calls left after a failure is tried again on a later claim; once
+// none is left, any registration taking it makes a sent push; otherwise the push is given up, as unknown when a call's
+// answer was never known. What earlier claims saved counts too, a registration removed since and a failed read included.
 func (s notificationTransports) sendPush(ctx context.Context, row app.NotificationDelivery) error {
 	var stored map[uuid.UUID]app.PushEndpointProgress
 	_ = json.Unmarshal(row.Destination, &stored)
@@ -268,7 +268,7 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	}
 	results := make(chan settlement, len(sends))
 	for _, send := range sends {
-		previous, found := stored[send.target.ID]
+		previous, found := stored[send.target.Binding]
 		go s.sendTarget(ctx, row, send, previous, found, message, results)
 	}
 	for range sends {
@@ -279,19 +279,31 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 
 // pushOutcome is the delivery's result from where its endpoints' calls ended.
 func pushOutcome(settled []settlement) error {
-	var failures error
+	var failures, retried error
 	delivered, exhausted, unknown, ended := false, false, false, false
 	for _, result := range settled {
 		failures = errors.Join(failures, result.err)
+		if !errors.Is(result.err, domain.ErrUnavailable) { // a configuration gap outlasts any claim
+			retried = errors.Join(retried, result.err)
+		}
 		outcome := result.progress.Outcome
 		delivered, ended = delivered || outcome == "accepted", ended || outcome == "ended"
 		exhausted = exhausted || outcome == "" && result.progress.Calls >= pushCalls
 		unknown = unknown || result.progress.Unknown
 	}
-	switch {
-	case delivered:
+	if delivered && retried != nil { // tried again, whatever its siblings did; on the last claim the acceptance makes it sent
+		return errors.Join(retried, app.ErrNotificationPushDelivered)
+	}
+	if delivered {
 		return nil
-	case failures != nil && unknown: // tried again while claims are left; on the last, the unknown call outlives the failure
+	}
+	return pushUndelivered(failures, unknown, exhausted, ended)
+}
+
+// pushUndelivered is the result of a push no endpoint took: a failure with calls left is tried again on a later claim.
+func pushUndelivered(failures error, unknown, exhausted, ended bool) error {
+	switch {
+	case failures != nil && unknown: // on the last claim, the unknown call outlives the failure
 		return errors.Join(failures, app.ErrNotificationPushUncertain)
 	case failures != nil:
 		return failures
@@ -316,7 +328,7 @@ func (s notificationTransports) sendTarget(ctx context.Context, row app.Notifica
 		if found {
 			last = &previous
 		}
-		ok, err := s.store.UpdatePushEndpointProgress(ctx, row, send.target.ID, last, next)
+		ok, err := s.store.UpdatePushEndpointProgress(ctx, row, send.target.Binding, last, next)
 		if err == nil && !ok {
 			err = fmt.Errorf("push %s: the claim moved on: %w", send.target.ID, domain.ErrConflict)
 		}
@@ -462,9 +474,8 @@ func (s notificationTransports) recordFeedback(ctx context.Context, recipient uu
 	if !gone && (!browser || outcome != "accepted") {
 		return
 	}
-	feedback := app.NotificationPushFeedback{ID: target.ID, TransportID: target.TransportID, Browser: browser, Gone: gone,
-		Device: target.Device, App: target.App, Keys: target.Keys}
-	if err := s.store.RecordNotificationPush(ctx, recipient, feedback); err != nil {
+	feedback := app.NotificationPushFeedback{ID: target.ID, Binding: target.Binding, Browser: browser, Gone: gone}
+	if err := s.store.RecordNotificationPush(ctx, feedback); err != nil {
 		app.RequestLogger(ctx).Warn("push device update failed", zap.Stringer("recipientID", recipient), zap.Error(err))
 	}
 }

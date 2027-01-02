@@ -248,6 +248,30 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		}
 	})
 
+	// A push about an edit that is gone by the time it is claimed is sent for nothing, and never for the message it
+	// changed (DESIGN-v3 A, #450).
+	t.Run("an_edit_removed_before_its_push_is_claimed_sends_nothing", func(t *testing.T) {
+		mentioned, _ := convOtherActor(t, pool, "edit-removed-b", "Edit removed mentioned")
+		room := convRoom(t, pool, author, mentioned, false)
+		browsers(mentioned)
+		event := original(room, "edit-removed-original")
+		id := edit(room, event, "edit-removed-edit", "an edit taken back", []uuid.UUID{mentioned}, []uuid.UUID{mentioned})
+		require.Equal(t, groupMention(mentioned), deliveries(id))
+		var editID uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT (payload->>'edit_id')::uuid FROM outbox WHERE id=$1`, id).Scan(&editID))
+		stack.redact(t, room, "$"+editID.String(), "edit-removed-redact")
+		intake(room)
+		for {
+			_, err := store.ClaimNotificationDelivery(ctx, fixtureDeliveryPolicy)
+			if errors.Is(err, domain.ErrNotFound) {
+				break
+			}
+			require.NoError(t, err)
+		}
+		require.Equal(t, map[string]string{"push": "suppressed source_removed"},
+			textPairs(t, ctx, pool, `SELECT channel,state||' '||COALESCE(outcome,'') FROM notification_delivery WHERE outbox_id=$1`, id))
+	})
+
 	// Last: it erases the shared author.
 	t.Run("erasing_the_author_suppresses_the_edit_mention_delivery", func(t *testing.T) {
 		mentioned, _ := convOtherActor(t, pool, "edit-erased-b", "Edit erased mentioned")

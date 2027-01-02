@@ -3659,6 +3659,7 @@ type PushSubscription struct {
 	CreatedAt    time.Time
 	App          *string
 	DeviceID     *string
+	Binding      uuid.UUID
 }
 
 type ReadMarker struct {

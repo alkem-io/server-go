@@ -44,6 +44,27 @@ func TestRingsCountUnderMuteAndMasterOnly(t *testing.T) {
 }
 
 // Overlapping keywords are decided by their order: the first matching keyword rule wins, silent or loud.
+// An event that names the reader in m.mentions, or an authorized room mention, is labelled a mention whichever rule
+// notifies of it, as when a reader set the master rule to notify; a keyword alone is none (DESIGN-v3 D, #450).
+func TestAMentionIsLabelledWhicheverRuleNotifies(t *testing.T) {
+	loudMaster := PushSettings{Enabled: map[string]bool{"override/.m.rule.master": true},
+		Actions: map[string]json.RawMessage{"override/.m.rule.master": json.RawMessage(`["notify"]`)},
+		Content: []PushRule{{ID: "launch", Enabled: true, Pattern: "launch", Actions: notifyHighlight}}}
+	rules := NewPushRules(loudMaster, uuid.New(), "")
+	for what, event := range map[string]PushEvent{
+		"named":        {Type: "m.room.message", HasMentions: true, MentionsMe: true},
+		"room mention": {Type: "m.room.message", HasMentions: true, RoomMention: true, SenderNotifies: true},
+	} {
+		require.Equal(t, PushActions{Notify: true, Mention: true}, rules.Outcome(event, PushRoom{}), what)
+	}
+	for what, event := range map[string]PushEvent{
+		"keyword":                   {Type: "m.room.message", HasMentions: true, Body: "the launch"},
+		"unauthorized room mention": {Type: "m.room.message", HasMentions: true, RoomMention: true},
+	} {
+		require.Equal(t, PushActions{Notify: true}, rules.Outcome(event, PushRoom{}), what)
+	}
+}
+
 func TestOverlappingKeywordsFollowTheirOrder(t *testing.T) {
 	message := PushEvent{Type: "m.room.message", Body: "the launch is today", HasMentions: true}
 	silent := PushRule{ID: "silent", Enabled: true, Pattern: "launch*", Actions: json.RawMessage(`[]`)}
