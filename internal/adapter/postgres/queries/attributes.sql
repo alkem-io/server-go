@@ -13,10 +13,9 @@ ORDER BY n;
 -- name: UpsertEntityAttributes :exec
 INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
 SELECT sqlc.arg(id)::uuid,a.id,v.value,sqlc.arg(author)::uuid
-FROM unnest(sqlc.arg(namespaces)::text[]) WITH ORDINALITY AS r(namespace,n) JOIN unnest(sqlc.arg(names)::text[]) WITH ORDINALITY AS m(name,n) USING(n)
-JOIN unnest(sqlc.arg(attribute_values)::jsonb[]) WITH ORDINALITY AS v(value,n) USING(n)
+FROM ROWS FROM (unnest(sqlc.arg(namespaces)::text[]),unnest(sqlc.arg(names)::text[]),unnest(sqlc.arg(attribute_values)::jsonb[])) AS v(namespace,name,value)
 JOIN (
  SELECT id,namespace,name FROM attribute_type
  WHERE namespace=ANY(sqlc.arg(namespaces)::text[]) AND name=ANY(sqlc.arg(names)::text[]) OFFSET 0
-) a ON a.namespace=r.namespace AND a.name=m.name
+) a ON a.namespace=v.namespace AND a.name=v.name
 ON CONFLICT (entity_id,attribute_type_id) DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=now();

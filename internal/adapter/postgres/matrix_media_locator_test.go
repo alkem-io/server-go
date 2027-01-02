@@ -39,15 +39,6 @@ func TestMatrixMediaSelectsTheExactRoomLocator(t *testing.T) {
 	roomA, roomB := createRoom(outsider), createRoom(viewer)
 
 	viewerCtx := app.WithActor(ctx, app.ActorContext{Requester: viewer, Effective: viewer})
-	readURI := func(uri string) (fileverdict.MatrixRead, error) {
-		var result fileverdict.MatrixRead
-		err := store.WithReadTransaction(viewerCtx, func(ctx context.Context, bound *BoundStore) error {
-			return bound.db.QueryRow(ctx, `SELECT file_id,can_read FROM public.matrix_media_access(bound_actor(),$1)`, uri).
-				Scan(&result.FileID, &result.CanRead)
-		})
-		return result, err
-	}
-
 	hash := sha256.Sum256([]byte("imported image"))
 	_, err := pool.Exec(ctx, `INSERT INTO blob(content_hash,name,size,committed) VALUES($1,'matrix-fixture',14,true)`, hash[:])
 	require.NoError(t, err)
@@ -93,11 +84,7 @@ func TestMatrixMediaSelectsTheExactRoomLocator(t *testing.T) {
 	plant(roomB, fileB, locatorB, "mxc", legacyURI)
 	wantA := fileverdict.MatrixRead{FileID: fileA, CanRead: true}
 	wantB := fileverdict.MatrixRead{FileID: fileB, CanRead: true}
-	found, err := readURI(legacyURI)
-	require.NoError(t, err)
-	require.Equal(t, wantB, found, "a unique legacy URI still resolves")
-
-	found, err = store.ReadMatrixMedia(viewerCtx, locatorB)
+	found, err := store.ReadMatrixMedia(viewerCtx, locatorB)
 	require.NoError(t, err)
 	require.Equal(t, wantB, found, "the canonical locator ID resolves the stored legacy URI")
 	found, err = store.ReadMatrixMedia(viewerCtx, locatorA)
@@ -118,9 +105,50 @@ func TestMatrixMediaSelectsTheExactRoomLocator(t *testing.T) {
 	found, err = store.ReadMatrixMedia(viewerCtx, avatar)
 	require.NoError(t, err)
 	require.Equal(t, wantAvatar, found, "exact avatar locators still use the actor face")
-	found, err = readURI(avatarURI)
-	require.NoError(t, err)
-	require.Equal(t, wantAvatar, found, "a unique actor avatar URI still resolves")
+	set, calls := map[uuid.UUID]fileverdict.MatrixRead{}, []int64{}
+	require.NoError(t, store.WithReadTransaction(viewerCtx, func(ctx context.Context, bound *BoundStore) error {
+		count := func(query string, args ...any) error {
+			rows, err := bound.db.Query(ctx, query, args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var locator uuid.UUID
+				var read fileverdict.MatrixRead
+				if err := rows.Scan(&locator, &read.FileID, &read.CanRead); err != nil {
+					return err
+				}
+				require.NotContains(t, set, locator, "one row per locator")
+				set[locator] = read
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			var n int64
+			err = bound.db.QueryRow(ctx, `SELECT COALESCE(sum(calls),0) FROM pg_stat_xact_user_functions WHERE funcname='authz_evaluate'`).Scan(&n)
+			calls = append(calls, n)
+			return err
+		}
+		if _, err := bound.db.Exec(ctx, `SET LOCAL track_functions = 'all'`); err != nil {
+			return err
+		}
+		const media = `SELECT locator,file_id,can_read FROM public.matrix_media_access(bound_actor(),$1)`
+		if err := count(media, []uuid.UUID{locatorB, locatorA, avatar, uuid.New()}); err != nil {
+			return err
+		}
+		return count(media, []uuid.UUID{})
+	}))
+	require.Equal(t, map[uuid.UUID]fileverdict.MatrixRead{locatorB: wantB, avatar: wantAvatar, locatorA: {FileID: fileA}}, set,
+		"one call answers each locator as it answers alone, and an unknown locator returns no row")
+	require.Equal(t, []int64{1, 2}, calls, "a mixed set and an empty set each take exactly one evaluation")
+	unadmitted := app.WithActor(ctx, app.ActorContext{Requester: viewer, Effective: outsider})
+	require.ErrorContains(t, store.WithReadTransaction(unadmitted, func(ctx context.Context, bound *BoundStore) error {
+		_, err := bound.db.Exec(ctx, `SELECT bound_actor()`)
+		require.NoError(t, err, "the pair binds; the media read refuses it")
+		_, err = bound.db.Exec(ctx, `SELECT FROM public.matrix_media_access(bound_actor(),'{}'::uuid[])`)
+		return err
+	}), "bound acting identity is not admitted", "an empty set still admits the acting pair")
 
 	envelopes := matrixclient.Envelopes{IDs: matrixclient.MatrixIDs{Server: "platform.test"}}
 	writer := app.NativeMessageService{Repository: store.NativeMessageWriter(envelopes)}

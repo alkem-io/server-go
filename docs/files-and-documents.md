@@ -395,7 +395,7 @@ File container (`internal/config/file.go`, `file_serve.go`, `imaging.go`, `wopi.
 | `DATABASE_URL`, `DB_TRANSACTION_TIMEOUT` | required | Database. |
 | `CORE_INTERNAL_URL` | required | Core's internal origin, for verdicts. |
 | `FILE_CORE_TIMEOUT` | `10s` | Timeout of a call to core. |
-| `FILE_PORT`, `FILE_INTERNAL_ADDRESS` | `4003`, `:8443` | Listeners. |
+| `FILE_PORT`, `FILE_INTERNAL_ADDRESS` | `4003`, `:8443` | Listeners. Port 0 lets the kernel pick a free port; each listener's `file server listening` log line reports the port it bound (`listener`, `port`). |
 | `FILE_CACHE_DIR`, `FILE_CACHE_BYTES` | required | Local cache and staging directory (absolute); cache size. |
 | `FILE_CACHE_RECONCILE_INTERVAL` | `5m` | Cache reconcile and stage reaping; YAML `shared.file_cache.reconcile_interval`. |
 | `file.cache.max_residence` (YAML) | `168h` | Longest life of a cache entry. |

@@ -113,7 +113,7 @@ WHERE l.role = public.link_protocol_role('mxc') AND l.id = $2::uuid
         AND m.media_file_id = f.id
     )
     WHEN source_room.id IS NOT NULL THEN EXISTS (
-      SELECT FROM public.matrix_media_access(bound_actor(), l.uri) verdict WHERE verdict.file_id = f.id AND verdict.can_read
+      SELECT FROM public.matrix_media_access(bound_actor(), ARRAY[l.id]) verdict WHERE verdict.file_id = f.id AND verdict.can_read
     )
     ELSE l.owner_entity_id = bound_actor() AND l.created_by = bound_actor()
        AND f.created_by = bound_actor() AND f.attachment_state = 'never'
@@ -192,12 +192,9 @@ func (q *Queries) MatrixMessageMediaLimits(ctx context.Context) (MatrixMessageMe
 }
 
 const ReadMatrixMediaLocator = `-- name: ReadMatrixMediaLocator :one
-SELECT COALESCE(l.file_id, '00000000-0000-0000-0000-000000000000')::uuid AS file_id,
-       verdict.can_read::boolean AS can_read
-FROM link l
-CROSS JOIN LATERAL public.matrix_media_access(bound_actor(), l.uri) verdict(file_id,can_read)
-WHERE l.id = $1::uuid AND l.file_id = verdict.file_id
-  AND l.role IN (public.link_protocol_role('mxc'), public.link_protocol_role('mxc_avatar'))
+SELECT verdict.file_id::uuid AS file_id, verdict.can_read::boolean AS can_read
+FROM public.matrix_media_access(bound_actor(), ARRAY[$1::uuid]) verdict
+WHERE verdict.file_id IS NOT NULL
 `
 
 type ReadMatrixMediaLocatorRow struct {
@@ -205,7 +202,6 @@ type ReadMatrixMediaLocatorRow struct {
 	CanRead bool
 }
 
-// Imported links keep their legacy URI; uq_link_mxc_uri makes the verdict lookup unique.
 func (q *Queries) ReadMatrixMediaLocator(ctx context.Context, locator uuid.UUID) (ReadMatrixMediaLocatorRow, error) {
 	row := q.db.QueryRow(ctx, ReadMatrixMediaLocator, locator)
 	var i ReadMatrixMediaLocatorRow
