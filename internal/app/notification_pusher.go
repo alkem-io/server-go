@@ -83,13 +83,13 @@ func (s *NotificationService) SetMatrixPusher(ctx context.Context, request Matri
 		if input.Keys, err = json.Marshal(request.MatrixPusher); err != nil {
 			return err
 		}
-		if _, err := tx.BindPush(ctx, actor.Effective, input, transport); err != nil {
-			return err
+		if !request.Append { // the other owners of the app id and pushkey end first, as Synapse does (D2)
+			if err := tx.DeleteOtherMatrixPushers(ctx, actor.Effective, request.AppID, request.PushKey); err != nil {
+				return err
+			}
 		}
-		if request.Append {
-			return nil
-		}
-		return tx.DeleteOtherMatrixPushers(ctx, actor.Effective, request.AppID, request.PushKey)
+		_, err = tx.BindPush(ctx, actor.Effective, input, transport)
+		return err
 	})
 }
 
