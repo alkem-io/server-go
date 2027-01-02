@@ -599,6 +599,9 @@ jobs:
       - name: Build, vet, lint and test the vips-tagged main module
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/check.sh vips
+        env:
+          # As in the test shards: budget tests enforce SQL counts and only report wall time on a shared runner.
+          LATENCY_REPORT_ONLY: 'true'
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh stop
