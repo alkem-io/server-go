@@ -300,6 +300,15 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 	mention(2)
 	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(window.Pos), live), &window))
 	require.Equal(t, &app.ConversationUnread{}, window.Rooms[roomID], "the room's next sliding update counts nothing")
+	// A changed config reads the room again apart from its kept state; it keeps the room's mute with its tags.
+	var reread struct {
+		Pos   string `json:"pos"`
+		Rooms map[string]*app.ConversationUnread
+	}
+	reconfigured := strings.Replace(live, `"timeline_limit":1`, `"timeline_limit":2`, 1)
+	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(window.Pos), reconfigured), &reread))
+	require.Contains(t, reread.Rooms, roomID)
+	require.Equal(t, &app.ConversationUnread{}, reread.Rooms[roomID], "a room read again for a changed config stays muted")
 	both(app.ConversationUnread{}, "the room override push rule zeroes both counts")
 	request(http.MethodDelete, rule, "")
 	both(app.ConversationUnread{Notifications: 2, Highlights: 2}, "deleting the rule restores the counts")

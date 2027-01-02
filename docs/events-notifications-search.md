@@ -338,7 +338,7 @@ The stored push payload is `{title, body, url}` with an optional `tag`, all stri
 
 Web Push sends the stored payload as it is, `room`, `event` and `notification_id` included, with a time to live of four weeks and no `Topic` or `Urgency` header; the service worker applies the tag. The Alkemio app's registrations keep their earlier forms:
 - On FCM it gets a notification message: the title and body as the strings of its `notification`, the string `url` in `data`, and the tag as the Android notification tag (a string), so a newer push with the same tag replaces the older one. It sets no priority and no time to live.
-- On APNs it gets `aps` with the title and body as the alert's strings and the badge as a number, plus the string `url`: no sound and no collapse identifier, so iOS does not replace an earlier push.
+- On APNs it gets `aps` with the title and body as the alert's strings and the badge as a number, plus the string `url`, and no sound. Only a chat push carries a collapse identifier, `apns-collapse-id` set to its room, so iOS replaces that chat's earlier push; no other push replaces an earlier one.
 
 The badge is the number of `sent` push deliveries to the recipient since the last `resetPushBadgeCount`, within the 30-day window, counting the push being sent. It is an APNs push's `badge` (a number) and a configured app's `unread_count` (a number on APNs, a string on FCM), and a push goes without it when the count cannot be read. Core sets no payload size limit and does not truncate a payload.
 

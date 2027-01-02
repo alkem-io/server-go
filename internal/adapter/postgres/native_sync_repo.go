@@ -380,7 +380,7 @@ func readUnkeptRooms(ctx context.Context, bound *BoundStore, unkept []app.Conver
 	rooms, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), IDs: ids}, true)
 	for i := range rooms {
 		room := held[rooms[i].ID]
-		rooms[i].Tags, rooms[i].TagData, rooms[i].MarkedUnread = room.Tags, room.TagData, room.MarkedUnread
+		rooms[i].Tags, rooms[i].TagData, rooms[i].MarkedUnread, rooms[i].Push = room.Tags, room.TagData, room.MarkedUnread, room.Push
 		reread[room.ID] = true
 	}
 	return rooms, err
