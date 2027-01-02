@@ -40,7 +40,7 @@ func FCMServiceAccount(ctx context.Context, credentials []byte) (oauth2.TokenSou
 }
 
 func (s FCM) Send(ctx context.Context, device, _ string, _ json.RawMessage, message app.PushMessage) error {
-	token, err := ringToken(s.Tokens, message)
+	token, err := ringToken(ctx, s.Tokens, message)
 	if err != nil {
 		return err
 	}

@@ -369,10 +369,12 @@ func sendWithResends(ctx context.Context, send pushSender, endpoint, key string,
 			client.CloseIdleConnections()
 		}
 		switch {
+		case err == nil || errors.Is(err, app.ErrNotificationEndpointGone) || errors.Is(err, app.ErrNotificationRingEnded):
+			return err
+		case call == pushCalls: // the last resend failed, whatever the failure: a later claim would be a fifth call
+			return fmt.Errorf("%w: %w", app.ErrNotificationGivenUp, err)
 		case !errors.Is(err, app.ErrNotificationSendUnknown):
 			return err
-		case call == pushCalls:
-			return fmt.Errorf("%w: %w", app.ErrNotificationGivenUp, err)
 		}
 		transport, _ := send.client.Transport.(*http.Transport)
 		if transport == nil {

@@ -749,7 +749,7 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	if roomKind == "group" {
 		params.MentionChannel = &channel
 	}
-	unread, err := s.countUnread(ctx, recipient, ids, params)
+	unread, err := s.readUnread(ctx, recipient, ids, params)
 	result := make([]kind.NotificationUnreadRoom, 0, len(unread))
 	for _, id := range ids { // in the rooms' order
 		if count := unread[[2]uuid.UUID{id, uuid.Nil}]; count.Notifications > 0 {

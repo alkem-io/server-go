@@ -69,8 +69,7 @@ func (s *BoundStore) pushReaders(ctx context.Context, actors, rooms []uuid.UUID)
 			if row.Rules != nil && json.Unmarshal(row.Rules, &settings) != nil {
 				return nil, fmt.Errorf("matrix push rules of %s: invalid", row.ActorID)
 			}
-			reader.rules = kind.NewPushRules(settings, row.ActorID, row.DisplayName)
-			reader.keywords = slices.ContainsFunc(settings.Content, func(rule kind.PushRule) bool { return rule.Enabled })
+			reader = newPushReader(settings, row.ActorID, row.DisplayName)
 			compiled[row.ActorID] = reader
 		}
 		if row.Tags != nil {
@@ -86,22 +85,38 @@ func (s *BoundStore) pushReaders(ctx context.Context, actors, rooms []uuid.UUID)
 	return readers, nil
 }
 
+// newPushReader is a reader's rules compiled once, for every room they read.
+func newPushReader(settings kind.PushSettings, actor uuid.UUID, displayName string) pushReader {
+	return pushReader{rules: kind.NewPushRules(settings, actor, displayName),
+		keywords: slices.ContainsFunc(settings.Content, func(rule kind.PushRule) bool { return rule.Enabled })}
+}
+
 // unreadCount is a room or thread lane's unread events counted under the reader's rules, with its rings.
 type unreadCount struct {
 	app.ConversationUnread
 	calls int64
 }
 
-// countUnread counts the reader's unread events in the rooms under their push rules, by room and thread lane (#375).
-// The read groups the events by what the rules test, and each group is decided once.
-func (s *BoundStore) countUnread(ctx context.Context, reader uuid.UUID, rooms []uuid.UUID, params sqlc.NativeSyncUnreadParams) (map[[2]uuid.UUID]unreadCount, error) {
+// readUnread counts one reader's unread events in the rooms, reading their state of each room first: the digest's and
+// the gateway's count. A sync has that state already and counts with it.
+func (s *BoundStore) readUnread(ctx context.Context, reader uuid.UUID, rooms []uuid.UUID, params sqlc.NativeSyncUnreadParams) (map[[2]uuid.UUID]unreadCount, error) {
 	actors := make([]uuid.UUID, len(rooms))
 	for i := range actors {
 		actors[i] = reader
 	}
 	readers, err := s.pushReaders(ctx, actors, rooms)
-	if err != nil || len(readers) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	return s.countUnread(ctx, reader, rooms, readers, params)
+}
+
+// countUnread counts the reader's unread events in the rooms under their push rules, by room and thread lane (#375).
+// The read groups the events by what the rules test, and each group is decided once.
+func (s *BoundStore) countUnread(ctx context.Context, reader uuid.UUID, rooms []uuid.UUID, readers map[[2]uuid.UUID]pushReader,
+	params sqlc.NativeSyncUnreadParams) (map[[2]uuid.UUID]unreadCount, error) {
+	if len(readers) == 0 {
+		return nil, nil
 	}
 	params.Recipient, params.Rooms = reader, rooms
 	for _, r := range readers { // one reader's rules
@@ -192,7 +207,7 @@ func (s *Store) MatrixPushCounts(ctx context.Context, owner uuid.UUID) (app.Matr
 		for i, room := range rooms {
 			ids[i] = room.ID
 		}
-		unread, err := bound.countUnread(ctx, owner, ids, sqlc.NativeSyncUnreadParams{CallTypes: app.MatrixCallTypes})
+		unread, err := bound.readUnread(ctx, owner, ids, sqlc.NativeSyncUnreadParams{CallTypes: app.MatrixCallTypes})
 		for _, count := range unread {
 			if count.Notifications > 0 {
 				counts.Unread++

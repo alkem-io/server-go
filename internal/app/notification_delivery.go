@@ -179,10 +179,10 @@ func deliveryResult(attempts, limit int16, err error) (string, *string) {
 		return "suppressed", new("endpoint_gone")
 	case errors.Is(err, ErrNotificationEmailBlocked):
 		return "suppressed", new("email_blacklisted")
+	case errors.Is(err, ErrNotificationGivenUp): // final, ahead of a sibling's ended ring; sent_unknown would be sent again
+		return "dead_letter", new("exhausted")
 	case errors.Is(err, ErrNotificationRingEnded):
 		return "suppressed", new("ring_ended")
-	case errors.Is(err, ErrNotificationGivenUp): // final: a sent_unknown push would be claimed and sent again
-		return "dead_letter", new("exhausted")
 	case errors.Is(err, ErrNotificationSendUnknown):
 		return "sent_unknown", new("outcome_unknown")
 	case attempts >= limit:

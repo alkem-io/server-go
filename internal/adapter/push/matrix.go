@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -63,14 +64,31 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys json.RawMessa
 	if err := pushResponse("matrix push gateway", response.StatusCode, false); err != nil {
 		return err
 	}
-	var reply struct {
-		Rejected []string `json:"rejected"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&reply); err != nil {
+	rejected, err := gatewayRejected(response.Body)
+	if err != nil {
 		return fmt.Errorf("matrix push gateway reply: %w: %w", app.ErrNotificationSendUnknown, err) // accepted, outcome unread
 	}
-	if slices.Contains(reply.Rejected, pusher.PushKey) {
+	if slices.Contains(rejected, pusher.PushKey) {
 		return app.ErrNotificationEndpointGone
 	}
 	return nil
+}
+
+// gatewayRejected is the pushkeys a gateway's reply rejects, read only from one whole reply object: anything else leaves
+// the outcome unknown and every key in place.
+func gatewayRejected(body io.Reader) ([]string, error) {
+	var reply *struct {
+		Rejected []string `json:"rejected"`
+	}
+	raw, err := io.ReadAll(body)
+	if err == nil {
+		err = json.Unmarshal(raw, &reply)
+	}
+	if err == nil && reply == nil {
+		err = errors.New("no reply object")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return reply.Rejected, nil
 }

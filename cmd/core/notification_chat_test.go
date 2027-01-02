@@ -895,7 +895,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 			t.Helper()
 			stack.call(t, stack.core, http.MethodPut, rules+path, "recipient", "application/json", []byte(body), http.StatusOK)
 		}
-		groupUnread := func() app.ConversationUnread {
+		unreadIn := func(room uuid.UUID) app.ConversationUnread {
 			t.Helper()
 			var sync struct {
 				Rooms struct {
@@ -905,8 +905,9 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 				}
 			}
 			require.NoError(t, json.Unmarshal(stack.call(t, stack.core, http.MethodGet, "/_matrix/client/v3/sync", "recipient", "", nil, http.StatusOK), &sync))
-			return sync.Rooms.Join[stack.ids.Room(otherGroup)].Unread
+			return sync.Rooms.Join[stack.ids.Room(room)].Unread
 		}
+		groupUnread := func() app.ConversationUnread { return unreadIn(otherGroup) }
 		put("content/foo", `{"pattern":"foo","actions":["notify",{"set_tweak":"highlight"}]}`)
 		counted := groupUnread()
 		_, prio = pushedAs("pusher-keyword-inside", `{"msgtype":"m.text","body":"éfoo"}`)
@@ -946,19 +947,31 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		got = <-received
 		require.Equal(t, original, got.EventID)
 		require.Equal(t, "low", got.Prio, "a later edit's keyword does not highlight the message's own push")
-		// A redacted edit supplies nothing, though the redaction lands before the intake reads the edit.
+		// A redacted edit supplies nothing, though the redaction lands before the intake reads the edit, and removing it
+		// is no new event for the message it edited.
+		pushesOf := func(event string) (pushes int) {
+			t.Helper()
+			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+				WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND '$'||(d.payload->>'event')=$4`,
+				otherGroup, kind.ChatPusherPurpose, recipient, event).Scan(&pushes))
+			return pushes
+		}
+		editedPushes := pushesOf(edited)
 		redacted := replace("pusher-edit-redacted", "another foo")
 		stack.redact(t, otherGroup, redacted, "pusher-redact-edit")
 		intake(otherGroup)
-		var redactedPushes int
-		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
-			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND '$'||(d.payload->>'event')=$4`,
-			otherGroup, kind.ChatPusherPurpose, recipient, redacted).Scan(&redactedPushes))
-		require.Zero(t, redactedPushes, "a redacted edit pushes nothing")
+		require.Zero(t, pushesOf(redacted), "a redacted edit pushes nothing")
+		require.Equal(t, editedPushes, pushesOf(edited), "nor does its removal push the edited message again")
 		put("override/.m.rule.suppress_edits/enabled", `{"enabled":true}`)
 		stack.call(t, stack.core, http.MethodDelete, rules+"content/foo", "recipient", "", nil, http.StatusOK)
 		// Element X's per-room "All messages" under a silent account default notifies again (seed 2026-12-29, #450).
 		put("underride/.m.rule.message/enabled", `{"enabled":false}`)
+		// Sync counts a group of two under the one-to-one rule too, which still notifies without the message rule.
+		quietGroup, quietPair := unreadIn(otherGroup), unreadIn(pair)
+		stack.send(t, otherGroup, "count-silenced-group", plain, http.StatusOK)
+		stack.send(t, pair, "count-silenced-pair", plain, http.StatusOK)
+		require.Equal(t, quietGroup, unreadIn(otherGroup), "without the message rule a group of three counts nothing")
+		require.Equal(t, quietPair.Notifications+1, unreadIn(pair).Notifications, "a group of two counts under the one-to-one rule")
 		_, silenced := latest(otherGroup, recipient)
 		stack.send(t, otherGroup, "pusher-silenced", plain, http.StatusOK)
 		intake(otherGroup)

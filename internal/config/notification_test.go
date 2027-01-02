@@ -102,6 +102,11 @@ func TestPushAppsConfiguration(t *testing.T) {
 	spacesCoreEnvironment(t)
 	path := filepath.Join(t.TempDir(), "alkemio.yml")
 	t.Setenv("ALKEMIO_CONFIG_PATH", path)
+	// Either variable, inherited from the shell, would replace the YAML read below.
+	for _, name := range []string{"PUSH_APPS", "PUSH_TYPES"} {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
 	require.NoError(t, os.WriteFile(path, []byte(`core:
   push_apps:
     io.alkem.messenger.ios: {transport: apns, topic: io.alkem.messenger, environment: production, team_id: A, key_id: K1, key_base64: dGVzdA==}

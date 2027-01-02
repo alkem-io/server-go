@@ -179,8 +179,8 @@ func TestMatrixClassicUnreadUsesCurrentRoomAndThreadReceipts(t *testing.T) {
 	}
 }
 
-// A muted room counts nothing in either sync, as a Matrix server counts a room under a dont_notify override rule, whether
-// the mute is the room tag or the standard room override push rule that maps to it.
+// A muted room counts nothing in either sync, as a Matrix server counts a room under a dont_notify override rule: the
+// standard room override push rule, the room's only mute on the wire (#453).
 func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -251,15 +251,9 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 	unmuted := app.ConversationUnread{Notifications: 1, Highlights: 1}
 	both(unmuted, "an unmuted room counts its mention")
 
-	tag := "/v3/user/" + url.PathEscape(ids.User(viewer)) + "/rooms/" + url.PathEscape(roomID) + "/tags/" + app.MatrixMutedTag
-	request(http.MethodPut, tag, "{}")
-	both(app.ConversationUnread{}, "the mute tag zeroes both counts")
-	request(http.MethodDelete, tag, "")
-	both(unmuted, "unmuting restores the counts")
-
 	// Syncs already holding the room hear of a mute set through the room override push rule. Classic sends the room's
-	// zero at once. Sliding sends the mute at once as the room's tags; the room's zero comes with its next update, as
-	// a sliding connection keeps no counts to compare.
+	// zero at once. Sliding sends the mute at once as the rule in m.push_rules; the room's zero comes with its next
+	// update, as a sliding connection keeps no counts to compare.
 	var position struct {
 		NextBatch string `json:"next_batch"`
 	}
@@ -286,16 +280,25 @@ func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
 		Pos        string `json:"pos"`
 		Rooms      map[string]*app.ConversationUnread
 		Extensions struct {
-			AccountData struct{ Rooms map[string][]json.RawMessage } `json:"account_data"`
+			AccountData struct {
+				Global []json.RawMessage
+				Rooms  map[string][]json.RawMessage
+			} `json:"account_data"`
 		}
 	}
 	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(connection.Pos), live), &window))
+	require.Len(t, window.Extensions.AccountData.Global, 1)
+	require.Contains(t, string(window.Extensions.AccountData.Global[0]), fmt.Sprintf(`"rule_id":%q`, roomID),
+		"sliding sends the mute at once, as the room's override rule")
 	require.Len(t, window.Extensions.AccountData.Rooms[roomID], 1)
-	require.Contains(t, string(window.Extensions.AccountData.Rooms[roomID][0]), app.MatrixMutedTag, "sliding sends the mute at once")
+	require.NotContains(t, string(window.Extensions.AccountData.Rooms[roomID][0]), app.MatrixMutedTag, "and never the internal tag (#453)")
 	mention(2)
 	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(window.Pos), live), &window))
 	require.Equal(t, &app.ConversationUnread{}, window.Rooms[roomID], "the room's next sliding update counts nothing")
 	both(app.ConversationUnread{}, "the room override push rule zeroes both counts")
 	request(http.MethodDelete, rule, "")
 	both(app.ConversationUnread{Notifications: 2, Highlights: 2}, "deleting the rule restores the counts")
+	// Both count under the account rules, read with the rooms' tags: sliding without the account_data extension too.
+	request(http.MethodPut, "/v3/pushrules/global/override/.m.rule.is_user_mention/actions", `{"actions":[]}`)
+	both(app.ConversationUnread{}, "a silent mention rule counts nothing")
 }

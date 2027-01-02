@@ -178,6 +178,7 @@ type ConversationSyncRoom struct {
 	Activity       int64
 	Tags           map[string]bool
 	TagData        json.RawMessage
+	Push           kind.PushRoom   // the reader's mute and room rule, from their tags of the room (#375)
 	MarkedUnread   json.RawMessage // the reader's m.marked_unread content, nil when never set
 	Unread         *ConversationUnread
 	UnreadThreads  map[uuid.UUID]ConversationUnread
@@ -215,10 +216,12 @@ type ConversationSyncPage struct {
 	Preferences map[string]json.RawMessage
 	// PushRules is the reader's push rules as stored, for a read of every tagged room; nil otherwise.
 	PushRules *MatrixPushRules
-	Rooms     []ConversationSyncRoom
-	RoomFacts *SyncRoomFacts
-	Left      []MessageRecord
-	Typing    map[uuid.UUID]json.RawMessage
+	// PushSettings is the reader's account push rules, read with any room tags, which the unread counts follow (#375).
+	PushSettings kind.PushSettings
+	Rooms        []ConversationSyncRoom
+	RoomFacts    *SyncRoomFacts
+	Left         []MessageRecord
+	Typing       map[uuid.UUID]json.RawMessage
 	// Reread lists the rooms a KeepDelivered read read again; nil after a full read. Rooms holds those first, with
 	// their room data, then the kept ones, with only their identity, direct peer and room account data.
 	Reread map[uuid.UUID]bool

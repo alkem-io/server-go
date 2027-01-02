@@ -54,7 +54,7 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 	count := func(room uuid.UUID) [2]int64 {
 		t.Helper()
 		counts, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[[2]uuid.UUID]unreadCount, error) {
-			return bound.countUnread(ctx, viewer, []uuid.UUID{room}, sqlc.NativeSyncUnreadParams{CallTypes: app.MatrixCallTypes})
+			return bound.readUnread(ctx, viewer, []uuid.UUID{room}, sqlc.NativeSyncUnreadParams{CallTypes: app.MatrixCallTypes})
 		})
 		require.NoError(t, err)
 		total := counts[[2]uuid.UUID{room, uuid.Nil}]

@@ -357,16 +357,20 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
 	var mu sync.Mutex
 	calls, connections := map[string]int{}, map[string]map[string]bool{}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, _ := strings.CutPrefix(r.URL.Path, "/3/device/")
 		mu.Lock()
 		calls[token]++
+		call := calls[token]
 		if connections[token] == nil {
 			connections[token] = map[string]bool{}
 		}
 		connections[token][r.RemoteAddr] = true
 		mu.Unlock()
-		if token == "stuck-token" {
+		switch {
+		case token == "late-failure-token" && call == 4:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case token == "stuck-token" || token == "late-failure-token":
 			panic(http.ErrAbortHandler) // the stream ends without a reply: the outcome is unknown
 		}
 	}))
@@ -403,4 +407,12 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 	assertNotificationDeliveryState(t, ctx, pool, "taken_beside", "sent", "", 1)
 	require.NoError(t, worker.Drain(ctx))
 	require.Equal(t, map[string]int{"stuck-token": 8, "accepting-token": 1}, calls, "a push given up or taken is not sent again")
+
+	_, err := pool.Exec(ctx, `DELETE FROM push_subscription WHERE user_id=$1`, recipient)
+	require.NoError(t, err)
+	register("late-failure-token")
+	deliver("fails_on_last_call")
+	require.NoError(t, worker.Drain(ctx))
+	require.Equal(t, 4, calls["late-failure-token"], "a failure on the last resend is given up too, never claimed for a fifth call")
+	assertNotificationDeliveryState(t, ctx, pool, "fails_on_last_call", "dead_letter", "exhausted", 5)
 }

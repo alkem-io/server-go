@@ -50,11 +50,13 @@ SELECT r.id, r.is_conversation::boolean AS is_conversation,
 FROM joined r
 LEFT JOIN readable_profiles own ON own.target = bound_actor()
 LEFT JOIN profile viewer ON viewer.entity_id = own.target
+-- A room's latest timeline activity: the timeline kinds are resolved once for the statement, so each room's messages
+-- are read once, newest first on (scope_id, origin_server_ts), however many kinds attribute_type holds (#450).
 LEFT JOIN LATERAL (
   SELECT m.origin_server_ts
-  FROM message m JOIN attribute_type t ON t.id=m.kind_id
+  FROM message m
   WHERE sqlc.arg(sliding)::boolean AND m.scope_id=r.id AND m.owner_actor_id IS NULL
-    AND t.namespace='native' AND t.options->>'channel'='timeline'
+    AND m.kind_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.namespace='native' AND t.options->>'channel'='timeline'))
   ORDER BY m.origin_server_ts DESC
   LIMIT 1
 ) latest ON r.kind IS NOT NULL
@@ -195,9 +197,8 @@ ORDER BY room.id, event.origin_server_ts DESC;
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
   AND ((sqlc.arg(preferences)::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','chat_folders','device_notifications'))
-    OR ((sqlc.arg(global_tags)::boolean OR cardinality(sqlc.narg(tag_rooms)::uuid[])>0) AND t.name IN ('room_tags','marked_unread'))
-    -- the account push rules, rendered with the room levels of a read of every tagged room (#375)
-    OR (sqlc.arg(global_tags)::boolean AND t.name='push_rules'))
+    -- with the account push rules, which a sync counts under and renders with the room levels (#375)
+    OR ((sqlc.arg(global_tags)::boolean OR cardinality(sqlc.narg(tag_rooms)::uuid[])>0) AND t.name IN ('room_tags','marked_unread','push_rules')))
 ), keys AS (
   SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN sqlc.arg(device)::text ELSE '' END AS state_key
   FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread')
@@ -429,8 +430,8 @@ SELECT scope_id AS room_id,
   COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notify_type}' END,'')::text AS notify_type
 FROM unread
 -- A message whose mention reached the reader on the channel, and its edits, are covered by that mention.
-WHERE NOT EXISTS (SELECT FROM mentioned WHERE mentioned.event_key IN (unread.id::text,
-  CASE WHEN unread.name='replace' THEN unread.relation_id::text END))
+WHERE NOT EXISTS (SELECT FROM mentioned
+  WHERE mentioned.event_key=(CASE WHEN unread.name='replace' THEN unread.relation_id ELSE unread.id END)::text)
 GROUP BY 1,2,3,5,6,7,8,9,10,11,12,13;
 
 -- name: PushRuleReaders :many

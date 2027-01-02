@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -309,6 +310,43 @@ func TestNativeRingEndedDuringTheTokenFetchIsNotSent(t *testing.T) {
 		require.NoError(t, sender.Send(t.Context(), "device-token", "ring", nil, ring(time.Minute)), "%s: a ring still ringing goes", name)
 	}
 	require.Equal(t, 2, sent, "only the rings still ringing reached the providers")
+}
+
+// heldTokens is a provider token refresh that does not return until the test ends.
+type heldTokens chan struct{}
+
+func (h heldTokens) Token() (*oauth2.Token, error) {
+	<-h
+	return &oauth2.Token{AccessToken: "access-token"}, nil
+}
+
+// Sends waiting for one shared token refresh end with their own call's deadline, as an unanswered call, and reach no
+// provider (docs-review on 780442c).
+func TestNativeTokenWaitEndsWithTheCallDeadline(t *testing.T) {
+	var sent atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent.Add(1) }))
+	defer server.Close()
+	held := make(heldTokens)
+	defer close(held)
+	fcm := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: oauth2.ReuseTokenSource(nil, held)}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			call, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			results <- fcm.Send(call, "device-token", "delivery", nil, app.PushMessage{Title: "t", Body: "b", URL: "/"})
+		}()
+	}
+	for range 2 {
+		select {
+		case err := <-results:
+			require.ErrorIs(t, err, app.ErrNotificationSendUnknown)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-time.After(10 * time.Second):
+			t.Fatal("a send still waits for the token refresh after its deadline")
+		}
+	}
+	require.Zero(t, sent.Load())
 }
 
 // newAPNs is an APNs sender on its own host and topic, signed with the key's token source.

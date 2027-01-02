@@ -251,10 +251,14 @@ func assertSecondFactorNoticeSent(t *testing.T, pool *pgxpool.Pool, store *postg
 	require.NoError(t, serveWithOutbox(ctx, store, outbox, broker, zap.NewNop(), func(ctx context.Context) error {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			var complete bool
-			err := pool.QueryRow(ctx, `SELECT notification_intake_complete FROM outbox WHERE id=$1`, fact.ID).Scan(&complete)
+			err := pool.QueryRow(ctx, `SELECT bool_and(notification_intake_complete) FROM outbox WHERE kind=$1 AND aggregate_id=$2`,
+				fact.Kind, fact.AggregateID).Scan(&complete)
 			assert.NoError(c, err)
 			assert.True(c, complete)
 		}, 8*time.Second, 25*time.Millisecond)
+		// A drain sends every due notice, and the receiver takes this fact's alone: the earlier changes' notices go.
+		_, err := pool.Exec(ctx, `DELETE FROM notification_delivery WHERE outbox_id<>$1`, fact.ID)
+		require.NoError(t, err)
 		require.NoError(t, worker.Drain(ctx))
 		require.NoError(t, consumer.Handle(ctx, fact))
 		var channels []string

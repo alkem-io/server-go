@@ -43,7 +43,7 @@ func APNsTokens(team, keyName string, keyPEM []byte) (oauth2.TokenSource, error)
 }
 
 func (s APNs) Send(ctx context.Context, device, deliveryKey string, _ json.RawMessage, message app.PushMessage) error {
-	token, err := ringToken(s.Tokens, message)
+	token, err := ringToken(ctx, s.Tokens, message)
 	if err != nil {
 		return err
 	}
@@ -105,13 +105,28 @@ func apnsEndpointGone(status int, body io.Reader) bool {
 }
 
 // ringToken is the provider's access token, fetched before the payload is built: a ring that stopped while the token
-// was fetched is not sent, and an FCM ring's ttl counts from after the fetch (#265).
-func ringToken(tokens oauth2.TokenSource, message app.PushMessage) (*oauth2.Token, error) {
-	token, err := tokens.Token()
-	if err == nil && message.Expires != nil && time.Now().UnixMilli() >= *message.Expires {
+// was fetched is not sent, and an FCM ring's ttl counts from after the fetch (#265). The shared source makes concurrent
+// sends wait for one refresh, so the wait ends with the call's own deadline, an unanswered call like any other.
+func ringToken(ctx context.Context, tokens oauth2.TokenSource, message app.PushMessage) (*oauth2.Token, error) {
+	type fetched struct {
+		token *oauth2.Token
+		err   error
+	}
+	done := make(chan fetched, 1)
+	go func() {
+		token, err := tokens.Token()
+		done <- fetched{token, err}
+	}()
+	var got fetched
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: provider token: %w", app.ErrNotificationSendUnknown, ctx.Err())
+	case got = <-done:
+	}
+	if got.err == nil && message.Expires != nil && time.Now().UnixMilli() >= *message.Expires {
 		return nil, app.ErrNotificationRingEnded
 	}
-	return token, err
+	return got.token, got.err
 }
 
 type nativePushClient struct {

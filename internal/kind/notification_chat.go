@@ -181,10 +181,10 @@ func ringRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ Co
 }
 
 // A pusher's gateway hears of each message sent or edited, and each ring, in a direct or group room that its owner's
-// rules notify them of (#375).
+// rules notify them of (#375). A removed edit's text change names no edit: no event was sent, so none is pushed.
 func pusherRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
 	audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
-		when(room.Kind == "direct" || room.Kind == "group")
+		when((room.Kind == "direct" || room.Kind == "group") && (fact.Operation != "" || fact.Edit != nil))
 	audience.Push = chatPush(fact, room)
 	audience.Push.PushersOnly = true
 	return audience
