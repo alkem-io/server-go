@@ -3,6 +3,7 @@ package graphql_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -389,6 +390,50 @@ func TestSpaceListsKeepThePageRuleOverHTTP(t *testing.T) {
 		}
 	})
 	// a child the reader cannot see never takes a slot of Space.subspaces(first: N), wherever it sorts
+	// A reader that holds READ on a space does not always hold a face on every child: a platform spaces-reader reads a closed
+	// space and the children of its own policy, but no rule gives it READ or READ_META on a child whose policy is registered
+	// (only registered users' audience rule does, and that one needs the platform as the child's source). Such a child
+	// never takes a slot of Space.subspaces(first: N), however many sort before the ones it sees.
+	t.Run("subspaces skip the children the reader has no face of", func(t *testing.T) {
+		registered := strings.Replace(spaceWriteFacts, `"parent_rights_policy":"closed"`, `"parent_rights_policy":"registered"`, 1)
+		user := func(name string) (id, account uuid.UUID) {
+			require.NoError(t, f.pool.QueryRow(ctx, `SELECT (g->>'user_id')::uuid,(g->>'account_id')::uuid FROM (SELECT create_user_graph(NULL,$1,$2,'Probe',$2) g) x`,
+				uuid.NewString()+"@example.test", name).Scan(&id, &account))
+			return id, account
+		}
+		host, account := user("host")
+		reader, _ := user("reader")
+		exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'spaces-reader')`, reader)
+		var top uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'probe-'||left(gen_random_uuid()::text,8),'Closed top',$1::jsonb,$2,$3,p_creator_roles=>false)`,
+			spaceWriteFacts, account, host).Scan(&top))
+		child := func(name, facts string, order int) (id uuid.UUID) {
+			require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,$2||'-'||left(gen_random_uuid()::text,8),$2,$3::jsonb,NULL,$4,p_creator_roles=>false)`,
+				top, name, facts, host).Scan(&id))
+			exec(`UPDATE space SET sort_order=$2 WHERE id=$1`, id, order)
+			return id
+		}
+		var hidden []uuid.UUID
+		for order := 1; order <= 3; order++ { // three children the reader has no face of sort first
+			hidden = append(hidden, child(fmt.Sprintf("registered-%d", order), registered, order))
+		}
+		shown := []uuid.UUID{child("closed-4", spaceWriteFacts, 4), child("closed-5", spaceWriteFacts, 5)}
+		ids := func(first int) []uuid.UUID {
+			r := f.do(t, reader, `query($id:UUID!,$first:Int){node(id:$id){... on Space{subspaces(first:$first){id}}}}`, map[string]any{"id": top, "first": first})
+			require.Empty(t, r.Errors)
+			var node struct{ Subspaces []struct{ ID uuid.UUID } }
+			require.NoError(t, json.Unmarshal(r.Data["node"], &node))
+			got := make([]uuid.UUID, len(node.Subspaces))
+			for i, s := range node.Subspaces {
+				got[i] = s.ID
+			}
+			return got
+		}
+		require.Equal(t, shown, ids(60), "the reader sees the two closed children and none of the three registered ones")
+		require.NotContains(t, ids(60), hidden[0])
+		require.Equal(t, shown[:1], ids(1), "first 1: the hidden children before it take no slot")
+		require.Equal(t, shown, ids(2))
+	})
 	// every first serves the first children of the whole list, in order: the rounds of Space.subspaces read a span of first+1
 	// children and then twice as many, so a first never changes which children come first
 	t.Run("subspaces of every first are the prefix of the list", func(t *testing.T) {
