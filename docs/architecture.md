@@ -436,9 +436,11 @@ How the steps connect:
   (`cmd/tools/gen-page-reads`), then runs `sqlc generate`.
 - **SDL to gqlgen.** The Relay `*Connection` and `*Edge` types are generated from the
   manifest, never written by hand. `make gqlgen` runs the pinned generator through
-  `tools/gqlgen`. Resolvers are hand-written: `resolver.Resolver` must satisfy the
-  generated `ResolverRoot` interface, so a schema change without a resolver is a compile
-  error.
+  `tools/gqlgen`, which patches the pinned templates by exact, counted string edits. One of
+  them builds an object's `@defer` group only when one of its fields is deferred; the pinned
+  release builds it for every object of every list (#54). Resolvers are hand-written:
+  `resolver.Resolver` must satisfy the generated `ResolverRoot` interface, so a schema change
+  without a resolver is a compile error.
 - **Enum to privileges.** `gen-privileges` writes one accessor function per label of the
   `authz_privilege` enum (`credential.PrivilegeRead()` returns `READ`). The `credential.Privilege`
   type's field is unexported, so the guard (`Guard.CheckPrivilege`, `CheckPrivileges`,

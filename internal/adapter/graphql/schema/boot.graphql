@@ -86,6 +86,7 @@ type SpaceCan {
   join: Boolean! @canField
   apply: Boolean! @canField
   saveAsTemplate: Boolean! @canField # its facts beside the gate
+  editPlatformSettings: Boolean! @canField # ACCOUNT_LICENSE_MANAGE on the space: the platform admin list's settings action
 }
 enum ResolveState { OK, NOT_FOUND, FORBIDDEN }
 type ResolveResult { matchedPrefix: String, remainder: [String!]!, state: ResolveState!, node: Node, ancestors: [Node!]!, closestReadable: Node, space: Space, homepage: InnovationHub }

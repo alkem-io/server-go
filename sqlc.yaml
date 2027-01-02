@@ -40,6 +40,10 @@ sql:
             go_type:
               import: "github.com/jackc/pgx/v5/pgtype"
               type: "Int4"
+          # A plan entitlement's quantity is NULL for a flag: the array carries NULL elements, not a sentinel.
+          - column: "details.plan_quantities"
+            go_type:
+              type: "[]*int32"
           # Resolve the cached runtime type after the row's verdict. Keep the JSONB bytes for one Go decode.
           - column: "output.meta_value"
             go_type:

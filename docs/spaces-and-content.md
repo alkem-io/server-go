@@ -58,6 +58,8 @@ There is no space "kind" column. Knowledge bases, innovation packs, innovation h
 
 A top-level space has a status: `active`, `demo`, `archived` or `inactive`. It is stored as an `entity_fact` row (fact `visibility`). A new top-level space starts `active`, or `inactive` when `createSpace` is given `status: INACTIVE`, which anyone allowed to create the space may choose; an inactive space takes a hosted-space slot on its account like any other. After creation the status changes only through declared lifecycle transitions (`lifecycle_transition` rows of kind `space`): `archive`, `deactivate`, `demo`, `restore`, `activate`. Every transition requires `ACCOUNT_LICENSE_MANAGE`. The mutation is `setSpaceStatus(id, event)`; it accepts top-level spaces only, a subspace reads its root's status, and each change writes an audit entry (`internal/app/space_write.go`).
 
+`Space.can.editPlatformSettings` answers whether the caller holds `ACCOUNT_LICENSE_MANAGE` on that space, as legacy's `canEditPlatformSettings` did. It is the space's own read action with a can rule on that one privilege (migrations `0061` and `0062`). The platform admin spaces list reads the row's platform settings action from it, so the list asks one privilege per space rather than selecting `can.privileges`, which evaluates every privilege on every listed space (#188).
+
 ### Settings and facts
 
 `Space.settings` is served as one flat JSON object, but stored in two places (`internal/app/space_update.go`):
