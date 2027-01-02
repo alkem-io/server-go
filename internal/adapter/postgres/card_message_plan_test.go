@@ -289,7 +289,7 @@ func TestNotificationInboxSendsRowsOnlyUpToTheNeededListedRow(t *testing.T) {
 	require.Equal(t, 5, listed(rows))
 	require.True(t, rows[len(rows)-1].Listed, "the last row sent is the last listed row the page needs")
 	// fewer listed rows than needed: the whole span, so the caller's scan position passes every candidate it read
-	rows = read(new(int32(42)), new(int32(100)))
+	rows = read(new(int32(42)), new(int32(42)))
 	require.Len(t, rows, 42)
 	require.Equal(t, 40, listed(rows))
 	// an unpaged read is every kept row
