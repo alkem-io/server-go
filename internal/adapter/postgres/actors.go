@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"maps"
-	"slices"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
@@ -23,8 +22,6 @@ func (s *Store) ListActorsAdmin(ctx context.Context, filter app.ActorAdminFilter
 		for i, entityType := range filter.Types {
 			types[i] = sqlc.AuthzEntityType(entityType)
 		}
-		slices.Sort(types) // the round walks each kind once
-		types = slices.Compact(types)
 		params := sqlc.ListActorsAdminParams{
 			Types: types, Terms: filter.Terms, Email: filter.Email, Verification: filter.Verification, Status: filter.Status,
 			PlatformRole: filter.PlatformRole, DiscoveryScope: filter.DiscoveryScope, HasAccount: filter.HasAccount,

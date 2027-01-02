@@ -37,7 +37,7 @@ type RegistryData struct {
 	meta             *metaCatalog   // ReadMeta's definitions per entity type
 	typeOptions      map[app.AuthorizationEntityType]map[string]json.RawMessage
 	lendingTypes     map[string]bool
-	actorTypes       map[string]bool
+	actorKinds       []sqlc.AuthzEntityType
 	inviteeTypes     map[string]bool // actor kinds that answer an invitation as themselves (principal-capable)
 	adminActorKinds  map[app.AuthorizationEntityType]app.AuthorizationPrivilege
 	fieldPolicy      map[app.AuthorizationEntityType]app.NodeDetails
@@ -80,7 +80,7 @@ func (r *RegistryData) loadReferenceSources(entityType string, raw json.RawMessa
 
 func (r RegistryData) ValidateMentionableActorKinds(kinds []string) error {
 	for _, name := range kinds {
-		if !r.actorTypes[name] {
+		if !slices.Contains(r.actorKinds, sqlc.AuthzEntityType(name)) {
 			return fmt.Errorf("core.matrix.mentionable_actor_kinds: %q is not an actor kind", name)
 		}
 	}
@@ -183,7 +183,6 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 	r.typeOptions = make(map[app.AuthorizationEntityType]map[string]json.RawMessage, len(types))
 	r.fieldPolicy = make(map[app.AuthorizationEntityType]app.NodeDetails)
 	r.lendingTypes = make(map[string]bool)
-	r.actorTypes = make(map[string]bool)
 	r.inviteeTypes = make(map[string]bool)
 	r.adminActorKinds = make(map[app.AuthorizationEntityType]app.AuthorizationPrivilege)
 	children := make(map[sqlc.AuthzEntityType][]string, len(types))
@@ -205,10 +204,12 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 		}
 		children[row.EntityType] = row.ChildTypes
 		r.lendingTypes[string(row.EntityType)] = row.CanLend
-		r.actorTypes[string(row.EntityType)] = row.IsActor
 		r.inviteeTypes[string(row.EntityType)] = row.Invitee
-		if row.IsActor && row.AdminListPrivilege.Valid {
-			r.adminActorKinds[entityType] = app.AuthorizationPrivilege(row.AdminListPrivilege.AuthzPrivilege)
+		if row.IsActor {
+			r.actorKinds = append(r.actorKinds, row.EntityType)
+			if row.AdminListPrivilege.Valid {
+				r.adminActorKinds[entityType] = app.AuthorizationPrivilege(row.AdminListPrivilege.AuthzPrivilege)
+			}
 		}
 		if row.MatrixSpace {
 			r.matrixSpaceTypes = append(r.matrixSpaceTypes, row.EntityType)
@@ -514,17 +515,4 @@ func compileRegistryAttributes(attrTypes []sqlc.LoadRegistryAttributeTypesRow) (
 	}
 
 	return schemas, purposes, nil
-}
-
-// actorKindList is the entity types that are actors, in name order: statements take them as an argument, so none reads
-// the declarations once per candidate.
-func (r *RegistryData) actorKindList() []sqlc.AuthzEntityType {
-	var kinds []sqlc.AuthzEntityType
-	for name, actor := range r.actorTypes {
-		if actor {
-			kinds = append(kinds, sqlc.AuthzEntityType(name))
-		}
-	}
-	slices.Sort(kinds)
-	return kinds
 }

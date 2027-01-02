@@ -92,7 +92,7 @@ func TestListRoundStatementsRunUnderThePlanAudit(t *testing.T) {
 		"DirectCandidates": func() error {
 			return store.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
 				_, err := bound.q.DirectCandidates(ctx, sqlc.DirectCandidatesParams{Resource: space, Role: role,
-					Allowed: []string{"GRANT"}, ActorKinds: store.registry.actorKindList(), PageLimit: 501})
+					Allowed: []string{"GRANT"}, ActorKinds: store.registry.actorKinds, PageLimit: 501})
 				return err
 			})
 		},
