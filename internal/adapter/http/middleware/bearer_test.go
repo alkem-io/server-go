@@ -120,6 +120,37 @@ func TestBearerSessionInformationUsesVerifiedClaims(t *testing.T) {
 	require.Error(t, err)
 }
 
+// A device-bound grant's token names its device by the Matrix device scope and its family by the consent request id
+// (#270); a token without a family is not device-bound, and two device scopes name no device.
+func TestBearerCarriesTheMatrixDeviceOfADeviceBoundGrant(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	bearer := NewHydraBearer(testIssuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}, []string{"alkemio-web"})
+	family := uuid.New()
+	for name, tc := range map[string]struct {
+		scopes []string
+		family any
+		want   *app.MatrixDevice
+	}{
+		"device-bound":      {[]string{"urn:matrix:client:api:*", "urn:matrix:client:device:PHONE"}, family, &app.MatrixDevice{ID: "PHONE", Family: family}},
+		"two device scopes": {[]string{"urn:matrix:client:device:PHONE", "urn:matrix:client:device:TABLET"}, family, &app.MatrixDevice{Family: family}},
+		"no family":         {[]string{"urn:matrix:client:device:PHONE"}, nil, nil},
+	} {
+		var got app.ActorContext
+		handler := Auth(AuthConfig{Bearer: bearer, Resolve: verifiedActor}, zap.NewNop(), http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = app.ActorFrom(r.Context()) }))
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.Header.Set("Authorization", "Bearer "+mintBearer(t, key, func(c jwt.MapClaims) {
+			c["scp"] = tc.scopes
+			if tc.family != nil {
+				c["ext"] = map[string]any{"consent_request_id": tc.family}
+			}
+		}))
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+		require.True(t, got.Authentication.Authenticated, name)
+		require.Equal(t, tc.want, got.Authentication.Device, name)
+	}
+}
+
 func mintBearer(t *testing.T, key *rsa.PrivateKey, mutate func(jwt.MapClaims)) string {
 	t.Helper()
 	claims := jwt.MapClaims{

@@ -21,6 +21,8 @@ type NotificationRenderInput struct {
 	FirstName   string
 	ProfilePath *string
 	Channel     string
+	Push        PushActions // the recipient's push rules' decision, for a purpose about a chat event (#375)
+	InboxID     *uuid.UUID  // the recipient's in-app row of the same notice, which a push names (#264)
 }
 
 type NotificationRenderer func(context.Context, NotificationRenderInput) (json.RawMessage, error)
@@ -42,7 +44,7 @@ type NotificationReads struct {
 
 	Faces   NotificationFaces
 	Chat    func(context.Context, ChatNotificationFact) (ChatNotificationSource, error)
-	Unread  func(context.Context, uuid.UUID, string, string, string) ([]NotificationUnreadRoom, string, error)
+	Unread  func(context.Context, uuid.UUID, string, string) ([]NotificationUnreadRoom, string, error) // a chat digest's e-mail
 	Contact func(context.Context, ContactNotificationFact) (ContactNotificationSource, error)
 
 	Membership  func(context.Context, uuid.UUID, *uuid.UUID, uuid.UUID) (MembershipNotificationSource, error)
@@ -51,23 +53,23 @@ type NotificationReads struct {
 }
 
 type NotificationAudience struct {
-	MuteRoom    uuid.UUID         `json:"-"`
-	Recipients  []uuid.UUID       `json:"recipients,omitempty"`
-	ResourceID  *uuid.UUID        `json:"resource_id,omitempty"`
-	Roles       []credential.Role `json:"roles,omitempty"`
-	Audiences   []string          `json:"audiences,omitempty"`
-	ReplaceKey  *uuid.UUID        `json:"-"`
-	Exclude     *uuid.UUID        `json:"exclude,omitempty"`
-	ActorType   string            `json:"actor_type,omitempty"`
-	ExcludePush *uuid.UUID        `json:"-"`
+	Push        *ChatPush
+	Recipients  []uuid.UUID
+	ResourceID  *uuid.UUID
+	Roles       []credential.Role
+	Audiences   []string
+	ReplaceKey  *uuid.UUID
+	Exclude     *uuid.UUID
+	ActorType   string
+	ExcludePush *uuid.UUID
 
-	OnlyActor         *uuid.UUID  `json:"only_actor,omitempty"`
-	ExcludeOthers     []uuid.UUID `json:"exclude_others,omitempty"`
-	ResourceIDs       []uuid.UUID `json:"resource_ids,omitempty"`
-	ResourceType      string      `json:"resource_type,omitempty"`
-	FallbackToSupport bool        `json:"-"`
-	SupersededBy      string      `json:"-"`
-	NoEmail           bool        `json:"-"`
+	OnlyActor         *uuid.UUID
+	ExcludeOthers     []uuid.UUID
+	ResourceIDs       []uuid.UUID
+	ResourceType      string
+	FallbackToSupport bool
+	NoEmail           bool
+	NoPush            bool
 }
 
 func recipientsNamed(ids ...uuid.UUID) NotificationAudience {

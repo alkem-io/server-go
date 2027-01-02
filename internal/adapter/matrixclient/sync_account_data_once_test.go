@@ -55,7 +55,7 @@ func TestClassicSyncSendsEachGlobalAccountDataEventOnce(t *testing.T) {
 	store := &matrixPreferenceFixture{values: storedPreferences()}
 	reader := &classicPreferencePage{page: app.ConversationSyncPage{
 		Next:  app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"},
-		Rooms: []app.ConversationSyncRoom{{ID: uuid.New(), DirectPeer: uuid.New()}}, Preferences: store.values, MutedRooms: []uuid.UUID{},
+		Rooms: []app.ConversationSyncRoom{{ID: uuid.New(), DirectPeer: uuid.New()}}, Preferences: store.values, PushRules: &app.MatrixPushRules{},
 	}}
 	routes := &SyncRoutes{Envelopes: Envelopes{IDs: ids}, Preferences: store, Tokens: tokens, MaxRequestBytes: 4096, Logger: zap.NewNop()}
 	router := chi.NewRouter()
@@ -99,7 +99,7 @@ func TestClassicSyncSendsEachGlobalAccountDataEventOnce(t *testing.T) {
 func TestSlidingSyncSendsEachGlobalAccountDataEventOnce(t *testing.T) {
 	ctx, session := platformEntryContext()
 	ids := MatrixIDs{Server: "fixture.test", System: uuid.New()}
-	reader := &slidingReaderFixture{viewer: session.ActorID, preferences: storedPreferences(), mutedRooms: []uuid.UUID{},
+	reader := &slidingReaderFixture{viewer: session.ActorID, preferences: storedPreferences(), pushRules: &app.MatrixPushRules{},
 		rooms: []app.ConversationSyncRoom{{ID: uuid.New(), DirectPeer: uuid.New(), IsConversation: true}},
 		page:  app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}}
 	tokens, err := NewSyncTokens(make([]byte, 32))

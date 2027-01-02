@@ -210,20 +210,17 @@ func TestNotificationIntakeThroughJetStream(t *testing.T) {
 		require.True(t, notified)
 	})
 
-	t.Run("PushRate", func(t *testing.T) {
+	t.Run("EveryPushIsSent", func(t *testing.T) {
+		// No per-minute push budget (the user's decision of 2026-12-30, #450): 25 pushes already sent this minute do not hold
+		// the next one back.
 		_, err := pool.Exec(ctx, `DELETE FROM notification_delivery`)
 		require.NoError(t, err)
 		_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
-		 SELECT i,$1,$2,'actor','push','{}' FROM generate_series(1,9) i`, direct, owner)
+		 SELECT i,$1,$2,'actor','push','{}' FROM generate_series(1,25) i`, direct, owner)
 		require.NoError(t, err)
-		capped := publish(t, 0, owner)
+		event := publish(t, 0, owner)
 		deliver(t)
-		check(t, capped, true, 1, 1)
-		_, err = pool.Exec(ctx, `UPDATE notification_delivery SET created_at=date_trunc('minute',now())-interval '1 second'`)
-		require.NoError(t, err)
-		reset := publish(t, 0, owner)
-		deliver(t)
-		check(t, reset, true, 1, 2)
+		check(t, event, true, 1, 2)
 	})
 
 	t.Run("BrowserTagLeavesInboxHistory", func(t *testing.T) {
@@ -305,9 +302,12 @@ func TestNotificationIntakeThroughJetStream(t *testing.T) {
 		check(t, next, true, 2, 0)
 
 		var sent []string
+		var sending sync.Mutex // the drain sends each delivery on its own
 		var policy app.NotificationDeliveryPolicy
 		require.NoError(t, json.Unmarshal(registry.TypeOption("platform", "notifications"), &policy))
 		worker := app.NotificationDeliveryWorker{Store: store, Policy: policy, Send: func(_ context.Context, row app.NotificationDelivery) error {
+			sending.Lock()
+			defer sending.Unlock()
 			if row.OutboxID == first.ID {
 				sent = append(sent, row.Channel)
 			}

@@ -216,9 +216,7 @@ func (q *Queries) NotificationContentSource(ctx context.Context, postID uuid.UUI
 }
 
 const NotificationEventPurposes = `-- name: NotificationEventPurposes :many
-SELECT id,name,options FROM attribute_type
-WHERE kind='notification' AND options->'source_kinds' ? $1::text
-ORDER BY name
+SELECT id,name,options FROM attribute_type WHERE id=ANY($1::uuid[]) ORDER BY name
 `
 
 type NotificationEventPurposesRow struct {
@@ -227,8 +225,9 @@ type NotificationEventPurposesRow struct {
 	Options []byte
 }
 
-func (q *Queries) NotificationEventPurposes(ctx context.Context, sourceKind string) ([]NotificationEventPurposesRow, error) {
-	rows, err := q.db.Query(ctx, NotificationEventPurposes, sourceKind)
+// The purposes of the fact's source kind, named by the declarations loaded at startup, read by key with their options.
+func (q *Queries) NotificationEventPurposes(ctx context.Context, ids []uuid.UUID) ([]NotificationEventPurposesRow, error) {
+	rows, err := q.db.Query(ctx, NotificationEventPurposes, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +249,7 @@ func (q *Queries) NotificationEventPurposes(ctx context.Context, sourceKind stri
 const NotificationFaceValues = `-- name: NotificationFaceValues :many
 SELECT e.id,e.entity_type::text AS type,p.display_name::text AS display_name,COALESCE(u.first_name,'')::text AS first_name,COALESCE(u.email,'')::text AS email
 FROM entity e JOIN profile p ON p.entity_id=e.id LEFT JOIN "user" u ON u.id=e.id
-WHERE e.id=ANY($1::uuid[]) AND NOT EXISTS (SELECT FROM parked_actor a WHERE a.id=e.id)
+WHERE e.id=ANY($1::uuid[]) AND p.entity_id=ANY($1::uuid[]) AND NOT EXISTS (SELECT FROM parked_actor a WHERE a.id=e.id)
 `
 
 type NotificationFaceValuesRow struct {
@@ -357,73 +356,49 @@ func (q *Queries) NotificationMembershipSource(ctx context.Context, arg Notifica
 }
 
 const NotificationRecipientDecisions = `-- name: NotificationRecipientDecisions :many
-WITH selectors AS MATERIALIZED (
-    SELECT (s.value->>'purpose_id')::uuid AS purpose_id,(s.value->>'resource_id')::uuid AS resource_id,
-           (s.value->>'exclude')::uuid AS excluded,(s.value->>'actor_type')::text AS actor_type,
-           (s.value->>'resource_type')::text AS resource_type,(s.value->>'only_actor')::uuid AS only_actor,
-           ARRAY(SELECT value::uuid FROM jsonb_array_elements_text(s.value->'resource_ids')) AS resource_ids,
-           ARRAY(SELECT value::uuid FROM jsonb_array_elements_text(s.value->'exclude_others')) AS excluded_others,
-           ARRAY(SELECT value::uuid FROM jsonb_array_elements_text(s.value->'recipients')) AS recipients,
-           ARRAY(SELECT value::authz_relation FROM jsonb_array_elements_text(s.value->'roles')) AS roles,
-           ARRAY(SELECT value::authz_audience FROM jsonb_array_elements_text(s.value->'audiences')) AS audiences
-    FROM jsonb_array_elements($1::jsonb) s(value)
-), recipients AS (
-    SELECT s.purpose_id,r.id FROM selectors s CROSS JOIN LATERAL unnest(s.recipients) r(id)
+WITH keys AS MATERIALIZED (
+    SELECT (k.value->>'purpose_id')::uuid AS purpose_id,k.value->>'kind' AS kind,(k.value->>'id')::uuid AS id,
+           k.value->>'name' AS name,k.value->>'scope' AS scope,k.value->>'actor_type' AS actor_type,
+           (k.value->>'only_actor')::uuid AS only_actor,k.value->'excluded' AS excluded
+    FROM jsonb_array_elements($2::jsonb) k(value)
+), recipients AS ( -- a role holder's type is its credential's, kept equal to the entity's by the composite keys
+    SELECT k.purpose_id,e.id,e.entity_type,k.actor_type,k.only_actor,k.excluded FROM keys k JOIN entity e ON e.id=k.id
+    WHERE k.kind='named'
     UNION
-    SELECT s.purpose_id,c.actor_id FROM selectors s
-    CROSS JOIN LATERAL unnest(array_append(s.resource_ids,s.resource_id)) resource(id)
-    JOIN credential c ON c.resource_id=resource.id AND c.role::authz_relation=ANY(s.roles)
-    WHERE (s.resource_type IS NULL OR c.resource_type::text=s.resource_type)
+    SELECT k.purpose_id,c.actor_id,c.actor_type,k.actor_type,k.only_actor,k.excluded FROM keys k
+    JOIN credential c ON c.resource_id=k.id AND c.role::authz_relation=k.name::authz_relation
+    WHERE k.kind='role' AND (k.scope IS NULL OR c.resource_type::text=k.scope)
       AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp())
     UNION
-    SELECT s.purpose_id,e.id FROM selectors s JOIN entity_type_config et ON et.authz_audiences && s.audiences
-    JOIN entity e ON e.entity_type=et.entity_type
+    SELECT k.purpose_id,e.id,e.entity_type,k.actor_type,k.only_actor,k.excluded FROM keys k
+    JOIN entity e ON e.entity_type=k.name::authz_entity_type WHERE k.kind='audience'
 ), candidates AS MATERIALIZED (
     -- A purpose addressed to actors outside the source (an invitee, an applicant) names the privilege they hold
     -- on it in source_privilege; every other recipient must READ the source.
-    SELECT e.id AS recipient_id,e.entity_type,c.purpose_id,
-           COALESCE((t.options->>'source_privilege')::authz_privilege,$2::authz_privilege) AS privilege
-    FROM recipients c JOIN entity e ON e.id=c.id JOIN selectors s ON s.purpose_id=c.purpose_id
-    JOIN attribute_type t ON t.id=c.purpose_id
-    JOIN entity_type_config et ON et.entity_type=e.entity_type
-    WHERE et.is_actor AND c.id IS DISTINCT FROM s.excluded AND NOT c.id=ANY(s.excluded_others)
-      AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text) AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
-), readable AS MATERIALIZED (
-    SELECT a.recipient_id,a.privilege
-    FROM (SELECT DISTINCT recipient_id,privilege FROM candidates) a
-    WHERE (SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
-           ARRAY[ROW($3::uuid,a.privilege)::authz_demand],false) verdict)
-), readers AS MATERIALIZED (
-    SELECT DISTINCT recipient_id FROM readable
-), push_counts AS MATERIALIZED (
-    SELECT d.recipient_id,count(*)::int AS used
-    FROM notification_delivery d
-    JOIN readers a ON a.recipient_id=d.recipient_id
-    JOIN attribute_type t ON t.kind='notification' AND t.name=d.purpose
-    WHERE d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
-      AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest'
-    GROUP BY d.recipient_id
-), push_limit AS MATERIALIZED (
-    SELECT (options#>>'{notifications,push,max_per_minute}')::int AS maximum
-    FROM entity_type_config WHERE entity_type='platform'
-), push_slots AS (
-    SELECT a.recipient_id,GREATEST(0,p.maximum-COALESCE(c.used,0))::int AS remaining
-    FROM readers a CROSS JOIN push_limit p
-    LEFT JOIN push_counts c ON c.recipient_id=a.recipient_id
+    SELECT c.id AS recipient_id,c.entity_type,c.purpose_id,
+           COALESCE((t.options->>'source_privilege')::authz_privilege,$3::authz_privilege) AS privilege
+    FROM recipients c JOIN attribute_type t ON t.id=c.purpose_id
+    JOIN entity_type_config et ON et.entity_type=c.entity_type
+    WHERE et.is_actor AND NOT c.excluded ? c.id::text AND (c.only_actor IS NULL OR c.only_actor=c.id)
+      AND (c.actor_type IS NULL OR c.actor_type=c.entity_type::text) AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=c.id)
 )
 SELECT c.recipient_id,c.entity_type,t.id AS purpose_id,t.name AS purpose,u.email AS address,
-       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,s.remaining
-FROM candidates c JOIN readable USING(recipient_id,privilege) JOIN push_slots s USING(recipient_id)
+       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push
+FROM candidates c
 JOIN attribute_type t ON t.id=c.purpose_id
 LEFT JOIN notification_preference p ON p.purpose_id=t.id AND p.user_id=c.recipient_id
 LEFT JOIN "user" u ON u.id=c.recipient_id
+WHERE ROW(c.recipient_id,c.privilege)=ANY(ARRAY(
+    SELECT ROW(h.actor,h.privilege) FROM authz_holders(ARRAY[$1::uuid],ARRAY(SELECT DISTINCT privilege FROM candidates),
+        ARRAY['held','identity','audience']::authz_subject_match[],ARRAY(SELECT DISTINCT recipient_id FROM candidates)) h
+))
 ORDER BY c.recipient_id,t.name
 `
 
 type NotificationRecipientDecisionsParams struct {
-	Selectors []byte
-	Privilege AuthzPrivilege
 	SourceID  uuid.UUID
+	Keys      []byte
+	Privilege AuthzPrivilege
 }
 
 type NotificationRecipientDecisionsRow struct {
@@ -436,11 +411,13 @@ type NotificationRecipientDecisionsRow struct {
 	InApp       *bool
 	Email       *bool
 	Push        *bool
-	Remaining   int32
 }
 
+// Go flattens the purposes' audiences into key rows, a named recipient, a role on a resource or an audience's entity type, each
+// carrying its purpose's filters, read once as one set. One holders evaluation answers every recipient, each acting as
+// itself, for the privilege its purpose asks on the source.
 func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg NotificationRecipientDecisionsParams) ([]NotificationRecipientDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.Selectors, arg.Privilege, arg.SourceID)
+	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.SourceID, arg.Keys, arg.Privilege)
 	if err != nil {
 		return nil, err
 	}
@@ -458,7 +435,6 @@ func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg Notifi
 			&i.InApp,
 			&i.Email,
 			&i.Push,
-			&i.Remaining,
 		); err != nil {
 			return nil, err
 		}
@@ -471,14 +447,15 @@ func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg Notifi
 }
 
 const NotificationRouteParts = `-- name: NotificationRouteParts :many
-WITH route_nodes AS MATERIALIZED (
-    SELECT DISTINCT ancestor.id
-    FROM unnest($1::uuid[]) requested(id)
-    CROSS JOIN LATERAL entity_ancestors(requested.id) ancestor(id,entity_type,depth)
+WITH RECURSIVE up AS ( -- the requested entities' ancestors in one walk, each once; the self-parented platform stops it
+    SELECT e.id,e.parent_id FROM entity e WHERE e.id=ANY($1::uuid[])
+    UNION
+    SELECT e.id,e.parent_id FROM up CROSS JOIN LATERAL (
+        SELECT id,parent_id FROM entity WHERE id=up.parent_id AND up.parent_id<>up.id OFFSET 0) e
 )
 SELECT e.id,e.parent_id,route.parts::text[] AS parts,
        (parent.parent_id=parent.id OR route.global_handle OR route.via)::boolean AS root
-FROM route_nodes n JOIN entity e ON e.id=n.id
+FROM entity e
 JOIN entity parent ON parent.id=e.parent_id
 JOIN entity grandparent ON grandparent.id=parent.parent_id
 JOIN entity_type_config cfg ON cfg.entity_type=e.entity_type
@@ -499,7 +476,7 @@ CROSS JOIN LATERAL ( -- the rule selection of boot_header.sql's route: a via_typ
   AND (rule.via_type IS NULL OR lead.parts IS NOT NULL)
   AND entity_route_kind_matches(rule.child_kind,COALESCE(p.content_kind::text,d.doc_type::text))
 ) route
-WHERE NOT face_is_fixed(cfg.options)
+WHERE e.id=ANY(ARRAY(SELECT id FROM up)) AND NOT face_is_fixed(cfg.options)
 `
 
 type NotificationRoutePartsRow struct {

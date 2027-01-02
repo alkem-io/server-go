@@ -422,10 +422,10 @@ port; the PostgreSQL scope implements it on the caller's bound transaction with 
 call. Most reads state their demands inside the sqlc query itself.
 
 Code that decides for an actor other than the request's own passes that actor explicitly. The access
-inspector and the notification recipient checks call `authz_native_check` with that actor acting as
-itself (`authz_subject_row`, or `authz_subject_of(actor, actor)`). Live access rechecks, the Matrix
-room roster, offers, virtual contributor invocations, mention candidates and room moderation ask
-`authz_holders`. Only the files listed in `tools/gates/authz-single-path.tsv` may call an evaluator
+inspector and the chat e-mail digest's room check call `authz_native_check` with that actor acting as
+itself (`authz_subject_row`, or `authz_subject_of(actor, actor)`). Notification intake's recipients,
+live access rechecks, the Matrix room roster, offers, virtual contributor invocations, mention
+candidates and room moderation ask `authz_holders`, with the actors as candidates where they are known. Only the files listed in `tools/gates/authz-single-path.tsv` may call an evaluator
 entry point directly (see [Development](development.md#source-gates)).
 
 GraphQL fields that return a set of privileges (`privileges` on the `can` types,

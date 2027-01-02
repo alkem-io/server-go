@@ -19,6 +19,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/push"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -55,10 +56,14 @@ VALUES (900000101,'recent',$1,'actor','push','sent',1,now()-interval '29 days',n
        (900000103,'email',$1,'actor','email','sent',1,now()-interval '8 days',now()),
        (900000104,'suppressed',$1,'actor','push','suppressed',1,now()-interval '8 days',now())`, f.member)
 	require.NoError(t, err)
+	// A read receipt's counts-only push to a Matrix pusher raised no alert: the badge does not count it.
+	_, err = f.pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,state,outcome,attempts,created_at,updated_at)
+VALUES (900000105,'counts',$1,'actor','push','sent','counts_only',1,now()-interval '1 day',now()-interval '1 day')`, f.member)
+	require.NoError(t, err)
 	require.NoError(t, f.store.SweepNotifications(ctx))
 	var surviving []string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT purpose FROM notification_delivery WHERE outbox_id>=900000101 ORDER BY purpose)`).Scan(&surviving))
-	require.Equal(t, []string{"recent"}, surviving)
+	require.Equal(t, []string{"counts", "recent"}, surviving)
 
 	type receivedPush struct {
 		path  string
@@ -83,8 +88,8 @@ VALUES (900000101,'recent',$1,'actor','push','sent',1,now()-interval '29 days',n
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	sender := push.APNs{Client: server.Client(), Endpoint: server.URL, Topic: "example.test",
-		Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"})}
-	transports := notificationTransports{store: f.store, blocksEmail: emptyTestEmailBlacklist, senders: map[string]app.NotificationSender{"apns": sender.Send}}
+		Tokens: push.SharedTokens(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"}))}
+	transports := notificationTransports{store: f.store, blocksEmail: emptyTestEmailBlacklist, senders: testSenders(map[string]any{"apns": sender.Send})}
 	worker := app.NotificationDeliveryWorker{Store: f.store, Send: transports.send, Policy: fixtureDeliveryPolicy}
 	dispatch := func(want int64) {
 		t.Helper()
@@ -94,9 +99,7 @@ VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`, f.member).Scan(&fact))
 		_, err := f.pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
 VALUES($1,'mention',$2,'actor','push','{"title":"Update","body":"One push","url":"/"}')`, fact, f.member)
 		require.NoError(t, err)
-		delivered, err := worker.DeliverNext(ctx)
-		require.NoError(t, err)
-		require.True(t, delivered)
+		require.NoError(t, worker.Drain(ctx))
 		require.Len(t, received, 2)
 		first, second := <-received, <-received
 		require.ElementsMatch(t, []string{"/3/device/ios-one", "/3/device/ios-two"}, []string{first.path, second.path})
@@ -195,6 +198,39 @@ WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='user_settings'`, f.membe
 	count := "NotificationPushBadge"
 	faults.fail.Store(&count)
 	dispatch(0)
+	faults.fail.Store(nil)
+
+	// A push only a pusher or a VoIP app takes reads no badge: neither shows one (sanity on #450).
+	require.Positive(t, faults.badges.Load(), "an APNs alert reads the badge")
+	sent := make(chan *int64, 1)
+	record := func(_ context.Context, _, _ string, _ json.RawMessage, message app.PushMessage) error {
+		sent <- message.Badge
+		return nil
+	}
+	transports.senders["matrix"] = fixedSender(record)
+	transports.apps = map[string]pushApp{"messenger.voip": {send: fixedSender(record), voip: true}}
+	worker.Send = transports.send
+	for _, only := range []struct{ purpose, transport, endpoint, app string }{
+		{kind.ChatPusherPurpose, "matrix", "https://gateway.example.test/_matrix/push/v1/notify", "io.element.fixture"},
+		{kind.ChatCallPurpose, "apns", "voip-token", "messenger.voip"},
+	} {
+		_, err = f.pool.Exec(ctx, `DELETE FROM push_subscription WHERE user_id=$1 AND app IS NOT NULL`, f.member)
+		require.NoError(t, err)
+		_, err = f.pool.Exec(ctx, `INSERT INTO push_subscription(user_id,transport_id,endpoint,status,last_active_at,app)
+SELECT $1,id,$2,'active',now(),$3 FROM attribute_type WHERE namespace='push' AND kind='setting' AND name='transport.'||$4`,
+			f.member, only.endpoint, only.app, only.transport)
+		require.NoError(t, err)
+		var fact int64
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload)
+VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`, f.member).Scan(&fact))
+		_, err = f.pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
+VALUES($1,$2,$3,'actor','push','{"title":"Update","body":"One push","url":"/"}')`, fact, only.purpose, f.member)
+		require.NoError(t, err)
+		before := faults.badges.Load()
+		require.NoError(t, worker.Drain(ctx))
+		require.Nil(t, <-sent, only.purpose)
+		require.Equal(t, before, faults.badges.Load(), "%s, taken only by its %s registration, reads no badge", only.purpose, only.transport)
+	}
 }
 
 type badgeWritePause struct {
@@ -204,10 +240,14 @@ type badgeWritePause struct {
 
 type badgeResetTrace struct {
 	fileFaults
-	pause atomic.Pointer[badgeWritePause]
+	pause  atomic.Pointer[badgeWritePause]
+	badges atomic.Int32
 }
 
 func (f *badgeResetTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "-- name: NotificationPushBadge ") {
+		f.badges.Add(1)
+	}
 	if pause := f.pause.Load(); pause != nil && strings.HasPrefix(data.SQL, "-- name: "+pause.statement+" ") && f.pause.CompareAndSwap(pause, nil) {
 		close(pause.started)
 		select {

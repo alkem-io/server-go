@@ -59,11 +59,8 @@ func (c *conversationRoutes) globalAccountData(session Session, page app.Convers
 	chats []app.ConversationSyncRoom,
 ) ([]accountDataEvent, error) {
 	events := []accountDataEvent{{directAccountDataType, c.directRooms(chats)}}
-	if page.MutedRooms != nil { // existing sessions need the default rules even when no rooms are muted
-		rules, err := c.IDs.pushRules(session.ActorID, page.MutedRooms)
-		if err != nil {
-			return nil, err
-		}
+	if page.PushRules != nil { // existing sessions need the default rules even when no rooms are muted
+		rules := c.IDs.pushRules(session.ActorID, *page.PushRules)
 		events = append(events, accountDataEvent{pushRulesType, rules})
 	}
 	for _, binding := range preferenceBindings {

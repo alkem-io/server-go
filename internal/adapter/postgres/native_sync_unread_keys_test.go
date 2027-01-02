@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -126,24 +129,36 @@ func TestNativeSyncUnreadReadsOnlyTheReadersReceiptKeys(t *testing.T) {
 		Notifications int64
 		Highlights    int64
 	}
-	read := func(byThread bool) []count {
+	rows, err := sqlc.New(probe).NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
+		Rooms: []uuid.UUID{room, quiet}, Recipient: viewer, CallTypes: []string{"m.call.invite"},
+	})
+	require.NoError(t, err)
+	t.Logf("unread plan:%s", tree(probe.plan))
+	require.Less(t, readRows(probe.plan), float64(150), "the room's %d receipt keys stay unread", members+4)
+	// fold sums the unread rows per room and, byThread, per lane, as the count does.
+	fold := func(byThread bool) []count {
 		t.Helper()
-		rows, err := sqlc.New(probe).NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
-			Rooms: []uuid.UUID{room, quiet}, ByThread: byThread, Recipient: viewer, CallTypes: []string{"m.call.invite"},
-		})
-		require.NoError(t, err)
-		t.Logf("unread plan (by thread %v):%s", byThread, tree(probe.plan))
-		require.Less(t, readRows(probe.plan), float64(150), "by thread %v: the room's %d receipt keys stay unread", byThread, members+4)
-		counts := make([]count, len(rows))
-		for i, row := range rows {
-			counts[i] = count{row.RoomID, row.ThreadRoot, row.Notifications, row.Highlights}
+		totals := map[[2]uuid.UUID]count{}
+		for _, row := range rows {
+			key := [2]uuid.UUID{row.RoomID, row.ThreadRoot}
+			if !byThread {
+				key[1] = uuid.Nil
+			}
+			event, err := kind.DecodeStoredEvent(row.Kind, row.Payload)
+			require.NoError(t, err)
+			total := totals[key]
+			total.Room, total.Thread, total.Notifications = key[0], key[1], total.Notifications+1
+			if slices.Contains(event.Mentioned, viewer) {
+				total.Highlights++
+			}
+			totals[key] = total
 		}
-		return counts
+		return slices.Collect(maps.Values(totals))
 	}
 	// Main rows after the main receipt (texts 311 to 320, one mentioning the reader), thread replies after the
 	// thread receipt (the third), and every row of the room the reader never read; never the reader's own message.
-	require.ElementsMatch(t, []count{{room, uuid.Nil, 11, 1}, {quiet, uuid.Nil, 5, 0}}, read(false))
-	require.ElementsMatch(t, []count{{room, uuid.Nil, 10, 1}, {room, root, 1, 0}, {quiet, uuid.Nil, 5, 0}}, read(true))
+	require.ElementsMatch(t, []count{{room, uuid.Nil, 11, 1}, {quiet, uuid.Nil, 5, 0}}, fold(false))
+	require.ElementsMatch(t, []count{{room, uuid.Nil, 10, 1}, {room, root, 1, 0}, {quiet, uuid.Nil, 5, 0}}, fold(true))
 
 	var receipts int
 	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

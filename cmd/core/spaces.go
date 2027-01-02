@@ -162,7 +162,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 		Boot:             boot,
 		Viewer:           viewer,
 		ActorAdmission:   &app.ActorResolver{Actors: store},
-		Notifications:    &app.NotificationService{Repo: store.Notifications(), Reader: reader, Origin: cfg.Identity.PublicBaseURL, PreviewCursorKey: previewKey},
+		Notifications:    &app.NotificationService{Repo: store.Notifications(), Reader: reader, Origin: cfg.Identity.PublicBaseURL, PreviewCursorKey: previewKey, PushApp: func(id string) string { return cfg.Notifications.Apps[id].Transport }},
 		MatrixAccess:     matrixAccess,
 		SpaceCreate:      &app.Creation{Repo: store, Documents: documents, SealSecret: config.SealPersonaSecret},
 		ActorDirectory:   &app.ActorDirectory{Repo: store, Reader: store, MentionRooms: store},
@@ -225,7 +225,7 @@ func (s *spacesServices) loadPublicConfig(ctx context.Context, store *postgres.S
 	if err != nil {
 		return logging.Diagnostic("public configuration").Wrap(err)
 	}
-	delivery, err := notificationDeliveryWorker(ctx, store, s.outbox.bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, cfg.Identity.PublicBaseURL, publicConfig.BlocksNotificationEmail)
+	delivery, err := notificationDeliveryWorker(ctx, store, s.outbox.bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, cfg.Identity.PublicBaseURL, matrixclient.MatrixIDs{Server: cfg.Matrix.ServerName}, publicConfig.BlocksNotificationEmail)
 	if err != nil {
 		return logging.Diagnostic("notification transports").Wrap(err)
 	}

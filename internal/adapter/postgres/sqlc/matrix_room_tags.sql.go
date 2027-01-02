@@ -76,6 +76,37 @@ func (q *Queries) MatrixRoomTagsForPairs(ctx context.Context, arg MatrixRoomTags
 	return items, nil
 }
 
+const ReadActorState = `-- name: ReadActorState :many
+SELECT value FROM entity_actor_attribute
+WHERE entity_id=bound_actor() AND actor_id=bound_actor() AND attribute_type_id=$1::uuid
+  AND state_key=$2::text
+`
+
+type ReadActorStateParams struct {
+	Kind uuid.UUID
+	Key  string
+}
+
+func (q *Queries) ReadActorState(ctx context.Context, arg ReadActorStateParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, ReadActorState, arg.Kind, arg.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var value []byte
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		items = append(items, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ReadNativeRoomAccountData = `-- name: ReadNativeRoomAccountData :many
 SELECT r.id::uuid AS room_id, tags.value
 FROM unnest($1::uuid[]) r(id)
@@ -114,24 +145,25 @@ func (q *Queries) ReadNativeRoomAccountData(ctx context.Context, arg ReadNativeR
 	return items, nil
 }
 
-const RemoveMatrixMemberRoomTag = `-- name: RemoveMatrixMemberRoomTag :exec
+const RemoveMatrixMemberRoomTags = `-- name: RemoveMatrixMemberRoomTags :exec
 UPDATE entity_actor_attribute tags
-SET value=tags.value #- ARRAY['tags',$1::text],updated_at=now()
+SET value=jsonb_set(tags.value,'{tags}',(tags.value->'tags') - $1::text[]),updated_at=now()
 FROM attribute_type kind
 WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
   AND tags.attribute_type_id=kind.id AND tags.entity_id=$2::uuid
   AND tags.actor_id=$2::uuid AND tags.state_key=$3::uuid::text
-  AND tags.value->'tags' ? $1::text
+  AND tags.value->'tags' ?| $1::text[]
 `
 
-type RemoveMatrixMemberRoomTagParams struct {
-	Tag    string
+type RemoveMatrixMemberRoomTagsParams struct {
+	Tags   []string
 	Member uuid.UUID
 	Room   uuid.UUID
 }
 
-func (q *Queries) RemoveMatrixMemberRoomTag(ctx context.Context, arg RemoveMatrixMemberRoomTagParams) error {
-	_, err := q.db.Exec(ctx, RemoveMatrixMemberRoomTag, arg.Tag, arg.Member, arg.Room)
+// A departing member's tags of the room lose the named ones, edited in place.
+func (q *Queries) RemoveMatrixMemberRoomTags(ctx context.Context, arg RemoveMatrixMemberRoomTagsParams) error {
+	_, err := q.db.Exec(ctx, RemoveMatrixMemberRoomTags, arg.Tags, arg.Member, arg.Room)
 	return err
 }
 
@@ -139,13 +171,13 @@ const UpdateMatrixActorState = `-- name: UpdateMatrixActorState :execrows
 UPDATE entity_actor_attribute
 SET value=$1::jsonb,updated_at=now()
 WHERE entity_id=bound_actor() AND actor_id=bound_actor() AND attribute_type_id=$2::uuid
-  AND state_key=$3::uuid::text AND value=$4::jsonb
+  AND state_key=$3::text AND value=$4::jsonb
 `
 
 type UpdateMatrixActorStateParams struct {
 	Value    []byte
 	Kind     uuid.UUID
-	Key      uuid.UUID
+	Key      string
 	Previous []byte
 }
 

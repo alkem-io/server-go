@@ -16,6 +16,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 func (s *Store) ReadMatrixPreferences(ctx context.Context) (map[string]json.RawMessage, error) {
@@ -26,11 +27,14 @@ func (s *Store) ReadMatrixPreferences(ctx context.Context) (map[string]json.RawM
 	})
 }
 
-func (s *Store) ReadMatrixMutedRooms(ctx context.Context) ([]uuid.UUID, error) {
-	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]uuid.UUID, error) {
+func (s *Store) ReadMatrixPushRules(ctx context.Context) (app.MatrixPushRules, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.MatrixPushRules, error) {
 		var page app.ConversationSyncPage
 		err := bound.readMatrixAccountData(ctx, &page, sqlc.NativeMatrixPreferencesParams{GlobalTags: true})
-		return page.MutedRooms, err
+		if err != nil {
+			return app.MatrixPushRules{}, err
+		}
+		return *page.PushRules, nil
 	})
 }
 
@@ -50,7 +54,7 @@ func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.Conver
 		page.Preferences = make(map[string]json.RawMessage, len(rows))
 	}
 	if params.GlobalTags {
-		page.MutedRooms = []uuid.UUID{}
+		page.PushRules = &app.MatrixPushRules{Rooms: map[uuid.UUID]kind.PushRoom{}}
 	}
 	indices := make(map[uuid.UUID]int, len(page.Rooms))
 	for i, room := range page.Rooms {
@@ -62,6 +66,10 @@ func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.Conver
 			if i, joined := indices[*row.Room]; joined {
 				page.Rooms[i].MarkedUnread = row.Value
 			}
+		case "push_rules":
+			if err := json.Unmarshal(row.Value, &page.PushSettings); err != nil {
+				return fmt.Errorf("read push rules: %w", err)
+			}
 		case "room_tags":
 			if err := readRoomTagsRow(page, indices, row, params.GlobalTags); err != nil {
 				return err
@@ -69,6 +77,9 @@ func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.Conver
 		default:
 			page.Preferences[row.Name] = row.Value
 		}
+	}
+	if page.PushRules != nil {
+		page.PushRules.Settings = page.PushSettings
 	}
 	return nil
 }
@@ -82,18 +93,20 @@ func readRoomTagsRow(page *app.ConversationSyncPage, indices map[uuid.UUID]int, 
 	if err != nil {
 		return err
 	}
-	if _, muted := value.Tags[app.MatrixMutedTag]; global && muted {
-		page.MutedRooms = append(page.MutedRooms, *row.Room)
+	push := value.pushRoom()
+	if global && (push.Muted || push.Rule != nil) {
+		page.PushRules.Rooms[*row.Room] = push
 	}
 	if i, joined := indices[*row.Room]; joined {
 		room := &page.Rooms[i]
-		room.TagData = row.Value
+		room.Push = push
 		room.Tags = make(map[string]bool, len(value.Tags))
 		for tag := range value.Tags {
 			room.Tags[tag] = true
 		}
+		room.TagData, err = value.public()
 	}
-	return nil
+	return err
 }
 
 func matrixPreferenceDevice(ctx context.Context) (string, error) {
@@ -242,7 +255,7 @@ func readClassicRoomData(ctx context.Context, bound *BoundStore, req app.Convers
 		}
 	}
 	if req.Unread {
-		if err := readConversationUnread(ctx, bound, rooms, req.ThreadUnread); err != nil {
+		if err := readConversationUnread(ctx, bound, rooms, page.PushSettings, req.ThreadUnread); err != nil {
 			return err
 		}
 	}
@@ -349,7 +362,7 @@ func readSlidingRooms(ctx context.Context, bound *BoundStore, req app.Conversati
 		}
 		page.RoomFacts = facts
 	}
-	return readConversationUnread(ctx, bound, read, false)
+	return readConversationUnread(ctx, bound, read, page.PushSettings, false)
 }
 
 // readUnkeptRooms reads the kept rooms a window selects without Keep, with the room account data read with the list,
@@ -367,57 +380,54 @@ func readUnkeptRooms(ctx context.Context, bound *BoundStore, unkept []app.Conver
 	rooms, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: app.VerdictActor(ctx), IDs: ids}, true)
 	for i := range rooms {
 		room := held[rooms[i].ID]
-		rooms[i].Tags, rooms[i].TagData, rooms[i].MarkedUnread = room.Tags, room.TagData, room.MarkedUnread
+		rooms[i].Tags, rooms[i].TagData, rooms[i].MarkedUnread, rooms[i].Push = room.Tags, room.TagData, room.MarkedUnread, room.Push
 		reread[room.ID] = true
 	}
 	return rooms, err
 }
 
-func readConversationUnread(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom, byThread bool) error {
+// readConversationUnread counts each room under the reader's push rules, from what the sync has read already: the
+// account rules and each room's tags with the account data, the reader's name, the room's kind and its other members
+// with the rooms (room_member_count == 2 is one other member), so the count reads only the unread events (#375).
+func readConversationUnread(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom, settings kind.PushSettings, byThread bool) error {
+	viewer := app.ActorFrom(ctx).Effective
 	ids := make([]uuid.UUID, 0, len(rooms))
 	index := make(map[uuid.UUID]int, len(rooms))
+	readers := make(map[[2]uuid.UUID]pushReader, len(rooms))
+	var compiled pushReader
 	for i := range rooms {
-		rooms[i].Unread = &app.ConversationUnread{}
+		room := &rooms[i]
+		room.Unread = &app.ConversationUnread{}
 		// A muted room counts nothing, as a Matrix server counts a room under a dont_notify override rule.
-		if !rooms[i].State.IsSpace && !rooms[i].Tags[app.MatrixMutedTag] {
-			index[rooms[i].ID] = i
-			ids = append(ids, rooms[i].ID)
+		if room.State.IsSpace || room.Push.Muted {
+			continue
 		}
+		if len(ids) == 0 {
+			compiled = pushReader{rules: kind.NewPushRules(settings, viewer, room.ViewerName)}
+		}
+		index[room.ID] = i
+		ids = append(ids, room.ID)
+		reader := compiled
+		reader.room, reader.messaging, reader.oneToOne = room.Push, room.IsConversation, room.IsConversation && room.Others == 1
+		readers[[2]uuid.UUID{viewer, room.ID}] = reader
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	const (
-		callInvite      = "m.call.invite"
-		callNotify      = "org.matrix.msc4075.call.notify"
-		rtcNotification = "org.matrix.msc4075.rtc.notification"
-	)
-	rows, err := bound.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
-		Rooms: ids, ByThread: byThread, Recipient: app.ActorFrom(ctx).Effective,
-		CallTypes: []string{callInvite, callNotify, rtcNotification},
-	})
-	if err != nil {
-		return fmt.Errorf("read Matrix unread counts: %w", err)
-	}
-	for _, row := range rows {
-		// Like Synapse's .m.rule.call, an incoming ring notifies without a highlight.
-		if row.CallType == callNotify && row.NotifyType != "ring" ||
-			row.CallType == rtcNotification && row.NotificationType != "ring" {
-			continue
-		}
-		room := &rooms[index[row.RoomID]]
-		count := app.ConversationUnread{Notifications: row.Notifications, Highlights: row.Highlights}
-		if row.ThreadRoot == uuid.Nil {
+	counts, err := bound.countUnread(ctx, viewer, ids, readers, byThread)
+	for key, count := range counts {
+		room := &rooms[index[key[0]]]
+		if key[1] == uuid.Nil {
 			room.Unread.Notifications += count.Notifications
 			room.Unread.Highlights += count.Highlights
-		} else {
-			if room.UnreadThreads == nil {
-				room.UnreadThreads = make(map[uuid.UUID]app.ConversationUnread)
-			}
-			room.UnreadThreads[row.ThreadRoot] = count
+			continue
 		}
+		if room.UnreadThreads == nil {
+			room.UnreadThreads = make(map[uuid.UUID]app.ConversationUnread)
+		}
+		room.UnreadThreads[key[1]] = count.ConversationUnread
 	}
-	return nil
+	return err
 }
 
 func readSyncRoomMarkers(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom, since *string, fresh []uuid.UUID,

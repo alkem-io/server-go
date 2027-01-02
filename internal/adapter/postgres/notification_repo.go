@@ -88,12 +88,13 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 }
 
 type notificationPurposePlan struct {
-	render       kind.NotificationRenderer
-	replaceKey   *uuid.UUID
-	muteRoom     uuid.UUID
-	excludePush  *uuid.UUID
-	supersededBy string
-	noEmail      bool
+	render      kind.NotificationRenderer
+	replaceKey  *uuid.UUID
+	push        *kind.ChatPush
+	decisions   map[uuid.UUID]kind.PushActions
+	excludePush *uuid.UUID
+	noEmail     bool
+	noPush      bool // a group chat's mention: the bell's alone
 	app.NotificationPurpose
 	Debounce        app.NotificationTimings `json:"debounce"`
 	ActorKinds      map[string][]string     `json:"channels_by_actor_kind"`
@@ -108,7 +109,7 @@ type notificationDraft struct {
 }
 
 func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.OutboxEvent, origin string, occurredAt time.Time, fixedEmail bool, purposeFilter string) ([]sqlc.NotificationRecipientDecisionsRow, map[uuid.UUID]notificationPurposePlan, error) {
-	purposes, err := s.q.NotificationEventPurposes(ctx, event.Kind)
+	purposes, err := s.q.NotificationEventPurposes(ctx, s.registry.notificationSources[event.Kind])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -118,19 +119,15 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 		}
 		return nil, nil, fmt.Errorf("notification source %q has no purposes: %w", event.Kind, domain.ErrKindUnbound)
 	}
-	// A filter must name one of the source's purposes, but every purpose is still resolved:
-	// another purpose's immediate notice can supersede the filtered digest.
+	// A filter must name one of the source's purposes; every purpose is still resolved, as at intake, sharing one rule read.
 	if purposeFilter != "" && !slices.ContainsFunc(purposes, func(purpose sqlc.NotificationEventPurposesRow) bool {
 		return purpose.Name == purposeFilter
 	}) {
 		return nil, nil, domain.ErrInvalid
 	}
 	plans := make(map[uuid.UUID]notificationPurposePlan, len(purposes))
-	type selector struct {
-		PurposeID uuid.UUID `json:"purpose_id"`
-		kind.NotificationAudience
-	}
-	selectors := make([]selector, 0, len(purposes))
+	decisions := make(map[uuid.UUID]kind.PushActions)
+	keys := make([]audienceKey, 0, len(purposes))
 	reads := s.notificationReads()
 	reads.OccurredAt = occurredAt
 	for _, purpose := range purposes {
@@ -143,57 +140,137 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			return nil, nil, err
 		}
 		plan := notificationPurposePlan{render: render,
-			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom,
-			supersededBy: audience.SupersededBy, noEmail: audience.NoEmail}
+			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, push: audience.Push, decisions: decisions,
+			noEmail: audience.NoEmail, noPush: audience.NoPush}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
 		}
 		plan.Name = purpose.Name
 		plan.SupportFallback = plan.SupportFallback && audience.FallbackToSupport
 		plans[purpose.ID] = plan
-		selectors = append(selectors, selector{purpose.ID, audience})
+		keys = appendAudienceKeys(keys, purpose.ID, audience, s.registry.audienceTypes)
 	}
-	selectorsJSON, _ := json.Marshal(selectors)
+	keysJSON, _ := json.Marshal(keys)
 	rows, err := s.q.NotificationRecipientDecisions(ctx, sqlc.NotificationRecipientDecisionsParams{
-		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
+		Keys: keysJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	var actors, rooms []uuid.UUID
-	for _, row := range rows {
-		if room := plans[row.PurposeID].muteRoom; room != uuid.Nil {
-			actors, rooms = append(actors, row.RecipientID), append(rooms, room)
-		}
-	}
-	muted, err := s.mutedRoomPairs(ctx, actors, rooms)
-	if err != nil {
-		return nil, nil, err
-	}
-	return slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool {
-		return muted[[2]uuid.UUID{row.RecipientID, plans[row.PurposeID].muteRoom}]
-	}), plans, nil
+	rows, err = s.ruledRecipients(ctx, rows, plans)
+	return rows, plans, err
 }
 
-func (s *BoundStore) mutedRoomPairs(ctx context.Context, actors, rooms []uuid.UUID) (map[[2]uuid.UUID]bool, error) {
-	if len(rooms) == 0 {
-		return nil, nil
+// audienceKey is one row of a purpose's audience as NotificationRecipientDecisions reads it: a named recipient, a role
+// on a resource or an entity type an audience names, carrying the purpose's filters.
+type audienceKey struct {
+	PurposeID uuid.UUID   `json:"purpose_id"`
+	Kind      string      `json:"kind"`
+	ID        *uuid.UUID  `json:"id,omitempty"`
+	Name      string      `json:"name,omitempty"`
+	Scope     string      `json:"scope,omitempty"`
+	ActorType string      `json:"actor_type,omitempty"`
+	OnlyActor *uuid.UUID  `json:"only_actor,omitempty"`
+	Excluded  []uuid.UUID `json:"excluded"` // never null: the statement tests membership in it
+}
+
+func appendAudienceKeys(keys []audienceKey, purpose uuid.UUID, a kind.NotificationAudience, audienceTypes map[string][]string) []audienceKey {
+	key := audienceKey{PurposeID: purpose, Scope: a.ResourceType, ActorType: a.ActorType, OnlyActor: a.OnlyActor,
+		Excluded: append([]uuid.UUID{}, a.ExcludeOthers...)}
+	if a.Exclude != nil {
+		key.Excluded = append(key.Excluded, *a.Exclude)
 	}
-	rows, err := s.q.MatrixRoomTagsForPairs(ctx, sqlc.MatrixRoomTagsForPairsParams{Actors: actors, Rooms: rooms})
+	add := func(source string, id *uuid.UUID, name string) {
+		key.Kind, key.ID, key.Name = source, id, name
+		keys = append(keys, key)
+	}
+	for _, id := range a.Recipients {
+		add("named", &id, "")
+	}
+	resources := slices.Clone(a.ResourceIDs)
+	if a.ResourceID != nil {
+		resources = append(resources, *a.ResourceID)
+	}
+	for _, resource := range resources {
+		for _, role := range a.Roles {
+			add("role", &resource, string(role))
+		}
+	}
+	for _, audience := range a.Audiences {
+		for _, entityType := range audienceTypes[audience] {
+			add("audience", nil, entityType)
+		}
+	}
+	return keys
+}
+
+// ruledRecipients keeps, of each purpose about a chat event, the recipients whose push rules notify them of it (#375).
+// Every such purpose of one event names the same event, read and decoded once, so each recipient is decided once, the
+// decision kept for the render. The recipients, the people the event mentions and those with a live pusher are sets.
+func (s *BoundStore) ruledRecipients(ctx context.Context, rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) ([]sqlc.NotificationRecipientDecisionsRow, error) {
+	var push *kind.ChatPush
+	devicesOnly := false
+	for _, plan := range plans {
+		if plan.push != nil {
+			push, devicesOnly = plan.push, devicesOnly || plan.push.DevicesOnly
+		}
+	}
+	seen := make(map[uuid.UUID]bool)
+	var actors, rooms []uuid.UUID
+	for _, row := range rows {
+		if plans[row.PurposeID].push != nil && !seen[row.RecipientID] {
+			seen[row.RecipientID] = true
+			actors, rooms = append(actors, row.RecipientID), append(rooms, push.Room)
+		}
+	}
+	if len(actors) == 0 {
+		return rows, nil
+	}
+	readers, notifies, devices, err := s.ruleReads(ctx, push, actors, rooms, devicesOnly)
 	if err != nil {
 		return nil, err
 	}
-	muted := make(map[[2]uuid.UUID]bool, len(rows))
-	for _, row := range rows {
-		tags, err := decodeMatrixRoomTags(row.Value)
-		if err != nil {
-			return nil, err
-		}
-		if _, mutedTag := tags.Tags[app.MatrixMutedTag]; mutedTag {
-			muted[[2]uuid.UUID{row.ActorID, row.RoomID}] = true
+	mentioned := make(map[uuid.UUID]bool, len(push.Event.Mentioned))
+	for _, actor := range push.Event.Mentioned {
+		mentioned[actor] = true
+	}
+	decisions := plans[rows[0].PurposeID].decisions // one map, shared by every plan
+	for _, actor := range actors {
+		reader, event := readers[[2]uuid.UUID{actor, push.Room}], push.Event.PushEvent
+		event.MentionsMe, event.OneToOne, event.SenderNotifies = mentioned[actor], reader.oneToOne, notifies[[2]uuid.UUID{push.Room, push.Sender}]
+		decisions[actor] = kind.PushActions{Notify: push.CountsOnly}
+		if !push.CountsOnly {
+			decisions[actor] = reader.rules.Outcome(event, reader.room)
 		}
 	}
-	return muted, nil
+	return slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool {
+		ruled := plans[row.PurposeID].push
+		return ruled != nil && (!decisions[row.RecipientID].Notify || ruled.DevicesOnly && !devices[row.RecipientID])
+	}), nil
+}
+
+// ruleReads reads what the event's recipients' rules need: their rules and room levels, whether the sender may notify
+// the whole room when the event asks to, and who has a live push registration (a Matrix pusher, for a receipt's counts)
+// when a purpose reaches only them.
+func (s *BoundStore) ruleReads(ctx context.Context, push *kind.ChatPush, actors, rooms []uuid.UUID, devicesOnly bool) (map[[2]uuid.UUID]pushReader, map[[2]uuid.UUID]bool, map[uuid.UUID]bool, error) {
+	var readers map[[2]uuid.UUID]pushReader
+	var err error
+	if !push.CountsOnly { // a receipt's counts go to every reader with a live pusher
+		readers, err = s.pushReaders(ctx, actors, rooms)
+	}
+	var notifies map[[2]uuid.UUID]bool
+	if err == nil && push.Event.AsksRoom() {
+		notifies, err = s.notifiersOf(ctx, map[[2]uuid.UUID]bool{{push.Room, push.Sender}: true}, map[uuid.UUID]bool{push.Room: push.Messaging})
+	}
+	devices := map[uuid.UUID]bool{}
+	if err == nil && devicesOnly {
+		var live []uuid.UUID
+		live, err = s.q.ActorsWithPushDevices(ctx, sqlc.ActorsWithPushDevicesParams{Actors: actors, PushersOnly: push.CountsOnly})
+		for _, actor := range live {
+			devices[actor] = true
+		}
+	}
+	return readers, notifies, devices, err
 }
 
 func (s *BoundStore) notificationReads() kind.NotificationReads {
@@ -255,11 +332,13 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 	}, Chat: func(ctx context.Context, fact kind.ChatNotificationFact) (kind.ChatNotificationSource, error) {
 		if !chatLoaded {
 			row, err := s.q.NotificationChatSource(ctx, sqlc.NotificationChatSourceParams{
-				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo,
+				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo, EditID: fact.Edit,
 			})
 			chatSource = kind.ChatNotificationSource{Kind: row.RoomKind, Parent: row.ParentID, ParentType: row.ParentType,
-				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice, RoomName: row.RoomName}
-			chatErr, chatLoaded = mapErr(err), true
+				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, RoomName: row.RoomName}
+			var decodeErr error
+			chatSource.Event, decodeErr = kind.DecodeStoredEvent(row.EventKind, row.EventPayload) // nothing to decode without a row
+			chatErr, chatLoaded = mapErr(errors.Join(err, decodeErr)), true
 		}
 		return chatSource, chatErr
 	}, Contact: func(ctx context.Context, fact kind.ContactNotificationFact) (kind.ContactNotificationSource, error) {
@@ -343,21 +422,29 @@ func (s *BoundStore) projectNotifications(ctx context.Context, source sqlc.Begin
 
 func (s *BoundStore) notificationDrafts(ctx context.Context, id int64, event kind.OutboxEvent, targets []notificationTarget, ready []bool,
 	plans map[uuid.UUID]notificationPurposePlan, headers map[uuid.UUID]*app.NodeHeader, fixed []kind.FixedEmailDraft) ([]notificationDraft, error) {
-	pushUsed := make(map[uuid.UUID]int32)
+	inbox := make(map[[2]uuid.UUID]bool) // a recipient's in-app row of a purpose, which its push names
+	for i, target := range targets {
+		inbox[[2]uuid.UUID{target.row.RecipientID, target.row.PurposeID}] = inbox[[2]uuid.UUID{target.row.RecipientID, target.row.PurposeID}] || ready[i] && target.channel == "inapp"
+	}
 	var drafts []notificationDraft
 	for i, target := range targets {
 		channel, row := target.channel, target.row
-		if !ready[i] || channel == "push" && pushUsed[row.RecipientID] >= row.Remaining {
+		if !ready[i] {
 			continue
 		}
 		plan := plans[row.PurposeID]
 		if plan.render == nil {
 			continue
 		}
-		draft, err := renderNotification(ctx, plan.render, kind.NotificationRenderInput{
-			Event: event, Recipient: &row.RecipientID, Channel: channel, FirstName: row.FirstName,
+		inboxID := uuid.NewSHA1(row.RecipientID, fmt.Appendf(nil, "%d:%s", id, row.Purpose))
+		input := kind.NotificationRenderInput{
+			Event: event, Recipient: &row.RecipientID, Channel: channel, FirstName: row.FirstName, Push: plan.decisions[row.RecipientID],
 			ProfilePath: headers[row.RecipientID].URL(headers),
-		}, row.Purpose, row.Address)
+		}
+		if channel == "push" && inbox[[2]uuid.UUID{row.RecipientID, row.PurposeID}] {
+			input.InboxID = &inboxID
+		}
+		draft, err := renderNotification(ctx, plan.render, input, row.Purpose, row.Address)
 		if errors.Is(err, domain.ErrNotFound) {
 			app.RequestLogger(ctx).Info("notification intake suppressed", zap.Int64("outboxID", id),
 				zap.String("purpose", row.Purpose), zap.String("outcome", "source_or_actor_erased"))
@@ -369,11 +456,7 @@ func (s *BoundStore) notificationDrafts(ctx context.Context, id int64, event kin
 			return nil, err
 		}
 		if channel == "inapp" {
-			draft.TypeID = row.PurposeID
-			draft.ID = uuid.NewSHA1(row.RecipientID, fmt.Appendf(nil, "%d:%s", id, row.Purpose))
-		}
-		if channel == "push" {
-			pushUsed[row.RecipientID]++
+			draft.TypeID, draft.ID = row.PurposeID, inboxID
 		}
 		drafts = append(drafts, draft)
 	}
@@ -408,35 +491,13 @@ type notificationTarget struct {
 	channel string
 }
 
-// A digest target gives way only when the same recipient has an immediate
-// target on the same channel, after the shared preference and admission checks.
+// notificationTargets is each recipient's channels after the shared preference and admission checks.
 func notificationTargets(rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
 	var targets []notificationTarget
 	for _, row := range rows {
 		targets = plans[row.PurposeID].appendTargets(targets, row)
 	}
-	return preferImmediateNotices(targets, plans)
-}
-
-func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
-	if !slices.ContainsFunc(targets, func(t notificationTarget) bool { return plans[t.row.PurposeID].supersededBy != "" }) {
-		return targets
-	}
-	type key struct {
-		recipient        uuid.UUID
-		channel, purpose string
-	}
-	immediate := make(map[key]bool)
-	for _, target := range targets {
-		plan := plans[target.row.PurposeID]
-		if plan.render != nil && plan.Debounce[target.channel].Mode == "immediate" &&
-			(target.channel != "push" || target.row.Remaining > 0) {
-			immediate[key{target.row.RecipientID, target.channel, target.row.Purpose}] = true
-		}
-	}
-	return slices.DeleteFunc(targets, func(target notificationTarget) bool {
-		return immediate[key{target.row.RecipientID, target.channel, plans[target.row.PurposeID].supersededBy}]
-	})
+	return targets
 }
 
 func (p notificationPurposePlan) appendTargets(targets []notificationTarget, row sqlc.NotificationRecipientDecisionsRow) []notificationTarget {
@@ -444,7 +505,7 @@ func (p notificationPurposePlan) appendTargets(targets []notificationTarget, row
 	overrides := map[string]*bool{"inapp": row.InApp, "email": row.Email, "push": row.Push}
 	for _, channel := range p.Channels {
 		if !p.ChannelEnabled(channel, overrides[channel]) || restricted && !slices.Contains(channels, channel) ||
-			channel == "push" && p.excludePush != nil && row.RecipientID == *p.excludePush ||
+			channel == "push" && (p.noPush || p.excludePush != nil && row.RecipientID == *p.excludePush) ||
 			channel == "email" && (p.noEmail || row.Address == nil || *row.Address == "") {
 			continue
 		}
@@ -593,6 +654,21 @@ func (s *Store) FinishNotificationDelivery(ctx context.Context, row app.Notifica
 	})
 }
 
+// UpdatePushEndpointProgress changes one endpoint's progress in the claimed push row from the value last written;
+// false when the row is no longer this claim's or the value moved.
+func (s *Store) UpdatePushEndpointProgress(ctx context.Context, row app.NotificationDelivery, endpoint uuid.UUID, previous *app.PushEndpointProgress, progress app.PushEndpointProgress) (bool, error) {
+	var before []byte
+	if previous != nil {
+		before, _ = json.Marshal(previous)
+	}
+	after, _ := json.Marshal(progress) // fixed scalar fields
+	updated, err := writeValue(ctx, s, func(ctx context.Context, bound *BoundStore) (int64, error) {
+		return bound.q.UpdatePushEndpointProgress(ctx, sqlc.UpdatePushEndpointProgressParams{Endpoint: endpoint, Progress: after,
+			OutboxID: row.OutboxID, Purpose: row.Purpose, DestinationKey: row.DestinationKey, Attempts: row.Attempts, Previous: before})
+	})
+	return updated == 1, mapErr(err)
+}
+
 func (s *Store) NotificationPushBadge(ctx context.Context, recipient uuid.UUID) (int64, error) {
 	badge, err := unboundQueries(s.source).NotificationPushBadge(ctx, recipient, app.IOSPushBadgeWindowDays)
 	return badge, mapErr(err)
@@ -603,17 +679,16 @@ func (s *Store) NotificationPushTargets(ctx context.Context, recipient uuid.UUID
 		rows, err := bound.q.NotificationPushTargets(ctx, recipient)
 		targets := make([]app.NotificationPushTarget, 0, len(rows))
 		for _, row := range rows {
-			targets = append(targets, app.NotificationPushTarget{ID: row.ID, TransportID: row.TransportID, Adapter: row.Adapter, Class: row.Class,
-				Endpoint: row.Endpoint, Keys: row.Keys})
+			targets = append(targets, app.NotificationPushTarget{ID: row.ID, Binding: row.Binding, TransportID: row.TransportID, Adapter: row.Adapter, Class: row.Class,
+				Endpoint: row.Endpoint, Keys: row.Keys, App: row.App, Device: row.DeviceID, Live: row.Live})
 		}
 		return targets, mapErr(err)
 	})
 }
 
-func (s *Store) RecordNotificationPush(ctx context.Context, recipient uuid.UUID, feedback []app.NotificationPushFeedback) error {
-	raw, _ := json.Marshal(feedback)
+func (s *Store) RecordNotificationPush(ctx context.Context, f app.NotificationPushFeedback) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		return bound.q.RecordNotificationPush(ctx, sqlc.RecordNotificationPushParams{Actor: recipient, Feedback: raw})
+		return bound.q.RecordNotificationPush(ctx, sqlc.RecordNotificationPushParams{ID: f.ID, Binding: f.Binding, Browser: f.Browser, Gone: f.Gone})
 	})
 }
 
@@ -697,9 +772,9 @@ func (s *Store) MaterializeDueNotification(ctx context.Context, origin string) (
 	})
 }
 
-func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid.UUID, roomKind, purpose, channel string) ([]kind.NotificationUnreadRoom, string, error) {
-	rooms, err := s.q.NotificationDigestRooms(ctx, sqlc.NotificationDigestRoomsParams{Recipient: recipient, RoomKind: roomKind, Purpose: purpose,
-		Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String())})
+func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid.UUID, roomKind, purpose string) ([]kind.NotificationUnreadRoom, string, error) {
+	rooms, err := s.q.NotificationDigestRooms(ctx, sqlc.NotificationDigestRoomsParams{Recipient: recipient, RoomKinds: []string{roomKind}, Purpose: purpose,
+		Privilege: digestPrivilege})
 	if err != nil || len(rooms) == 0 {
 		return nil, "", err
 	}
@@ -707,42 +782,25 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	if err := json.Unmarshal(rooms[0].Options, &settings); err != nil {
 		return nil, "", err
 	}
-	override := rooms[0].Push
-	if channel == "email" {
-		override = rooms[0].Email
-	}
-	if !settings.ChannelEnabled(channel, override) {
+	if !settings.ChannelEnabled("email", rooms[0].Email) {
 		return nil, "", nil
 	}
-	actors, ids := make([]uuid.UUID, len(rooms)), make([]uuid.UUID, len(rooms))
-	for i, room := range rooms {
-		actors[i], ids[i] = recipient, room.ID
-	}
-	muted, err := s.mutedRoomPairs(ctx, actors, ids)
-	if err != nil {
-		return nil, "", err
-	}
+	ids := make([]uuid.UUID, len(rooms))
 	names := make(map[uuid.UUID]string, len(rooms))
-	for _, room := range rooms {
-		names[room.ID] = room.Name
+	for i, room := range rooms {
+		ids[i], names[room.ID] = room.ID, room.Name
 	}
-	ids = slices.DeleteFunc(ids, func(room uuid.UUID) bool { return muted[[2]uuid.UUID{recipient, room}] })
-	if len(ids) == 0 {
-		return nil, "", nil
-	}
-	var mentionChannel *string
-	if roomKind == "group" {
-		mentionChannel = &channel
-	}
-	unread, err := s.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
-		Recipient: recipient, Rooms: ids, MentionChannel: mentionChannel,
-	})
+	unread, err := s.readUnread(ctx, recipient, ids)
 	result := make([]kind.NotificationUnreadRoom, 0, len(unread))
-	for _, row := range unread {
-		result = append(result, kind.NotificationUnreadRoom{ID: row.RoomID, Name: names[row.RoomID], Count: row.Notifications})
+	for _, id := range ids { // in the rooms' order
+		if count := unread[[2]uuid.UUID{id, uuid.Nil}]; count.Notifications > 0 {
+			result = append(result, kind.NotificationUnreadRoom{ID: id, Name: names[id], Count: count.Notifications})
+		}
 	}
 	return result, rooms[0].FirstName, err
 }
+
+var digestPrivilege = sqlc.AuthzPrivilege(credential.PrivilegeRead().String())
 
 func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64, createdAt time.Time, drafts []notificationDraft) error {
 	if len(drafts) == 0 {
@@ -763,7 +821,7 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]sqlc.NotificationInboxRow, error) {
 	rows, err := s.q.NotificationInbox(ctx, sqlc.NotificationInboxParams{
 		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()), ContactSource: kind.ContactNotificationSourceKind,
-		PageLimit: query.Limit, Categories: query.Categories, States: query.States, Space: query.Space, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
+		PageLimit: query.Limit, ID: query.ID, Categories: query.Categories, States: query.States, Space: query.Space, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
 		WithMessageMediaKind: query.MessageMediaKind, WithPayload: query.Payload,
 	})
 	return rows, mapErr(err)
@@ -842,7 +900,7 @@ func (r *notificationRepo) ListPush(ctx context.Context, userID uuid.UUID) ([]ap
 		}
 		out := make([]app.PushSub, len(rows))
 		for i, row := range rows {
-			out[i] = app.PushSub{ID: row.ID, Transport: row.Transport, Status: row.Status, UserAgent: row.UserAgent}
+			out[i] = app.PushSub{ID: row.ID, Transport: row.Transport, Status: row.Status, UserAgent: row.UserAgent, App: row.App}
 		}
 		return out, nil
 	})
@@ -864,12 +922,12 @@ func (s *BoundStore) OwnedPush(ctx context.Context, actor, id uuid.UUID) (app.Pu
 func (s *BoundStore) BindPush(ctx context.Context, actor uuid.UUID, input app.PushRegistration, transport app.PushTransport) (app.PushSub, error) {
 	row, err := s.q.UpsertPushSubscription(ctx, sqlc.UpsertPushSubscriptionParams{
 		Actor: actor, TransportID: transport.ID, Endpoint: input.Endpoint, Keys: input.Keys, UserAgent: input.UserAgent,
-		Class: transport.Class,
+		App: input.App, Device: input.Device, Class: transport.Class,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return app.PushSub{}, domain.ErrConflict
 	}
-	return app.PushSub{ID: row.ID, Transport: input.Transport, Status: row.Status, UserAgent: row.UserAgent}, mapErr(err)
+	return app.PushSub{ID: row.ID, Transport: input.Transport, Status: row.Status, UserAgent: row.UserAgent, App: row.App}, mapErr(err)
 }
 
 func (s *BoundStore) SetPushStatus(ctx context.Context, actor, id uuid.UUID, status string) error {
@@ -877,14 +935,22 @@ func (s *BoundStore) SetPushStatus(ctx context.Context, actor, id uuid.UUID, sta
 	return mapErr(err)
 }
 
-func (s *BoundStore) DeletePush(ctx context.Context, actor, id uuid.UUID) error {
-	_, err := s.q.DeletePushSubscription(ctx, sqlc.DeletePushSubscriptionParams{ID: id, Actor: actor})
+func (s *BoundStore) DeletePush(ctx context.Context, actor, id uuid.UUID, device *string) error {
+	_, err := s.q.DeletePushSubscription(ctx, sqlc.DeletePushSubscriptionParams{ID: id, Actor: actor, Device: device})
 	return mapErr(err)
+}
+
+func (s *BoundStore) DeviceGrant(ctx context.Context, effectiveID uuid.UUID, deviceID string) (*app.DeviceGrant, error) {
+	raw, err := s.q.MatrixDeviceGrant(ctx, sqlc.MatrixDeviceGrantParams{EffectiveID: effectiveID, DeviceID: deviceID})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	return decodeDeviceGrant(effectiveID, deviceID, raw)
 }
 
 func (s *BoundStore) TrimPush(ctx context.Context, actor, keep uuid.UUID, transport app.PushTransport) error {
 	return mapErr(s.q.TrimPushSubscriptions(ctx, sqlc.TrimPushSubscriptionsParams{
-		Actor: actor, Keep: keep, Class: transport.Class, OtherDevices: transport.DeviceCap - 1,
+		Actor: actor, Keep: keep, Class: transport.Class, Cap: transport.DeviceCap,
 	}))
 }
 
@@ -1024,4 +1090,28 @@ func (s *BoundStore) PatchNotificationPreferences(ctx context.Context, user uuid
 	return s.q.DeleteDefaultNotificationPreferences(ctx, sqlc.DeleteDefaultNotificationPreferencesParams{
 		UserID: user, Patch: raw,
 	})
+}
+
+func (r *notificationRepo) ListMatrixPushers(ctx context.Context, actor uuid.UUID) ([]app.MatrixPusher, error) {
+	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]app.MatrixPusher, error) {
+		rows, err := bound.q.ListMatrixPushers(ctx, actor)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		pushers := make([]app.MatrixPusher, len(rows))
+		for i, keys := range rows {
+			if err := json.Unmarshal(keys, &pushers[i]); err != nil {
+				return nil, fmt.Errorf("matrix pusher: %w", err)
+			}
+		}
+		return pushers, nil
+	})
+}
+
+func (s *BoundStore) DeleteMatrixPusher(ctx context.Context, actor uuid.UUID, endpoint string) error {
+	return mapErr(s.q.DeleteMatrixPusher(ctx, sqlc.DeleteMatrixPusherParams{Endpoint: endpoint, Actor: actor}))
+}
+
+func (s *BoundStore) DeleteOtherMatrixPushers(ctx context.Context, actor uuid.UUID, pusherApp, pushKey string) error {
+	return mapErr(s.q.DeleteOtherMatrixPushers(ctx, sqlc.DeleteOtherMatrixPushersParams{App: pusherApp, Pushkey: pushKey, Actor: actor}))
 }

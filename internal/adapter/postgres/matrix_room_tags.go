@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,6 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.RawMessage, error) {
@@ -27,7 +30,11 @@ func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.Ra
 		if len(rows) == 0 {
 			return json.RawMessage(`{"tags":{}}`), nil
 		}
-		return rows[0].Value, nil
+		tags, err := decodeMatrixRoomTags(rows[0].Value)
+		if err != nil {
+			return nil, err
+		}
+		return tags.public()
 	})
 }
 
@@ -43,7 +50,8 @@ func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string
 		if err := bound.changeMatrixRoomTag(ctx, room, kind, tag, value); err != nil {
 			return err
 		}
-		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{room}); err != nil || tag != app.MatrixMutedTag { // the reader's tags ride with the room
+		// The reader's tags ride with the room; a mute or room rule changes the push rules and counts of every sync.
+		if err := bound.q.MarkRoomChanges(ctx, []uuid.UUID{room}); err != nil || !strings.HasPrefix(tag, app.InternalRoomTagPrefix) {
 			return err
 		}
 		return bound.wakeOwnSyncs(ctx)
@@ -104,40 +112,61 @@ func decodeMatrixRoomTags(raw []byte) (matrixRoomTags, error) {
 	return value, nil
 }
 
+// pushRoom is the reader's push level of the room: its mute and its room rule.
+func (t matrixRoomTags) pushRoom() kind.PushRoom {
+	_, muted := t.Tags[app.MatrixMutedTag]
+	return kind.PushRoom{Muted: muted, Rule: t.Tags[app.MatrixRoomRuleTag].Actions}
+}
+
+// public is the tags as clients read them, without Core's own (#453).
+func (t matrixRoomTags) public() (json.RawMessage, error) {
+	maps.DeleteFunc(t.Tags, func(tag string, _ app.MatrixRoomTag) bool { return strings.HasPrefix(tag, app.InternalRoomTagPrefix) })
+	return json.Marshal(t)
+}
+
 func (s *BoundStore) changeMatrixRoomTag(ctx context.Context, room, kind uuid.UUID, tag string, value *app.MatrixRoomTag) error {
-	query := sqlc.ReadNativeRoomAccountDataParams{Rooms: []uuid.UUID{room}, Kind: kind}
-	for {
-		rows, err := s.q.ReadNativeRoomAccountData(ctx, query)
-		if err != nil {
-			return err
-		}
-		var previous []byte
+	return s.updateActorState(ctx, kind, room.String(), func(previous []byte) ([]byte, error) {
 		tags := matrixRoomTags{Tags: map[string]app.MatrixRoomTag{}}
-		if len(rows) > 0 {
-			previous = rows[0].Value
-			tags, err = decodeMatrixRoomTags(previous)
-			if err != nil {
-				return err
+		if previous != nil {
+			var err error
+			if tags, err = decodeMatrixRoomTags(previous); err != nil {
+				return nil, err
 			}
 		}
 		if value == nil {
 			if _, exists := tags.Tags[tag]; !exists {
-				return domain.ErrNotFound
+				return nil, domain.ErrNotFound
 			}
 			delete(tags.Tags, tag)
 		} else {
 			tags.Tags[tag] = *value
 		}
-		encoded, err := json.Marshal(tags)
+		return json.Marshal(tags)
+	})
+}
+
+// updateActorState rewrites the bound actor's state of the kind and key from its stored value (nil when none), writing
+// only over the value it read and reading again when another write came first, so concurrent edits are all kept.
+func (s *BoundStore) updateActorState(ctx context.Context, kind uuid.UUID, key string, change func(previous []byte) ([]byte, error)) error {
+	for {
+		rows, err := s.q.ReadActorState(ctx, sqlc.ReadActorStateParams{Kind: kind, Key: key})
 		if err != nil {
-			return domain.ErrInvalid
+			return err
+		}
+		var previous []byte
+		if len(rows) > 0 {
+			previous = rows[0]
+		}
+		encoded, err := change(previous)
+		if err != nil {
+			return err
 		}
 		var changed int64
 		if previous == nil {
-			changed, err = s.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{Kind: kind, Key: room, Value: encoded})
+			changed, err = s.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{Kind: kind, Key: key, Value: encoded})
 		} else {
 			changed, err = s.q.UpdateMatrixActorState(ctx, sqlc.UpdateMatrixActorStateParams{
-				Key: room, Kind: kind, Value: encoded, Previous: previous,
+				Key: key, Kind: kind, Value: encoded, Previous: previous,
 			})
 		}
 		if err != nil || changed > 0 {

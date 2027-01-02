@@ -3,64 +3,6 @@ SELECT (pg_control_system()).system_identifier::bigint AS system_identifier,
        (pg_control_checkpoint()).timeline_id::bigint AS timeline_id,
        pg_current_snapshot()::text AS snapshot;
 
--- name: NativeSyncConversationRooms :many
--- The supplied joined IDs come from the native projection in this snapshot.
-WITH joined AS MATERIALIZED (
-  SELECT e.id,e.created_at,r.kind,r.pair_key,
-    COALESCE(parent.entity_type='messaging' AND r.kind IN ('direct','group'),false)::boolean AS is_conversation
-  FROM unnest(sqlc.arg(joined_ids)::uuid[]) ids(id)
-  CROSS JOIN LATERAL (SELECT id,parent_id,created_at FROM entity WHERE id=ids.id OFFSET 0) e
-  CROSS JOIN LATERAL (SELECT entity_type FROM entity WHERE id=e.parent_id OFFSET 0) parent
-  LEFT JOIN room r ON r.id=e.id
-), heroes AS MATERIALIZED (
-  SELECT r.id AS room_id, roster.actor_id, roster.others, roster.joined_at
-  FROM joined r
-  CROSS JOIN LATERAL (
-    SELECT member.actor_id, count(*) OVER () AS others, member.joined_at
-    FROM (
-      SELECT c.actor_id, min(c.created_at) AS joined_at
-      FROM credential c
-      WHERE c.resource_id = r.id AND c.actor_id <> bound_actor()
-        AND c.role::text IN ('member', 'admin')
-        AND (c.expires_at IS NULL OR c.expires_at > now())
-        AND public.actor_active(c.actor_id)
-      GROUP BY c.actor_id
-    ) member
-    ORDER BY member.joined_at, member.actor_id
-    LIMIT 5
-  ) roster
-  WHERE r.is_conversation
-), profile_targets AS (
-  SELECT h.actor_id FROM heroes h UNION SELECT bound_actor()
-), readable_profiles AS MATERIALIZED (
-  SELECT verdict.target
-  FROM public.authz_evaluate(ARRAY(SELECT ROW(actor_id,'READ_META')::public.authz_demand FROM profile_targets),false)
-   verdict(target,privilege,allowed,proofs)
-  WHERE verdict.allowed
-)
-SELECT r.id, r.is_conversation::boolean AS is_conversation,
-       COALESCE(viewer.display_name, '')::text AS viewer_name,
-       COALESCE(CASE WHEN r.is_conversation AND r.kind = 'direct' THEN r.pair_key END, '')::text AS pair_key,
-       COALESCE(h.actor_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS hero_actor,
-       COALESCE(hero.display_name, '')::text AS hero_name,
-       COALESCE(h.others, 0)::bigint AS others,
-       COALESCE(latest.origin_server_ts, floor(extract(epoch FROM r.created_at)*1000)::bigint)::bigint AS activity
-FROM joined r
-LEFT JOIN readable_profiles own ON own.target = bound_actor()
-LEFT JOIN profile viewer ON viewer.entity_id = own.target
-LEFT JOIN LATERAL (
-  SELECT m.origin_server_ts
-  FROM message m JOIN attribute_type t ON t.id=m.kind_id
-  WHERE sqlc.arg(sliding)::boolean AND m.scope_id=r.id AND m.owner_actor_id IS NULL
-    AND t.namespace='native' AND t.options->>'channel'='timeline'
-  ORDER BY m.origin_server_ts DESC
-  LIMIT 1
-) latest ON r.kind IS NOT NULL
-LEFT JOIN heroes h ON h.room_id = r.id
-LEFT JOIN readable_profiles allowed ON allowed.target = h.actor_id
-LEFT JOIN profile hero ON hero.entity_id = allowed.target
-ORDER BY r.id, h.joined_at, h.actor_id;
-
 -- name: NativeSyncConversationLeaves :many
 -- Report the viewer's departure from a room the device was served, only until its writing transaction is in the
 -- client's snapshot. Direct and group rooms exist only under the messaging umbrella.
@@ -209,7 +151,8 @@ ORDER BY room.id, event.origin_server_ts DESC;
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
   AND ((sqlc.arg(preferences)::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','chat_folders','device_notifications'))
-    OR ((sqlc.arg(global_tags)::boolean OR cardinality(sqlc.narg(tag_rooms)::uuid[])>0) AND t.name IN ('room_tags','marked_unread')))
+    -- with the account push rules, which a sync counts under and renders with the room levels (#375)
+    OR ((sqlc.arg(global_tags)::boolean OR cardinality(sqlc.narg(tag_rooms)::uuid[])>0) AND t.name IN ('room_tags','marked_unread','push_rules')))
 ), keys AS (
   SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN sqlc.arg(device)::text ELSE '' END AS state_key
   FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread')
@@ -361,73 +304,3 @@ LEFT JOIN LATERAL (
 ) reactions ON true
 WHERE threads.reply_count > 0 OR reactions.count IS NOT NULL
 ORDER BY root.id, reactions.key;
-
--- name: NativeSyncUnread :many
--- A room-wide receipt advances every timeline; a main or root receipt advances only its own.
--- The reader's receipts come first. No row at or before the room-wide receipt can be unread, so each room reads only
--- its rows after it. The caller supplies rooms admitted in this snapshot, without the reader's muted rooms. Thread
--- replies count in every room total. Fully-read markers do not change notifications.
--- A receipt is read by its key, the reader's own public or private receipt for a category, never by walking the room's
--- receipts: the room-wide keys for every room, a lane's keys only for a lane with rows after the room-wide receipt.
--- Each key holds its target's time.
-WITH whole AS MATERIALIZED (
-  -- Each requested room once, with the reader's room-wide receipt.
-  SELECT requested.id,COALESCE(receipt.ts,0) AS ts
-  FROM (SELECT DISTINCT unnest(sqlc.arg(rooms)::uuid[]) AS id) requested
-  CROSS JOIN LATERAL (
-    SELECT max(mark.target_ts) AS ts FROM read_marker mark
-    WHERE mark.room_id=requested.id AND mark.reader_id=sqlc.arg(recipient)::uuid
-      AND mark.kind IN ('receipt','private_receipt') AND mark.category='unthreaded'
-  ) receipt
-), activity AS (
-  -- Each requested room's rows after the reader's room-wide receipt.
-  SELECT m.id,m.scope_id,m.reply_root_id,m.payload,m.origin_server_ts,kind.name,
-    COALESCE(m.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid) AS lane,whole.ts AS whole
-  FROM whole
-  CROSS JOIN LATERAL (
-    SELECT id,scope_id,kind_id,sender_id,owner_actor_id,reply_root_id,payload,origin_server_ts
-    FROM message WHERE scope_id=whole.id AND origin_server_ts>whole.ts OFFSET 0
-  ) m
-  CROSS JOIN LATERAL (
-    SELECT name FROM attribute_type WHERE id=m.kind_id AND namespace='native' OFFSET 0
-  ) kind
-  WHERE m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM sqlc.arg(recipient)::uuid
-    AND NOT message_redacted(m.id)
-    AND (kind.name='call_notify' AND m.payload->>'type'=ANY(sqlc.arg(call_types)::text[])
-      OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
-        AND m.payload->>'text_type' IS DISTINCT FROM 'notice')
-), lane_receipts AS MATERIALIZED (
-  -- The reader's receipt of each main or thread lane that has a row after the room-wide receipt.
-  SELECT lanes.scope_id,lanes.lane,receipt.ts
-  FROM (SELECT DISTINCT scope_id,lane FROM activity) lanes
-  CROSS JOIN LATERAL (
-    SELECT max(mark.target_ts) AS ts FROM read_marker mark
-    WHERE mark.room_id=lanes.scope_id AND mark.reader_id=sqlc.arg(recipient)::uuid
-      AND mark.kind IN ('receipt','private_receipt')
-      AND mark.category=CASE WHEN lanes.lane='00000000-0000-0000-0000-000000000000'::uuid THEN 'main'
-                             ELSE 'root:'||lanes.lane::text END
-  ) receipt
-), unread AS MATERIALIZED (
-  SELECT a.* FROM activity a
-  LEFT JOIN (
-    SELECT scope_id,lane,max(ts) AS ts FROM lane_receipts GROUP BY scope_id,lane
-  ) l ON l.scope_id=a.scope_id AND l.lane=a.lane
-  WHERE a.origin_server_ts>greatest(a.whole,l.ts,0)
-), mentioned AS (
-  SELECT o.payload->>'message_id' AS event_key
-  FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
-  WHERE sqlc.narg(mention_channel)::text IS NOT NULL
-    AND d.recipient_id=sqlc.arg(recipient)::uuid AND d.purpose='mention'
-    AND d.channel=sqlc.narg(mention_channel)::text AND d.state IN ('sending','sent','sent_unknown')
-)
-SELECT scope_id AS room_id,
-  COALESCE(CASE WHEN sqlc.arg(by_thread)::boolean AND name<>'call_notify' THEN reply_root_id END,
-    '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS thread_root,
-  count(*)::bigint AS notifications,
-  count(*) FILTER (WHERE name<>'call_notify' AND payload#>'{mentions,actors}' ? sqlc.arg(recipient)::uuid::text)::bigint AS highlights,
-  (CASE WHEN name='call_notify' THEN payload->>'type' ELSE '' END)::text AS call_type,
-  COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notification_type}' END,'')::text AS notification_type,
-  COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notify_type}' END,'')::text AS notify_type
-FROM unread
-WHERE NOT EXISTS (SELECT FROM mentioned WHERE mentioned.event_key=unread.id::text)
-GROUP BY 1,2,5,6,7;

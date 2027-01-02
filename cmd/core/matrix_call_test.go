@@ -64,6 +64,9 @@ func testMountedMatrixCall(t *testing.T, pool *pgxpool.Pool, handler http.Handle
 	notifyPath := path + "/send/org.matrix.msc4075.rtc.notification/call-1"
 	notice := field(request(http.MethodPut, notifyPath, notify, member, http.StatusOK), "event_id")
 	require.Equal(t, notice, field(request(http.MethodPut, notifyPath, notify, member, http.StatusOK), "event_id"))
+	// A call signal's mentions name local users only, as a message's do: another server's user is not this one's.
+	request(http.MethodPut, path+"/send/org.matrix.msc4075.rtc.notification/call-foreign",
+		fmt.Sprintf(`{"notification_type":"ring","m.mentions":{"user_ids":["@%s:foreign.example"]}}`, actor), member, http.StatusBadRequest)
 	update(id, "restart", peer, http.StatusNotFound)
 	update(id, "restart", member, http.StatusOK)
 
@@ -116,6 +119,14 @@ func testMountedMatrixCall(t *testing.T, pool *pgxpool.Pool, handler http.Handle
 		older := send("org.matrix.msc4075.call.notify", "old-ring-unread", oldRing, member)
 		send("org.matrix.msc4075.rtc.notification", "own-ring-ignored", rtcRing, peer)
 		send("m.call.answer", "answer-ignored", `{"call_id":"legacy-call"}`, peer)
+		rings := func() (n int) {
+			t.Helper()
+			require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox WHERE kind='chat.call.ringing.v1' AND aggregate_id=$1`, room).Scan(&n))
+			return n
+		}
+		require.Equal(t, 3, rings(), "each ring commits one ringing fact (#265); notification signals and m.call.invite commit none")
+		require.Equal(t, rtc, send("org.matrix.msc4075.rtc.notification", "rtc-ring-unread", rtcRing, member))
+		require.Equal(t, 3, rings(), "a retried ring commits no second fact")
 
 		roomID := ids.Room(room)
 		classicCount := func(body string, count int64) {

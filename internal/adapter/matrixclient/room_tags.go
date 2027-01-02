@@ -8,12 +8,14 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 const (
@@ -22,7 +24,8 @@ const (
 )
 
 type MatrixRoomTags interface {
-	ReadMatrixMutedRooms(context.Context) ([]uuid.UUID, error)
+	ReadMatrixPushRules(context.Context) (app.MatrixPushRules, error)
+	UpdateMatrixPushSettings(context.Context, func(*kind.PushSettings) error) error
 	ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error)
 	SetMatrixRoomTag(context.Context, uuid.UUID, string, *app.MatrixRoomTag) error
 	ReadMatrixMarkedUnread(context.Context, uuid.UUID) (json.RawMessage, error)
@@ -92,6 +95,10 @@ func (s *SyncRoutes) roomTag(w http.ResponseWriter, r *http.Request) {
 	tag := PathParam(r, "tag")
 	if len(tag) == 0 || len(tag) > 255 {
 		WriteError(w, InvalidParam("tag name must contain between 1 and 255 bytes"))
+		return
+	}
+	if strings.HasPrefix(tag, app.InternalRoomTagPrefix) { // Core's own: a mute or room rule is a push rule (#453)
+		WriteError(w, InvalidParam("tag names starting with "+app.InternalRoomTagPrefix+" are reserved"))
 		return
 	}
 	value, err := parseRoomTag(w, r, s.MaxRequestBytes)

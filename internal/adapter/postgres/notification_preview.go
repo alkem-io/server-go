@@ -53,9 +53,7 @@ func (r *notificationRepo) NotificationPreview(ctx context.Context, event kind.O
 }
 
 func previewRecipients(rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan, purpose string, after uuid.UUID, limit int) []app.NotificationPreviewRecipient {
-	// Intake already returns UUID-ordered rows. A recipient's purposes must be
-	// considered together, including immediate notices that supersede a digest,
-	// before the requested purpose narrows what is left.
+	// Intake already returns UUID-ordered rows; each recipient's purposes make one entry.
 	start := sort.Search(len(rows), func(i int) bool { return bytes.Compare(rows[i].RecipientID[:], after[:]) > 0 })
 	recipients := make([]app.NotificationPreviewRecipient, 0, min(limit, len(rows)-start))
 	for len(recipients) < limit && start < len(rows) {
@@ -92,7 +90,7 @@ func previewChannels(id uuid.UUID, targets []notificationTarget, plans map[uuid.
 		case "inapp":
 			recipient.InApp = true
 		case "push":
-			recipient.Push = recipient.Push || row.Remaining > 0 || plan.Debounce["push"].Mode == "digest"
+			recipient.Push = true
 		}
 	}
 	return recipient

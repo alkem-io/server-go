@@ -102,6 +102,10 @@ func (r *DeviceGrantRepo) MarkDeviceGrantRevoked(ctx context.Context, g app.Devi
 		if err := setDeviceGrantState(ctx, q, g, app.DeviceGrantRevoked); err != nil {
 			return err
 		}
+		// The device's push registrations end with it (#270).
+		if err := q.DeleteDevicePushSubscriptions(ctx, sqlc.DeleteDevicePushSubscriptionsParams{Actor: g.EffectiveID, Device: g.DeviceID}); err != nil {
+			return err
+		}
 		return q.DeleteNativeMatrixDevicePublicKey(ctx, sqlc.DeleteNativeMatrixDevicePublicKeyParams{Actor: g.EffectiveID, Device: g.DeviceID})
 	}))
 }

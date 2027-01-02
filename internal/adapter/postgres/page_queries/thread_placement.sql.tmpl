@@ -1,0 +1,21 @@
+), placement_walk AS (
+ -- Where each event of {{.}} sits (the Matrix spec's threaded read receipts), the one rule the unread counts and the
+ -- receipts share: its own thread edge (reply_root_id), else the thread of the event its edit or reaction relates to.
+ -- Those parents are followed by key, at most three hops as the spec recommends, to the first thread edge met. A
+ -- reply link is not followed, so a plain reply and a thread root's own edits and reactions are in the main lane. A
+ -- relation's parent is in its room (FK).
+ SELECT c.id AS event, c.id AS node, c.reply_root_id AS root, c.relation_id, c.relation_kind, 0 AS depth
+ FROM {{.}} c
+ UNION ALL
+ SELECT w.event, m.id, m.reply_root_id, m.relation_id, m.relation_kind, w.depth + 1
+ FROM placement_walk w JOIN message m ON m.id = w.relation_id
+ WHERE w.root IS NULL AND w.relation_kind IN ('replace','reaction') AND w.depth < 3
+), placement AS MATERIALIZED (
+ -- The walk's last node decides: its thread edge is the event's lane, none is the main lane (the zero id). A last node
+ -- that is no edit or reaction is the terminal the walk reached: a thread's receipt may name an event whose terminal is
+ -- the thread's root. Three hops without either leave the event in the main lane with no terminal.
+ SELECT DISTINCT ON (w.event) w.event, COALESCE(w.root,'00000000-0000-0000-0000-000000000000'::uuid) AS lane,
+  CASE WHEN w.root IS NULL AND w.relation_kind IS DISTINCT FROM 'replace' AND w.relation_kind IS DISTINCT FROM 'reaction'
+   THEN w.node END AS terminal
+ FROM placement_walk w
+ ORDER BY w.event, w.depth DESC

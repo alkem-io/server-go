@@ -17,6 +17,7 @@ type CallEvent struct {
 	StateKey *string
 	Content  json.RawMessage
 	Txn      string
+	Mentions *MessageMentions // its m.mentions, which name whom a ring rings
 }
 
 func IsMatrixCallSignal(eventType string) bool {

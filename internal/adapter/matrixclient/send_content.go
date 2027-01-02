@@ -137,7 +137,7 @@ func (h *SendHandler) sendText(ctx context.Context, room uuid.UUID, txn string, 
 	if err != nil {
 		return app.MessageWriteResult{}, err
 	}
-	mentions, err := h.mentions(content.Mentions)
+	mentions, err := decodeMentions(h.IDs, content.Mentions)
 	if err != nil {
 		return app.MessageWriteResult{}, err
 	}
@@ -167,7 +167,7 @@ func (h *SendHandler) sendMedia(ctx context.Context, room uuid.UUID, txn string,
 	if err := decodeMessageRelation(&in, relation, relationFields); err != nil {
 		return app.MessageWriteResult{}, err
 	}
-	in.Mentions, err = h.mentions(content.Mentions)
+	in.Mentions, err = decodeMentions(h.IDs, content.Mentions)
 	if err != nil {
 		return app.MessageWriteResult{}, err
 	}
@@ -304,7 +304,7 @@ func (h *SendHandler) editText(ctx context.Context, room uuid.UUID, txn string, 
 	if strings.TrimSpace(replacement.Body) == "" {
 		return app.MessageWriteResult{}, InvalidParam("empty replacement")
 	}
-	newMentions, err := h.mentions(replacement.Mentions)
+	newMentions, err := decodeMentions(h.IDs, replacement.Mentions)
 	if err != nil {
 		return app.MessageWriteResult{}, err
 	}
@@ -312,7 +312,8 @@ func (h *SendHandler) editText(ctx context.Context, room uuid.UUID, txn string, 
 	return h.Messages.Edit(ctx, app.EditMessageInput{RoomID: room, MessageID: target, Body: replacement.Body, TextType: textTypes[replacement.MsgType], Format: format, FormattedBody: replacement.FormattedBody, Mentions: mentions, NewMentions: newMentions, Extra: replacement.Extra, TransactionID: txn})
 }
 
-func (h *SendHandler) mentions(raw json.RawMessage) (*app.MessageMentions, error) {
+// decodeMentions is an event's m.mentions: local users only, each once, as the server's own user ids name them.
+func decodeMentions(ids MatrixIDs, raw json.RawMessage) (*app.MessageMentions, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -329,7 +330,7 @@ func (h *SendHandler) mentions(raw json.RawMessage) (*app.MessageMentions, error
 		mentions.ActorIDs = make([]uuid.UUID, 0, len(wire.UserIDs))
 		seen := make(map[uuid.UUID]bool, len(wire.UserIDs))
 		for _, user := range wire.UserIDs {
-			id, err := h.IDs.ParseUser(user)
+			id, err := ids.ParseUser(user)
 			if err != nil || seen[id] {
 				return nil, InvalidParam("invalid mentioned user")
 			}

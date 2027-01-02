@@ -1,0 +1,3 @@
+{{/* A joined member of a room, the one definition the sync's rooms and the push rules' reader context share: a live
+member or admin credential of an active actor. */ -}}
+c.role::text IN ('member','admin') AND (c.expires_at IS NULL OR c.expires_at > now()) AND public.actor_active(c.actor_id)

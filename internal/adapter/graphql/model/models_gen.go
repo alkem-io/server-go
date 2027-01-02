@@ -933,14 +933,18 @@ type NodeEdge struct {
 	Cursor string `json:"cursor"`
 }
 
+// An inbox row. node(id) returns it to its recipient alone, as the inbox shows it, so a push that names it can be
+// fetched by id (035 contracts/push.md §3).
 type Notification struct {
-	ID        uuid.UUID            `json:"id"`
-	Type      string               `json:"type"`
-	Category  NotificationCategory `json:"category"`
-	Payload   any                  `json:"payload"`
-	State     NotificationState    `json:"state"`
-	CreatedAt time.Time            `json:"createdAt"`
-	ReadAt    *time.Time           `json:"readAt,omitempty"`
+	ID uuid.UUID `json:"id"`
+	// Always notification: an inbox row is no entity.
+	EntityType string               `json:"entityType"`
+	Type       string               `json:"type"`
+	Category   NotificationCategory `json:"category"`
+	Payload    any                  `json:"payload"`
+	State      NotificationState    `json:"state"`
+	CreatedAt  time.Time            `json:"createdAt"`
+	ReadAt     *time.Time           `json:"readAt,omitempty"`
 	// The current comment or space update text, if available.
 	MessageText *string `json:"messageText,omitempty"`
 	// The attachment kind for a message that carries media.
@@ -955,6 +959,8 @@ type Notification struct {
 	//   when selected.
 	Space *Space `json:"space,omitempty"`
 }
+
+func (Notification) IsNode() {}
 
 type NotificationConnection struct {
 	Edges      []NotificationEdge `json:"edges"`
@@ -1256,6 +1262,7 @@ type PushSubscription struct {
 	Transport string    `json:"transport"`
 	Status    string    `json:"status"`
 	UserAgent *string   `json:"userAgent,omitempty"`
+	App       *string   `json:"app,omitempty"`
 }
 
 type Query struct {

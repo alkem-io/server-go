@@ -279,7 +279,11 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	for _, tag := range []string{app.MatrixMutedTag, "m.favourite"} {
 		require.NoError(t, store.SetMatrixRoomTag(candidateCtx, group, tag, &app.MatrixRoomTag{}))
 	}
+	require.NoError(t, store.SetMatrixRoomTag(candidateCtx, group, app.MatrixRoomRuleTag, &app.MatrixRoomTag{Actions: json.RawMessage(`[]`)}))
 	req(admin, http.MethodPost, kick, membership(candidate), http.StatusOK)
+	kicked, err := store.ReadMatrixPushRules(candidateCtx)
+	require.NoError(t, err)
+	require.Empty(t, kicked.Rooms, "a kick ends the room's mute and room rule, so neither comes back at a rejoin")
 	req(admin, http.MethodPost, kick, membership(candidate), http.StatusForbidden)
 	var after struct {
 		Rooms struct {
@@ -356,10 +360,11 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	req(admin, http.MethodPost, roomPath(direct, "/kick"), membership(candidate), http.StatusForbidden)
 	req(admin, http.MethodPost, roomPath(direct, "/invite"), membership(member), http.StatusForbidden)
 	require.NoError(t, store.SetMatrixRoomTag(candidateCtx, direct, app.MatrixMutedTag, &app.MatrixRoomTag{}))
+	require.NoError(t, store.SetMatrixRoomTag(candidateCtx, direct, app.MatrixRoomRuleTag, &app.MatrixRoomTag{Actions: json.RawMessage(`["notify"]`)}))
 	req(candidate, http.MethodPost, roomPath(direct, "/leave"), `{}`, http.StatusOK)
-	muted, err := store.ReadMatrixMutedRooms(candidateCtx)
+	left, err := store.ReadMatrixPushRules(candidateCtx)
 	require.NoError(t, err)
-	require.Empty(t, muted)
+	require.Empty(t, left.Rooms, "leaving ends the room's mute and room rule")
 	req(admin, http.MethodPost, roomPath(direct, "/invite"), membership(candidate), http.StatusOK)
 	assertConversationRole(t, pool, direct, candidate, "admin")
 	// Issue #391, the direct path: a member who leaves and starts the direct conversation again gets the old room

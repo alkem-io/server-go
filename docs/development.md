@@ -408,7 +408,8 @@ in `LEDGER_DB`. It recreates the `public` schema during the comparison.
 
 `make vips-check` builds, vets and lints the module with `CGO_ENABLED=1` and the `vips` tag, then runs the
 imaging adapter tests, the signing gateway tests and a set of File service tests against a freshly built File
-binary.
+binary. In CI, as in the `test` shards, `LATENCY_REPORT_ONLY` is set: a budget test enforces its SQL counts and
+only reports wall time, which a shared runner cannot measure reliably.
 
 ## CI workflows
 

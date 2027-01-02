@@ -99,10 +99,12 @@ WITH retained AS MATERIALIZED (
                ELSE n.state=ANY($10::text[]) END
       AND (COALESCE(cardinality($11::text[]),0)=0
            OR n.category=ANY($11::text[]))
+      -- one retained row by id, for node(id)
+      AND ($12::uuid IS NULL OR n.id=$12::uuid)
       -- the source's own space, as the payload names it
-      AND ($12::uuid IS NULL OR n.payload#>'{refs,spaces}' ? $12::text)
-      AND ($13::timestamptz IS NULL
-           OR (n.created_at,n.id)<($13::timestamptz,$14::uuid))
+      AND ($13::uuid IS NULL OR n.payload#>'{refs,spaces}' ? $13::text)
+      AND ($14::timestamptz IS NULL
+           OR (n.created_at,n.id)<($14::timestamptz,$15::uuid))
     ORDER BY n.created_at DESC,n.id DESC
     LIMIT $2::int
 )
@@ -153,6 +155,7 @@ type NotificationInboxParams struct {
 	ContactSource        string
 	States               []string
 	Categories           []string
+	ID                   *uuid.UUID
 	Space                *uuid.UUID
 	AfterCreated         *time.Time
 	AfterID              *uuid.UUID
@@ -187,6 +190,7 @@ func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxPa
 		arg.ContactSource,
 		arg.States,
 		arg.Categories,
+		arg.ID,
 		arg.Space,
 		arg.AfterCreated,
 		arg.AfterID,

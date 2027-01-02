@@ -15,6 +15,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -195,6 +196,13 @@ func TestConversationSyncKeepsDeliveredRooms(t *testing.T) {
 
 	unrecorded := read(map[uuid.UUID][]uuid.UUID{busy: {viewer, peer}})
 	require.Equal(t, map[uuid.UUID]bool{busy: true, quiet: true}, unrecorded.Reread, "a room recorded without its peers is read")
+
+	require.NoError(t, store.UpdateMatrixPushSettings(bound, func(settings *kind.PushSettings) error {
+		settings.Content = append(settings.Content, kind.PushRule{ID: "kept", Enabled: true, Actions: json.RawMessage(`[]`), Pattern: "kept"})
+		return nil
+	}))
+	require.Equal(t, map[uuid.UUID]bool{busy: true, quiet: true}, read(peers).Reread,
+		"an account-level push rule change counts every conversation's unread events again (#450)")
 
 	_, err = store.ReadConversationSync(bound, app.ConversationSyncRead{Roster: true,
 		Since: &first.Next, KeepDelivered: true, DeliveredMembers: served, DeliveredPeers: peers})

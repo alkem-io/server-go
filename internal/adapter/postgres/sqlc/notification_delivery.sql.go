@@ -21,7 +21,10 @@ WITH candidate AS (
                 WHERE NOT EXISTS (SELECT FROM entity e WHERE e.id=r.id::uuid)
                    OR EXISTS (SELECT FROM parked_actor p WHERE p.id=r.id::uuid)),
         CASE WHEN o.id IS NULL OR (d.recipient_id IS NOT NULL AND NOT public.actor_active(d.recipient_id))
-             THEN 'source_or_actor_erased' END)::text AS suppression
+             THEN 'source_or_actor_erased'
+             -- an edit's push whose edit is gone since is sent for nothing, never for the base event (#450)
+             WHEN d.channel='push' AND o.payload ? 'edit_id' AND message_redacted((o.payload->>'edit_id')::uuid)
+             THEN 'source_removed' END)::text AS suppression
     FROM notification_delivery d LEFT JOIN outbox o ON o.id=d.outbox_id
     WHERE (d.state='sent_unknown' OR (d.state='sending' AND (d.attempts=0 OR d.outcome='provider_failed')))
       AND d.attempts<$1::smallint
@@ -75,6 +78,7 @@ func (q *Queries) ClaimNotificationDelivery(ctx context.Context, arg ClaimNotifi
 
 const FinishNotificationDelivery = `-- name: FinishNotificationDelivery :exec
 UPDATE notification_delivery SET state=$1::text, outcome=$2::text,
+    attempts=CASE WHEN $2::text='exhausted' AND channel<>'push' THEN 5 ELSE attempts END,
     destination=CASE WHEN $1::text IN ('sent','suppressed','dead_letter') THEN NULL ELSE destination END,
     payload=CASE WHEN $1::text IN ('sent','suppressed','dead_letter') THEN NULL ELSE payload END,
     updated_at=now()
@@ -93,6 +97,7 @@ type FinishNotificationDeliveryParams struct {
 	Attempts       int16
 }
 
+// An e-mail is exhausted by its claims (the table's check reads all 5); a push by its endpoints' calls, on any claim.
 func (q *Queries) FinishNotificationDelivery(ctx context.Context, arg FinishNotificationDeliveryParams) error {
 	_, err := q.db.Exec(ctx, FinishNotificationDelivery,
 		arg.NewState,
@@ -108,7 +113,7 @@ func (q *Queries) FinishNotificationDelivery(ctx context.Context, arg FinishNoti
 
 const NotificationPushBadge = `-- name: NotificationPushBadge :one
 SELECT (count(*)+1)::bigint FROM notification_delivery d
-WHERE d.recipient_id=$1::uuid AND d.channel='push' AND d.state='sent'
+WHERE d.recipient_id=$1::uuid AND d.channel='push' AND d.state='sent' AND d.outcome IS NULL
   AND d.updated_at>GREATEST(statement_timestamp()-make_interval(days=>$2::int),(
       SELECT a.updated_at FROM entity_actor_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
       WHERE a.actor_id=$1::uuid AND a.entity_id=a.actor_id AND a.state_key=''
@@ -121,6 +126,7 @@ type NotificationPushBadgeParams struct {
 	WindowDays int32
 }
 
+// A read receipt's counts-only push (outcome counts_only) raised no alert, so it adds nothing.
 func (q *Queries) NotificationPushBadge(ctx context.Context, arg NotificationPushBadgeParams) (int64, error) {
 	row := q.db.QueryRow(ctx, NotificationPushBadge, arg.Recipient, arg.WindowDays)
 	var column_1 int64
@@ -174,6 +180,45 @@ DO UPDATE SET updated_at = now()
 
 func (q *Queries) ResetPushBadgeCount(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, ResetPushBadgeCount)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const UpdatePushEndpointProgress = `-- name: UpdatePushEndpointProgress :execrows
+UPDATE notification_delivery
+SET destination=jsonb_set(COALESCE(destination,'{}'::jsonb),ARRAY[$1::uuid::text],$2::jsonb),
+    updated_at=now()
+WHERE outbox_id=$3::bigint AND purpose=$4::text
+  AND destination_key=$5::text AND channel='push'
+  AND state='sending' AND attempts=$6::smallint
+  AND destination->($1::uuid::text) IS NOT DISTINCT FROM $7::jsonb
+`
+
+type UpdatePushEndpointProgressParams struct {
+	Endpoint       uuid.UUID
+	Progress       []byte
+	OutboxID       int64
+	Purpose        string
+	DestinationKey string
+	Attempts       int16
+	Previous       []byte
+}
+
+// One endpoint's calls of a claimed push, kept in the row's destination under the registration's id and changed in
+// place by that key: the claim that owns the row writes it, each time from the value it last wrote, so a sibling
+// endpoint's write stays and a stale claim writes nothing.
+func (q *Queries) UpdatePushEndpointProgress(ctx context.Context, arg UpdatePushEndpointProgressParams) (int64, error) {
+	result, err := q.db.Exec(ctx, UpdatePushEndpointProgress,
+		arg.Endpoint,
+		arg.Progress,
+		arg.OutboxID,
+		arg.Purpose,
+		arg.DestinationKey,
+		arg.Attempts,
+		arg.Previous,
+	)
 	if err != nil {
 		return 0, err
 	}

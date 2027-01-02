@@ -85,7 +85,7 @@ FROM attribute_type t WHERE a.attribute_type_id=t.id AND t.namespace='core' AND 
 		require.NotContains(t, string(public.Data), "notificationEmailBlacklist")
 
 		mailbox := notificationTransports{blocksEmail: other.BlocksNotificationEmail}
-		require.ErrorIs(t, mailbox.sendTo(ctx, "smtp", "SOMEONE@example.test", "", nil, nil), app.ErrNotificationEmailBlocked)
+		require.ErrorIs(t, mailbox.sendMail(ctx, "SOMEONE@example.test", "", nil), app.ErrNotificationEmailBlocked)
 		var auditCount, outboxCount int
 		require.NoError(t, f.pool.QueryRow(ctx, `
 SELECT (SELECT count(*) FROM audit_entry WHERE category='platform_configuration' AND initiator_id=$1),

@@ -31,9 +31,10 @@ func (s *Store) LeaveNativeConversation(ctx context.Context, room uuid.UUID) err
 	}))
 }
 
+// clearConversationMute ends a departing member's mute and room rule, so neither comes back at a rejoin.
 func (s *BoundStore) clearConversationMute(ctx context.Context, room, member uuid.UUID) error {
-	return s.q.RemoveMatrixMemberRoomTag(ctx, sqlc.RemoveMatrixMemberRoomTagParams{
-		Room: room, Member: member, Tag: app.MatrixMutedTag,
+	return s.q.RemoveMatrixMemberRoomTags(ctx, sqlc.RemoveMatrixMemberRoomTagsParams{
+		Room: room, Member: member, Tags: []string{app.MatrixMutedTag, app.MatrixRoomRuleTag},
 	})
 }
 

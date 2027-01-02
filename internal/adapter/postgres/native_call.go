@@ -14,6 +14,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 const delayedCallKind = "delayed_call_leave"
@@ -67,12 +68,41 @@ func (s *BoundStore) writeCallEvent(ctx context.Context, event app.CallEvent) (u
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if result.Outcome == app.MessageInserted {
+	if result.Outcome == app.MessageInserted { // a retried signal inserts nothing, so it rings no one twice
+		if err := s.recordCallRing(ctx, event, *result.RecordID); err != nil {
+			return uuid.Nil, err
+		}
 		err = s.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
 			RoomID: event.Room, WakeChannel: pgscope.NativeStreamChannel,
 		})
 	}
 	return *result.RecordID, err
+}
+
+// recordCallRing commits a ringing signal's fact in its transaction, naming whom its m.mentions name; the ring purpose's
+// ring rules decide who rings (#265).
+func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, message uuid.UUID) error {
+	ring := kind.DecodeCallRing(event.Type, event.Content)
+	if event.StateKey != nil || !ring.Rings {
+		return nil
+	}
+	var mentions app.MessageMentions
+	if event.Mentions != nil {
+		mentions = *event.Mentions
+	}
+	_, refs := chatFactActors(ctx, event.Room, mentions.ActorIDs)
+	payload, _ := json.Marshal(struct {
+		RoomID      uuid.UUID    `json:"room_id"`
+		MessageID   uuid.UUID    `json:"message_id"`
+		Operation   string       `json:"operation"`
+		Mentioned   []uuid.UUID  `json:"mentioned_actor_ids,omitempty"`
+		RoomMention bool         `json:"room_mention"`
+		Refs        chatFactRefs `json:"refs"`
+		Video       bool         `json:"video"` // a native app rings a video call as one (CallKit, TelecomManager)
+		Expires     *int64       `json:"expires_ms,omitempty"`
+	}{event.Room, message, "ring", mentions.ActorIDs, mentions.Room != nil && *mentions.Room, refs, ring.Video, ring.Expires})
+	tx := transaction{BoundStore: s}
+	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: chatCallRinging, AggregateID: event.Room, Payload: payload}}, nil, nil)
 }
 
 // callSignalRetryKey is the retry key of a call signal sent through PUT /send: one device's request, named by its
@@ -96,7 +126,7 @@ func (s *Store) QueueCallLeave(ctx context.Context, leave app.DelayedCallLeave) 
 		if err != nil {
 			return err
 		}
-		_, err = bound.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{Kind: purpose, Key: key, Value: value})
+		_, err = bound.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{Kind: purpose, Key: key.String(), Value: value})
 		return err
 	})
 	return key, mapErr(err)
@@ -126,7 +156,7 @@ func (s *Store) UpdateCallLeave(ctx context.Context, key uuid.UUID, device, acti
 			leave.Restart()
 			value, _ := json.Marshal(leave) // fixed scalar fields
 			changed, err := bound.q.UpdateMatrixActorState(ctx, sqlc.UpdateMatrixActorStateParams{
-				Kind: purpose, Key: key, Value: value, Previous: raw,
+				Kind: purpose, Key: key.String(), Value: value, Previous: raw,
 			})
 			if err == nil && changed == 0 {
 				return domain.ErrNotFound

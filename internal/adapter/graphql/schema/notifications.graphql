@@ -20,7 +20,7 @@ extend type Viewer {
 
 extend type Mutation {
   markNotifications(ids: [UUID!], categories: [NotificationCategory!], state: NotificationState!): Viewer!
-  subscribePush(transport: String!, endpoint: String!, keys: JSON, userAgent: String): PushSubscription!
+  subscribePush(transport: String!, endpoint: String!, keys: JSON, userAgent: String, app: String): PushSubscription!
   unsubscribePush(id: UUID!): Boolean!
   enablePush(id: UUID!): Boolean!
   resetPushBadgeCount: Boolean!
@@ -42,8 +42,12 @@ type NotificationRecipientResult {
 enum NotificationState { UNREAD, READ, ARCHIVED }
 enum NotificationMessageMediaKind { IMAGE, FILE }
 
-type Notification {
+"""An inbox row. node(id) returns it to its recipient alone, as the inbox shows it, so a push that names it can be
+fetched by id (035 contracts/push.md §3)."""
+type Notification implements Node {
   id: UUID!
+  """Always notification: an inbox row is no entity."""
+  entityType: String!
   type: String!
   category: NotificationCategory!
   payload: JSON!
@@ -81,7 +85,7 @@ type Activity {
   parentPost: Post
 }
 
-type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String }
+type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String, app: String }
 
 type UnreadCounts {
   notifications: Int!

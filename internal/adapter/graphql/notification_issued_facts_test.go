@@ -147,6 +147,9 @@ func testIssuedSpaceNotification(t *testing.T) {
 	store := postgres.NewStore(pgscope.New(f.pool), deploymentconfig.DefaultCorePolicy())
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	registry, err := postgres.LoadRegistryDeclarations(ctx, pgscope.New(f.pool), kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry) // intake resolves a source's purposes from the declarations loaded at startup
 	core, err := store.ServiceActor(ctx, "core")
 	require.NoError(t, err)
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core})

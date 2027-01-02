@@ -57,7 +57,7 @@ func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
 	require.Empty(t, result.Errors, response.Body.String())
 	require.Equal(t, publicKey, result.Data.Config.VAPIDPublicKey)
-	require.Len(t, result.Data.Config.NotificationKinds, 50, response.Body.String())
+	require.Len(t, result.Data.Config.NotificationKinds, 52, response.Body.String())
 	byType := make(map[string]purpose, len(result.Data.Config.NotificationKinds))
 	for _, declaration := range result.Data.Config.NotificationKinds {
 		byType[declaration.Type] = declaration
@@ -66,10 +66,12 @@ func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
 	require.Equal(t, app.NotificationTiming{Quiet: 1200, Max: 3600}, byType["user_conversation_message_group"].Timing)
 	require.Equal(t, app.NotificationTiming{Quiet: 300}, byType["space_collaboration_callout_reaction"].Timing)
 	require.Zero(t, byType["post_published"].Timing)
-	require.ElementsMatch(t, []string{"email", "push"}, byType["user_conversation_message_direct"].Channels)
+	// A chat's digest is an e-mail only: each chat event is one push of its own (the user, 2027-01-02, #450).
+	for _, chat := range []string{"user_conversation_message_direct", "user_conversation_message_group"} {
+		require.Equal(t, []string{"email"}, byType[chat].Channels, chat)
+		require.Zero(t, byType[chat].Push, chat)
+	}
 	require.Zero(t, byType["user_conversation_message_direct"].InApp)
-	require.Equal(t, app.NotificationTiming{Quiet: 5, Max: 60}, byType["user_conversation_message_direct"].Push)
-	require.Equal(t, app.NotificationTiming{Quiet: 5, Max: 120}, byType["user_conversation_message_group"].Push)
 	require.Equal(t, []string{"email"}, byType["password_changed"].Locked)
 	require.Zero(t, byType["password_changed"].Push)
 	require.Equal(t, []string{"email"}, byType["second_factor_changed"].Locked)
@@ -81,6 +83,14 @@ func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
 	require.Equal(t, []string{"inapp"}, byType["template_defaults_cleared"].Channels)
 	require.Equal(t, []string{"inapp"}, byType["template_defaults_cleared"].Locked)
 	require.ElementsMatch(t, []string{"inapp", "email", "push"}, byType["signup_welcome"].Locked)
+	// A ring is pushed at once and is silenced by muting its room, not in the settings (#265).
+	require.Equal(t, []string{"push"}, byType["user_conversation_call"].Channels)
+	require.Equal(t, []string{"push"}, byType["user_conversation_call"].Locked)
+	require.Zero(t, byType["user_conversation_call"].Push)
+	// A chat event's push follows its owner's Matrix push rules, not the settings (#375, #450).
+	require.Equal(t, []string{"push"}, byType["user_conversation_event"].Channels)
+	require.Equal(t, []string{"push"}, byType["user_conversation_event"].Locked)
+	require.Zero(t, byType["user_conversation_event"].Push)
 
 	invalid := notificationHTTPFixture{handler: server}.request(t, uuid.Nil, `{config{notificationKinds{debounce(channel:"sms"){quiet}}}}`, nil)
 	require.NotEmpty(t, invalid.Errors)

@@ -3,6 +3,7 @@ package matrixclient
 import (
 	"context"
 	"crypto/hmac"
+	"errors"
 	"net/http"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 )
 
 const (
@@ -48,13 +50,22 @@ func (t *SyncTokens) MatchesDeviceConfirmation(intent, cookie, proof string) boo
 }
 
 type DeviceRoutes struct {
-	Auth      *Auth
-	Directory app.MatrixDeviceDirectory
+	Auth            *Auth
+	Directory       app.MatrixDeviceDirectory
+	Pushers         MatrixPushers
+	MaxRequestBytes int64
+}
+
+// MatrixPushers keeps the caller's Matrix pushers (#375).
+type MatrixPushers interface {
+	MatrixPushers(context.Context) ([]app.MatrixPusher, error)
+	SetMatrixPusher(context.Context, app.MatrixPusherRequest) error
 }
 
 func (d DeviceRoutes) Mount(r chi.Router) {
 	r.Get("/v3/devices", d.devices)
 	r.Get("/v3/pushers", d.pushers)
+	r.Post("/v3/pushers/set", d.setPusher)
 }
 
 func (d DeviceRoutes) devices(w http.ResponseWriter, r *http.Request) {
@@ -83,9 +94,52 @@ func (d DeviceRoutes) pushers(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
+	pushers, err := d.Pushers.MatrixPushers(r.Context())
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	// Core has no Matrix pusher registration route or registered Matrix pushers.
-	WriteJSON(w, http.StatusOK, map[string][]struct{}{"pushers": {}})
+	WriteJSON(w, http.StatusOK, map[string][]app.MatrixPusher{"pushers": pushers})
+}
+
+// setPusher creates, replaces or, with kind null, deletes one of the caller's pushers (Matrix client-server API, POST
+// /_matrix/client/v3/pushers/set). Keys the API does not define are ignored, as a homeserver does.
+func (d DeviceRoutes) setPusher(w http.ResponseWriter, r *http.Request) {
+	if err := requireStockDevice(r.Context()); err != nil {
+		WriteError(w, err)
+		return
+	}
+	raw, err := readSendBody(w, r, d.MaxRequestBytes)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var body struct {
+		app.MatrixPusher
+		Kind   *string `json:"kind"`
+		Append bool    `json:"append"`
+	}
+	fields, err := app.DecodeJSONObject(raw, &body)
+	if err != nil {
+		WriteError(w, BadJSON("invalid pusher"))
+		return
+	}
+	for _, required := range []string{"kind", "app_id", "pushkey"} {
+		if _, present := fields[required]; !present {
+			WriteError(w, &Error{Status: http.StatusBadRequest, Code: "M_MISSING_PARAM", Message: required + " is required"})
+			return
+		}
+	}
+	err = d.Pushers.SetMatrixPusher(r.Context(), app.MatrixPusherRequest{MatrixPusher: body.MatrixPusher, Kind: body.Kind, Append: body.Append})
+	switch {
+	case errors.Is(err, domain.ErrInvalid):
+		WriteError(w, InvalidParam(err.Error()))
+	case err != nil:
+		WriteError(w, err)
+	default:
+		WriteJSON(w, http.StatusOK, struct{}{})
+	}
 }
 
 func requireStockDevice(ctx context.Context) error {

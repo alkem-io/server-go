@@ -15,14 +15,18 @@ const NotificationChatSource = `-- name: NotificationChatSource :one
 SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::text AS parent_type,
        author.id AS author_id, author.entity_type::text AS author_type,
        COALESCE(edit.body,m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
-       COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice,
-       COALESCE(room_profile.display_name,'')::text AS room_name
+       COALESCE(room_profile.display_name,'')::text AS room_name,
+       -- The pushed event as stored, which Core decodes as the unread counts do (#375): an edit's own row, else the
+       -- message's, never a later edit.
+       pushed_kind.name::text AS event_kind, COALESCE(pushed.payload,m.payload) AS event_payload
 FROM message m JOIN room r ON r.id=m.scope_id
+LEFT JOIN message pushed ON pushed.id=$1::uuid AND pushed.relation_id=m.id
+JOIN attribute_type pushed_kind ON pushed_kind.id=COALESCE(pushed.kind_id,m.kind_id)
 LEFT JOIN profile room_profile ON room_profile.entity_id=r.id
 JOIN entity room_entity ON room_entity.id=r.id
 JOIN entity parent ON parent.id=room_entity.parent_id
 JOIN entity author ON author.id=m.sender_id
-LEFT JOIN message reply ON reply.id=$1::uuid AND reply.scope_id=r.id
+LEFT JOIN message reply ON reply.id=$2::uuid AND reply.scope_id=r.id
                          AND NOT message_redacted(reply.id)
 LEFT JOIN LATERAL (
     SELECT e.payload->>'body' AS body FROM message e
@@ -30,30 +34,39 @@ LEFT JOIN LATERAL (
       AND e.owner_actor_id IS NULL AND e.payload ? 'body' AND NOT message_redacted(e.id)
     ORDER BY e.origin_server_ts DESC LIMIT 1
 ) edit ON true
-WHERE m.id=$2::uuid AND r.id=$3::uuid
+WHERE m.id=$3::uuid AND r.id=$4::uuid
   AND NOT message_redacted(m.id) AND public.actor_active(author.id)
+  -- a pushed edit that is gone or redacted is no source
+  AND ($1::uuid IS NULL OR pushed.id IS NOT NULL AND NOT message_redacted(pushed.id))
 `
 
 type NotificationChatSourceParams struct {
+	EditID    *uuid.UUID
 	ReplyTo   *uuid.UUID
 	MessageID uuid.UUID
 	RoomID    uuid.UUID
 }
 
 type NotificationChatSourceRow struct {
-	RoomKind    string
-	ParentID    uuid.UUID
-	ParentType  string
-	AuthorID    uuid.UUID
-	AuthorType  string
-	Body        string
-	ReplyAuthor *uuid.UUID
-	Notice      bool
-	RoomName    string
+	RoomKind     string
+	ParentID     uuid.UUID
+	ParentType   string
+	AuthorID     uuid.UUID
+	AuthorType   string
+	Body         string
+	ReplyAuthor  *uuid.UUID
+	RoomName     string
+	EventKind    string
+	EventPayload []byte
 }
 
 func (q *Queries) NotificationChatSource(ctx context.Context, arg NotificationChatSourceParams) (NotificationChatSourceRow, error) {
-	row := q.db.QueryRow(ctx, NotificationChatSource, arg.ReplyTo, arg.MessageID, arg.RoomID)
+	row := q.db.QueryRow(ctx, NotificationChatSource,
+		arg.EditID,
+		arg.ReplyTo,
+		arg.MessageID,
+		arg.RoomID,
+	)
 	var i NotificationChatSourceRow
 	err := row.Scan(
 		&i.RoomKind,
@@ -63,15 +76,16 @@ func (q *Queries) NotificationChatSource(ctx context.Context, arg NotificationCh
 		&i.AuthorType,
 		&i.Body,
 		&i.ReplyAuthor,
-		&i.Notice,
 		&i.RoomName,
+		&i.EventKind,
+		&i.EventPayload,
 	)
 	return i, err
 }
 
 const NotificationDigestRooms = `-- name: NotificationDigestRooms :many
 WITH settings AS MATERIALIZED (
-    SELECT viewer.first_name, purpose.options, preference.email, preference.push
+    SELECT viewer.first_name, purpose.options, preference.email
     FROM "user" viewer
     CROSS JOIN attribute_type purpose
     LEFT JOIN notification_preference preference ON preference.user_id=viewer.id AND preference.purpose_id=purpose.id
@@ -79,7 +93,7 @@ WITH settings AS MATERIALIZED (
 ), rooms AS MATERIALIZED (
     SELECT candidate.id,candidate.kind,candidate.pair_key
     FROM room candidate
-    WHERE EXISTS (SELECT FROM settings) AND candidate.kind::text=$3::text
+    WHERE EXISTS (SELECT FROM settings) AND candidate.kind::text=ANY($3::text[])
       AND candidate.id=ANY(ARRAY(
           SELECT e.id FROM entity e
           WHERE e.parent_id=ANY(ARRAY(SELECT id FROM entity WHERE entity_type='messaging'))
@@ -103,7 +117,7 @@ WITH settings AS MATERIALIZED (
     WHERE p.entity_id=ANY(ARRAY(SELECT id FROM readable UNION SELECT peer_id FROM readable WHERE peer_id IS NOT NULL))
 )
 SELECT r.id,COALESCE(peer.display_name,profile.display_name,'')::text AS name,settings.options,
-       settings.email,settings.push,COALESCE(settings.first_name,'')::text AS first_name
+       settings.email,COALESCE(settings.first_name,'')::text AS first_name
 FROM readable r CROSS JOIN settings
 LEFT JOIN faces profile ON profile.entity_id=r.id
 LEFT JOIN faces peer ON peer.entity_id=r.peer_id
@@ -113,7 +127,7 @@ ORDER BY r.id
 type NotificationDigestRoomsParams struct {
 	Recipient uuid.UUID
 	Purpose   string
-	RoomKind  string
+	RoomKinds []string
 	Privilege AuthzPrivilege
 }
 
@@ -122,7 +136,6 @@ type NotificationDigestRoomsRow struct {
 	Name      string
 	Options   []byte
 	Email     *bool
-	Push      *bool
 	FirstName string
 }
 
@@ -131,7 +144,7 @@ func (q *Queries) NotificationDigestRooms(ctx context.Context, arg NotificationD
 	rows, err := q.db.Query(ctx, NotificationDigestRooms,
 		arg.Recipient,
 		arg.Purpose,
-		arg.RoomKind,
+		arg.RoomKinds,
 		arg.Privilege,
 	)
 	if err != nil {
@@ -146,7 +159,6 @@ func (q *Queries) NotificationDigestRooms(ctx context.Context, arg NotificationD
 			&i.Name,
 			&i.Options,
 			&i.Email,
-			&i.Push,
 			&i.FirstName,
 		); err != nil {
 			return nil, err

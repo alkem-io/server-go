@@ -17,11 +17,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -29,8 +31,10 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/push"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -438,7 +442,8 @@ func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *d
 		actor   uuid.UUID
 	}
 	captured := make(map[receiptKey]app.NotificationDelivery)
-	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, emptyTestEmailBlacklist)
+	var capturing sync.Mutex // the drain sends each delivery on its own
+	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	worker.Policy = fixtureDeliveryPolicy
 	send := worker.Send
@@ -447,7 +452,9 @@ func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *d
 			return err
 		}
 		key := receiptKey{delivery.Purpose, *delivery.Recipient}
-		require.NotContains(t, captured, key)
+		capturing.Lock()
+		defer capturing.Unlock()
+		assert.NotContains(t, captured, key)
 		captured[key] = delivery
 		return nil
 	}
@@ -593,7 +600,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 	handler := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: core, Logger: logger, Origin: origin}
 	outbox := coreOutbox{bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: handler},
 		deadLetters: store, backoff: []time.Duration{time.Second}}
-	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, emptyTestEmailBlacklist)
+	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
 	require.NoError(t, err)
 	worker.Policy = fixtureDeliveryPolicy
 	var pushReceived atomic.Int32
@@ -602,6 +609,15 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	t.Cleanup(pushServer.Close)
+	// The test's Web Push endpoint is on 127.0.0.1, which the production client refuses, so it gets the server's own client.
+	transports, err := loadNotificationTransports(ctx, store, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, matrixclient.MatrixIDs{}, emptyTestEmailBlacklist)
+	require.NoError(t, err)
+	transports.origin = origin
+	web := push.WebPush{Subscriber: cfg.Notifications.WebPush.Subject, PublicKey: *cfg.Public.Boot.VAPIDPublicKey,
+		PrivateKey: cfg.Notifications.WebPush.PrivateKey}
+	web.Client = pushServer.Client()
+	transports.senders["webpush"] = fixedSender(web.Send)
+	worker.Send = transports.send
 	pushKey, err := ecdh.P256().GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	auth := make([]byte, 16)
@@ -625,6 +641,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 			Notifications struct {
 				Edges []struct {
 					Node struct {
+						ID      uuid.UUID
 						Type    string
 						Payload struct {
 							RemovedUserID uuid.UUID `json:"removed_user_id"`
@@ -634,7 +651,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 				}
 			}
 		}
-		const inbox = `{notifications(first:10){edges{node{type payload}}}}`
+		const inbox = `{notifications(first:10){edges{node{id type payload}}}}`
 		require.Empty(t, f.call(t, recipient, inbox, nil, &rendered))
 		require.Len(t, rendered.Notifications.Edges, 1)
 		item := rendered.Notifications.Edges[0].Node
@@ -660,13 +677,35 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 		var push map[string]string
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
  WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`, outboxID, recipient).Scan(&push))
-		require.Equal(t, map[string]string{"title": "User profile removed", "body": "A user profile has been removed from the platform", "url": "/"}, push)
+		require.Equal(t, map[string]string{"title": "User profile removed", "body": "A user profile has been removed from the platform", "url": "/",
+			"notification_id": item.ID.String()}, push, "an activity push names the inbox row the same notice created")
+		// A messenger app fetches that notice by node(id): its recipient reads it as their inbox shows it, nobody else
+		// reads anything (messaging-app, 2026-12-30).
+		var node struct {
+			Node *struct {
+				ID         uuid.UUID
+				EntityType string
+				Type       string
+			}
+		}
+		const byID = `query($id:UUID!){node(id:$id){id entityType ... on Notification{type}}}`
+		require.Empty(t, f.call(t, recipient, byID, map[string]any{"id": item.ID}, &node))
+		require.NotNil(t, node.Node)
+		require.Equal(t, item.ID, node.Node.ID)
+		require.Equal(t, "notification", node.Node.EntityType)
+		require.Equal(t, purpose, node.Node.Type)
+		require.Empty(t, f.call(t, f.admin, byID, map[string]any{"id": item.ID}, &node))
+		require.Nil(t, node.Node, "another person's inbox row is nothing to them")
+		require.Empty(t, f.call(t, recipient, byID, map[string]any{"id": uuid.New()}, &node))
+		require.Nil(t, node.Node, "an id that is no row of their inbox is nothing, though their inbox has one")
 		return worker.Drain(ctx)
 	}))
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
  WHERE outbox_id=$1 AND channel='email' AND state='sent' AND recipient_id=$2`, outboxID, recipient).Scan(&count))
 	require.Equal(t, 1, count)
-	require.Equal(t, int32(1), pushReceived.Load())
+	// A browser takes activity pushes as it always has: the server cannot tell whether it shares a device with the
+	// messenger, so the user kept browsers as they were (2026-12-30, "then keep browser as is").
+	require.Equal(t, int32(1), pushReceived.Load(), "a browser gets the activity push")
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
  WHERE outbox_id=$1 AND recipient_id=$2`, outboxID, f.admin).Scan(&count))
 	require.Zero(t, count)

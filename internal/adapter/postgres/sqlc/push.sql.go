@@ -11,17 +11,116 @@ import (
 	"github.com/google/uuid"
 )
 
+const ActorsWithPushDevices = `-- name: ActorsWithPushDevices :many
+SELECT requested.id::uuid AS user_id
+FROM (SELECT DISTINCT unnest($1::uuid[]) AS id) requested
+CROSS JOIN LATERAL (
+    SELECT FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
+    WHERE p.user_id = requested.id AND p.status = 'active'
+      AND (t.options->>'class' = 'pusher' OR NOT $2::boolean)
+      AND (p.device_id IS NULL OR EXISTS (
+        SELECT FROM entity_actor_attribute a
+        WHERE a.entity_id = requested.id AND a.actor_id = requested.id AND a.state_key = p.device_id
+          AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+          AND a.value->>'state' = 'live'))
+    LIMIT 1
+) device
+`
+
+type ActorsWithPushDevicesParams struct {
+	Actors      []uuid.UUID
+	PushersOnly bool
+}
+
+// The recipients with an active push registration the send would use, of any class or, pushers_only, a Matrix pusher:
+// only they get a chat event's push, and only a pusher's owner a read receipt's counts. A registration bound to a device
+// whose grant is no longer live is none (NotificationPushTargets). Each recipient's registrations are read by its key.
+func (q *Queries) ActorsWithPushDevices(ctx context.Context, arg ActorsWithPushDevicesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, ActorsWithPushDevices, arg.Actors, arg.PushersOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const DeleteDevicePushSubscriptions = `-- name: DeleteDevicePushSubscriptions :exec
+DELETE FROM push_subscription WHERE user_id = $1::uuid AND device_id = $2::text
+`
+
+type DeleteDevicePushSubscriptionsParams struct {
+	Actor  uuid.UUID
+	Device string
+}
+
+func (q *Queries) DeleteDevicePushSubscriptions(ctx context.Context, arg DeleteDevicePushSubscriptionsParams) error {
+	_, err := q.db.Exec(ctx, DeleteDevicePushSubscriptions, arg.Actor, arg.Device)
+	return err
+}
+
+const DeleteMatrixPusher = `-- name: DeleteMatrixPusher :exec
+DELETE FROM push_subscription p USING attribute_type t
+WHERE p.endpoint = $1::text AND p.user_id = $2::uuid
+  AND t.id = p.transport_id AND t.options->>'class' = 'pusher'
+`
+
+type DeleteMatrixPusherParams struct {
+	Endpoint string
+	Actor    uuid.UUID
+}
+
+// POST /pushers/set with kind null: the caller's pusher of that app id and pushkey, by its registration endpoint, ends;
+// none to end is no error (Matrix client-server API).
+func (q *Queries) DeleteMatrixPusher(ctx context.Context, arg DeleteMatrixPusherParams) error {
+	_, err := q.db.Exec(ctx, DeleteMatrixPusher, arg.Endpoint, arg.Actor)
+	return err
+}
+
+const DeleteOtherMatrixPushers = `-- name: DeleteOtherMatrixPushers :exec
+DELETE FROM push_subscription p USING attribute_type t
+WHERE p.app = $1::text AND p.keys ? 'pushkey' AND p.keys->>'pushkey' = $2::text
+  AND p.user_id <> $3::uuid AND t.id = p.transport_id AND t.options->>'class' = 'pusher'
+`
+
+type DeleteOtherMatrixPushersParams struct {
+	App     string
+	Pushkey string
+	Actor   uuid.UUID
+}
+
+// POST /pushers/set without append: the pushers other people hold for the same app id and pushkey end (Matrix
+// client-server API), found by the pusher index.
+func (q *Queries) DeleteOtherMatrixPushers(ctx context.Context, arg DeleteOtherMatrixPushersParams) error {
+	_, err := q.db.Exec(ctx, DeleteOtherMatrixPushers, arg.App, arg.Pushkey, arg.Actor)
+	return err
+}
+
 const DeletePushSubscription = `-- name: DeletePushSubscription :one
-DELETE FROM push_subscription WHERE id = $1::uuid AND user_id = $2::uuid RETURNING id
+DELETE FROM push_subscription WHERE id = $1::uuid AND user_id = $2::uuid
+  AND ($3::text IS NULL OR device_id = $3::text) RETURNING id
 `
 
 type DeletePushSubscriptionParams struct {
-	ID    uuid.UUID
-	Actor uuid.UUID
+	ID     uuid.UUID
+	Actor  uuid.UUID
+	Device *string
 }
 
+// A device-bound caller deletes only a registration still bound to its own device: another session may have registered
+// the same endpoint since, and the compare runs on the row the delete finds (#270).
 func (q *Queries) DeletePushSubscription(ctx context.Context, arg DeletePushSubscriptionParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, DeletePushSubscription, arg.ID, arg.Actor)
+	row := q.db.QueryRow(ctx, DeletePushSubscription, arg.ID, arg.Actor, arg.Device)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -48,10 +147,50 @@ func (q *Queries) FindPushTransport(ctx context.Context, transport string) (Find
 	return i, err
 }
 
-const ListPushSubscriptions = `-- name: ListPushSubscriptions :many
-SELECT p.id, substr(t.name, length('transport.') + 1)::text AS transport, p.status, p.user_agent
+const ListMatrixPushers = `-- name: ListMatrixPushers :many
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id = $1::uuid AND a.actor_id = $1::uuid AND a.value->>'state' = 'live'
+      AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+)
+SELECT p.keys
 FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
-WHERE p.user_id = $1
+WHERE p.user_id = $1::uuid AND t.options->>'class' = 'pusher'
+  AND (p.device_id IS NULL OR p.device_id IN (SELECT state_key FROM live_devices))
+ORDER BY p.created_at, p.id
+`
+
+// The caller's Matrix pushers on its live devices (GET /pushers); the caller's live devices are read once.
+func (q *Queries) ListMatrixPushers(ctx context.Context, actor uuid.UUID) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, ListMatrixPushers, actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var keys []byte
+		if err := rows.Scan(&keys); err != nil {
+			return nil, err
+		}
+		items = append(items, keys)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ListPushSubscriptions = `-- name: ListPushSubscriptions :many
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id = $1 AND a.actor_id = $1 AND a.value->>'state' = 'live'
+      AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+)
+SELECT p.id, substr(t.name, length('transport.') + 1)::text AS transport, p.status, p.user_agent, p.app
+FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
+WHERE p.user_id = $1 AND (p.device_id IS NULL OR p.device_id IN (SELECT state_key FROM live_devices))
+  AND t.options->>'class' <> 'pusher' -- a Matrix pusher is listed by GET /pushers only
 ORDER BY p.created_at DESC, p.id DESC
 `
 
@@ -60,8 +199,11 @@ type ListPushSubscriptionsRow struct {
 	Transport string
 	Status    string
 	UserAgent *string
+	App       *string
 }
 
+// A registration bound to a device whose grant is no longer live is never sent to (NotificationPushTargets), so it is
+// not listed either. The caller's live devices are read once.
 func (q *Queries) ListPushSubscriptions(ctx context.Context, userID uuid.UUID) ([]ListPushSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, ListPushSubscriptions, userID)
 	if err != nil {
@@ -76,6 +218,7 @@ func (q *Queries) ListPushSubscriptions(ctx context.Context, userID uuid.UUID) (
 			&i.Transport,
 			&i.Status,
 			&i.UserAgent,
+			&i.App,
 		); err != nil {
 			return nil, err
 		}
@@ -113,20 +256,32 @@ func (q *Queries) NotificationPushAdapters(ctx context.Context) ([]string, error
 }
 
 const NotificationPushTargets = `-- name: NotificationPushTargets :many
-SELECT d.id,d.transport_id,(t.options->>'adapter')::text AS adapter,(t.options->>'class')::text AS class,d.endpoint,d.keys
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id=$1::uuid AND a.actor_id=$1::uuid AND a.value->>'state'='live'
+      AND a.attribute_type_id=(SELECT id FROM attribute_type WHERE namespace='core' AND name='matrix_device')
+)
+SELECT d.id,d.binding,d.transport_id,(t.options->>'adapter')::text AS adapter,(t.options->>'class')::text AS class,d.endpoint,d.keys,
+       d.app,d.device_id,(d.device_id IS NULL OR d.device_id IN (SELECT state_key FROM live_devices))::boolean AS live
 FROM push_subscription d JOIN attribute_type t ON t.id=d.transport_id
 WHERE d.user_id=$1::uuid AND d.status='active'
 `
 
 type NotificationPushTargetsRow struct {
 	ID          uuid.UUID
+	Binding     uuid.UUID
 	TransportID uuid.UUID
 	Adapter     string
 	Class       string
 	Endpoint    string
 	Keys        []byte
+	App         *string
+	DeviceID    *string
+	Live        bool
 }
 
+// live is false for a registration bound to a device whose grant is not live: a subscribePush that committed after its
+// device's logout. The sender treats it as gone, so it is deleted without a send. The recipient's live devices are read once.
 func (q *Queries) NotificationPushTargets(ctx context.Context, dollar_1 uuid.UUID) ([]NotificationPushTargetsRow, error) {
 	rows, err := q.db.Query(ctx, NotificationPushTargets, dollar_1)
 	if err != nil {
@@ -138,11 +293,15 @@ func (q *Queries) NotificationPushTargets(ctx context.Context, dollar_1 uuid.UUI
 		var i NotificationPushTargetsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Binding,
 			&i.TransportID,
 			&i.Adapter,
 			&i.Class,
 			&i.Endpoint,
 			&i.Keys,
+			&i.App,
+			&i.DeviceID,
+			&i.Live,
 		); err != nil {
 			return nil, err
 		}
@@ -182,29 +341,33 @@ func (q *Queries) OwnedPushSubscription(ctx context.Context, arg OwnedPushSubscr
 }
 
 const RecordNotificationPush = `-- name: RecordNotificationPush :exec
-WITH feedback AS (
-    SELECT (v->>'id')::uuid AS id, (v->>'transport_id')::uuid AS transport_id,
-           (v->>'browser')::boolean AS browser, (v->>'gone')::boolean AS gone
-    FROM jsonb_array_elements($2::jsonb) v
-), retired AS (
-    DELETE FROM push_subscription d USING feedback f
-    WHERE d.id=f.id AND d.user_id=$1::uuid AND d.transport_id=f.transport_id AND NOT f.browser
+WITH retired AS (
+    DELETE FROM push_subscription d
+    WHERE d.id=$2::uuid AND d.binding=$3::uuid AND NOT $4::boolean
 )
 UPDATE push_subscription d
-SET status=CASE WHEN f.gone THEN 'expired' ELSE d.status END,
-    last_active_at=CASE WHEN f.gone THEN d.last_active_at ELSE statement_timestamp() END
-FROM feedback f
-WHERE d.id=f.id AND d.user_id=$1::uuid AND d.transport_id=f.transport_id
-  AND f.browser AND d.status='active'
+SET status=CASE WHEN $1::boolean THEN 'expired' ELSE d.status END,
+    last_active_at=CASE WHEN $1::boolean THEN d.last_active_at ELSE statement_timestamp() END
+WHERE d.id=$2::uuid AND d.binding=$3::uuid AND $4::boolean AND d.status='active'
 `
 
 type RecordNotificationPushParams struct {
-	Actor    uuid.UUID
-	Feedback []byte
+	Gone    bool
+	ID      uuid.UUID
+	Binding uuid.UUID
+	Browser bool
 }
 
+// Feedback applies to the registration's binding the send read: one registered again meanwhile (by another actor, on
+// another device, for another app, with new keys, or the same device renewing it) has a new binding and stays as it
+// is. Each write target checks the binding, so a row bound again after the statement's snapshot is checked as it is now.
 func (q *Queries) RecordNotificationPush(ctx context.Context, arg RecordNotificationPushParams) error {
-	_, err := q.db.Exec(ctx, RecordNotificationPush, arg.Actor, arg.Feedback)
+	_, err := q.db.Exec(ctx, RecordNotificationPush,
+		arg.Gone,
+		arg.ID,
+		arg.Binding,
+		arg.Browser,
+	)
 	return err
 }
 
@@ -227,48 +390,60 @@ func (q *Queries) SetPushSubscriptionStatus(ctx context.Context, arg SetPushSubs
 }
 
 const TrimPushSubscriptions = `-- name: TrimPushSubscriptions :exec
+WITH live_devices AS MATERIALIZED (
+    SELECT a.state_key FROM entity_actor_attribute a
+    WHERE a.entity_id = $1::uuid AND a.actor_id = $1::uuid AND a.value->>'state' = 'live'
+      AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+)
 DELETE FROM push_subscription p WHERE p.id IN (
     SELECT device.id FROM push_subscription device JOIN attribute_type t ON t.id = device.transport_id
-    WHERE device.user_id = $1::uuid AND device.id <> $2::uuid
-      AND t.options->>'class' = $3::text
-      AND ($3::text <> 'browser' OR device.status = 'active')
-    ORDER BY CASE WHEN $3::text = 'native' THEN device.last_active_at END DESC NULLS LAST,
+    WHERE device.user_id = $1::uuid AND t.options->>'class' = $2::text
+      AND ($2::text <> 'browser' OR device.status = 'active')
+    ORDER BY (device.device_id IS NULL OR device.device_id IN (SELECT state_key FROM live_devices)) DESC,
+             device.id = $3::uuid DESC,
+             CASE WHEN $2::text = 'native' THEN device.last_active_at END DESC NULLS LAST,
              device.created_at DESC, device.id DESC
     OFFSET $4::int
 )
 `
 
 type TrimPushSubscriptionsParams struct {
-	Actor        uuid.UUID
-	Keep         uuid.UUID
-	Class        string
-	OtherDevices int32
+	Actor uuid.UUID
+	Class string
+	Keep  uuid.UUID
+	Cap   int32
 }
 
+// The person keeps their newest eligible devices of the class up to the cap, the incoming one first. A registration bound
+// to a device that logged out is no eligible device, so it holds no slot (#270). The caller's live devices are read once.
 func (q *Queries) TrimPushSubscriptions(ctx context.Context, arg TrimPushSubscriptionsParams) error {
 	_, err := q.db.Exec(ctx, TrimPushSubscriptions,
 		arg.Actor,
-		arg.Keep,
 		arg.Class,
-		arg.OtherDevices,
+		arg.Keep,
+		arg.Cap,
 	)
 	return err
 }
 
 const UpsertPushSubscription = `-- name: UpsertPushSubscription :one
-INSERT INTO push_subscription(user_id, transport_id, endpoint, keys, user_agent, status, last_active_at)
+INSERT INTO push_subscription(user_id, transport_id, endpoint, keys, user_agent, status, last_active_at, app, device_id)
 VALUES ($1::uuid, $2::uuid, $3::text,
-        $4::jsonb, $5::text, 'active', statement_timestamp())
+        $4::jsonb, $5::text, 'active', statement_timestamp(),
+        $6::text, $7::text)
 ON CONFLICT(endpoint) DO UPDATE SET
     user_id = EXCLUDED.user_id,
     transport_id = EXCLUDED.transport_id,
     keys = EXCLUDED.keys,
+    app = EXCLUDED.app,
+    device_id = EXCLUDED.device_id,
+    binding = EXCLUDED.binding, -- bound again: a push's progress and feedback about the earlier binding no longer apply
     user_agent = COALESCE(EXCLUDED.user_agent, push_subscription.user_agent),
-    status = CASE WHEN $6::text = 'browser' AND push_subscription.status = 'disabled'
+    status = CASE WHEN $8::text = 'browser' AND push_subscription.status = 'disabled'
                   THEN 'disabled' ELSE 'active' END,
     last_active_at = EXCLUDED.last_active_at
-WHERE (SELECT old.options->>'class' FROM attribute_type old WHERE old.id = push_subscription.transport_id) = $6::text
-RETURNING id, status, user_agent
+WHERE (SELECT old.options->>'class' FROM attribute_type old WHERE old.id = push_subscription.transport_id) = $8::text
+RETURNING id, status, user_agent, app
 `
 
 type UpsertPushSubscriptionParams struct {
@@ -277,6 +452,8 @@ type UpsertPushSubscriptionParams struct {
 	Endpoint    string
 	Keys        []byte
 	UserAgent   *string
+	App         *string
+	Device      *string
 	Class       string
 }
 
@@ -284,6 +461,7 @@ type UpsertPushSubscriptionRow struct {
 	ID        uuid.UUID
 	Status    string
 	UserAgent *string
+	App       *string
 }
 
 func (q *Queries) UpsertPushSubscription(ctx context.Context, arg UpsertPushSubscriptionParams) (UpsertPushSubscriptionRow, error) {
@@ -293,9 +471,16 @@ func (q *Queries) UpsertPushSubscription(ctx context.Context, arg UpsertPushSubs
 		arg.Endpoint,
 		arg.Keys,
 		arg.UserAgent,
+		arg.App,
+		arg.Device,
 		arg.Class,
 	)
 	var i UpsertPushSubscriptionRow
-	err := row.Scan(&i.ID, &i.Status, &i.UserAgent)
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.UserAgent,
+		&i.App,
+	)
 	return i, err
 }

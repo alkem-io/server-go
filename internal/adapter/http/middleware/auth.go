@@ -123,7 +123,7 @@ func (cfg AuthConfig) bearerActor(ctx context.Context, raw string, devKey []byte
 		return app.ActorContext{}, app.ErrUnauthenticated
 	}
 	authentication := app.SessionInfo{Authenticated: true, IssuedAt: identity.IssuedAt, AuthenticatedAt: identity.AuthenticatedAt,
-		SignedInAt: identity.AuthenticatedAt, AAL2: identity.AAL2}
+		SignedInAt: identity.AuthenticatedAt, AAL2: identity.AAL2, Device: identity.Device}
 	actor, err := cfg.resolve(ctx, identity.ActorID, identity.KratosID, authentication)
 	if err != nil {
 		return app.ActorContext{}, err

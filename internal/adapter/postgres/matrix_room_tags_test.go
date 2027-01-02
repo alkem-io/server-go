@@ -105,18 +105,33 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	elementX := strings.Replace(elementWeb, `"dont_notify"`, "", 1)
 	request(outsider, http.MethodPut, rulePath, elementWeb, http.StatusForbidden)
 	request(writer, http.MethodPut, rulePath, strings.Replace(elementWeb, "dont_notify", "notify", 1), http.StatusMethodNotAllowed)
-	request(writer, http.MethodPut, "/v3/pushrules/global/room/"+url.PathEscape(roomID), `{"actions":[]}`, http.StatusMethodNotAllowed)
-	request(writer, http.MethodDelete, "/v3/pushrules/global/room/"+url.PathEscape(roomID), "", http.StatusMethodNotAllowed)
+	// A mute's actions are read by the one action parser: an unknown action is no mute, a silent tweak is one.
+	request(writer, http.MethodPut, rulePath, strings.Replace(elementWeb, `"dont_notify"`, `"coalesce"`, 1), http.StatusBadRequest)
+	require.Empty(t, readRule())
+	request(writer, http.MethodPut, rulePath, strings.Replace(elementWeb, `"dont_notify"`, `{"set_tweak":"highlight","value":false}`, 1), http.StatusOK)
+	require.NotEmpty(t, readRule())
+	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
+	roomRule := "/v3/pushrules/global/room/" + url.PathEscape(roomID) // mentions only, beside the mute (#375)
+	request(writer, http.MethodPut, roomRule, `{"actions":["coalesce"]}`, http.StatusBadRequest)
+	// A room rule's body is its actions: conditions or a pattern it would not keep are refused, not dropped.
+	request(writer, http.MethodPut, roomRule, fmt.Sprintf(`{"actions":[],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID), http.StatusBadRequest)
+	request(writer, http.MethodPut, roomRule, `{"actions":[],"pattern":"launch"}`, http.StatusBadRequest)
+	request(writer, http.MethodGet, roomRule, "", http.StatusNotFound) // an unknown action stores nothing
+	request(writer, http.MethodPut, roomRule, `{"actions":[]}`, http.StatusOK)
+	require.JSONEq(t, `{"rule_id":"`+roomID+`","default":false,"enabled":true,"actions":[]}`, string(request(writer, http.MethodGet, roomRule, "", http.StatusOK)))
+	request(writer, http.MethodDelete, roomRule, "", http.StatusOK)
+	request(writer, http.MethodDelete, roomRule, "", http.StatusNotFound)
 	request(writer, http.MethodDelete, "/v3/pushrules/global/override/.m.rule.master", "", http.StatusMethodNotAllowed)
 	request(writer, http.MethodPut, rulePath+"/enabled", `{"enabled":false}`, http.StatusMethodNotAllowed)
 	request(writer, http.MethodPut, rulePath+"/actions", `{"actions":["notify"]}`, http.StatusMethodNotAllowed)
-	request(writer, http.MethodGet, rulePath, "", http.StatusMethodNotAllowed)
+	request(writer, http.MethodGet, rulePath, "", http.StatusNotFound)
 	request(writer, http.MethodPut, rulePath, elementWeb, http.StatusOK)
 	rule := fmt.Sprintf(`{"rule_id":%q,"default":false,"enabled":true,"actions":[],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID, roomID)
 	require.JSONEq(t, rule, readRule())
 	require.Contains(t, string(request(writer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), `".m.rule.room_one_to_one"`)
 	require.NotContains(t, string(request(peer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), roomID)
-	require.Contains(t, string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)), app.MatrixMutedTag)
+	require.NotContains(t, string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)), app.InternalRoomTagPrefix,
+		"Core's own tags never reach the wire (#453)")
 	var classicPos struct {
 		NextBatch string `json:"next_batch"`
 	}
@@ -138,9 +153,8 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	request(writer, http.MethodPut, rulePath, elementX, http.StatusOK)
 	require.JSONEq(t, rule, readRule())
 	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
-	request(writer, http.MethodPut, authorTags+"/"+app.MatrixMutedTag, "{}", http.StatusOK)
-	require.JSONEq(t, rule, readRule())
-	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
+	request(writer, http.MethodPut, authorTags+"/"+app.MatrixMutedTag, "{}", http.StatusBadRequest) // a push rule, not a client tag (#453)
+	require.Empty(t, readRule())
 	request(writer, http.MethodDelete, authorTags+"/m.favourite", "", http.StatusOK)
 	request(writer, http.MethodDelete, authorTags+"/u.project", "", http.StatusOK)
 	var next slidingTagsReply

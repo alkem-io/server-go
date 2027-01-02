@@ -30,7 +30,10 @@ WITH candidate AS (
                 WHERE NOT EXISTS (SELECT FROM entity e WHERE e.id=r.id::uuid)
                    OR EXISTS (SELECT FROM parked_actor p WHERE p.id=r.id::uuid)),
         CASE WHEN o.id IS NULL OR (d.recipient_id IS NOT NULL AND NOT public.actor_active(d.recipient_id))
-             THEN 'source_or_actor_erased' END)::text AS suppression
+             THEN 'source_or_actor_erased'
+             -- an edit's push whose edit is gone since is sent for nothing, never for the base event (#450)
+             WHEN d.channel='push' AND o.payload ? 'edit_id' AND message_redacted((o.payload->>'edit_id')::uuid)
+             THEN 'source_removed' END)::text AS suppression
     FROM notification_delivery d LEFT JOIN outbox o ON o.id=d.outbox_id
     WHERE (d.state='sent_unknown' OR (d.state='sending' AND (d.attempts=0 OR d.outcome='provider_failed')))
       AND d.attempts<sqlc.arg(max_attempts)::smallint
@@ -48,13 +51,27 @@ WHERE (d.outbox_id,d.purpose,d.destination_key,d.channel)=(c.outbox_id,c.purpose
 RETURNING d.outbox_id,d.purpose,d.destination_key,d.recipient_id,d.channel,d.attempts,d.state,d.destination,d.payload;
 
 -- name: FinishNotificationDelivery :exec
+-- An e-mail is exhausted by its claims (the table's check reads all 5); a push by its endpoints' calls, on any claim.
 UPDATE notification_delivery SET state=sqlc.arg(new_state)::text, outcome=sqlc.narg(outcome)::text,
+    attempts=CASE WHEN sqlc.narg(outcome)::text='exhausted' AND channel<>'push' THEN 5 ELSE attempts END,
     destination=CASE WHEN sqlc.arg(new_state)::text IN ('sent','suppressed','dead_letter') THEN NULL ELSE destination END,
     payload=CASE WHEN sqlc.arg(new_state)::text IN ('sent','suppressed','dead_letter') THEN NULL ELSE payload END,
     updated_at=now()
 WHERE outbox_id=sqlc.arg(outbox_id)::bigint AND purpose=sqlc.arg(purpose)::text
   AND destination_key=sqlc.arg(destination_key)::text AND channel=sqlc.arg(channel)::text
   AND state='sending' AND attempts=sqlc.arg(attempts)::smallint;
+
+-- name: UpdatePushEndpointProgress :execrows
+-- One endpoint's calls of a claimed push, kept in the row's destination under the registration's id and changed in
+-- place by that key: the claim that owns the row writes it, each time from the value it last wrote, so a sibling
+-- endpoint's write stays and a stale claim writes nothing.
+UPDATE notification_delivery
+SET destination=jsonb_set(COALESCE(destination,'{}'::jsonb),ARRAY[sqlc.arg(endpoint)::uuid::text],sqlc.arg(progress)::jsonb),
+    updated_at=now()
+WHERE outbox_id=sqlc.arg(outbox_id)::bigint AND purpose=sqlc.arg(purpose)::text
+  AND destination_key=sqlc.arg(destination_key)::text AND channel='push'
+  AND state='sending' AND attempts=sqlc.arg(attempts)::smallint
+  AND destination->(sqlc.arg(endpoint)::uuid::text) IS NOT DISTINCT FROM sqlc.narg(previous)::jsonb;
 
 -- name: ResetPushBadgeCount :execrows
 INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,state_key,value,updated_at)
@@ -66,8 +83,9 @@ ON CONFLICT (entity_id,actor_id,attribute_type_id,state_key)
 DO UPDATE SET updated_at = now();
 
 -- name: NotificationPushBadge :one
+-- A read receipt's counts-only push (outcome counts_only) raised no alert, so it adds nothing.
 SELECT (count(*)+1)::bigint FROM notification_delivery d
-WHERE d.recipient_id=sqlc.arg(recipient)::uuid AND d.channel='push' AND d.state='sent'
+WHERE d.recipient_id=sqlc.arg(recipient)::uuid AND d.channel='push' AND d.state='sent' AND d.outcome IS NULL
   AND d.updated_at>GREATEST(statement_timestamp()-make_interval(days=>sqlc.arg(window_days)::int),(
       SELECT a.updated_at FROM entity_actor_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
       WHERE a.actor_id=sqlc.arg(recipient)::uuid AND a.entity_id=a.actor_id AND a.state_key=''

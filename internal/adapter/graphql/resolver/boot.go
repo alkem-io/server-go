@@ -44,7 +44,10 @@ func (r *queryResolver) Node(ctx context.Context, id uuid.UUID) (model.Node, err
 		return nil, err
 	}
 	n, headers, err := r.Svc.Boot.Node(ctx, id, selection)
-	if err != nil {
+	if err != nil || n == nil {
+		if err == nil {
+			return r.inboxNode(ctx, id, selections) // not an entity the viewer reads: perhaps their own inbox row
+		}
 		return nil, err
 	}
 	return boundedNode(operation, n, headers, selections)

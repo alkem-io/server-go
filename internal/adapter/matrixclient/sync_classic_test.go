@@ -122,7 +122,7 @@ func TestClassicSyncDeliversPushRulesOnceToAnExistingCursor(t *testing.T) {
 	require.Contains(t, before, `"type":"io.alkemio.chat.presence"`)
 	require.Contains(t, before, `"type":"io.alkemio.chat_folders"`)
 	require.NotContains(t, before, pushRulesType)
-	reader.page.MutedRooms = []uuid.UUID{} // Push rules are available after the server upgrades.
+	reader.page.PushRules = &app.MatrixPushRules{} // Push rules are available after the server upgrades.
 	next, first := sync(since)
 	require.Equal(t, 1, strings.Count(first, `"type":"m.push_rules"`))
 	_, unchanged := sync(next)

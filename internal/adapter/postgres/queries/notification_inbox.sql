@@ -57,6 +57,8 @@ WITH retained AS MATERIALIZED (
                ELSE n.state=ANY(sqlc.narg(states)::text[]) END
       AND (COALESCE(cardinality(sqlc.narg(categories)::text[]),0)=0
            OR n.category=ANY(sqlc.narg(categories)::text[]))
+      -- one retained row by id, for node(id)
+      AND (sqlc.narg(id)::uuid IS NULL OR n.id=sqlc.narg(id)::uuid)
       -- the source's own space, as the payload names it
       AND (sqlc.narg(space)::uuid IS NULL OR n.payload#>'{refs,spaces}' ? sqlc.narg(space)::text)
       AND (sqlc.narg(after_created)::timestamptz IS NULL

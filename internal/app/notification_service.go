@@ -30,6 +30,7 @@ type NotificationRepository interface {
 	NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, limit int) ([]NotificationPreviewRecipient, error)
 	MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error
 	ListPush(ctx context.Context, userID uuid.UUID) ([]PushSub, error)
+	ListMatrixPushers(ctx context.Context, actor uuid.UUID) ([]MatrixPusher, error)
 	WithNotificationWrite(ctx context.Context, write func(context.Context, NotificationWriteTx) error) error
 }
 
@@ -37,6 +38,7 @@ type NotificationInboxQuery struct {
 	Limit            *int32
 	AfterCreated     *time.Time
 	AfterID          *uuid.UUID
+	ID               *uuid.UUID // one row by id, for node(id)
 	Categories       []string
 	States           []string
 	Space            *uuid.UUID
@@ -121,6 +123,7 @@ type NotificationService struct {
 	Reader           *SubtreeService // faces the actor, space and post refs of a page, when the read selects them
 	Origin           string
 	PreviewCursorKey secretbox.Key
+	PushApp          func(id string) string // a configured push app's transport, "" for none (push_apps, #264)
 }
 
 type notifCursor struct {

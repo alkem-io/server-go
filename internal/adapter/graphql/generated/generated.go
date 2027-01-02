@@ -871,7 +871,7 @@ type ComplexityRoot struct {
 		SetSpaceAudience                       func(childComplexity int, id uuid.UUID, audience model.Audience) int
 		SetSpaceStatus                         func(childComplexity int, id uuid.UUID, event string) int
 		SetTemplateDefault                     func(childComplexity int, scope uuid.UUID, slot string, stage *uuid.UUID, template *uuid.UUID) int
-		SubscribePush                          func(childComplexity int, transport string, endpoint string, keys any, userAgent *string) int
+		SubscribePush                          func(childComplexity int, transport string, endpoint string, keys any, userAgent *string, app *string) int
 		Transfer                               func(childComplexity int, id uuid.UUID, account uuid.UUID) int
 		UnsubscribePush                        func(childComplexity int, id uuid.UUID) int
 		UpdateActor                            func(childComplexity int, id uuid.UUID, about *model.UpdateAboutInput, handle *string, tags []string, fields any) int
@@ -905,6 +905,7 @@ type ComplexityRoot struct {
 		Actor            func(childComplexity int) int
 		Category         func(childComplexity int) int
 		CreatedAt        func(childComplexity int) int
+		EntityType       func(childComplexity int) int
 		ID               func(childComplexity int) int
 		MessageMediaKind func(childComplexity int) int
 		MessageText      func(childComplexity int) int
@@ -1173,6 +1174,7 @@ type ComplexityRoot struct {
 	}
 
 	PushSubscription struct {
+		App       func(childComplexity int) int
 		ID        func(childComplexity int) int
 		Status    func(childComplexity int) int
 		Transport func(childComplexity int) int
@@ -1695,7 +1697,7 @@ type MutationResolver interface {
 	ResendInvitation(ctx context.Context, id uuid.UUID) (*model.MembershipRequest, error)
 	ResetConversation(ctx context.Context, id uuid.UUID) (*model.Room, error)
 	MarkNotifications(ctx context.Context, ids []uuid.UUID, categories []model.NotificationCategory, state model.NotificationState) (*model.Viewer, error)
-	SubscribePush(ctx context.Context, transport string, endpoint string, keys any, userAgent *string) (*model.PushSubscription, error)
+	SubscribePush(ctx context.Context, transport string, endpoint string, keys any, userAgent *string, app *string) (*model.PushSubscription, error)
 	UnsubscribePush(ctx context.Context, id uuid.UUID) (bool, error)
 	EnablePush(ctx context.Context, id uuid.UUID) (bool, error)
 	ResetPushBadgeCount(ctx context.Context) (bool, error)
@@ -5566,7 +5568,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Mutation.SubscribePush(childComplexity, args["transport"].(string), args["endpoint"].(string), args["keys"].(any), args["userAgent"].(*string)), true
+		return e.ComplexityRoot.Mutation.SubscribePush(childComplexity, args["transport"].(string), args["endpoint"].(string), args["keys"].(any), args["userAgent"].(*string), args["app"].(*string)), true
 	case "Mutation.transfer":
 		if e.ComplexityRoot.Mutation.Transfer == nil {
 			break
@@ -5794,6 +5796,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Notification.CreatedAt(childComplexity), true
+	case "Notification.entityType":
+		if e.ComplexityRoot.Notification.EntityType == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Notification.EntityType(childComplexity), true
 	case "Notification.id":
 		if e.ComplexityRoot.Notification.ID == nil {
 			break
@@ -6919,6 +6927,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.ProviderIdentityEdge.Node(childComplexity), true
 
+	case "PushSubscription.app":
+		if e.ComplexityRoot.PushSubscription.App == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PushSubscription.App(childComplexity), true
 	case "PushSubscription.id":
 		if e.ComplexityRoot.PushSubscription.ID == nil {
 			break
@@ -9857,7 +9871,7 @@ extend type Viewer {
 
 extend type Mutation {
   markNotifications(ids: [UUID!], categories: [NotificationCategory!], state: NotificationState!): Viewer!
-  subscribePush(transport: String!, endpoint: String!, keys: JSON, userAgent: String): PushSubscription!
+  subscribePush(transport: String!, endpoint: String!, keys: JSON, userAgent: String, app: String): PushSubscription!
   unsubscribePush(id: UUID!): Boolean!
   enablePush(id: UUID!): Boolean!
   resetPushBadgeCount: Boolean!
@@ -9879,8 +9893,12 @@ type NotificationRecipientResult {
 enum NotificationState { UNREAD, READ, ARCHIVED }
 enum NotificationMessageMediaKind { IMAGE, FILE }
 
-type Notification {
+"""An inbox row. node(id) returns it to its recipient alone, as the inbox shows it, so a push that names it can be
+fetched by id (035 contracts/push.md §3)."""
+type Notification implements Node {
   id: UUID!
+  """Always notification: an inbox row is no entity."""
+  entityType: String!
   type: String!
   category: NotificationCategory!
   payload: JSON!
@@ -9918,7 +9936,7 @@ type Activity {
   parentPost: Post
 }
 
-type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String }
+type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String, app: String }
 
 type UnreadCounts {
   notifications: Int!
@@ -11651,6 +11669,8 @@ func (ec *executionContext) childFields_Notification(ctx context.Context, field 
 	switch field.Name {
 	case "id":
 		return ec.fieldContext_Notification_id(ctx, field)
+	case "entityType":
+		return ec.fieldContext_Notification_entityType(ctx, field)
 	case "type":
 		return ec.fieldContext_Notification_type(ctx, field)
 	case "category":
@@ -12179,6 +12199,8 @@ func (ec *executionContext) childFields_PushSubscription(ctx context.Context, fi
 		return ec.fieldContext_PushSubscription_status(ctx, field)
 	case "userAgent":
 		return ec.fieldContext_PushSubscription_userAgent(ctx, field)
+	case "app":
+		return ec.fieldContext_PushSubscription_app(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type PushSubscription", field.Name)
 }
@@ -14894,6 +14916,14 @@ func (ec *executionContext) field_Mutation_subscribePush_args(ctx context.Contex
 		return nil, err
 	}
 	args["userAgent"] = arg3
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "app",
+		func(ctx context.Context, v any) (*string, error) {
+			return ec.unmarshalOString2ᚖstring(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["app"] = arg4
 	return args, nil
 }
 
@@ -32583,7 +32613,7 @@ func (ec *executionContext) _Mutation_subscribePush(ctx context.Context, field g
 						return nil
 					}
 					return fc.Args["keys"].(any)
-				}(), fc.Args["userAgent"].(*string))
+				}(), fc.Args["userAgent"].(*string), fc.Args["app"].(*string))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.PushSubscription) graphql.Marshaler {
@@ -34775,6 +34805,36 @@ func (ec *executionContext) _Notification_id(ctx context.Context, field graphql.
 }
 func (ec *executionContext) fieldContext_Notification_id(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("Notification", field, false, false, "UUID")
+}
+
+func (ec *executionContext) _Notification_entityType(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalNString2string(nil, field.Selections, obj.EntityType)
+		if scalar != nil && scalar != graphql.Null {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Notification_entityType(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.EntityType, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Notification_entityType(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Notification", field, false, false, "String")
 }
 
 func (ec *executionContext) _Notification_type(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
@@ -40341,6 +40401,36 @@ func (ec *executionContext) _PushSubscription_userAgent(ctx context.Context, fie
 	)
 }
 func (ec *executionContext) fieldContext_PushSubscription_userAgent(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PushSubscription", field, false, false, "String")
+}
+
+func (ec *executionContext) _PushSubscription_app(ctx context.Context, field graphql.CollectedField, obj *model.PushSubscription) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalOString2ᚖstring(nil, field.Selections, obj.App)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PushSubscription_app(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.App, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_PushSubscription_app(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("PushSubscription", field, false, false, "String")
 }
 
@@ -53487,6 +53577,13 @@ func (ec *executionContext) _Node(ctx context.Context, sel ast.SelectionSet, obj
 			return graphql.Null
 		}
 		return ec._Post(ctx, sel, obj)
+	case model.Notification:
+		return ec._Notification(ctx, sel, &obj)
+	case *model.Notification:
+		if obj == nil {
+			return graphql.Null
+		}
+		return ec._Notification(ctx, sel, obj)
 	case model.Member:
 		return ec._Member(ctx, sel, &obj)
 	case *model.Member:
@@ -59292,7 +59389,7 @@ func (ec *executionContext) _NodeEdge(ctx context.Context, sel ast.SelectionSet,
 	return out
 }
 
-var notificationImplementors = []string{"Notification"}
+var notificationImplementors = []string{"Notification", "Node"}
 
 func (ec *executionContext) _Notification(ctx context.Context, sel ast.SelectionSet, obj *model.Notification) graphql.Marshaler {
 	fields := graphql.CollectFields(ec.OperationContext, sel, notificationImplementors)
@@ -59305,6 +59402,11 @@ func (ec *executionContext) _Notification(ctx context.Context, sel ast.Selection
 			out.Values[i] = graphql.MarshalString("Notification")
 		case "id":
 			out.Values[i] = ec._Notification_id(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "entityType":
+			out.Values[i] = ec._Notification_entityType(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -61068,6 +61170,11 @@ func (ec *executionContext) _PushSubscription(ctx context.Context, sel ast.Selec
 			}
 		case "userAgent":
 			out.Values[i] = ec._PushSubscription_userAgent(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "app":
+			out.Values[i] = ec._PushSubscription_app(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
