@@ -246,10 +246,11 @@ A classic sync that continues from its delivery record (below) builds the state 
 - a group's new name, avatar, member or power level;
 - an actor's new display name, or a new, removed or deleted avatar, which marks every room that shows the actor;
 - an actor's parking, which marks, in the statement that drops its roles, the rooms where it held them and the rooms its bans name, and its restore, which marks the rooms where its bans show it again;
+- an actor's erasure, which marks every room whose messages from it it blanks, also rooms it left, since a blanked message counts as unread no more;
 - a guest's upgrade to a user, which marks the rooms where the user then holds a role;
 - the reader's own tags and `m.marked_unread` flag on a room.
 
-A `message` row never changes its `tx` (`trg_message_identity`), so a change to a stored message reaches a client that holds it only through a new row, such as an edit or a redaction. An actor's erasure adds none: as with Synapse's erasure, which sends nothing, a client that already holds the actor's messages keeps its copy, and every later read gets the blanked bodies. A migration that changes what the rules grant in these rooms marks the rooms it affects in its own transaction.
+A `message` row never changes its `tx` (`trg_message_identity`), so a change to a stored message reaches a client that holds it only through a new row, such as an edit or a redaction. An actor's erasure adds none: as with Synapse's erasure, which sends nothing, a client that already holds the actor's messages keeps its copy, and every later read gets the blanked bodies. Its mark brings the rooms' new unread counts. A migration that changes what the rules grant in these rooms marks the rooms it affects in its own transaction.
 
 A membership change needs no mark, since it writes a member event. A mark wakes no sync. A full read runs for an initial sync, a classic `full_state=true`, a reconnect and a position whose delivery record does not match.
 
@@ -259,6 +260,8 @@ A sliding sync that continues from its delivery record keeps rooms in the same w
 - It may keep any of the reader's direct and group rooms, also one the connection was never sent, and lists each kept room by its activity (`bump_stamp`). The read that finds the reader's rooms returns that activity too, so the delivery record holds none, and a poll that delivers a message leaves the record as it was.
 - It reads a kept room again when a window selects it and the connection does not hold it as that window renders it: a window that newly shows the room, a deeper timeline, other required state, or a change in whether the account data or typing extension covers it. The record keeps a digest of each room's timeline limit, required state and those two extensions for this.
 - A room outside every window keeps only its state keys in the record, not its depth or peers. It is kept while it stays out and read when a window shows it.
+
+A room it reads again is always sent, with its unread counts and summary, since those can change without a new event: an erasure, the reader's own receipt, or a member's new name. The delivery record holds no copy of them.
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 

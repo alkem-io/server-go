@@ -259,9 +259,10 @@ func (t *transaction) scrubActorMessageBodies(ctx context.Context, ids []uuid.UU
 	if err != nil || len(messages) == 0 {
 		return err
 	}
-	keys := make([]uuid.UUID, len(messages))
+	keys, rooms := make([]uuid.UUID, len(messages)), make(map[uuid.UUID]struct{})
 	versions, scrubbed := make([]string, len(messages)), make([][]byte, len(messages))
 	for i, message := range messages {
+		rooms[message.ScopeID] = struct{}{}
 		payload, err := json.Marshal(struct {
 			Refs json.RawMessage `json:"refs"`
 		}{Refs: message.Refs})
@@ -271,7 +272,12 @@ func (t *transaction) scrubActorMessageBodies(ctx context.Context, ids []uuid.UU
 		keys[i], versions[i], scrubbed[i] = message.ID, message.Version, payload
 	}
 	count, err := t.q.ScrubActorMessageBody(ctx, sqlc.ScrubActorMessageBodyParams{Ids: keys, Versions: versions, Scrubbed: scrubbed, Actors: ids})
-	return lifecycleRowsChanged(count, len(messages), err)
+	if err := lifecycleRowsChanged(count, len(messages), err); err != nil {
+		return err
+	}
+	// The rooms the blanked rows are in, left ones too: a blanked message counts as unread no more, so their counts change
+	// (#325). A client keeps a body it already holds, as with Synapse's erasure.
+	return t.q.MarkRoomChanges(ctx, slices.Collect(maps.Keys(rooms)))
 }
 
 func (t *transaction) scrubActorAuditEntries(ctx context.Context, ids []uuid.UUID) error {

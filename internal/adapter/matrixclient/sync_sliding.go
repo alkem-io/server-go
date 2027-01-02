@@ -335,7 +335,8 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 		if account := selection.request.Extensions["account_data"]; !account.Enabled || !selection.includes(account, room.ID, s.IDs) {
 			room.TagData, room.MarkedUnread = nil, nil
 		}
-		roomView, err := s.room(sess, room, page.RoomFacts, selection.selected[room.ID], delivery, typists[room.ID], aux)
+		reread := page.Reread != nil // a continuing read renders only the rooms it read again
+		roomView, err := s.room(sess, room, page.RoomFacts, selection.selected[room.ID], delivery, typists[room.ID], aux, reread)
 		if err != nil {
 			return nil, nil, typistsUntil, false, err
 		}
@@ -402,7 +403,7 @@ func (s *slidingRoutes) wireLists(windows map[string]app.SyncListWindow) map[str
 }
 
 func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts *app.SyncRoomFacts,
-	cfg slidingRoomConfig, delivery *syncDelivery, typing json.RawMessage, aux slidingAuxiliary,
+	cfg slidingRoomConfig, delivery *syncDelivery, typing json.RawMessage, aux slidingAuxiliary, reread bool,
 ) (map[string]any, error) {
 	state, err := s.joinedState(sess.ActorID, room, facts)
 	if err != nil {
@@ -426,7 +427,9 @@ func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts 
 	if err != nil {
 		return nil, err
 	}
-	if seen && len(changed) == 0 && len(timeline) == 0 && len(room.Markers) == 0 {
+	// A room read again had a row or a mark after the position. Its unread counts or summary may have changed without a
+	// new event (an erasure, the reader's own receipt, a hero's new name), so it is sent with them; the record holds none.
+	if seen && !reread && len(changed)+len(timeline)+len(room.Markers) == 0 {
 		return nil, nil
 	}
 	out := map[string]any{

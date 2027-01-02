@@ -1,11 +1,21 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
@@ -84,8 +94,9 @@ func TestRoomChangeMarks(t *testing.T) {
 
 // A direct or group room shows an actor without a role too: a ban outlives the banned member's credential. So a
 // continuing sync reads the room again after the banned actor's rename, new avatar, parking and restore (#325, #22);
-// another room is kept. An erasure blanks a departed member's rows without a new one: as with Synapse's erasure, a client
-// that holds them keeps its copy, so a continuing sync sends nothing for the room, and every later read gets the blank.
+// another room is kept. An erasure blanks a departed member's rows without a new one, so a blanked message counts as
+// unread no more: a continuing sliding sync sends the room with its new count and no old event, as with Synapse's erasure
+// a client keeps a body it holds, and every later read gets the blank.
 func TestRoomChangeMarksReachActorsWithoutARole(t *testing.T) {
 	p := newProducerFixture(t)
 	ctx := t.Context()
@@ -152,9 +163,47 @@ func TestRoomChangeMarksReachActorsWithoutARole(t *testing.T) {
  FROM attribute_type t WHERE t.namespace='native' AND t.name='text' AND t.kind='message'`, left, departed)
 	require.NoError(t, err)
 	member(left, departed, "leave", 2)
-	require.False(t, continuing(t, left, func() {
-		require.NoError(t, p.svc.ActorLifecycle.Park(p.as(p.admin), departed, app.ParkActorRequest{Mode: app.ParkScrub}))
-	})[left], "the scrub adds no row, so the continuing sync sends nothing for the room")
+	var system uuid.UUID
+	require.NoError(t, p.pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1`).Scan(&system))
+	ids := matrixclient.MatrixIDs{Server: "marks.test", System: system}
+	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	store := p.store.WithNativeRoster(postgres.ReadNativeRosterHolders)
+	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens, Logger: zap.NewNop(),
+		MaxRequestBytes: 65536, RoomTags: store, Preferences: store, Deliveries: store, Presence: store, MaxTimeout: 30 * time.Second}
+	router := chi.NewRouter()
+	router.Route("/_matrix/client", func(r chi.Router) { routes.Sliding(r, store, nil, nil) })
+	identity := app.MessageIdentity{DeviceID: "marks-device", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession}
+	session := matrixclient.WithSession(app.WithMessageIdentity(p.as(viewer), identity),
+		matrixclient.Session{ActorID: viewer, DeviceID: identity.DeviceID, Authority: identity.Authority})
+	type slidingRoom struct {
+		Notifications *int `json:"notification_count"`
+		Timeline      []json.RawMessage
+	}
+	sliding := func(pos string) (string, map[string]slidingRoom) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(session, http.MethodPost,
+			"/_matrix/client/unstable/org.matrix.simplified_msc3575/sync?pos="+url.QueryEscape(pos),
+			strings.NewReader(`{"conn_id":"marks","lists":{"all":{"ranges":[[0,9]],"timeline_limit":1,"required_state":[["m.room.name",""]]}}}`)))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var out struct {
+			Pos   string
+			Rooms map[string]slidingRoom
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		return out.Pos, out.Rooms
+	}
+	pos, rooms := sliding("")
+	require.NotNil(t, rooms[ids.Room(left)].Notifications)
+	require.Equal(t, 1, *rooms[ids.Room(left)].Notifications, "the departed member's text is unread")
+	require.NoError(t, p.svc.ActorLifecycle.Park(p.as(p.admin), departed, app.ParkActorRequest{Mode: app.ParkScrub}))
+	_, rooms = sliding(pos)
+	require.Contains(t, rooms, ids.Room(left), "the continuing sync sends the room whose unread count the erasure changed")
+	require.NotNil(t, rooms[ids.Room(left)].Notifications)
+	require.Zero(t, *rooms[ids.Room(left)].Notifications, "a blanked message counts as unread no more")
+	require.Empty(t, rooms[ids.Room(left)].Timeline, "no old event is sent again")
+	require.NotContains(t, rooms, ids.Room(unrelated), "a room the erasure does not concern is kept")
 	var bodies int64
 	require.NoError(t, p.pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE sender_id=$1 AND payload-ARRAY['refs']<>'{}'`,
 		departed).Scan(&bodies))
