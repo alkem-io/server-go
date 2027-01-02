@@ -88,10 +88,8 @@ var (
 
 	// --- durability ---------------------------------------------------
 	//
-	// These make the DEGRADED window visible before anyone is disconnected. Without
-	// them a document failing every flush looks identical to a healthy one until
-	// escalation kicks its members off, and the first thing an operator learns is
-	// that users were dropped.
+	// These make the DEGRADED window visible. Without them a document failing
+	// every flush looks identical to a healthy one.
 
 	// UndurableFlushFailures is the current consecutive-failure count; 0 when
 	// persisting normally. A gauge, not a counter: the question is "is anything
@@ -112,21 +110,6 @@ var (
 		Name: "collaboration_undurable_seconds",
 		Help: "Seconds the WORST currently-failing document has been accepting edits it cannot persist (0 when all durable).",
 	})
-	// DurabilityEscalationsTotal counts rooms torn down after repeated persist
-	// failures, DISCARDING their unsaved edits. Any non-zero value is data loss,
-	// which is why it is its own counter rather than another "error" label on
-	// SnapshotsTotal.
-	DurabilityEscalationsTotal = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "collaboration_durability_escalations_total",
-		Help: "Rooms closed after repeated persist failures, discarding unsaved edits.",
-	})
-	// EscalationUndurableSeconds records how long each escalated document had been
-	// failing, so the size of the loss window is visible after the fact.
-	EscalationUndurableSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name:    "collaboration_escalation_undurable_seconds",
-		Help:    "How long an escalated document had been undurable before its edits were discarded.",
-		Buckets: prometheus.ExponentialBuckets(1, 2, 10),
-	})
 )
 
 // InitMetrics registers the service collectors on the dedicated registry,
@@ -142,8 +125,6 @@ func InitMetrics() {
 			UndurableFlushFailures,
 			UndurableDocuments,
 			UndurableSeconds,
-			DurabilityEscalationsTotal,
-			EscalationUndurableSeconds,
 			FanoutTotal,
 			FanoutLagSeconds,
 			ContributingActors,
@@ -172,17 +153,16 @@ func (PrometheusMetrics) RoomOpened() { RoomsActive.Inc() }
 // tracking for the document.
 //
 // The registry drop belongs HERE, at the lifecycle owner, not on the durability
-// paths. DocumentDurabilityRestored and DocumentEscalated each remove an entry,
-// but a room can end without reaching either: an owner delete arriving after a
-// failed flush tears down with no flush at all, and an empty room with
-// SaveDebounce<=0 accepts the loss and releases. Those documents would stay in
-// the registry forever, holding collaboration_undurable_documents and the worst
-// gauges at a value no live room owns.
+// path. DocumentDurabilityRestored removes an entry, but a room can end without
+// reaching it: an owner delete arriving after a failed flush tears down with no
+// flush at all, and an empty room with SaveDebounce<=0 accepts the loss and
+// releases. Those documents would stay in the registry forever, holding
+// collaboration_undurable_documents and the worst gauges at a value no live room
+// owns.
 //
-// This is NOT "restored" — nothing was persisted, and the escalation counter
-// remains the only data-loss signal. It is "no longer accepting edits", which is
-// what the gauge measures. Removing an id that is not present is a no-op, so an
-// escalation followed by this teardown removes twice, harmlessly.
+// This is NOT "restored" — nothing was persisted. It is "no longer accepting
+// edits", which is what the gauge measures. Removing an id that is not present
+// is a no-op.
 func (PrometheusMetrics) RoomClosed(doc string) {
 	RoomsActive.Dec()
 	undurableMu.Lock()
@@ -216,7 +196,7 @@ func (PrometheusMetrics) SnapshotFailed() { SnapshotsTotal.WithLabelValues("erro
 // blindness these signals exist to remove.
 //
 // The map is bounded by the number of documents currently undurable, not by the
-// number that ever existed: entries are removed on recovery and on escalation.
+// number that ever existed: entries are removed on recovery and on room close.
 var (
 	undurableMu   sync.Mutex
 	undurableDocs = map[string]undurableEntry{}
@@ -251,11 +231,9 @@ func publishUndurableLocked() {
 // consecutive flushes have failed and how long the document has been accepting
 // edits it cannot persist.
 //
-// These are the signals that make the state visible BEFORE anyone is
-// disconnected. Without them a document failing every flush
-// looks identical to a healthy one until escalation kicks its members off, and
-// the first thing an operator learns is that users were dropped. Gauges rather
-// than counters: the question is "is anything undurable right now, and for how
+// These are the signals that make the state visible. Without them a document
+// failing every flush looks identical to a healthy one. Gauges rather than
+// counters: the question is "is anything undurable right now, and for how
 // long", which a monotonically increasing counter cannot answer.
 func (PrometheusMetrics) DocumentUndurable(doc string, consecutive int, since time.Duration) {
 	undurableMu.Lock()
@@ -269,22 +247,6 @@ func (PrometheusMetrics) DocumentUndurable(doc string, consecutive int, since ti
 // zeroing a live alarm because an unrelated room recovered is the bug this
 // registry exists to prevent.
 func (PrometheusMetrics) DocumentDurabilityRestored(doc string) {
-	undurableMu.Lock()
-	defer undurableMu.Unlock()
-	delete(undurableDocs, doc)
-	publishUndurableLocked()
-}
-
-// DocumentEscalated counts a room torn down for repeated persist failures,
-// recording how long it had been undurable. This is the DATA LOSS signal — the
-// unsaved edits were discarded — so it is deliberately its own counter rather
-// than another "error" label on SnapshotsTotal.
-func (PrometheusMetrics) DocumentEscalated(doc string, undurableFor time.Duration) {
-	DurabilityEscalationsTotal.Inc()
-	EscalationUndurableSeconds.Observe(undurableFor.Seconds())
-	// The room is gone, so this document is no longer undurable — it is lost. Drop
-	// it from the set and republish, WITHOUT zeroing gauges another still-failing
-	// document may own.
 	undurableMu.Lock()
 	defer undurableMu.Unlock()
 	delete(undurableDocs, doc)

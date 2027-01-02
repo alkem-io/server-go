@@ -26,7 +26,6 @@ import (
 //	graceful shutdown ................. FLUSH
 //	idle release with unsaved changes . FLUSH
 //	generation invalidation ........... NO FLUSH
-//	escalation after write failure .... NO FLUSH   (not yet implemented)
 //	panic on the processing path ...... NO FLUSH   (OBS-1, already ratcheted)
 //
 // The "no flush" half is the half worth defending: a poisoned or half-mutated
@@ -209,7 +208,6 @@ func TestFailedFinalFlushDoesNotDestroyTheUnsavedEdits(t *testing.T) {
 			SendBuffer:   16,
 			SaveDebounce: 5 * time.Millisecond, // a retry is possible
 			IdleTimeout:  time.Hour,
-			Limits:       Limits{FlushFailureThreshold: 50}, // do not escalate during this test
 		}, NopMetrics{}, zap.NewNop())
 	if err != nil {
 		t.Fatalf("newRoom: %v", err)

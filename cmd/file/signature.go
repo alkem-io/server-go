@@ -18,9 +18,6 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-// maxSigningPDF is the gateway's PDF limit (docs/trust-gateway-api.md:39), its HTTP handler's, which the in-process start passes by.
-const maxSigningPDF = 20 << 20
-
 // signatureRoutes are core's two signing calls, made only after their intents' checks and served as the one system actor;
 // without a signer both answer 503.
 func signatureRoutes(internal chi.Router, h *legacyHandler, pdfs *app.DocumentPDFService, signer *alkemio.Signer) {
@@ -73,12 +70,9 @@ func (h *legacyHandler) startSigning(ctx context.Context, pdfs *app.DocumentPDFS
 		return journey, err
 	}
 	defer func() { _ = rendered.Close() }()
-	pdf, err := io.ReadAll(io.LimitReader(rendered, maxSigningPDF+1))
+	pdf, err := io.ReadAll(rendered)
 	if err != nil {
 		return journey, err
-	}
-	if len(pdf) > maxSigningPDF {
-		return journey, &app.ValidationError{Message: "Signing supports PDFs of at most 20 MiB", Cause: app.ErrValidation}
 	}
 	if stored {
 		if err := checkStoredSigningPDF(ctx, pdf); err != nil {

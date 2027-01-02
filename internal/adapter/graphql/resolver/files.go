@@ -89,11 +89,12 @@ func (r *queryResolver) Files(ctx context.Context, resource uuid.UUID, includeSu
 	var faces app.BootDocument
 	err := r.Svc.Boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
 		var err error
-		page, err = r.Svc.FileStorage.Files(ctx, resource, includeSubspaces != nil && *includeSubspaces, firstOr(first), after)
+		operation, files := graphql.GetOperationContext(ctx), connectionNodes(ctx)
+		total := selectsField(operation, "totalCount", graphql.GetFieldContext(ctx).Field.Selections)
+		page, err = r.Svc.FileStorage.Files(ctx, resource, includeSubspaces != nil && *includeSubspaces, total, firstOr(first), after)
 		if err != nil {
 			return err
 		}
-		operation, files := graphql.GetOperationContext(ctx), connectionNodes(ctx)
 		folders, uploaders := selectedChildren(operation, files, "folder"), selectedChildren(operation, files, "uploadedBy")
 		var actors, items []uuid.UUID
 		for _, file := range page.Files {

@@ -18,6 +18,7 @@ import (
 
 type Config struct {
 	Logging         logging.Settings
+	Unknown         *UnknownSettings // deployment keys Core does not read: ignored, logged once at start
 	Policy          CorePolicy
 	Server          Server
 	DB              DB

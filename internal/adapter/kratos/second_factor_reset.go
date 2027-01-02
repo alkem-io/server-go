@@ -23,7 +23,7 @@ import (
 // anonymized production copy holds no passwordless WebAuthn key. A WebAuthn credential without a key, the schema's
 // e-mail identifier entry, holds no factor and stays.
 func (c *Client) RemoveSecondFactors(ctx context.Context, id uuid.UUID) ([]identity.SecondFactorCredential, error) {
-	raw, err := c.resetAdmin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
+	raw, _, err := c.admin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, nil
 	}
@@ -52,7 +52,7 @@ func (c *Client) RemoveSecondFactors(ctx context.Context, id uuid.UUID) ([]ident
 		return nil, nil
 	}
 	body, _ := json.Marshal(patch)
-	if _, err := c.resetAdmin(ctx, http.MethodPatch, "/"+id.String(), body); err != nil {
+	if _, _, err := c.admin(ctx, http.MethodPatch, "/"+id.String(), body); err != nil {
 		return nil, err
 	}
 	return removed, nil
@@ -84,7 +84,7 @@ type resetPasswordIdentity struct {
 }
 
 func (c *Client) readResetPassword(ctx context.Context, id uuid.UUID) (*resetPasswordIdentity, error) {
-	raw, err := c.resetAdmin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=password", nil)
+	raw, _, err := c.admin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=password", nil)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, nil
 	}
@@ -119,7 +119,7 @@ func (c *Client) ReplaceResetPassword(ctx context.Context, id uuid.UUID) (bool, 
 			"password": base64.RawURLEncoding.EncodeToString(secret[:]),
 		}}},
 	})
-	if _, err := c.resetAdmin(ctx, http.MethodPut, "/"+id.String(), body); err != nil {
+	if _, _, err := c.admin(ctx, http.MethodPut, "/"+id.String(), body); err != nil {
 		return false, nil, err
 	}
 	// The PUT response has a zero credential update time. Read the stored time.
@@ -128,11 +128,4 @@ func (c *Client) ReplaceResetPassword(ctx context.Context, id uuid.UUID) (bool, 
 		return true, nil, err
 	}
 	return true, &after.Credentials.Password.UpdatedAt, nil
-}
-
-func (c *Client) resetAdmin(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	raw, _, err := c.admin(ctx, method, path, body)
-	return raw, err
 }

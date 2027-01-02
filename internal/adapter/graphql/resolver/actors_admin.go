@@ -21,7 +21,7 @@ func (r *queryResolver) Actors(ctx context.Context, filter *model.ActorFilter, f
 	if filter != nil && filter.Ids != nil {
 		return nil, domain.ErrInvalid // ids belong to the ordinary actor read
 	}
-	f := app.ActorAdminFilter{}
+	f := app.ActorAdminFilter{Total: selectsField(graphql.GetOperationContext(ctx), "totalCount", graphql.GetFieldContext(ctx).Field.Selections)}
 	if filter != nil {
 		f.Types = make([]app.AuthorizationEntityType, len(filter.Types))
 		for i, entityType := range filter.Types {
@@ -48,7 +48,7 @@ func (r *queryResolver) Actors(ctx context.Context, filter *model.ActorFilter, f
 		Edges:    []model.ActorEdge{},
 		PageInfo: &model.PageInfo{HasNextPage: page.HasNext, HasPreviousPage: page.HasPrevious},
 	}
-	result.TotalCount = &page.TotalCount // exact under the filters, whatever the cursor
+	result.TotalCount = &page.TotalCount // exact under the filters, whatever the cursor, when selected
 	for _, row := range page.Rows {
 		node, err := actorAdminNode(row, page.Headers)
 		if err != nil {

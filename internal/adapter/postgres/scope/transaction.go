@@ -41,8 +41,8 @@ func run(ctx context.Context, source interface {
 	if err != nil {
 		return err
 	}
-	defer rollback(ctx, tx)
 	held := &transaction{tx: tx, deadline: deadline, binding: &binding{}}
+	defer held.rollback(ctx)
 	defer func() { held.closed = true }()
 	callbackErr := fn(context.WithValue(ctx, transactionContextKey{}, true), held)
 	if held.binding.failure != nil {
@@ -60,10 +60,14 @@ func run(ctx context.Context, source interface {
 	}
 	return nil
 }
-func rollback(ctx context.Context, tx pgx.Tx) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+
+// rollback outlives a cancelled request but not the transaction's own deadline, DB_TRANSACTION_TIMEOUT (the operator's
+// measured bound): the server ends the session at that bound anyway (transaction_timeout), and a rollback that fails
+// there makes pgx close the connection, so a stalled backend holds neither the connection nor the caller past it.
+func (t *transaction) rollback(ctx context.Context) {
+	ctx, cancel := t.context(context.WithoutCancel(ctx))
 	defer cancel()
-	_ = tx.Rollback(cleanup)
+	_ = t.tx.Rollback(ctx)
 }
 func (t *transaction) context(ctx context.Context) (context.Context, context.CancelFunc) {
 	if t.deadline.IsZero() {

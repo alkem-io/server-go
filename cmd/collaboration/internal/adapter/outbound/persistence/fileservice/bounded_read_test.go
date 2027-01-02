@@ -33,8 +33,8 @@ func TestAnOversizeCheckpointIsRefusedNotBuffered(t *testing.T) {
 	if !errors.Is(err, persistence.ErrCorrupt) {
 		t.Fatalf("error = %v, want ErrCorrupt so the caller does not treat it as an empty document", err)
 	}
-	if !strings.Contains(err.Error(), "1024-byte") {
-		t.Fatalf("error = %v, want it to name the limit", err)
+	if !strings.Contains(err.Error(), "MAX_DOC_BYTES 1024") {
+		t.Fatalf("error = %v, want it to name the limit and its value", err)
 	}
 }
 

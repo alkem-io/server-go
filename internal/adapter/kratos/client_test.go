@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,14 +223,37 @@ func TestSecondFactorWaysReadsOnlyKeyMetadataAndKeepsCountBounded(t *testing.T) 
 			require.Equal(t, tc.want, count)
 		})
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
+}
+
+// Kratos answers are read whole: a page of 250 identities above the 1 MiB once read, and a native login reply above it.
+func TestKratosAnswersAboveOneMiBAreReadWhole(t *testing.T) {
+	t.Parallel()
+	padding := strings.Repeat("n", 5000)
+	ids, rows := make([]uuid.UUID, 250), make([]map[string]any, 250)
+	for i := range ids {
+		ids[i] = uuid.New()
+		rows[i] = map[string]any{"id": ids[i], "traits": map[string]any{"name": map[string]string{"first": padding}}}
+	}
+	page, err := json.Marshal(rows)
+	require.NoError(t, err)
+	require.Greater(t, len(page), 1<<20)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/admin/identities" {
+			_, _ = fmt.Fprintf(w, `{"id":%q,"session":{"identity":{"id":%q}},"ui":%q}`, ids[0], ids[1], strings.Repeat("p", 1<<20))
+			return
+		}
+		_, _ = w.Write(page)
 	}))
 	t.Cleanup(server.Close)
-	start := time.Now()
-	_, err := kratos.NewClient(server.URL, server.URL).SecondFactorWays(t.Context(), id)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.InDelta(t, 5, time.Since(start).Seconds(), 1)
+	client := kratos.NewClient(server.URL, server.URL)
+	listed, _, err := client.ListIdentities(t.Context(), "", 250)
+	require.NoError(t, err)
+	require.Len(t, listed, 250)
+	require.Equal(t, ids[249], listed[249].ID)
+	actor, status, err := client.NativePasswordLogin(t.Context(), "a@example.test", "secret")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, ids[1], actor)
 }
 
 // certificate is a synthetic signing certificate whose subject carries serial, if any.

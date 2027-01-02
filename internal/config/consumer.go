@@ -17,6 +17,7 @@ func LoadCore() (*Config, error) {
 	if err != nil {
 		return nil, logging.Diagnostic("validate Core settings").Annotate(err)
 	}
+	cfg.Unknown = inputs.UnknownSettings()
 	if err := ValidatePublicOrigin(cfg.Identity.PublicBaseURL); err != nil {
 		return nil, err
 	}
@@ -84,7 +85,7 @@ func consumerBackoff(value string) ([]time.Duration, error) {
 func matrixConfigurationPresent(inputs *Inputs) bool {
 	for _, key := range []string{
 		"MATRIX_SERVER_NAME", "MATRIX_HOMESERVER_URL", "MATRIX_MAX_REQUEST_BYTES",
-		"MATRIX_SYNC_TOKEN_KEY", "MATRIX_SYNC_MAX_WAIT", "MATRIX_SYNC_POLL", "MATRIX_SYNC_TYPING_HORIZON",
+		"MATRIX_SYNC_TOKEN_KEY", "MATRIX_SYNC_MAX_WAIT",
 		"MATRIX_LIVEKIT_SERVICE_URL", "MATRIX_TURN_SHARED_SECRET",
 	} {
 		if inputs.Get(key) != "" {

@@ -34,6 +34,7 @@ func (d *deadlines) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 	bucket, actor, preview := uuid.New(), uuid.New(), uuid.New()
 	hash := strings.Repeat("a", 64)
+	large := strings.Repeat("m", 9<<20) // above the 8 MiB once refused: the bucket's own rules bound the file
 	var replaced bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -46,8 +47,8 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 			for _, field := range [][2]string{
 				{"displayName", "collaboration-preview.md"}, {"storageBucketId", bucket.String()},
 				{"createdBy", actor.String()}, {"temporaryLocation", "true"},
-				{"allowedMimeTypes", "text/plain"}, {"maxFileSize", "8388608"}, {"skipImageProcessing", "true"},
-				{"file", "markdown"},
+				{"allowedMimeTypes", "text/plain"}, {"maxFileSize", "0"}, {"skipImageProcessing", "true"},
+				{"file", large},
 			} {
 				part, err := form.NextPart()
 				if err != nil {
@@ -63,13 +64,13 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 			_, _ = io.WriteString(w, `{"id":"`+preview.String()+`"}`)
 		case "PUT /internal/file/" + preview.String() + "/content":
 			raw, err := io.ReadAll(r.Body)
-			if err != nil || string(raw) != "revised" {
+			if err != nil || string(raw) != large {
 				t.Errorf("replacement %q: %v", raw, err)
 			}
 			replaced = true
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /internal/file/" + preview.String() + "/meta":
-			_, _ = io.WriteString(w, `{"id":"`+preview.String()+`","storageBucketId":"`+bucket.String()+`","externalID":"`+hash+`","mimeType":"text/plain","size":7}`)
+			_, _ = io.WriteString(w, `{"id":"`+preview.String()+`","storageBucketId":"`+bucket.String()+`","displayName":"`+strings.Repeat("n", 20<<10)+`","externalID":"`+hash+`","mimeType":"text/plain","size":7}`) // a reply above the 16 KiB once cut
 		case "GET /internal/blob/" + hash + "/content":
 			if r.URL.RawQuery != "" {
 				w.Header().Set("Content-Type", "image/jpeg") // a BMP's cached copy is a JPEG
@@ -86,10 +87,10 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 	client.Transport = sent
 	files, err := NewPreviewFiles(Config{BaseURL: server.URL, Actor: actor, HTTPClient: client})
 	require.NoError(t, err)
-	id, err := files.CreatePreview(t.Context(), bucket, "text/plain", []byte("markdown"))
+	id, err := files.CreatePreview(t.Context(), bucket, "text/plain", []byte(large))
 	require.NoError(t, err)
 	require.Equal(t, preview, id)
-	require.NoError(t, files.ReplacePreview(t.Context(), id, "text/plain", []byte("revised")))
+	require.NoError(t, files.ReplacePreview(t.Context(), id, "text/plain", []byte(large)))
 	row, err := files.LookupPreviewAsset(t.Context(), id)
 	require.NoError(t, err)
 	require.Equal(t, bucket, row.BucketID)

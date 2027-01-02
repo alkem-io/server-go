@@ -3,6 +3,7 @@ package wopi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -22,14 +23,33 @@ type previewRequest struct {
 	onlyMissing    bool
 }
 
+// dispatchPreviews holds every refresh until a renderer takes it, oldest first: none is refused or dropped, and no lock is
+// needed because this goroutine alone owns the pending ids. It closes stopped when ctx ends.
+func dispatchPreviews(ctx context.Context, in <-chan previewRequest, out chan<- previewRequest, stopped chan<- struct{}) {
+	defer close(stopped)
+	var pending []previewRequest
+	for {
+		var send chan<- previewRequest // nil, never ready, while nothing is pending
+		var next previewRequest
+		if len(pending) > 0 {
+			send, next = out, pending[0]
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case request := <-in:
+			pending = append(pending, request)
+		case send <- next:
+			pending = pending[1:]
+		}
+	}
+}
+
 // SchedulePreview accepts work IDs from trusted callers. Preview reads use the ordinary file route.
-func (s *Service) SchedulePreview(document, file uuid.UUID) bool {
+func (s *Service) SchedulePreview(document, file uuid.UUID) {
 	select {
 	case s.previews <- previewRequest{document: document, file: file}:
-		return true
-	default:
-		s.logger.Warn("Office preview refresh queue is full", zap.Stringer("document_id", document), zap.Stringer("file_id", file))
-		return false
+	case <-s.stopped:
 	}
 }
 
@@ -39,10 +59,7 @@ func (s *Service) SchedulePreviewRequest(w http.ResponseWriter, r *http.Request)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if !s.SchedulePreview(document, uuid.Nil) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
+	s.SchedulePreview(document, uuid.Nil)
 	w.WriteHeader(http.StatusAccepted)
 }
 
@@ -70,9 +87,23 @@ func previewRefresher(previews *app.OfficePreviewService, renderer *collabora.Th
 		return renderer.Render(ctx, extension, source)
 	}
 	return func(ctx context.Context, request previewRequest) error {
-		run, cancel := context.WithTimeout(ctx, time.Minute)
+		return previews.Refresh(ctx, request.document, request.file, request.onlyMissing, render)
+	}
+}
+
+// boundedRefresh ends one refresh, its render included, at bound, and so frees the renderer a Collabora that never answers
+// would hold. bound is app.BlobObjectTimeout, the bound of one object's copy or fetch: the maintainer's decision
+// (2027-01-02) for the Office preview render. The refresh then fails like any failed render: the previous preview stays, and
+// the next save or the recovery sweep draws it again.
+func boundedRefresh(refresh func(context.Context, previewRequest) error, bound time.Duration) func(context.Context, previewRequest) error {
+	return func(ctx context.Context, request previewRequest) error {
+		bounded, cancel := context.WithTimeout(ctx, bound)
 		defer cancel()
-		return previews.Refresh(run, request.document, request.file, request.onlyMissing, render)
+		err := refresh(bounded, request)
+		if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("the render ended at its bound of %s (app.BlobObjectTimeout): %w", bound, err)
+		}
+		return err
 	}
 }
 

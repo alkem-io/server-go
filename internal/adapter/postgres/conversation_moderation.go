@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -111,7 +112,8 @@ func (s *BoundStore) inviteConversationParticipant(ctx context.Context, in app.C
 		return nil
 	}
 	if !direct && member.Members >= app.MaxConversationMembers {
-		return domain.ErrInvalid
+		return &app.ValidationError{Message: fmt.Sprintf("group is full: %d people, maximum is %d", member.Members, app.MaxConversationMembers),
+			Cause: domain.ErrInvalid}
 	}
 	role := sqlc.AuthzRelationMember
 	if direct {

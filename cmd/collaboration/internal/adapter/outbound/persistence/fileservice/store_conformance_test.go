@@ -769,3 +769,19 @@ func TestSaveCreatesTheFirstCheckpointForANewDocument(t *testing.T) {
 		t.Fatalf("recorded %d pointers, want exactly 1", res.recordCount())
 	}
 }
+
+// TestAnUncappedStoreSavesAndLoadsAnyCheckpoint: with no stored-size limit (MAX_DOC_BYTES=0) the store adds no cap of its
+// own. A checkpoint above 32 MiB saves and loads whole.
+func TestAnUncappedStoreSavesAndLoadsAnyCheckpoint(t *testing.T) {
+	store, _ := newStoreForTest(t)
+	doc := crdt.NewDoc("large", crdt.WithClientID(1))
+	doc.GetText("t").Insert(0, strings.Repeat("z", 33<<20), crdt.Object{})
+	update, err := crdt.EncodeStateAsUpdateV2(doc, nil)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	save(t, store, "large", update)
+	if loaded, err := store.LoadCheckpoint(context.Background(), "large"); err != nil || !bytes.Equal(loaded.Update, update) {
+		t.Fatalf("a %d-byte checkpoint did not load whole: %v", len(update), err)
+	}
+}

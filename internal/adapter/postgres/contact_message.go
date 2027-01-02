@@ -49,10 +49,12 @@ func (t contactMessageTx) InsertContactMessage(ctx context.Context, recipient, s
 	if err != nil {
 		return uuid.Nil, err
 	}
+	const windowMinutes, sendLimit = 60, 20
 	id, err := t.q.InsertContactMessage(ctx, sqlc.InsertContactMessageParams{Recipient: recipient, Sender: sender, Payload: owned[0],
-		WindowMinutes: 60, SendLimit: 20})
+		WindowMinutes: windowMinutes, SendLimit: sendLimit})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return id, app.ErrMessageSendLimit
+		return id, &app.MessageBudgetRefusal{Code: app.ErrMessageSendLimit.Code, Message: fmt.Sprintf(
+			"message send limit reached: %d or more messages sent in the last %d minutes, maximum is %d", sendLimit, windowMinutes, sendLimit)}
 	}
 	return id, mapErr(err)
 }

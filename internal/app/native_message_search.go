@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -61,8 +62,6 @@ type MessageSearchPage struct {
 
 func (s MessageSearch) Search(ctx context.Context, req MessageSearchQuery) (MessageSearchPage, error) {
 	var result MessageSearchPage
-	ctx, cancel := context.WithTimeout(ctx, searchDeadline)
-	defer cancel()
 	if s.Index == nil {
 		return result, domain.ErrUnavailable
 	}
@@ -87,7 +86,13 @@ func (s MessageSearch) Search(ctx context.Context, req MessageSearchQuery) (Mess
 	if len(rooms) == 0 {
 		return result, nil
 	}
-	result.Rooms = rooms
+	result.Rooms, result.Contexts, result.Profiles = rooms, map[uuid.UUID]RoomContextPage{}, map[uuid.UUID]SyncProfile{}
+	// The index answers a window of at most SearchRankLimit candidates after the cursor and no total (track_total_hits
+	// is off): a shorter window proves the candidates have ended, a full one only that more may follow, and whether a
+	// candidate is live (stored at the indexed revision, in a room the reader sees) only the database knows. So the page
+	// fills from window after window, each read after the last candidate of the one before, until a live hit beyond the
+	// page proves More or a short window ends the list. That scan position never leaves the request: the next page
+	// starts after the last served hit, so neither an empty page nor a refused event anchors a cursor.
 	for {
 		ranks, err := s.Index.RankMessages(ctx, req, rooms)
 		if err != nil || len(ranks) == 0 {
@@ -96,12 +101,9 @@ func (s MessageSearch) Search(ctx context.Context, req MessageSearchQuery) (Mess
 		err = s.Repo.WithReadScope(ctx, func(ctx context.Context) error {
 			return s.admit(ctx, req, ranks, &result)
 		})
-		if err != nil || len(ranks) < SearchRankLimit || len(result.Hits) != 0 {
-			result.More = result.More || len(ranks) == SearchRankLimit
+		if err != nil || result.More || len(ranks) < SearchRankLimit {
 			return result, err
 		}
-		// If every candidate is stale, advance inside this request without
-		// exposing an empty page or a cursor made from a refused event.
 		last := ranks[len(ranks)-1]
 		req.CursorTS, req.CursorID = last.OriginServerTS, last.ID
 	}
@@ -129,7 +131,7 @@ func (s MessageSearch) admit(ctx context.Context, req MessageSearchQuery, ranked
 			continue
 		}
 		page.Count++
-		if len(selected) == req.Limit {
+		if len(page.Hits) == req.Limit {
 			page.More = true
 			continue
 		}
@@ -139,14 +141,21 @@ func (s MessageSearch) admit(ctx context.Context, req MessageSearchQuery, ranked
 	if len(selected) == 0 {
 		return nil
 	}
-	if page.Contexts, err = s.Repo.SearchMessageContexts(ctx, selected, req.Before, req.After); err != nil || !req.WithProfiles {
+	// Each window's hits take their context and faces from the snapshot that admitted them.
+	contexts, err := s.Repo.SearchMessageContexts(ctx, selected, min(req.Before, contextLimit), min(req.After, contextLimit))
+	if err != nil {
 		return err
 	}
+	maps.Copy(page.Contexts, contexts)
+	if !req.WithProfiles {
+		return nil
+	}
 	var events []MessageView
-	for _, around := range page.Contexts {
+	for _, around := range contexts {
 		events = append(append(append(events, around.Event), around.Before...), around.After...)
 	}
-	page.Profiles, err = s.Profiles.Profiles(ctx, VerdictActor(ctx), timelineSenders(events))
+	profiles, err := s.Profiles.Profiles(ctx, VerdictActor(ctx), timelineSenders(events))
+	maps.Copy(page.Profiles, profiles)
 	return err
 }
 

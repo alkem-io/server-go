@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"slices"
@@ -24,7 +25,7 @@ import (
 // create ports file-service's streaming multipart create. The file may precede metadata. The verbatim flag applies when
 // staging begins, so a later contradictory value is rejected, matching document_handler.go.
 func (h *legacyHandler) create(w http.ResponseWriter, r *http.Request) {
-	body := newProgressReader(w, r.Body, h.maxUploadSize, h.stall)
+	body := newProgressReader(w, r.Body, math.MaxInt64, h.stall) // no body cap; a caller's maxFileSize field judges the staged size
 	defer func() { _ = body.Close() }()
 	r.Body = body
 	parts, err := r.MultipartReader()
@@ -100,13 +101,9 @@ func (h *legacyHandler) readLegacyUpload(ctx context.Context, parts *multipart.R
 }
 
 func legacyCreateField(fields map[string]string, key string, part io.Reader, staged, stagedSkip bool) error {
-	const maxField = 16 << 10
-	raw, err := io.ReadAll(io.LimitReader(part, maxField+1))
+	raw, err := io.ReadAll(part)
 	if err != nil {
 		return err
-	}
-	if len(raw) > maxField {
-		return fmt.Errorf("%s exceeds the 16 KiB field limit: %w", sanitizeLegacyField(key), domain.ErrInvalid)
 	}
 	value := string(raw)
 	switch key {
@@ -181,7 +178,7 @@ type legacyCopyRequest struct {
 
 func (h *legacyHandler) copy(w http.ResponseWriter, r *http.Request) {
 	var req legacyCopyRequest
-	if _, ok := decodeStrictJSON(w, r, &req, maxLegacyJSONRequestBytes); !ok {
+	if _, ok := decodeStrictJSON(w, r, &req); !ok {
 		return
 	}
 	for _, field := range []struct {
@@ -251,8 +248,6 @@ func validLegacyDisplayName(name string) error {
 		return errors.New("displayName must not contain NUL bytes")
 	case strings.TrimSpace(name) == "":
 		return errors.New("displayName must not be empty or whitespace-only")
-	case len(name) > 512:
-		return errors.New("displayName exceeds maximum length of 512 bytes")
 	case strings.ContainsAny(name, `/\`):
 		return errors.New("displayName must not contain path separators ('/' or '\\')")
 	}
@@ -270,10 +265,7 @@ func (h *legacyHandler) createIngestError(w http.ResponseWriter, err error) {
 }
 
 func (h *legacyHandler) ingestError(w http.ResponseWriter, err error) {
-	var limit *http.MaxBytesError
 	switch {
-	case errors.As(err, &limit):
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "upload exceeds the configured size limit")
 	case errors.Is(err, app.ErrFileSize):
 		writeJSONError(w, http.StatusRequestEntityTooLarge, "file too large")
 	case errors.Is(err, app.ErrUploadStalled):

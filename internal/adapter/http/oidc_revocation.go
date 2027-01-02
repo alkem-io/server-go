@@ -2,7 +2,6 @@ package http
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"mime"
@@ -10,7 +9,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
@@ -31,9 +29,7 @@ func MountIssuerRevocation(r chi.Router, privateURL, publicIssuer string, bounda
 		w.WriteHeader(http.StatusOK)
 	}))
 	r.Post(issuerRevocationPath, func(w http.ResponseWriter, req *http.Request) {
-		ctx, cancel := context.WithTimeout(req.Context(), 15*time.Second)
-		defer cancel()
-		req = req.WithContext(ctx)
+		ctx := req.Context()
 		if matrixProvider == nil {
 			proxy.ServeHTTP(w, req)
 			return

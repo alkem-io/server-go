@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -18,7 +17,6 @@ import (
 type WhiteboardEditor struct {
 	origin string
 	client *http.Client
-	reads  *http.Client // current-content reads end with their caller: a render waits while the File service makes a size level
 }
 
 func (c *WhiteboardEditor) ReadWhiteboardScene(ctx context.Context, id uuid.UUID) (app.WhiteboardScene, error) {
@@ -45,13 +43,11 @@ func (c *WhiteboardEditor) ReadWhiteboardScene(ctx context.Context, id uuid.UUID
 func NewWhiteboardEditor(origin string) *WhiteboardEditor {
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
-	reads := &http.Client{
+	// No client timeout: each call ends with its caller's context (a render waits while the File service makes a size level).
+	return &WhiteboardEditor{origin: origin, client: &http.Client{
 		Transport:     &http.Transport{Protocols: protocols},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	client := *reads
-	client.Timeout = 12 * time.Second
-	return &WhiteboardEditor{origin: origin, client: &client, reads: reads}
+	}}
 }
 
 func (c *WhiteboardEditor) EditWhiteboard(ctx context.Context, id uuid.UUID, edit app.WhiteboardEdit) (app.WhiteboardEditResult, error) {

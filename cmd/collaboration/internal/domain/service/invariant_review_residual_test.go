@@ -79,41 +79,6 @@ func TestInvReadOnlyReasonAnonymousSentinel(t *testing.T) {
 	}
 }
 
-// TestInvRateLimitChargesMalformedFrames — finding [4]. The per-connection update
-// rate must be enforced BEFORE parsing, so a flood of unparseable frames is charged
-// (and ultimately disconnected) like valid traffic — otherwise a client spams
-// parse-failing frames (each a parse attempt + a WARN log) without ever tripping the
-// limit. NON-VACUOUS: move allowRate back below protocol.ReadMessage and the
-// truncated frames return at the parse error before being charged → no disconnect →
-// this times out.
-func TestInvRateLimitChargesMalformedFrames(t *testing.T) {
-	cfg := fastConfig()
-	cfg.Limits.UpdateRatePerSec = 5
-	cfg.Limits.UpdateBurst = 2
-	deps := newTestDeps()
-	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
-
-	c := newFakeClient(t)
-	c.join(mgr, "rate-malformed", model.ContentTypeMemo)
-	c.observeUpdates()
-
-	// A truncated frame: a lone continuation-bit byte fails the OUTER ReadMessage, so
-	// pre-fix it returned before the rate gate and was never charged.
-	malformed := []byte{0xFF}
-	for i := 0; i < 30; i++ {
-		c.session.Forward(malformed)
-	}
-
-	waitFor(t, "malformed-frame flood disconnected (rate charged before parse)", func() bool {
-		for _, m := range controlMessages(c) {
-			if m.Kind == model.ControlSessionEnd && m.Code == model.CodeUpdateRateExceeded {
-				return true
-			}
-		}
-		return false
-	})
-}
-
 // TestInvJoinIsNotBroadcastVisibleBeforeActivation pins the two-phase join: no
 // ordinary room Send may reach a connection before the handler has patiently
 // queued the complete initial batch.

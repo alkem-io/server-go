@@ -49,9 +49,10 @@ type SpaceEvents struct {
 }
 
 func (s *SpaceEvents) Page(ctx context.Context, window SpaceEventWindow, first int, after *string, selection SpaceSelection) (*SpaceEventPage, error) {
-	if first < 1 || first > SpaceEventsLimit {
+	if first < 1 {
 		return nil, domain.ErrInvalid
 	}
+	first = min(first, SpaceEventsLimit) // a larger page is served as a full page of the maximum, never refused
 	if window.From != nil {
 		window.From = new(window.From.UTC())
 	}
@@ -72,7 +73,7 @@ func (s *SpaceEvents) Page(ctx context.Context, window SpaceEventWindow, first i
 		}
 		afterTime, afterID = &cursor.Starts, &cursor.ID
 	}
-	limit := int32(first + 1) // #nosec G115 -- first is validated against SpaceEventsLimit above.
+	limit := int32(first + 1) // #nosec G115 -- first is at most SpaceEventsLimit above.
 	page := &SpaceEventPage{HasPrevious: after != nil}
 	err = s.Reader.Repository.WithReadScope(ctx, func(ctx context.Context) error {
 		rows, err := s.Repo.ReadSpaceEventWindow(ctx, window, afterTime, afterID, limit)

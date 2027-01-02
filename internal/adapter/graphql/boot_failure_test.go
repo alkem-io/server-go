@@ -20,7 +20,7 @@ func TestBootRejectsInvalidPaginationBeforeReadingData(t *testing.T) {
 	t.Parallel()
 	schema := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
 	server := adapter.NewServer(schema, false, false)
-	for _, args := range []string{"first:0", "first:501", `after:"!"`, fmt.Sprintf("after:%q", base64.RawURLEncoding.EncodeToString([]byte(`{}`)))} {
+	for _, args := range []string{"first:0", "first:-1", `after:"!"`, fmt.Sprintf("after:%q", base64.RawURLEncoding.EncodeToString([]byte(`{}`)))} {
 		result := contractRequest(t, server, fmt.Sprintf(`{spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE]},%s){edges{node{id}}}}`, args))
 		require.Nil(t, result.Data)
 		require.Len(t, result.Errors, 1)

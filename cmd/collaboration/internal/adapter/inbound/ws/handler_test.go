@@ -134,54 +134,6 @@ func newTestServerWithManager(t *testing.T, mgr *service.Manager) string {
 	return "ws" + strings.TrimPrefix(srv.URL, "http")
 }
 
-// TestRefusedJoinClosesSocket asserts that a second connection to a room at its
-// connection cap is upgraded then closed with a retryable status (the
-// handler's joinCloseStatus path).
-func TestRefusedJoinClosesSocket(t *testing.T) {
-	deps := service.Deps{
-		Metadata:   openDocs(),
-		Checkpoint: persistinprocess.New(),
-		Auth:       authopen.New(),
-		AuthZ:      authopen.New(),
-	}
-	cfg := service.RoomConfig{SaveDebounce: 20 * time.Millisecond, IdleTimeout: 5 * time.Second, SendBuffer: 64}
-	cfg.Limits.MaxConnsPerRoom = 1
-	mgr := service.NewManager(context.Background(), deps, cfg, nil, zap.NewNop())
-	base := newTestServerWithManager(t, mgr)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// First client occupies the single slot.
-	first := dialClient(t, base, "full-room", model.ContentTypeMemo)
-	first.run(ctx)
-	time.Sleep(50 * time.Millisecond)
-
-	// Second dial is accepted at the HTTP layer but the room refuses the join, so
-	// the server closes the socket — the client's read returns a close error.
-	conn, resp, err := websocket.Dial(ctx, base+"/collab/full-room", nil)
-	if err != nil {
-		// Some stacks surface the immediate close as a dial error — that is also a
-		// valid "refused" outcome.
-		return
-	}
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
-	_, _, readErr := conn.Read(ctx)
-	if readErr == nil {
-		t.Fatal("second connection should have been closed by the server")
-	}
-	// A refused-on-full join closes with try-again-later (joinCloseStatus); assert
-	// that specific status rather than accepting any read error, so a regression in
-	// the close mapping is caught.
-	if status := websocket.CloseStatus(readErr); status != websocket.StatusTryAgainLater {
-		t.Fatalf("close status = %d, want StatusTryAgainLater (%d): %v",
-			status, websocket.StatusTryAgainLater, readErr)
-	}
-}
-
 // wsTestClient is a real WebSocket client driving the y-protocols handshake over
 // the socket, applying received frames to a local Y.Doc.
 type wsTestClient struct {
@@ -299,7 +251,7 @@ func (c *wsTestClient) hasElement(id string) bool {
 }
 
 // TestJoinCloseStatusMapsRefusalToWSCloseCode asserts each refused-join error
-// maps to the right WebSocket close status: a full room is retryable, a forbidden
+// maps to the right WebSocket close status: a forbidden
 // actor is a policy violation, while any other
 // (fail-closed authZ) error is an internal-error close. The close code drives
 // client reconnect behaviour, so it is a real invariant.
@@ -310,9 +262,6 @@ func TestJoinCloseStatusMapsRefusalToWSCloseCode(t *testing.T) {
 		want       websocket.StatusCode
 		wantReason string // exact reason to assert, or "" to only require non-empty
 	}{
-		// A full room rides the canonical room-capacity-reached code on the
-		// close reason — the join is refused so no control frame carries it.
-		{"room full", service.ErrRoomFull, websocket.StatusTryAgainLater, model.ReasonRoomCapacityReached},
 		{"forbidden", service.ErrForbidden, websocket.StatusPolicyViolation, "forbidden"},
 		// A document that was deleted is refused by the EXISTENCE gate, which is
 		// indistinguishable from forbidden on the wire — see the ErrDocumentUnknown

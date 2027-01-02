@@ -176,10 +176,15 @@ UPDATE membership_request SET email=NULL,answers=NULL,message=NULL
 WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]);
 
 -- name: ReadActorMessageBodies :many
-SELECT m.id,m.scope_id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
-FROM message m JOIN attribute_type k ON k.id=m.kind_id
-WHERE m.sender_id=ANY(sqlc.arg(actors)::uuid[]) AND k.options->>'channel'='timeline'
-  AND m.payload-ARRAY['refs']<>'{}';
+-- The actors' messages are read by their sender key alone, so no residual filter hides that key from the plan guard when a
+-- small table is scanned once; each message's kind is read by its key, never the whole kind table.
+WITH sent AS MATERIALIZED (
+ SELECT m.id,m.scope_id,m.kind_id,m.xmin::text AS version,m.payload FROM message m WHERE m.sender_id=ANY(sqlc.arg(actors)::uuid[])
+)
+SELECT m.id,m.scope_id,m.version,(m.payload->'refs')::jsonb AS refs
+FROM sent m
+CROSS JOIN LATERAL (SELECT FROM attribute_type k WHERE k.id=m.kind_id AND k.options->>'channel'='timeline' OFFSET 0) timeline
+WHERE m.payload-ARRAY['refs']<>'{}';
 
 -- name: ScrubActorMessageBody :execrows
 -- The row's SET list names its sender for the message guard before the guard trigger reads it.

@@ -53,20 +53,34 @@ WITH retained AS MATERIALIZED (
     SELECT array_agg(purpose.id) AS ids,array_agg(purpose.name) AS names,array_agg(purpose.options) AS options
     FROM attribute_type purpose
     WHERE (purpose.id,purpose.kind) IN (SELECT DISTINCT r.type_id,r.type_kind FROM retained r)
-), sources AS MATERIALIZED (
-    SELECT n.id,n.created_at,n.payload,n.state,n.read_at,purpose.name AS type,
-           (purpose.options->>'category')::text AS category,
-           needed.contact, contact_scope.scope_id AS contact_scope,
-           purpose.options ? 'source_privilege' AS has_source_privilege,
-           COALESCE((purpose.options->>'source_privilege')::authz_privilege,$8::authz_privilege) AS privilege
+), candidates AS MATERIALIZED (
+    SELECT n.id,n.created_at,n.payload,n.state,n.read_at,purpose.name AS type,purpose.options
     FROM retained n
     CROSS JOIN LATERAL (
         SELECT ((SELECT p.names FROM purposes p)[x.at])::text AS name,((SELECT p.options FROM purposes p)[x.at])::jsonb AS options
         FROM (SELECT array_position((SELECT p.ids FROM purposes p),n.type_id) AS at) x WHERE x.at IS NOT NULL
         OFFSET 0
     ) purpose
+    -- named states keep those; without them a page hides archived rows and an unpaged read keeps every state
+    WHERE CASE WHEN COALESCE(cardinality($8::text[]),0)=0
+               THEN $2::int IS NULL OR n.state<>'archived'
+               ELSE n.state=ANY($8::text[]) END
+      AND (COALESCE(cardinality($9::text[]),0)=0
+           OR (purpose.options->>'category')::text=ANY($9::text[]))
+      -- the source's own space, as the payload names it
+      AND ($10::uuid IS NULL OR n.payload#>'{refs,spaces}' ? $10::text)
+      AND ($11::timestamptz IS NULL
+           OR (n.created_at,n.id)<($11::timestamptz,$12::uuid))
+    ORDER BY n.created_at DESC,n.id DESC
+    LIMIT $13::int
+), sources AS MATERIALIZED (
+    SELECT n.id,n.created_at,n.payload,n.state,n.read_at,n.type,(n.options->>'category')::text AS category,
+           needed.contact, contact_scope.scope_id AS contact_scope,
+           n.options ? 'source_privilege' AS has_source_privilege,
+           COALESCE((n.options->>'source_privilege')::authz_privilege,$14::authz_privilege) AS privilege
+    FROM candidates n
     CROSS JOIN LATERAL (
-        SELECT purpose.options->'source_kinds' ? $9::text
+        SELECT n.options->'source_kinds' ? $15::text
           AND n.payload#>>'{refs,messages,0}' IS NOT NULL AS contact
     ) needed
     LEFT JOIN LATERAL (
@@ -82,31 +96,22 @@ WITH retained AS MATERIALIZED (
                  CASE WHEN has_source_privilege THEN payload#>'{refs,organizations}' END,
                  '[]') || COALESCE(payload#>'{refs,rooms}','[]'))::uuid AS source_id,privilege
     FROM sources
-    UNION ALL SELECT id,created_at,contact_scope,$8::authz_privilege FROM sources WHERE contact
+    UNION ALL SELECT id,created_at,contact_scope,$14::authz_privilege FROM sources WHERE contact
 ), readable AS MATERIALIZED (
     SELECT v.target,v.privilege FROM authz_evaluate(ARRAY(SELECT DISTINCT ROW(source_id,privilege)::authz_demand
                                              FROM source_refs WHERE source_id IS NOT NULL),false) v(target,privilege,allowed,proofs)
     WHERE v.allowed
 ), page AS MATERIALIZED (
-    SELECT n.id, n.created_at, n.payload, n.state, n.read_at, n.type, n.category, n.contact, n.contact_scope, n.has_source_privilege, n.privilege,row_number() OVER (ORDER BY n.created_at DESC,n.id DESC) AS position
+    -- a row is listed when each of its sources is readable; position counts the listed rows
+    SELECT n.id, n.created_at, n.payload, n.state, n.read_at, n.type, n.category, n.contact, n.contact_scope, n.has_source_privilege, n.privilege,hidden.id IS NULL AS listed,
+           row_number() OVER (PARTITION BY hidden.id IS NULL ORDER BY n.created_at DESC,n.id DESC) AS position
     FROM sources n
-    WHERE NOT EXISTS (
-        SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)
-          AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege))
-      -- named states keep those; without them a page hides archived rows and an unpaged read keeps every state
-      AND CASE WHEN COALESCE(cardinality($10::text[]),0)=0
-               THEN $2::int IS NULL OR n.state<>'archived'
-               ELSE n.state=ANY($10::text[]) END
-      AND (COALESCE(cardinality($11::text[]),0)=0
-           OR n.category=ANY($11::text[]))
-      -- the source's own space, as the payload names it
-      AND ($12::uuid IS NULL OR n.payload#>'{refs,spaces}' ? $12::text)
-      AND ($13::timestamptz IS NULL
-           OR (n.created_at,n.id)<($13::timestamptz,$14::uuid))
-    ORDER BY n.created_at DESC,n.id DESC
-    LIMIT $2::int
+    LEFT JOIN (
+        SELECT DISTINCT s.created_at,s.id FROM source_refs s
+        WHERE NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege)
+    ) hidden ON (hidden.created_at,hidden.id)=(n.created_at,n.id)
 )
-SELECT n.id,n.type,n.category,n.payload,n.state,n.created_at,n.read_at,
+SELECT n.id,n.type,n.category,n.payload,n.state,n.created_at,n.read_at,n.listed::boolean AS listed,
        COALESCE(contact.body,'')::text AS contact_body,(contact.id IS NOT NULL)::boolean AS has_contact,
        COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
        COALESCE(msg.media_type,'')::text AS message_media_type,COALESCE(msg.filename,'')::text AS message_filename
@@ -114,7 +119,7 @@ FROM page n
 LEFT JOIN LATERAL (
     SELECT contact_body_message.id,(contact_body_message.payload->>'body')::text AS body
     FROM message contact_body_message
-    WHERE $1::boolean AND n.position<$2::int
+    WHERE $1::boolean AND n.listed AND n.position<$2::int
       AND n.contact_scope IS NOT NULL
       AND contact_body_message.id=(n.payload#>>'{refs,messages,0}')::uuid
       AND contact_body_message.scope_id=n.contact_scope
@@ -132,12 +137,15 @@ LEFT JOIN LATERAL (
         ORDER BY e.origin_server_ts DESC LIMIT 1
     ) edit ON true
     WHERE ($3::boolean OR $4::boolean)
-      AND n.position<$2::int
+      AND n.listed AND n.position<$2::int
       AND n.payload#>>'{refs,messages,0}' IS NOT NULL AND n.payload#>>'{refs,rooms,0}' IS NOT NULL
       AND m.id=(n.payload#>>'{refs,messages,0}')::uuid AND m.scope_id=(n.payload#>>'{refs,rooms,0}')::uuid
       AND m.owner_actor_id IS NULL AND m.payload ? 'body' AND NOT message_redacted(m.id)
     OFFSET 0
 ) msg ON true
+WHERE $2::int IS NULL OR (n.created_at,n.id)>=COALESCE(
+    (SELECT (last_listed.created_at,last_listed.id) FROM page last_listed WHERE last_listed.listed AND last_listed.position=$2::int),
+    (n.created_at,n.id))
 ORDER BY n.created_at DESC,n.id DESC
 `
 
@@ -149,13 +157,14 @@ type NotificationInboxParams struct {
 	Recipient            uuid.UUID
 	InboxDays            int32
 	InboxCap             int32
-	Privilege            AuthzPrivilege
-	ContactSource        string
 	States               []string
 	Categories           []string
 	Space                *uuid.UUID
 	AfterCreated         *time.Time
 	AfterID              *uuid.UUID
+	Span                 *int32
+	Privilege            AuthzPrivilege
+	ContactSource        string
 }
 
 type NotificationInboxRow struct {
@@ -166,6 +175,7 @@ type NotificationInboxRow struct {
 	State            string
 	CreatedAt        time.Time
 	ReadAt           *time.Time
+	Listed           bool
 	ContactBody      string
 	HasContact       bool
 	MessageText      string
@@ -174,6 +184,10 @@ type NotificationInboxRow struct {
 	MessageFilename  string
 }
 
+// One span of the inbox: the first span rows the retention cap keeps after the cursor and the named filters keep, each
+// listed when the reader may read its sources. Only the span's rows are source-checked; the caller reads the next span
+// after its last row until the page is full. A NULL span is every kept row (unpaged reads).
+// a page stops at the row that holds its last needed listed row: rows after it are not sent
 func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxParams) ([]NotificationInboxRow, error) {
 	rows, err := q.db.Query(ctx, NotificationInbox,
 		arg.WithPayload,
@@ -183,13 +197,14 @@ func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxPa
 		arg.Recipient,
 		arg.InboxDays,
 		arg.InboxCap,
-		arg.Privilege,
-		arg.ContactSource,
 		arg.States,
 		arg.Categories,
 		arg.Space,
 		arg.AfterCreated,
 		arg.AfterID,
+		arg.Span,
+		arg.Privilege,
+		arg.ContactSource,
 	)
 	if err != nil {
 		return nil, err
@@ -206,6 +221,7 @@ func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxPa
 			&i.State,
 			&i.CreatedAt,
 			&i.ReadAt,
+			&i.Listed,
 			&i.ContactBody,
 			&i.HasContact,
 			&i.MessageText,

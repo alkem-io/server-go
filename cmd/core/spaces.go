@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,7 +53,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	geocoding := &app.GeocodingConsumer{Actor: coreActor, Read: store.AboutLocationToGeocode, Store: store.StoreAboutCoordinates}
 	if cfg.Geocoding != nil {
 		geocoding.Find = (geoapify.Client{Endpoint: cfg.Geocoding.Endpoint, APIKey: cfg.Geocoding.APIKey,
-			HTTP: &http.Client{Timeout: 5 * time.Second}}).Geocode
+			HTTP: &http.Client{}}).Geocode
 	}
 	vcStore := &postgres.VCInvocationStore{Store: store, OpenSecret: config.OpenPersonaSecret}
 	vcInvocations := app.VCInvocations{Repository: vcStore, Actor: coreActor}
@@ -112,7 +111,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	}
 	reader := &app.SubtreeService{Repository: store, Faces: store, Accounts: store}
 	viewer.Subtree = reader
-	documents, err := documentService(store, cfg.DocumentOpen, cfg.Identity.PublicBaseURL, logger)
+	documents, err := documentService(ctx, store, cfg.DocumentOpen, cfg.Identity.PublicBaseURL, logger)
 	if err != nil {
 		return nil, logging.Diagnostic("initialize document services").Wrap(err)
 	}
@@ -242,8 +241,8 @@ func (s *spacesServices) loadPublicConfig(ctx context.Context, store *postgres.S
 
 // documentService composes openDocument and the document faces: the file container's moved wopi-service for WOPI documents
 // and core's collab session signer, each answering UNAVAILABLE while unconfigured.
-func documentService(store *postgres.Store, settings config.DocumentOpen, origin string, logger *zap.Logger) (*app.DocumentService, error) {
-	documents := &app.DocumentService{FileOrigin: origin, Tx: store, Sessions: store, Signing: store, Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}}
+func documentService(ctx context.Context, store *postgres.Store, settings config.DocumentOpen, origin string, logger *zap.Logger) (*app.DocumentService, error) {
+	documents := &app.DocumentService{Lifetime: ctx, FileOrigin: origin, Tx: store, Sessions: store, Signing: store, Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}}
 	if settings.CollabEditURL != "" {
 		documents.CollabContent = collab.NewWhiteboardEditor(settings.CollabEditURL)
 	}

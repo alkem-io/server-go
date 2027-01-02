@@ -2,16 +2,13 @@ package app
 
 import (
 	"context"
+	"math"
 	"slices"
 
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
 )
-
-// deleteBlockerSampleCap is legacy's ACCOUNT_DELETION_BLOCKER_LIST_CAP (S:domain/community/user/account-deletion/
-// account.deletion.blocker.service.ts:9): the samples shown per group; the counts and the decision cover every member.
-const deleteBlockerSampleCap int32 = 25
 
 // DeleteBlockerGroup is one (kind, blocking target type) of a node's delete blockers.
 type DeleteBlockerGroup struct {
@@ -86,7 +83,8 @@ func checkedDeleteBlockers(read DeleteBlockerRows, err error) (*DeletePreflight,
 func (s *DeletePreflightService) Preflight(ctx context.Context, node uuid.UUID, selection SpaceSelection) (*DeletePreflight, error) {
 	var result *DeletePreflight
 	err := s.Reader.WithReadScope(ctx, func(ctx context.Context) (err error) {
-		if result, err = DeleteBlockers(ctx, s.Repo, node, deleteBlockerSampleCap); err != nil {
+		// every member of a group is a sample (#237 removes legacy's list cap of 25); 0 asks for the decision alone
+		if result, err = DeleteBlockers(ctx, s.Repo, node, math.MaxInt32); err != nil {
 			return err
 		}
 		var ids, actors []uuid.UUID

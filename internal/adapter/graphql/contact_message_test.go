@@ -407,7 +407,9 @@ func TestContactMessageSendLimit(t *testing.T) {
 		answer := f.do(t, sender, contactMutation, map[string]any{"actor": recipient, "message": "Again"})
 		require.Empty(t, answer.Errors, "%+v", answer.Errors)
 	}
-	require.Equal(t, "MESSAGE_SEND_LIMIT_REACHED", f.do(t, sender, contactMutation, map[string]any{"actor": recipient, "message": "Over"}).code(t))
+	over := f.do(t, sender, contactMutation, map[string]any{"actor": recipient, "message": "Over"})
+	require.Equal(t, "MESSAGE_SEND_LIMIT_REACHED", over.code(t))
+	require.Equal(t, "message send limit reached: 20 or more messages sent in the last 60 minutes, maximum is 20", over.Errors[0].Message)
 	sources, facts := contactRows(t, f.pool, recipient)
 	require.Len(t, sources, 20)
 	require.Len(t, facts, 20)

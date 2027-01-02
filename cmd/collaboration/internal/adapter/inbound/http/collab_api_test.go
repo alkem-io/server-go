@@ -41,7 +41,8 @@ func TestCreateDocumentPreRegisters(t *testing.T) {
 	h := &CollabAPIHandler{Lifecycle: lc}
 	r := newCollabRouter(h)
 
-	body := strings.NewReader(`{"contentType":"whiteboard"}`)
+	// 6 KiB of JSON whitespace, above the 4 KiB the handler once truncated the body to: the body is not cut at a byte count.
+	body := strings.NewReader(`{"contentType":` + strings.Repeat(" ", 6<<10) + `"whiteboard"}`)
 	req := httptest.NewRequest(http.MethodPost, "/collab/doc-1", body)
 	rr := httptest.NewRecorder()
 	r.ServeHTTP(rr, req)

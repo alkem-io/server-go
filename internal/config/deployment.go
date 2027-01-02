@@ -10,17 +10,38 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type Inputs struct {
-	file   string
-	values map[string]yaml.Node
-	err    error
-	Shared Shared
+	file    string
+	values  map[string]yaml.Node
+	err     error
+	unknown *UnknownSettings
+	Shared  Shared
 }
+
+// UnknownSettings are the keys a service section of the deployment file names that the service does not read, for
+// example settings an upgrade removed. They are ignored; the service logs them once as a warning (Log), so a leftover
+// setting never stops a start. A required setting that is missing still fails.
+type UnknownSettings struct {
+	File    string
+	Service string
+	Keys    []string
+}
+
+// Log reports the ignored settings once; it does nothing for nil.
+func (u *UnknownSettings) Log(logger *zap.Logger) {
+	if u != nil {
+		logger.Warn("unknown deployment settings are ignored", zap.String("file", u.File), zap.String("service", u.Service), zap.Strings("keys", u.Keys))
+	}
+}
+
+// UnknownSettings returns the ignored keys of the service section, or nil when there are none.
+func (i *Inputs) UnknownSettings() *UnknownSettings { return i.unknown }
 
 type Shared struct {
 	PlatformTimezone string        `yaml:"platform_timezone"`
@@ -76,8 +97,8 @@ var serviceSettings = map[string][]string{
 		geoapify_api_key geoapify_enabled geoapify_geocode_rest_endpoint
 		hydra_admin_url hydra_issuer_url hydra_jwks_url identity identity_capture_poll_interval identity_enabled
 		kratos_oidc_enabled_providers kratos_public_base_url kratos_session_cookie_name logging matrix
-		matrix_homeserver_url matrix_livekit_service_url matrix_max_request_bytes matrix_server_name matrix_sync_db_slots matrix_sync_max_wait matrix_sync_poll
-		matrix_sync_token_key matrix_sync_typing_horizon matrix_turn_uris matrix_turn_shared_secret nats_url non_interactive_login_signing_key
+		matrix_homeserver_url matrix_livekit_service_url matrix_max_request_bytes matrix_server_name matrix_sync_db_slots matrix_sync_max_wait
+		matrix_sync_token_key matrix_turn_uris matrix_turn_shared_secret nats_url non_interactive_login_signing_key
 		non_interactive_login_token_ttl_s notifications oidc_http_timeout oidc_issuer oidc_refresh_leeway_s
 		oidc_session_cookie_absolute_ttl_s oidc_session_cookie_domain oidc_session_cookie_idle_ttl_s
 		oidc_session_cookie_name oidc_session_cookie_secure oidc_web_redirect_uri platform_domain port
@@ -87,10 +108,10 @@ var serviceSettings = map[string][]string{
 	`),
 	"file": strings.Fields(`
 		cache collab_internal_url contribution_window core_internal_url database_url db_transaction_timeout file_cache_bytes
-		file_cache_dir file_core_timeout file_internal_address file_port file_replica_interval file_upload_stall_timeout logging
-		image_pixel_budget max_upload_size vips_pipe_read_limit vips_scratch_dir vips_stream_disc_threshold
-		wopi_base_url wopi_callback_url wopi_collabora_url wopi_frontend_origin wopi_max_lock_lifetime
-		wopi_preview_render_queue_capacity wopi_proof_validation wopi_token_secret
+		file_cache_dir file_internal_address file_port file_replica_interval file_upload_stall_timeout logging
+		image_pixel_budget vips_pipe_read_limit vips_scratch_dir vips_stream_disc_threshold
+		wopi_base_url wopi_callback_url wopi_collabora_url wopi_frontend_origin
+		wopi_proof_validation wopi_token_secret
 		trust_gateway_api_key trust_gateway_auth_disabled trust_gateway_base_url trust_gateway_client_id
 		trust_gateway_client_secret trust_gateway_csc_api trust_gateway_default_conformance trust_gateway_env
 		trust_gateway_listen trust_gateway_mode trust_gateway_public_base_url trust_gateway_redirect_uri
@@ -98,11 +119,10 @@ var serviceSettings = map[string][]string{
 		trust_gateway_tsa_url trust_gateway_upstream_base_url
 	`),
 	"collaboration": strings.Fields(`
-		auth_breaker_failure_threshold auth_breaker_half_open_max_requests auth_breaker_timeout_seconds
 		auth_mode auth_service_url auth_token_header authz_mode checkpoint_store contribution_window_seconds
-		database_url db_transaction_timeout file_service_url flush_failure_threshold hub_mode idle_release_seconds logging
-		max_conns_per_room max_doc_bytes max_upload_size memo_markdown_addr metadata_store nats_url port
-		redis_url save_debounce_millis update_burst update_rate_per_sec
+		database_url db_transaction_timeout file_service_url hub_mode idle_release_seconds logging
+		max_doc_bytes memo_markdown_addr metadata_store nats_url port
+		redis_url save_debounce_millis
 	`),
 }
 
@@ -153,7 +173,7 @@ func (i *Inputs) read(service string) error {
 	}
 	if len(unknown) != 0 {
 		slices.Sort(unknown)
-		return logging.Diagnostic("unknown deployment settings").Annotate(fmt.Errorf("%s.%s: unknown settings: %s", i.file, service, strings.Join(unknown, ", ")))
+		i.unknown = &UnknownSettings{File: i.file, Service: service, Keys: unknown}
 	}
 	return nil
 }

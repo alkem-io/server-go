@@ -323,7 +323,9 @@ func readSpaceLastActivity(ctx context.Context, bound *BoundStore, headers app.B
 	return nil
 }
 
-// readSpaceChildren lists Space.subspaces' child ids, in order, for every space on the page that admits the field.
+// readSpaceChildren lists Space.subspaces' child ids, in order, for every space on the page that admits the field: the first
+// visible ones, as many as the largest first the operation asks of a subspaces list, read in the page rule's rounds so a child
+// the reader cannot see never takes a slot.
 func readSpaceChildren(ctx context.Context, bound *BoundStore, headers app.BootDocument, fields []string) error {
 	if !slices.Contains(fields, "subspaces") {
 		return nil
@@ -334,15 +336,40 @@ func readSpaceChildren(ctx context.Context, bound *BoundStore, headers app.BootD
 			parents = append(parents, id)
 		}
 	}
-	if len(parents) == 0 {
+	var perParent int64
+	for _, path := range app.BootFieldsFrom(ctx).SubspacePaths {
+		perParent = max(perParent, int64(path[len(path)-1].First))
+	}
+	if len(parents) == 0 || perParent == 0 {
 		return nil
 	}
-	rows, err := bound.q.ReadSpaceChildren(ctx, parents)
+	after := make(map[uuid.UUID]int64, len(parents)) // the rank each parent's scan stands at, inside the round
+	pages, err := app.CollectPages(ctx, int(perParent), parents, func(ctx context.Context, span int, reading []uuid.UUID) (map[uuid.UUID]app.RoundRead[uuid.UUID], error) {
+		afters := make([]int64, len(reading))
+		for i, parent := range reading {
+			afters[i] = after[parent]
+		}
+		rows, err := bound.q.ReadSpaceChildren(ctx, sqlc.ReadSpaceChildrenParams{Parents: reading, Afters: afters, Span: int64(span)})
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		byParent := make(map[uuid.UUID][]sqlc.ReadSpaceChildrenRow, len(reading))
+		for _, row := range rows {
+			byParent[row.Parent] = append(byParent[row.Parent], row)
+		}
+		reads := make(map[uuid.UUID]app.RoundRead[uuid.UUID], len(byParent))
+		for parent, rows := range byParent {
+			reads[parent] = app.SpanRead(rows, func(row sqlc.ReadSpaceChildrenRow) bool { return row.Visible },
+				func(row sqlc.ReadSpaceChildrenRow) uuid.UUID { return row.Child },
+				func(row sqlc.ReadSpaceChildrenRow) { after[parent] = row.N })
+		}
+		return reads, nil
+	})
 	if err != nil {
-		return fmt.Errorf("read space children: %w", mapErr(err))
+		return fmt.Errorf("read space children: %w", err)
 	}
-	for _, row := range rows {
-		headers[row.Parent].ChildIDs = append(headers[row.Parent].ChildIDs, row.Child)
+	for parent, page := range pages {
+		headers[parent].ChildIDs = page.Page
 	}
 	return nil
 }
@@ -769,7 +796,7 @@ func (s *Store) subtreePageParams(query app.SubtreeQuery, fields []string, after
 		}
 		params.Membership, params.Recent, params.Newest = query.List.Membership, query.List.Recent, query.List.Newest
 		params.IncludeChildren = query.List.IncludeChildren
-		if days := query.List.MostActiveDays; days != nil { // 1..3650, refused otherwise by the root's preflight
+		if days := query.List.MostActiveDays; days != nil { // at least 1, refused otherwise by the root's preflight
 			n := int64(*days)
 			params.MostActiveDays = &n
 		}

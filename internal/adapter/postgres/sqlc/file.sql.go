@@ -2165,95 +2165,81 @@ func (q *Queries) StartBlobReplicaWork(ctx context.Context, arg StartBlobReplica
 	return i, err
 }
 
-const StorageFiles = `-- name: StorageFiles :many
-WITH RECURSIVE scope AS (
- SELECT e.id FROM entity e WHERE e.id=$4::uuid
- UNION ALL
- SELECT c.id FROM scope s JOIN entity c ON c.parent_id=s.id AND c.id<>c.parent_id
- WHERE $5::boolean OR c.entity_type<>'space'
-), candidates AS MATERIALIZED (
- SELECT f.id,f.bucket_id,f.mime,f.size,f.name,f.created_by,f.created_at FROM scope s JOIN file f ON f.bucket_id=s.id
- WHERE NOT EXISTS(SELECT FROM document d WHERE d.content_file_id=f.id)
-  AND NOT EXISTS(SELECT FROM attestation a WHERE a.payload_file_id=f.id)
-), access AS MATERIALIZED (
- SELECT a.id,a.can_read,a.can_read_upload_metadata,a.can_admin
- FROM public.file_access_set(bound_actor(),ARRAY(SELECT c.id FROM candidates c)) AS a(id,can_read,can_read_upload_metadata,can_admin)
-), listed AS MATERIALIZED (
- SELECT c.id,c.bucket_id,c.mime,c.size,c.name,c.created_by,c.created_at,a.can_read_upload_metadata,a.can_admin
- FROM candidates c JOIN access a ON a.id=c.id WHERE a.can_read OR a.can_admin
+const StorageFilesRound = `-- name: StorageFilesRound :many
+WITH source AS (
+ SELECT k.id,k.created_at FROM unnest($1::uuid[]) b(id) CROSS JOIN LATERAL (
+  SELECT f.id,f.created_at FROM file f WHERE f.bucket_id=b.id
+   AND (f.created_at,f.id)>(COALESCE($2::timestamptz,'-infinity'),COALESCE($3::uuid,'00000000-0000-0000-0000-000000000000'))
+  ORDER BY f.created_at,f.id LIMIT $4::integer) k
+ ORDER BY k.created_at,k.id LIMIT $4::integer
+), verdict AS (
+ SELECT a.id,a.can_read_upload_metadata,a.can_admin FROM public.file_access_set(bound_actor(),ARRAY(
+  SELECT s.id FROM source s WHERE NOT EXISTS(SELECT FROM document d WHERE d.content_file_id=s.id)
+   AND NOT EXISTS(SELECT FROM attestation t WHERE t.payload_file_id=s.id))) AS a(id,can_read,can_read_upload_metadata,can_admin)
+ WHERE a.can_read OR a.can_admin
+), managed AS (
+ SELECT DISTINCT m.media_file_id AS id FROM message m WHERE m.media_file_id=ANY(ARRAY(SELECT v.id FROM verdict v))
 )
-SELECT (p.id IS NOT NULL)::boolean AS listed,COALESCE(p.id,'00000000-0000-0000-0000-000000000000')::uuid AS id,
- COALESCE(p.bucket_id,'00000000-0000-0000-0000-000000000000')::uuid AS bucket_id,COALESCE(p.mime,'')::text AS mime,
- COALESCE(p.size,0)::bigint AS size,COALESCE(p.name,'')::text AS name,p.created_by,
- COALESCE(p.created_at,'epoch')::timestamptz AS created_at,COALESCE(p.can_name,false)::boolean AS can_name,
- COALESCE(p.can_admin,false)::boolean AS can_admin,COALESCE(p.owner_managed,false)::boolean AS owner_managed,
- (SELECT count(*) FROM listed)::bigint AS total
-FROM (SELECT 1) one LEFT JOIN LATERAL (
- SELECT l.id,l.bucket_id,l.mime,l.size,l.name,l.created_by,l.created_at,l.can_read_upload_metadata AS can_name,l.can_admin,
-  EXISTS(SELECT FROM message m WHERE m.media_file_id=l.id) AS owner_managed
- FROM listed l
- WHERE $1::timestamptz IS NULL OR (l.created_at,l.id)>($1::timestamptz,$2::uuid)
- ORDER BY l.created_at,l.id LIMIT $3::int
-) p ON true
-ORDER BY p.created_at,p.id
+SELECT s.id,s.created_at,(v.id IS NOT NULL)::boolean AS listed,f.bucket_id,f.mime,f.size,f.name,f.created_by,
+ COALESCE(v.can_read_upload_metadata,false)::boolean AS can_name,COALESCE(v.can_admin,false)::boolean AS can_admin,
+ (m.id IS NOT NULL)::boolean AS owner_managed
+FROM source s CROSS JOIN LATERAL (SELECT f.bucket_id,f.mime,f.size,f.name,f.created_by FROM file f WHERE f.id=s.id OFFSET 0) f
+LEFT JOIN verdict v ON v.id=s.id LEFT JOIN managed m ON m.id=s.id
+ORDER BY s.created_at,s.id
 `
 
-type StorageFilesParams struct {
-	AfterAt          *time.Time
-	AfterID          *uuid.UUID
-	PageSize         int32
-	Resource         uuid.UUID
-	IncludeSubspaces bool
+type StorageFilesRoundParams struct {
+	Buckets []uuid.UUID
+	AfterAt *time.Time
+	AfterID *uuid.UUID
+	Span    int32
 }
 
-type StorageFilesRow struct {
-	Listed       bool
+type StorageFilesRoundRow struct {
 	ID           uuid.UUID
+	CreatedAt    time.Time
+	Listed       bool
 	BucketID     uuid.UUID
 	Mime         string
 	Size         int64
 	Name         string
 	CreatedBy    *uuid.UUID
-	CreatedAt    time.Time
 	CanName      bool
 	CanAdmin     bool
 	OwnerManaged bool
-	Total        int64
 }
 
-// The Storage tab (files): the live files whose bucket an entity of the resource's scope owns (its subtree,
-// a subspace's only when asked), each listed when the bound actor may read it or administers its bucket (the one file
-// verdict), in upload order after the cursor, with the listed total (one row without a file when the page is empty). A file
-// a document carries as its content or an attestation as its payload is not a user-facing file (legacy isUserFacingDocument,
-// storage.bucket.service.ts:749-757; deleteFile answers it absent).
-func (q *Queries) StorageFiles(ctx context.Context, arg StorageFilesParams) ([]StorageFilesRow, error) {
-	rows, err := q.db.Query(ctx, StorageFiles,
+// One round of a Storage tab page (#237): the first span files after the cursor in upload order over the scope's buckets,
+// each bucket read from the cursor in idx_file_bucket (index only) and stopped at the span, those files' rows by their
+// keys, and whether the bound actor may list each (the one file verdict for these files only: a user-facing file it may
+// read or whose bucket it administers). A file a document carries as its content or an attestation as its payload is not
+// user-facing (legacy isUserFacingDocument, storage.bucket.service.ts:749-757; deleteFile answers it absent).
+func (q *Queries) StorageFilesRound(ctx context.Context, arg StorageFilesRoundParams) ([]StorageFilesRoundRow, error) {
+	rows, err := q.db.Query(ctx, StorageFilesRound,
+		arg.Buckets,
 		arg.AfterAt,
 		arg.AfterID,
-		arg.PageSize,
-		arg.Resource,
-		arg.IncludeSubspaces,
+		arg.Span,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []StorageFilesRow
+	var items []StorageFilesRoundRow
 	for rows.Next() {
-		var i StorageFilesRow
+		var i StorageFilesRoundRow
 		if err := rows.Scan(
-			&i.Listed,
 			&i.ID,
+			&i.CreatedAt,
+			&i.Listed,
 			&i.BucketID,
 			&i.Mime,
 			&i.Size,
 			&i.Name,
 			&i.CreatedBy,
-			&i.CreatedAt,
 			&i.CanName,
 			&i.CanAdmin,
 			&i.OwnerManaged,
-			&i.Total,
 		); err != nil {
 			return nil, err
 		}
@@ -2265,19 +2251,53 @@ func (q *Queries) StorageFiles(ctx context.Context, arg StorageFilesParams) ([]S
 	return items, nil
 }
 
-const StorageResource = `-- name: StorageResource :one
-SELECT COALESCE((SELECT d.allowed FROM public.authz_evaluate(ARRAY[ROW(e.id,'READ'::public.authz_privilege)::public.authz_demand],false)
- AS d(target,privilege,allowed,proofs)),false)::boolean AS readable
-FROM entity e WHERE e.id=$1::uuid
+const StorageScope = `-- name: StorageScope :one
+WITH RECURSIVE gate AS MATERIALIZED (
+ SELECT COALESCE((SELECT d.allowed FROM public.authz_evaluate(ARRAY[ROW(e.id,'READ'::public.authz_privilege)::public.authz_demand],false)
+  AS d(target,privilege,allowed,proofs)),false) AS readable
+ FROM entity e WHERE e.id=$2::uuid
+), scope AS (
+ SELECT e.id FROM gate g JOIN entity e ON g.readable AND e.id=$2::uuid
+ UNION ALL
+ SELECT c.id FROM scope s CROSS JOIN LATERAL (SELECT id,entity_type FROM entity WHERE parent_id=s.id AND id<>parent_id OFFSET 0) c
+ WHERE $3::boolean OR c.entity_type<>'space'
+), buckets AS MATERIALIZED (
+ SELECT b.entity_id AS id FROM storage_bucket b WHERE b.entity_id=ANY(ARRAY(SELECT s.id FROM scope s))
+), stored AS MATERIALIZED (
+ SELECT f.id FROM file f WHERE $1::boolean AND f.bucket_id=ANY(ARRAY(SELECT b.id FROM buckets b))
+), carried AS MATERIALIZED (
+ -- a file a document carries as its content or an attestation as its payload is not user-facing
+ SELECT d.content_file_id AS id FROM document d WHERE d.content_file_id=ANY(ARRAY(SELECT x.id FROM stored x))
+ UNION ALL SELECT t.payload_file_id FROM attestation t WHERE t.payload_file_id=ANY(ARRAY(SELECT x.id FROM stored x))
+)
+SELECT g.readable::boolean AS readable,ARRAY(SELECT b.id FROM buckets b)::uuid[] AS buckets,
+ CASE WHEN $1::boolean THEN (SELECT count(*) FROM public.file_access_set(bound_actor(),
+  ARRAY(SELECT id FROM stored EXCEPT SELECT id FROM carried)) AS a(id,can_read,can_read_upload_metadata,can_admin)
+  WHERE a.can_read OR a.can_admin) ELSE 0 END::bigint AS total
+FROM gate g
 `
 
-// The Storage tab's gate: the resource exists and the bound actor may READ it (legacy space.storageAggregator under READ,
-// space.resolver.fields.ts:173-175).
-func (q *Queries) StorageResource(ctx context.Context, resource uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, StorageResource, resource)
-	var readable bool
-	err := row.Scan(&readable)
-	return readable, err
+type StorageScopeParams struct {
+	Total            bool
+	Resource         uuid.UUID
+	IncludeSubspaces bool
+}
+
+type StorageScopeRow struct {
+	Readable bool
+	Buckets  []uuid.UUID
+	Total    int64
+}
+
+// The Storage tab's gate and scope: the resource exists and the bound actor may READ it (legacy space.storageAggregator
+// under READ, space.resolver.fields.ts:173-175); then the buckets an entity of its scope owns (its subtree, a subspace's
+// only when asked) and, only when the listed total is selected, how many of their files the bound actor may list (the one
+// file verdict over every user-facing file: a count reads them all, the page never does).
+func (q *Queries) StorageScope(ctx context.Context, arg StorageScopeParams) (StorageScopeRow, error) {
+	row := q.db.QueryRow(ctx, StorageScope, arg.Total, arg.Resource, arg.IncludeSubspaces)
+	var i StorageScopeRow
+	err := row.Scan(&i.Readable, &i.Buckets, &i.Total)
+	return i, err
 }
 
 const TrustedDeletableFile = `-- name: TrustedDeletableFile :one

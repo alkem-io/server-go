@@ -127,41 +127,58 @@ func (r membershipRoles) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[u
 	return out, nil
 }
 
-// DirectCandidates reads the picker's candidates and, in the same snapshot, the caller's verdict on each grant
-// privilege the role's declarations name on the resource.
-func (s *Store) DirectCandidates(ctx context.Context, resource uuid.UUID, role string, actorType, terms *string) ([]app.DirectCandidate, map[app.AuthorizationPrivilege]bool, error) {
-	var candidates []app.DirectCandidate
-	allowed := map[app.AuthorizationPrivilege]bool{}
-	err := s.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
-		privileges, err := bound.q.RoleGrantPrivileges(ctx, sqlc.RoleGrantPrivilegesParams{Resource: resource, Role: role})
-		if err != nil {
-			return mapErr(err)
-		}
-		if len(privileges) == 0 {
-			return fmt.Errorf("role %q is not declared on this resource: %w", role, domain.ErrInvalid)
-		}
-		demands := make([]app.AuthorizationDemand, len(privileges))
-		for i, privilege := range privileges {
-			demands[i] = app.AuthorizationDemand{Target: resource, Privilege: app.AuthorizationPrivilege(privilege)}
-		}
-		decisions, err := bound.EvaluateAuthorization(ctx, demands, false)
-		if err != nil {
-			return err
-		}
-		for _, d := range decisions {
-			allowed[d.Privilege] = d.Allowed
-		}
-		rows, err := bound.q.DirectCandidates(ctx, sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: actorType, Terms: terms})
-		if err != nil {
-			return mapErr(err)
-		}
-		candidates = make([]app.DirectCandidate, len(rows))
-		for i, row := range rows {
-			candidates[i] = app.DirectCandidate{ID: row.ID, DisplayName: row.DisplayName, GrantPrivilege: app.AuthorizationPrivilege(row.GrantPrivilege),
-				Active: row.Active, Declared: row.Declared, Placement: row.Placement, EntryHeld: row.EntryHeld, ParentHeld: row.ParentHeld, Held: row.Held,
-				Unpromoted: row.Unpromoted}
-		}
-		return nil
-	})
-	return candidates, allowed, err
+// DirectScan opens one request's DIRECT candidate scan from input's cursor. Each round reads span candidates after the
+// scan position and hands over the ones setRoles would accept from the caller; the position moves past every candidate
+// read, rejected ones included, and stays in the scan, so a rejected row never leaves the store. The caller's verdicts
+// on the grant privileges are read by the first round and serve the later ones, so the rounds run in one read scope
+// (app.MembershipRoleService.DirectCandidates opens it).
+func (s *Store) DirectScan(input app.MembershipListInput) func(context.Context, int) (app.RoundRead[app.DirectCandidate], map[app.AuthorizationPrivilege]bool, error) {
+	var allowed map[app.AuthorizationPrivilege]bool
+	resource, role := input.Resource, *input.Role
+	params := sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: input.ActorType, Terms: input.Terms, ActorKinds: s.registry.actorKinds,
+		AfterID: input.AfterID, AfterUnpromoted: input.AfterUnpromoted, AfterName: input.AfterName}
+	return func(ctx context.Context, span int) (read app.RoundRead[app.DirectCandidate], _ map[app.AuthorizationPrivilege]bool, err error) {
+		err = s.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
+			// the caller's verdict on each grant privilege of the role is the request's: the first round reads it and the
+			// later rounds of the same request reuse it
+			if allowed == nil {
+				privileges, err := bound.q.RoleGrantPrivileges(ctx, sqlc.RoleGrantPrivilegesParams{Resource: resource, Role: role})
+				if err != nil {
+					return mapErr(err)
+				}
+				if len(privileges) == 0 {
+					return fmt.Errorf("role %q is not declared on this resource: %w", role, domain.ErrInvalid)
+				}
+				demands := make([]app.AuthorizationDemand, len(privileges))
+				for i, privilege := range privileges {
+					demands[i] = app.AuthorizationDemand{Target: resource, Privilege: app.AuthorizationPrivilege(privilege)}
+				}
+				decisions, err := bound.EvaluateAuthorization(ctx, demands, false)
+				if err != nil {
+					return err
+				}
+				allowed = map[app.AuthorizationPrivilege]bool{}
+				for _, d := range decisions {
+					allowed[d.Privilege] = d.Allowed
+					if d.Allowed {
+						params.Allowed = append(params.Allowed, string(d.Privilege))
+					}
+				}
+			}
+			params.PageLimit = int32(span) // #nosec G115 -- a span is the page size plus one, doubled after each full round.
+			rows, err := bound.q.DirectCandidates(ctx, params)
+			if err != nil {
+				return mapErr(err)
+			}
+			read = app.SpanRead(rows, func(r sqlc.DirectCandidatesRow) bool { return r.Eligible },
+				func(r sqlc.DirectCandidatesRow) app.DirectCandidate {
+					return app.DirectCandidate{ID: r.ID, DisplayName: r.DisplayName, Unpromoted: r.Unpromoted}
+				},
+				func(r sqlc.DirectCandidatesRow) {
+					params.AfterID, params.AfterName, params.AfterUnpromoted = &r.ID, &r.DisplayName, &r.Unpromoted
+				})
+			return nil
+		})
+		return read, allowed, err
+	}
 }

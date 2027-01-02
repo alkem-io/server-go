@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -34,7 +35,7 @@ func TestFinalPreviewOfferCoversOnlyAnUnsuccessfulActivePublication(t *testing.T
 				c.published = new(atomic.Bool)
 				resume := make(chan struct{})
 				calls := 0
-				worker := newPreviewWorker(context.Background(), 1, 1, func(ctx context.Context, got previewCandidate) {
+				worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, got previewCandidate) {
 					calls++
 					if calls == 1 {
 						select {
@@ -72,10 +73,10 @@ func TestFinalPreviewOfferCoversOnlyAnUnsuccessfulActivePublication(t *testing.T
 	}
 }
 
-func TestPreviewWorkerCoalescesBoundsAndInvalidates(t *testing.T) {
+func TestPreviewWorkerCoalescesAndInvalidates(t *testing.T) {
 	started := make(chan previewCandidate, 5)
 	release := make(chan struct{})
-	worker := newPreviewWorker(context.Background(), 2, 1, func(ctx context.Context, candidate previewCandidate) {
+	worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, candidate previewCandidate) {
 		started <- candidate
 		select {
 		case <-ctx.Done():
@@ -108,9 +109,6 @@ func TestPreviewWorkerCoalescesBoundsAndInvalidates(t *testing.T) {
 	if !worker.offer(published) || !worker.offer(b) || !worker.offer(c) || !worker.offer(newB) {
 		t.Fatal("pending boards or a newer revision did not fit")
 	}
-	if worker.offer(previewTestCandidate("overflow", "content")) {
-		t.Fatal("accepted work beyond the pending bound")
-	}
 	worker.invalidate(c.id)
 	worker.invalidate(first.id) // cancels a running job without waiting for it
 	read(newB)
@@ -123,6 +121,35 @@ func TestPreviewWorkerCoalescesBoundsAndInvalidates(t *testing.T) {
 	case got := <-started:
 		t.Fatalf("unexpected render of removed/duplicate work: %+v", got)
 	default:
+	}
+}
+
+// TestPreviewWorkerQueuesEveryDocument: the pending queue has no capacity. Fifty documents offered while the worker is
+// blocked on its first render are all rendered once it is free.
+func TestPreviewWorkerQueuesEveryDocument(t *testing.T) {
+	release, rendered := make(chan struct{}), make(chan model.DocumentID, 51)
+	worker := newPreviewWorker(context.Background(), 1, func(_ context.Context, candidate previewCandidate) {
+		if candidate.id == "blocking" {
+			<-release
+		}
+		rendered <- candidate.id
+	})
+	t.Cleanup(worker.close)
+	if !worker.offer(previewTestCandidate("blocking", "first")) {
+		t.Fatal("first offer refused")
+	}
+	for i := range 50 {
+		if !worker.offer(previewTestCandidate(model.DocumentID(fmt.Sprintf("queued-%d", i)), "content")) {
+			t.Fatalf("offer %d refused", i)
+		}
+	}
+	close(release)
+	for i := range 51 {
+		select {
+		case <-rendered:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d of 51 documents rendered", i)
+		}
 	}
 }
 
@@ -144,7 +171,7 @@ func TestPreviewWorkerNewRevisionCancelsAnOlderRender(t *testing.T) {
 	started := make(chan previewCandidate, 2)
 	a := previewTestCandidate("same", "1")
 	b := previewTestCandidate("same", "2")
-	worker := newPreviewWorker(context.Background(), 1, 1, func(ctx context.Context, candidate previewCandidate) {
+	worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, candidate previewCandidate) {
 		started <- candidate
 		if candidate == a {
 			<-ctx.Done()
@@ -183,7 +210,7 @@ func TestPreviewWorkerCancelsActiveRevisionWhenReplacingItsQueuedFinalOffer(t *t
 		old := previewTestCandidate("same", "old revision")
 		newer := previewTestCandidate("same", "newer revision")
 		var started []previewCandidate
-		worker := newPreviewWorker(context.Background(), 1, 1, func(ctx context.Context, candidate previewCandidate) {
+		worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, candidate previewCandidate) {
 			started = append(started, candidate)
 			if candidate == old {
 				<-ctx.Done()
@@ -200,7 +227,7 @@ func TestPreviewWorkerCancelsActiveRevisionWhenReplacingItsQueuedFinalOffer(t *t
 			t.Fatal("final offer refused")
 		}
 		synctest.Wait()
-		if !slices.Equal(started, []previewCandidate{old}) || worker.offer(previewTestCandidate("other", "unrelated")) {
+		if !slices.Equal(started, []previewCandidate{old}) {
 			t.Fatal("same-revision final offer must wait in the queue without interrupting the active attempt")
 		}
 		if !worker.offer(newer) {
@@ -228,7 +255,7 @@ func TestPreviewWorkerDrawsDocumentsInParallelButEachOnce(t *testing.T) {
 			}
 		}
 		startedCh := make(chan previewCandidate, 8)
-		worker := newPreviewWorker(context.Background(), 4, 3, func(_ context.Context, got previewCandidate) {
+		worker := newPreviewWorker(context.Background(), 3, func(_ context.Context, got previewCandidate) {
 			startedCh <- got
 			if held, ok := release[got]; ok {
 				<-held // the old revision ignores its cancellation until released

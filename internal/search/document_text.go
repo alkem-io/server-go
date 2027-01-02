@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 
 	"go.uber.org/zap"
 
@@ -17,7 +16,8 @@ import (
 func DocumentTextReader(collab, file string, log *zap.Logger) func(context.Context, postgres.SearchEntity) string {
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
-	client := &http.Client{Transport: &http.Transport{Protocols: protocols}, Timeout: 5 * time.Second,
+	// An extraction takes as long as the document needs; the consumer's context ends the call.
+	client := &http.Client{Transport: &http.Transport{Protocols: protocols},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return func(ctx context.Context, row postgres.SearchEntity) string {
 		var endpoint string

@@ -72,31 +72,36 @@ func memoRecorded(recorded, content string) memoOpen {
 	}
 }
 
-// TestMemoImagesKeepLegacysLimits: legacy's 16 MiB summed over the normalised JPEGs (memo.pdf.image.resolver.ts:56-88); an image
-// libvips cannot render is legacy's labelled link, and a build without libvips answers UNAVAILABLE. Legacy's 16,777,216 source
-// pixel refusal is gone (#245): a 50-megapixel photo is read at the size level its box needs.
-func TestMemoImagesKeepLegacysLimits(t *testing.T) {
+// TestMemoImagesUseSizeLevelsWithoutAggregateLimits: a memo with 30 of its own images (above the removed 20) whose normalised JPEGs
+// total 40 MiB (above the removed 16 MiB) prepares every image, and a large photo is read at the size level its box needs (#245); an
+// image libvips cannot render is legacy's labelled link (memo.pdf.image.resolver.ts:56-88), and a build without libvips answers
+// UNAVAILABLE.
+func TestMemoImagesUseSizeLevelsWithoutAggregateLimits(t *testing.T) {
 	recorded := func(content string) memoOpen { return memoRecorded(content, "stored") }
 	open := recorded("stored")
-	size := 0
-	photo, err := memoImage(t.Context(), open, fakeImaging{width: 8660, height: 5773, out: 1}, uuid.New(), &size)
-	require.NoError(t, err, "a large photo is no refusal")
+	photo, err := memoImage(t.Context(), open, fakeImaging{width: 8660, height: 5773, out: 1}, uuid.New())
+	require.NoError(t, err, "a large photo is read at the needed size level")
 	require.Len(t, photo, 1)
-	size = 0
-	for range 2 {
-		normalised, err := memoImage(t.Context(), open, fakeImaging{width: 1536, height: 1536, out: 800_000}, uuid.New(), &size)
-		require.NoError(t, err)
-		require.Len(t, normalised, 800_000)
+	owned := make([]uuid.UUID, 30)
+	var body strings.Builder
+	for i := range owned {
+		owned[i] = uuid.New()
+		body.WriteString(`<img alt="picture" src="/api/files/` + owned[i].String() + `">`)
 	}
-	require.Equal(t, 1_600_000, size, "the budget counts the normalised bytes")
-	size = memoImageBytes - 10
-	_, err = memoImage(t.Context(), open, fakeImaging{width: 10, height: 10, out: 11}, uuid.New(), &size)
-	require.ErrorContains(t, err, "Memo PDF images exceed the 16 MiB normalized size limit")
-	_, err = memoImage(t.Context(), open, fakeImaging{width: 10, height: 10, err: errors.New("unsupported")}, uuid.New(), &size)
+	each := fakeImaging{out: 40<<20/len(owned) + 1}
+	_, images, err := memoPage(t.Context(), []byte("<p>"+body.String()+"</p>"), owned, open, each, "https://memo.example.test")
+	require.NoError(t, err)
+	require.Len(t, images, len(owned), "every one of the memo's 30 images is prepared")
+	total := 0
+	for _, data := range images {
+		total += len(data)
+	}
+	require.GreaterOrEqual(t, total, 40<<20, "the prepared images total at least 40 MiB")
+	_, err = memoImage(t.Context(), open, fakeImaging{err: errors.New("unsupported")}, uuid.New())
 	require.ErrorIs(t, err, errMemoUnrenderable)
-	_, err = memoImage(t.Context(), open, nil, uuid.New(), &size)
+	_, err = memoImage(t.Context(), open, nil, uuid.New())
 	require.ErrorIs(t, err, domain.ErrUnavailable)
-	_, err = memoImage(t.Context(), recorded("forged"), fakeImaging{width: 10, height: 10, out: 1}, uuid.New(), new(int))
+	_, err = memoImage(t.Context(), recorded("forged"), fakeImaging{out: 1}, uuid.New())
 	require.ErrorContains(t, err, "mismatch", "bytes that are not the recorded ones")
 	require.NotErrorIs(t, err, errMemoUnrenderable, "a refused memo, not a labelled link")
 }
@@ -145,7 +150,7 @@ func TestMemoImagesAskTheSizeLevelTheirBoxNeeds(t *testing.T) {
 			io.Closer
 		}{bytes.NewReader([]byte("copy")), io.NopCloser(nil)}, nil
 	}
-	_, err := memoImage(t.Context(), cached, fakeImaging{width: 2160, height: 1440, out: 1, edges: &edges}, uuid.New(), new(int))
+	_, err := memoImage(t.Context(), cached, fakeImaging{width: 2160, height: 1440, out: 1, edges: &edges}, uuid.New())
 	require.NoError(t, err, "a cached copy is not checked against the original's recorded hash")
 	require.Equal(t, [2]int{1074, 716}, asked)
 	require.Equal(t, []int{1074}, edges, "fitted to its box at 150 DPI, not a fixed edge")

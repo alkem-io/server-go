@@ -152,9 +152,10 @@ func (s OfferService) Exchange(ctx context.Context, token string, whiteboard uui
 	})
 	if err != nil {
 		if result.NewSession != "" {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			defer cancel()
-			err = errors.Join(err, s.Sessions.Destroy(cleanup, result.NewSession, "offer_exchange_failed"))
+			// The tombstone is written even after the request is cancelled. The session store's Redis client ends it: it
+			// puts its own read and write timeouts on the socket whatever the context carries (go-redis's defaults, as
+			// Core sets only the address), and it is closed with the process.
+			err = errors.Join(err, s.Sessions.Destroy(context.WithoutCancel(ctx), result.NewSession, "offer_exchange_failed"))
 		}
 		return OfferExchange{}, err
 	}

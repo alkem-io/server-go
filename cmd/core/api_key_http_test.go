@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -206,11 +207,11 @@ func TestMCPResourcesThroughPublicHTTP(t *testing.T) {
 	}
 	_, err = f.pool.Exec(ctx, `SELECT create_space_graph($1,'child-'||n::text,'Fixture subspace',
  '{"allow_subspaces":false,"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)
- FROM generate_series(1,$3::int) n`, f.space, f.admin, app.MaxSubspaces+1)
+ FROM generate_series(1,$3::int) n`, f.space, f.admin, app.SubspacesLimit+1)
 	require.NoError(t, err)
 	spaceURI := "alkemio://spaces/" + f.space.String()
 	space := read(spaceURI)
-	require.Equal(t, float64(app.MaxSubspaces+1), space["subspaceCount"])
+	require.Equal(t, float64(app.SubspacesLimit+1), space["subspaceCount"])
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
  SELECT $1,id,'member' FROM entity WHERE parent_id=$2 AND handle='child-1'`, f.member, f.space)
 	require.NoError(t, err)
@@ -765,7 +766,7 @@ func TestMCPListWhiteboardsOverHTTP(t *testing.T) {
 		return payload.Whiteboards, payload.Summary.HasMore
 	}
 	recent, more := list("list-member", "")
-	require.EqualValues(t, 23, faults.sampleWidth.Load(), "20 rows, two spare candidates and one raw lookahead")
+	require.EqualValues(t, 21, faults.sampleWidth.Load(), "20 rows and the readable row after them")
 	require.False(t, more)
 	require.GreaterOrEqual(t, len(recent), 2)
 	require.Equal(t, contributed, recent[0].ID)
@@ -781,7 +782,7 @@ func TestMCPListWhiteboardsOverHTTP(t *testing.T) {
 			require.True(t, strings.HasSuffix(item.URL, "/whiteboards/standalone-board"), item.URL)
 		}
 	}
-	oldest, more := list("list-member", `,"arguments":{"sortBy":"oldest","limit":0}`)
+	oldest, more := list("list-member", `,"arguments":{"sortBy":"oldest","limit":1}`)
 	require.Len(t, oldest, 1)
 	require.True(t, more)
 	require.Equal(t, framed, oldest[0].ID)
@@ -820,10 +821,11 @@ func TestMCPListWhiteboardsOverHTTP(t *testing.T) {
 	for _, item := range outside {
 		require.NotContains(t, []uuid.UUID{framed, contributed, f.whiteboard}, item.ID)
 	}
-	for _, args := range []string{`,"arguments":{"sortBy":"bad"}`, `,"arguments":{"filter":"bad"}`, `,"arguments":{"wrong":1}`} {
+	for _, args := range []string{`,"arguments":{"sortBy":"bad"}`, `,"arguments":{"filter":"bad"}`, `,"arguments":{"wrong":1}`,
+		`,"arguments":{"limit":0}`, `,"arguments":{"limit":-1}`} {
 		message, failed := invoke("list-member", args, "")
 		require.True(t, failed)
-		require.Contains(t, message, "[VALIDATION]")
+		require.Contains(t, message, "[VALIDATION]", "a size below one is invalid")
 	}
 	for _, query := range []string{"ListMCPWhiteboardCandidates", "ReadKeyedFaces"} {
 		faults.fail.Store(&query)
@@ -901,6 +903,11 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 	admin, end := readPage("list-admin", "recent", "", 100)
 	require.Empty(t, end)
 	require.Greater(t, len(admin), 1)
+	for _, size := range []int{5000, math.MaxInt32 + 1} {
+		wide, end := readPage("list-admin", "recent", "", size)
+		require.Equal(t, admin, wide, "a limit above the page maximum is served, never refused (#237)")
+		require.Empty(t, end)
+	}
 	adminFirst, next := readPage("list-admin", "recent", "", 1)
 	require.Equal(t, admin[:1], adminFirst)
 	require.NotEmpty(t, next)
@@ -919,28 +926,46 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 	require.True(t, denied)
 	require.Contains(t, message, "[VALIDATION]")
 
+	// 715 boards the outsider cannot read come first and three more sit between his two readable boards: the read goes on in
+	// rounds that decide 101, 202, 404 and 808 boards (the page and the readable row after it, then doubled) until it has
+	// them or the boards end, and gives no continuation when only boards he cannot read follow (#237)
 	_, err = f.pool.Exec(ctx, `WITH withheld AS (
  INSERT INTO document(id,doc_type,role)
  SELECT create_entity_with_profile('document',$1,'sparse-board-'||n,'Sparse fixture',NULL,NULL,$2,'excalidraw'),'excalidraw','content'
- FROM generate_series(1,708) n RETURNING id
+ FROM generate_series(1,718) n RETURNING id
  ) SELECT count(*) FROM withheld`, callout, f.admin)
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `UPDATE entity SET updated_at='2050-01-01' WHERE handle LIKE 'sparse-board-%'`)
 	require.NoError(t, err)
-	beforeSamples, beforePages := faults.samples.Load(), faults.pages.Load()
-	first, anchor = readPage("list-outsider", "recent", "", 100)
-	require.Empty(t, first)
-	require.NotEmpty(t, anchor)
-	require.Equal(t, beforeSamples+3, faults.samples.Load())
-	require.Equal(t, beforePages, faults.pages.Load(), "empty continued pages do not load faces")
-	var withheld uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM entity WHERE handle LIKE 'sparse-board-%' ORDER BY id OFFSET 706 LIMIT 1`).Scan(&withheld))
+	var withheld uuid.UUID // the last of the three between, where the continuation resumes
+	require.NoError(t, f.pool.QueryRow(ctx, `WITH between AS (
+ UPDATE entity SET updated_at=(SELECT p.updated_at+(o.updated_at-p.updated_at)/2 FROM entity p,entity o WHERE p.id=$1 AND o.id=$2)
+ WHERE id IN (SELECT id FROM entity WHERE handle LIKE 'sparse-board-%' ORDER BY id LIMIT 3) RETURNING id
+ ) SELECT id FROM between ORDER BY id DESC LIMIT 1`, f.publicBoard, outsideBoard).Scan(&withheld))
+	beforeSamples, beforePages, beforeRows := faults.samples.Load(), faults.pages.Load(), faults.sourceRows.Load()
+	both, end := readPage("list-outsider", "recent", "", 100)
+	require.Equal(t, []uuid.UUID{outsideBoard, f.publicBoard}, []uuid.UUID{both[0].ID, both[1].ID})
+	require.Len(t, both, 2)
+	require.Empty(t, end, "only boards the outsider cannot read follow")
+	require.Equal(t, beforeSamples+4, faults.samples.Load())
+	require.EqualValues(t, 808, faults.sampleWidth.Load())
+	require.Equal(t, beforePages+1, faults.pages.Load(), "faces are read for the page only")
+	var boards int64
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM document WHERE doc_type='excalidraw'`).Scan(&boards))
+	rows := faults.sourceRows.Load() - beforeRows
+	require.LessOrEqual(t, rows, boards, "each round reads on after the last board decided: a board is read once")
+	t.Logf("list_whiteboards limit 100, 715 unreadable boards first: 4 rounds, %d candidate rows of %d boards, 2 served", rows, boards)
+	first, anchor = readPage("list-outsider", "recent", "", 1)
+	require.Equal(t, outsideBoard, first[0].ID)
+	require.NotEmpty(t, anchor, "a readable board follows")
 	sealed, err := base64.RawURLEncoding.DecodeString(anchor)
 	require.NoError(t, err)
 	require.False(t, json.Valid(sealed))
-	require.False(t, bytes.Contains(sealed, withheld[:]))
-	require.False(t, bytes.Contains(sealed, []byte(withheld.String())))
-	require.NotContains(t, anchor, base64.RawURLEncoding.EncodeToString([]byte(withheld.String())))
+	for _, id := range []uuid.UUID{outsideBoard, withheld} {
+		require.False(t, bytes.Contains(sealed, id[:]))
+		require.False(t, bytes.Contains(sealed, []byte(id.String())))
+		require.NotContains(t, anchor, base64.RawURLEncoding.EncodeToString([]byte(id.String())))
+	}
 	sealed[len(sealed)-1] ^= 0x80
 	for _, broken := range [][]byte{sealed, sealed[:8]} {
 		args := fmt.Sprintf(`,"arguments":{"sortBy":"recent","cursor":%q}`, base64.RawURLEncoding.EncodeToString(broken))
@@ -948,13 +973,74 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 		require.True(t, denied)
 		require.Contains(t, message, "[VALIDATION]")
 	}
+	beforeSamples = faults.samples.Load()
 	tail, end := readPage("list-outsider", "recent", anchor, 100)
+	require.Equal(t, beforeSamples+1, faults.samples.Load())
 	require.NotNil(t, faults.sampleAfter.Load())
-	require.Equal(t, withheld, *faults.sampleAfter.Load(), "continuation resumes after the denied last visited position")
-	require.Len(t, tail, 2)
-	require.Equal(t, outsideBoard, tail[0].ID)
-	require.Equal(t, f.publicBoard, tail[1].ID)
+	require.Equal(t, outsideBoard, *faults.sampleAfter.Load(), "the continuation resumes after the last served board, never a withheld one")
+	require.Equal(t, []row{both[1]}, tail, "the withheld boards between are read again and skipped again")
 	require.Empty(t, end)
+	// a hidden head, a hidden gap and a hidden tail: every readable board once, in order, and no continuation after it
+	assertMCPServedCursors(t, []uuid.UUID{outsideBoard, f.publicBoard}, []int{1, 2, 100}, func(size int, cursor string) ([]uuid.UUID, string) {
+		page, next := readPage("list-outsider", "recent", cursor, size)
+		ids := make([]uuid.UUID, len(page))
+		for i, board := range page {
+			ids[i] = board.ID
+		}
+		return ids, next
+	}, promoteMCPEntity(t, f))
+}
+
+// assertMCPServedCursors is graphql's assertServedCursors for the MCP tools, whose continuation is an opaque token in a tool
+// result (app.CollectPage, #237): for each page size the walk serves every expected row once and in order, a page that
+// gives a continuation is full and is followed by at least one more served row, an empty page gives none, and the walk
+// ends without one, so a tail of rows the caller cannot read never makes a phantom next page. A token cannot be compared
+// with a row, so at every continuation promote moves the last expected row to just after the page's last row, before the
+// hidden row that follows it, and the continuation must serve it first: a token on a hidden or unserved row skips it.
+func assertMCPServedCursors(t *testing.T, expected []uuid.UUID, sizes []int, ask func(size int, cursor string) ([]uuid.UUID, string),
+	promote func(after, row uuid.UUID) (undo func())) {
+	t.Helper()
+	require.NotEmpty(t, expected)
+	for _, size := range sizes {
+		var walked []uuid.UUID
+		for cursor, pages := "", 0; ; pages++ {
+			require.LessOrEqual(t, pages, len(expected)+1, "paging by %d ends", size)
+			ids, next := ask(size, cursor)
+			require.LessOrEqual(t, len(ids), size)
+			if len(ids) == 0 {
+				require.Empty(t, next, "an empty page has no continuation (size %d)", size)
+				break
+			}
+			walked = append(walked, ids...)
+			if next == "" {
+				break
+			}
+			require.Len(t, ids, size, "a page that gives a continuation is full (size %d)", size)
+			require.Less(t, len(walked), len(expected), "a continuation after the last visible row is a phantom next page (size %d)", size)
+			undo := promote(ids[len(ids)-1], expected[len(expected)-1])
+			shown, _ := ask(size, next)
+			undo()
+			require.NotEmpty(t, shown, "size %d", size)
+			require.Equal(t, expected[len(expected)-1], shown[0], "the continuation resumes right after the last row served (size %d)", size)
+			cursor = next
+		}
+		require.Equal(t, expected, walked, "paging by %d serves every visible row once, in order", size)
+	}
+}
+
+// promoteMCPEntity moves an entity's updated_at to just after another's, for assertMCPServedCursors.
+func promoteMCPEntity(t *testing.T, f *documentFixture) func(after, row uuid.UUID) func() {
+	return func(after, row uuid.UUID) func() {
+		t.Helper()
+		var was time.Time
+		require.NoError(t, f.pool.QueryRow(t.Context(), `WITH was AS (SELECT updated_at FROM entity WHERE id=$2)
+ UPDATE entity SET updated_at=(SELECT updated_at FROM entity WHERE id=$1)-interval '1 microsecond' WHERE id=$2
+ RETURNING (SELECT updated_at FROM was)`, after, row).Scan(&was))
+		return func() {
+			_, err := f.pool.Exec(t.Context(), `UPDATE entity SET updated_at=$2 WHERE id=$1`, row, was)
+			require.NoError(t, err)
+		}
+	}
 }
 
 func TestMCPAnalyzeContributionsOverHTTP(t *testing.T) {
@@ -1012,6 +1098,8 @@ func TestMCPAnalyzeContributionsOverHTTP(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `UPDATE entity SET updated_at=now()+interval '1 day' WHERE id=ANY($1::uuid[])`, newest)
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `UPDATE entity SET updated_at=now()-interval '1 day' WHERE id=ANY($1::uuid[])`, []uuid.UUID{textPost, linkPost, boardPost, memoPost})
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `UPDATE entity SET updated_at=now()-interval '2 days' WHERE id=$1`, insertPost(hidden, f.admin, "text", "Withheld response", ""))
 	require.NoError(t, err)
 
 	assistant := createMCPAssistant(t, f)
@@ -1073,12 +1161,14 @@ func TestMCPAnalyzeContributionsOverHTTP(t *testing.T) {
 	}
 	spaceScope := "space:" + f.space.String()
 	calloutScope := "callout:" + callout.String()
+	// limit 1, three responses the member cannot read, then readable ones: the read goes on past the withheld three
+	// (rounds deciding 2, then 4 rows) and serves the first readable response (#237)
 	before := trace.contributions.Load()
 	result := decode("contrib-member", "", map[string]any{"scope": spaceScope, "limit": 1})
-	require.Equal(t, before+1, trace.contributions.Load())
+	require.Equal(t, before+2, trace.contributions.Load())
 	require.NotContains(t, fmt.Sprint(result), "Withheld")
 	require.Equal(t, spaceScope, result["scope"])
-	require.Empty(t, result["recentActivity"])
+	require.Len(t, result["recentActivity"], 1)
 	require.Equal(t, true, result["hasMore"])
 	cursor := result["nextCursor"]
 	require.NotEmpty(t, cursor)
@@ -1094,7 +1184,8 @@ func TestMCPAnalyzeContributionsOverHTTP(t *testing.T) {
 	before = trace.contributions.Load()
 	tail := decode("contrib-member", "", map[string]any{"scope": "space:" + handle, "cursor": cursor})
 	require.Equal(t, before+1, trace.contributions.Load())
-	require.Len(t, tail["recentActivity"], 4)
+	require.Len(t, tail["recentActivity"], 3)
+	require.NotContains(t, fmt.Sprint(tail), result["recentActivity"].([]any)[0].(map[string]any)["id"], "each response is served once")
 	require.Equal(t, false, tail["hasMore"])
 	require.NotContains(t, tail, "nextCursor")
 	require.Equal(t, tail, decode("contrib-member", "", map[string]any{"scope": spaceScope, "cursor": handleCursor}))
@@ -1164,6 +1255,62 @@ func TestMCPAnalyzeContributionsOverHTTP(t *testing.T) {
 		require.True(t, failed)
 		require.Contains(t, text, "[UNAVAILABLE]")
 	}
+	assertMCPContributionRounds(t, f, trace, invoke, decode, insertPost(f.space, f.admin, "text", "Interleaved callout", "", "text"), hidden)
+}
+
+// The space holds four readable responses and four withheld ones, the oldest withheld: a full page followed only by it
+// gives no continuation, and a size below one is invalid. Then over 600 responses that alternate between a readable callout
+// and a withheld one, a page of 50 decides 51 rows, then 102, and stops when it has the page and the readable row after it;
+// a late page costs the same rounds (#237).
+func assertMCPContributionRounds(t *testing.T, f *documentFixture, trace *mcpChoiceTrace, invoke func(token, subject string, args map[string]any) (string, bool),
+	decode func(token, subject string, args map[string]any) map[string]any, readable, withheld uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	spaceScope := "space:" + f.space.String()
+	full := decode("contrib-member", "", map[string]any{"scope": spaceScope, "limit": 4, "analysisType": "content"})
+	require.Equal(t, float64(4), full["totalAnalyzed"])
+	require.Equal(t, false, full["hasMore"], "a full page followed only by a withheld response gives no continuation")
+	for _, limit := range []any{0, -1} {
+		message, denied := invoke("contrib-member", "", map[string]any{"scope": spaceScope, "limit": limit})
+		require.True(t, denied)
+		require.Contains(t, message, "[VALIDATION]", "a size below one is invalid")
+	}
+	wide := decode("contrib-member", "", map[string]any{"scope": spaceScope, "limit": int64(math.MaxInt32) + 1, "analysisType": "content"})
+	require.Equal(t, float64(4), wide["totalAnalyzed"], "a limit beyond int32 is served as the page maximum")
+	_, err := f.pool.Exec(ctx, `INSERT INTO post(id,content_kind)
+ SELECT create_entity_with_profile('post',CASE WHEN n%2=1 THEN $1::uuid ELSE $2::uuid END,'interleaved-'||n,'Interleaved',NULL,NULL,$3),'text'
+ FROM generate_series(1,600) n`, readable, withheld, f.admin)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `UPDATE entity SET updated_at=now()-interval '3 days'-substr(handle,13)::int*interval '1 second'
+ WHERE handle LIKE 'interleaved-%' AND parent_id IN ($1,$2)`, readable, withheld)
+	require.NoError(t, err)
+	// hidden rows at the head, in every gap and at the tail (the oldest response is withheld); a page decides size+1
+	// responses, then twice as many
+	rows, err := f.pool.Query(ctx, `SELECT e.id FROM entity e JOIN entity c ON c.id=e.parent_id AND c.entity_type='post'
+ WHERE e.entity_type='post' AND c.parent_id=$1 AND c.id<>$2 ORDER BY e.updated_at DESC,e.id DESC`, f.space, withheld)
+	require.NoError(t, err)
+	expected, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(t, err)
+	assertMCPServedCursors(t, expected, []int{50, 500}, func(size int, cursor string) ([]uuid.UUID, string) {
+		args := map[string]any{"scope": spaceScope, "limit": size, "analysisType": "content"}
+		if cursor != "" {
+			args["cursor"] = cursor
+		}
+		statements, rows := trace.contributions.Load(), trace.sourceRows.Load()
+		data := decode("contrib-member", "", args)
+		items := data["contributions"].([]any)
+		ids := make([]uuid.UUID, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, uuid.MustParse(item.(map[string]any)["id"].(string)))
+		}
+		next, _ := data["nextCursor"].(string)
+		require.Equal(t, next != "", data["hasMore"])
+		if next != "" {
+			require.Equal(t, int32(2), trace.contributions.Load()-statements, "a full page over interleaved responses takes two rounds (size %d)", size)
+		}
+		require.LessOrEqual(t, trace.sourceRows.Load()-rows, int64(3*(size+1)), "each round reads its span after the last row decided (size %d)", size)
+		return ids, next
+	}, promoteMCPEntity(t, f))
 }
 
 type communityActivityTrace struct {
@@ -1300,7 +1447,7 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 	require.Equal(t, map[string]any{"totalActivities": float64(3), "myActivities": float64(1), "byType": map[string]any{"post-created": float64(3)}}, result["summary"])
 	require.Equal(t, 1, trace.statements["ListMCPCommunityScopes"].Calls, "the communities and their scopes in one statement")
 	require.Equal(t, 1, trace.statements["ListMCPCommunityActivity"].Calls)
-	require.Equal(t, 1, trace.statements["DecideAccess"].Calls)
+	require.Zero(t, trace.statements["DecideAccess"].Calls, "READ on the subjects is decided inside the event read")
 	t.Logf("summary statements: %+v", trace.statements)
 	spaces := result["spaces"].([]any)
 	require.Equal(t, f.space.String(), spaces[0].(map[string]any)["spaceId"])
@@ -1311,10 +1458,11 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 	delegate, failure, _ := invoke("community-assistant", f.member.String(), map[string]any{"types": []string{"post-created"}})
 	require.Empty(t, failure)
 	require.Equal(t, result, delegate)
-	limited, failure, limitedTrace := invoke("community-member", "", map[string]any{"limit": 0, "types": []string{}})
+	limited, failure, limitedTrace := invoke("community-member", "", map[string]any{"limit": 1, "types": []string{}})
 	require.Empty(t, failure)
 	require.Equal(t, float64(2), limited["summary"].(map[string]any)["totalActivities"])
-	require.Equal(t, 2, limitedTrace.statements["ListMCPCommunityActivity"].Calls, "the withheld child uses no slot and the withheld subject needs one refill")
+	require.Equal(t, 2, limitedTrace.statements["ListMCPCommunityActivity"].Calls,
+		"the withheld child uses no slot, and the withheld subject leaves the readable row after the page to a second round")
 	detailed, failure, _ := invoke("community-member", "", map[string]any{"analysisType": "detailed"})
 	require.Empty(t, failure)
 	require.Equal(t, float64(3), detailed["totalActivities"])
@@ -1326,6 +1474,14 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 	require.Empty(t, failure)
 	require.Equal(t, float64(4), semantic["stats"].(map[string]any)["totalActivities"])
 	require.Contains(t, semantic["interpretation"], "Your participation rate: 25%")
+	// no 365-day ceiling (#237): the widest window the argument takes reads all there is
+	widest, failure, _ := invoke("community-member", "", map[string]any{"analysisType": "semantic", "daysBack": math.MaxInt32})
+	require.Empty(t, failure)
+	require.Equal(t, semantic["stats"], widest["stats"])
+	widest, failure, _ = invoke("community-member", "", map[string]any{"analysisType": "semantic",
+		"daysBack": int64(math.MaxInt32) + 1, "limit": int64(math.MaxInt32) + 1})
+	require.Empty(t, failure, "values beyond int32 are held, not refused")
+	require.Equal(t, semantic["stats"], widest["stats"])
 	quiet := child(entity.PlatformID, "Earlier community")
 	busy := child(entity.PlatformID, "Busier community")
 	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member'),($1,$3,'member')`, f.member, quiet, busy)
@@ -1362,7 +1518,7 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 	moderate, failure, _ := invoke("community-member", "", map[string]any{"daysBack": 365, "types": []string{"post-created"}})
 	require.Empty(t, failure)
 	require.Contains(t, moderate["hint"], "moderate engagement")
-	for _, statement := range []string{"ListMCPCommunityScopes", "ReadSubtreePage", "ListMCPCommunityActivity", "DecideAccess"} {
+	for _, statement := range []string{"ListMCPCommunityScopes", "ReadSubtreePage", "ListMCPCommunityActivity"} {
 		faults.fail.Store(&statement)
 		_, failure, _ = invoke("community-member", "", map[string]any{"analysisType": "detailed"})
 		require.Contains(t, failure, "[UNAVAILABLE] Retry the read. If it still fails, give support the error ID.", statement)
@@ -1478,38 +1634,136 @@ func TestMCPCommunityActivityOverHTTP(t *testing.T) {
 		require.NotContains(t, fmt.Sprint(data), "Withheld activity comment")
 	}
 
-	visibleMemo, hiddenMemo := post(quiet, "Readable memo event"), post(quiet, "Withheld memo event")
-	exec(`INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
- VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,'draft')::authz_scalar)
- ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, hiddenMemo)
-	exec(`INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
- VALUES('memo-created',$1,$2,$3,$3,now()-interval '2 hours'),
- ('memo-created',$1,$4,$3,$3,now()-interval '1 hour'),
- ('memo-created',$1,$4,$3,$3,now()-interval '30 minutes'),
- ('memo-created',$1,$4,$3,$3,now())`, f.admin, visibleMemo, quiet, hiddenMemo)
+	assertMCPSparseCommunities(t, f, invoke, child, post, quiet)
+	assertMCPActivityRounds(t, f, invoke, busy)
+}
+
+// assertMCPSparseCommunities gives the quiet community and four new ones three withheld memo events each above two
+// readable ones and a withheld tail. A page of 1 decides 2 events of each, then 4, and the communities share both rounds,
+// so two of them and all five cost the same statements (#237); the next page serves each older event and ends.
+func assertMCPSparseCommunities(t *testing.T, f *documentFixture, invoke func(token, subject string, args map[string]any) (map[string]any, string, *postPageTrace),
+	child, post func(uuid.UUID, string) uuid.UUID, quiet uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	sparse := append(make([]uuid.UUID, 0, 5), quiet)
+	for i := range 4 {
+		sparse = append(sparse, child(entity.PlatformID, fmt.Sprintf("Sparse community %d", i+1)))
+	}
+	events := make([][2]uuid.UUID, 0, len(sparse)) // each community's readable event and the older readable one
+	for _, root := range sparse {
+		visibleMemo, olderMemo, hiddenMemo := post(root, "Readable memo event"), post(root, "Older readable memo event"), post(root, "Withheld memo event")
+		var readable [2]uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `WITH draft AS (INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ VALUES($4,'post','draft_filter',ROW('string',NULL,NULL,'draft')::authz_scalar)
+ ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value), added AS (INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+ VALUES('memo-created',$1,$2,$3,$3,now()-interval '2 hours'),('memo-created',$1,$4,$3,$3,now()-interval '1 hour'),
+ ('memo-created',$1,$4,$3,$3,now()-interval '30 minutes'),('memo-created',$1,$4,$3,$3,now()),
+ ('memo-created',$1,$5,$3,$3,now()-interval '3 hours'),('memo-created',$1,$4,$3,$3,now()-interval '4 hours') RETURNING id,subject_id)
+ SELECT (SELECT id FROM added WHERE subject_id=$2),(SELECT id FROM added WHERE subject_id=$5)`,
+			f.admin, visibleMemo, root, hiddenMemo, olderMemo).Scan(&readable[0], &readable[1]))
+		events = append(events, readable)
+	}
 	args := map[string]any{"analysisType": "detailed", "types": []string{"memo-created"}, "limit": 1}
-	sparse, failure, sparseTrace := invoke("community-member", "", args)
-	require.Empty(t, failure)
-	require.Equal(t, float64(0), sparse["totalActivities"])
-	require.Equal(t, true, sparse["hasMore"])
-	require.NotEmpty(t, sparse["nextCursor"])
-	require.Equal(t, 2, sparseTrace.statements["ListMCPCommunityActivity"].Calls)
-	require.Equal(t, 1, sparseTrace.statements["ListMCPCommunityScopes"].Calls, "a refill reuses the admitted scopes")
-	require.Equal(t, 1, sparseTrace.statements["DecideAccess"].Calls, "the same withheld subject is checked once")
-	require.Zero(t, sparseTrace.statements["NativeCurrentMessages"].Calls)
-	args["cursor"] = sparse["nextCursor"]
-	last, failure, _ := invoke("community-member", "", args)
-	require.Empty(t, failure)
-	require.Equal(t, float64(1), last["totalActivities"])
-	require.Contains(t, fmt.Sprint(last), "Readable memo event")
-	require.Equal(t, false, last["hasMore"])
-	require.NotContains(t, last, "nextCursor")
-	exec(`DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, f.member, quiet)
-	last, failure, _ = invoke("community-member", "", args)
-	require.Empty(t, failure)
-	require.Equal(t, false, last["hasMore"])
-	require.Zero(t, last["totalActivities"])
-	require.NotContains(t, fmt.Sprint(last), "Readable memo event")
+	page := func(joined, want int) (map[string]any, *postPageTrace) {
+		t.Helper()
+		data, failure, trace := invoke("community-member", "", args)
+		require.Empty(t, failure)
+		cards, _ := data["recentActivities"].([]any) // absent when the member is in no community
+		served, expected := make([]uuid.UUID, 0, len(cards)), make([]uuid.UUID, 0, joined)
+		for _, card := range cards {
+			served = append(served, uuid.MustParse(card.(map[string]any)["id"].(string)))
+		}
+		for _, readable := range events[:joined] {
+			expected = append(expected, readable[want])
+		}
+		require.ElementsMatch(t, expected, served)
+		return data, trace
+	}
+	statements := make([]int, 0, 2)
+	for _, joined := range [][2]int{{1, 2}, {2, 5}} { // communities joined before, and after this step
+		_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) SELECT $1,unnest($2::uuid[]),'member'`, f.member, sparse[joined[0]:joined[1]])
+		require.NoError(t, err)
+		delete(args, "cursor")
+		first, trace := page(joined[1], 0)
+		require.Equal(t, true, first["hasMore"])
+		require.Equal(t, 2, trace.statements["ListMCPCommunityActivity"].Calls, "%d communities share each round", joined[1])
+		require.Zero(t, trace.statements["DecideAccess"].Calls, "withheld events never leave the event read")
+		total := 0
+		for _, statement := range trace.statements {
+			total += statement.Calls
+		}
+		statements = append(statements, total)
+		args["cursor"] = first["nextCursor"]
+		last, _ := page(joined[1], 1)
+		require.Equal(t, false, last["hasMore"], "a full page followed only by a withheld event gives no continuation")
+		require.NotContains(t, last, "nextCursor")
+	}
+	require.Equal(t, statements[0], statements[1], "five sparse communities cost the statements of two")
+	_, err := f.pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=ANY($2)`, f.member, sparse)
+	require.NoError(t, err)
+	left, _ := page(0, 0)
+	require.Equal(t, false, left["hasMore"], "a cursor naming communities the member left serves nothing of them")
+	require.Zero(t, left["totalActivities"])
+}
+
+// A size below one is invalid. Over 600 events in one community whose subjects alternate between readable and withheld,
+// every page decides size+1 events, then twice as many (#237).
+func assertMCPActivityRounds(t *testing.T, f *documentFixture, invoke func(token, subject string, args map[string]any) (map[string]any, string, *postPageTrace), busy uuid.UUID) {
+	t.Helper()
+	for _, limit := range []any{0, -1} {
+		_, failure, _ := invoke("community-member", "", map[string]any{"limit": limit})
+		require.Contains(t, failure, "[VALIDATION]", "a size below one is invalid")
+	}
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, `INSERT INTO post(id,content_kind)
+ SELECT create_entity_with_profile('post',$1,'activity-subject-'||n,'Activity subject',NULL,'Current description',$2),'text'
+ FROM generate_series(1,600) n`, busy, f.admin)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ SELECT id,'post','draft_filter',ROW('string',NULL,NULL,'draft')::authz_scalar FROM entity
+ WHERE parent_id=$1 AND handle LIKE 'activity-subject-%' AND substr(handle,18)::int%2=0
+ ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, busy)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+ SELECT 'memo-created',$2,id,$1,$1,now()-interval '5 days'-substr(handle,18)::int*interval '1 second' FROM entity
+ WHERE parent_id=$1 AND handle LIKE 'activity-subject-%'`, busy, f.admin)
+	require.NoError(t, err)
+	// withheld events at every gap and at the tail (the oldest subject is withheld); a page decides size+1 events, then
+	// twice as many
+	rows, err := f.pool.Query(ctx, `SELECT a.id FROM activity a JOIN entity e ON e.id=a.subject_id
+ WHERE a.root_id=$1 AND a.type='memo-created' AND e.handle LIKE 'activity-subject-%' AND substr(e.handle,18)::int%2=1
+ ORDER BY a.created_at DESC,a.row_id DESC`, busy)
+	require.NoError(t, err)
+	expected, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(t, err)
+	assertMCPServedCursors(t, expected, []int{50, 120}, func(size int, cursor string) ([]uuid.UUID, string) {
+		args := map[string]any{"analysisType": "detailed", "types": []string{"memo-created"}, "limit": size}
+		if cursor != "" {
+			args["cursor"] = cursor
+		}
+		data, failure, trace := invoke("community-member", "", args)
+		require.Empty(t, failure)
+		cards := data["activitiesBySpace"].(map[string]any)["Busier community"].([]any)
+		ids := make([]uuid.UUID, 0, len(cards))
+		for _, card := range cards {
+			ids = append(ids, uuid.MustParse(card.(map[string]any)["id"].(string)))
+		}
+		next, _ := data["nextCursor"].(string)
+		require.Equal(t, next != "", data["hasMore"])
+		read := trace.statements["ListMCPCommunityActivity"]
+		require.Equal(t, 2, read.Calls, "two rounds over interleaved events (size %d)", size)
+		require.LessOrEqual(t, read.Rows, int64(3*(size+1)), "each round reads its span after the last event decided (size %d)", size)
+		return ids, next
+	}, func(after, row uuid.UUID) func() {
+		var was time.Time
+		require.NoError(t, f.pool.QueryRow(ctx, `WITH was AS (SELECT created_at FROM activity WHERE id=$2)
+ UPDATE activity SET created_at=(SELECT created_at FROM activity WHERE id=$1)-interval '1 microsecond' WHERE id=$2
+ RETURNING (SELECT created_at FROM was)`, after, row).Scan(&was))
+		return func() {
+			_, err := f.pool.Exec(ctx, `UPDATE activity SET created_at=$2 WHERE id=$1`, row, was)
+			require.NoError(t, err)
+		}
+	})
 }
 
 func assertMCPActivityKinds(t *testing.T, router http.Handler, kinds []app.ConfigActivityKind, tokens ...string) {
@@ -1580,11 +1834,15 @@ func assertMCPCurrentMessageRoomCount(t *testing.T, f *documentFixture, query *p
 
 type templateNavigationTrace struct {
 	postPageTracer
-	fail atomic.Pointer[string]
+	fail       atomic.Pointer[string]
+	candidates atomic.Pointer[pgx.TraceQueryStartData]
 }
 
 func (t *templateNavigationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	ctx = t.postPageTracer.TraceQueryStart(ctx, conn, data)
+	if strings.HasPrefix(data.SQL, "-- name: ListMCPTemplateCandidates ") {
+		t.candidates.Store(&data)
+	}
 	if name := t.fail.Load(); name != nil && strings.HasPrefix(data.SQL, "-- name: "+*name+" ") {
 		failed, cancel := context.WithCancel(ctx)
 		cancel()
@@ -1725,7 +1983,7 @@ func TestMCPNavigateTemplatesOverHTTP(t *testing.T) {
 		require.Empty(t, failure)
 		return data
 	}
-	limited, failure, trace := invoke(false, map[string]any{"action": "list", "limit": 0})
+	limited, failure, trace := invoke(false, map[string]any{"action": "list", "limit": 1})
 	require.Empty(t, failure)
 	require.Equal(t, 1, trace.statements["ListMCPTemplateCandidates"].Calls)
 	require.Equal(t, 1, trace.statements["ReadSubtreePage"].Calls)
@@ -1803,9 +2061,99 @@ func TestMCPNavigateTemplatesOverHTTP(t *testing.T) {
 		require.Equal(t, "[UNAVAILABLE] Retry the read. If it still fails, give support the error ID.", refusal)
 		faults.fail.Store(nil)
 	}
-	for _, args := range []map[string]any{{"action": "search"}, {"action": "details", "templateId": "bad"}, {"action": "list", "templateType": "unknown"}} {
+	for _, args := range []map[string]any{{"action": "search"}, {"action": "details", "templateId": "bad"}, {"action": "list", "templateType": "unknown"},
+		{"action": "list", "limit": 0}, {"action": "search", "searchQuery": "road", "limit": -1}} {
 		_, refusal, _ := invoke(false, args)
 		require.Contains(t, refusal, "[VALIDATION]")
+	}
+	assertMCPTemplatePages(t, f, faults, assistant, pack, func(args map[string]any) (map[string]any, *postPageTrace) {
+		data, failure, trace := invoke(true, args)
+		require.Empty(t, failure)
+		return data, trace
+	})
+}
+
+// A big catalogue: 16 packs of 40 templates, the odd ones withheld from the caller (its delegation names the even packs and
+// their templates only). A list page reads limit+1 templates, then twice as many, each round to the end of its last pack,
+// until its readable templates fill the page: the packs it shows, the withheld ones between them and at most the rest of
+// the last round, never the whole catalogue, and one face read for what it shows (#237).
+func assertMCPTemplatePages(t *testing.T, f *documentFixture, faults *templateNavigationTrace, assistant uuid.UUID,
+	pack func(owner uuid.UUID, name, scope string, listed bool) uuid.UUID, list func(map[string]any) (map[string]any, *postPageTrace)) {
+	t.Helper()
+	ctx := t.Context()
+	packs := make([]uuid.UUID, 16)
+	var readable []uuid.UUID
+	for i := range packs {
+		packs[i] = pack(f.member, fmt.Sprintf("Catalogue pack %d", i+1), "public", true)
+		rows, err := f.pool.Query(ctx, `SELECT create_entity_with_profile('template',$1,NULL,'Catalogue template '||n,NULL,NULL,$2,
+ p_detail=>jsonb_build_object('kind','classification','captured_at',now())) FROM generate_series(1,40) n`, packs[i], f.member)
+		require.NoError(t, err)
+		templates, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		require.NoError(t, err)
+		if i%2 == 1 {
+			readable = append(append(readable, packs[i]), templates...)
+		}
+		// newest first: pack 1 leads the catalogue
+		_, err = f.pool.Exec(ctx, `UPDATE entity SET created_at=now()+make_interval(mins=>$2::int-$3::int) WHERE id=$1`, packs[i], len(packs), i)
+		require.NoError(t, err)
+	}
+	_, err := f.pool.Exec(ctx, `UPDATE entity_actor_attribute SET authz_delegation_mask=ROW(true,'{}'::authz_privilege[],$3::uuid[],false)::authz_delegation_mask
+ WHERE entity_id=$1 AND actor_id=$2`, assistant, f.member, readable)
+	require.NoError(t, err)
+	var catalogue int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM template`).Scan(&catalogue))
+	for _, tc := range []struct {
+		limit, read, last int
+		shown             []uuid.UUID
+	}{{20, 3, 2, packs[1:2]}, {100, 9, 6, []uuid.UUID{packs[1], packs[3], packs[5]}}} {
+		data, trace := list(map[string]any{"action": "list", "limit": tc.limit})
+		require.Len(t, data["templates"], tc.limit)
+		rows := data["innovationPacks"].([]any)
+		require.Len(t, rows, len(tc.shown))
+		for i, id := range tc.shown {
+			require.Equal(t, id.String(), rows[i].(map[string]any)["id"])
+			require.Equal(t, float64(40), rows[i].(map[string]any)["templates"], "a shown pack counts all its readable templates")
+		}
+		candidates, faces := trace.statements["ListMCPTemplateCandidates"], trace.statements["ReadSubtreePage"]
+		require.EqualValues(t, tc.read*40, candidates.Rows, "limit %d reads %d packs of 40 templates", tc.limit, tc.read)
+		require.Equal(t, 2, candidates.Calls, "limit %d: a round of limit+1 templates, then one of twice as many", tc.limit)
+		require.Equal(t, 1, faces.Calls, "one face read for the shown packs")
+		t.Logf("navigate_templates list limit %d over %d templates in %d+ packs: %d rounds, %d candidate rows, %d face rows",
+			tc.limit, catalogue, len(packs), candidates.Calls, candidates.Rows, faces.Rows)
+		// the last round's pack source: read through the pack order index from the last pack, the round's packs and one row
+		// to close the order's tie, once
+		last := faults.candidates.Load()
+		var explain []struct{ Plan mcpPlanNode }
+		tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		require.NoError(t, err)
+		require.NoError(t, pgscope.SetActorContext(ctx, tx, app.ActingIdentity{Requester: f.member, Effective: f.member}))
+		require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+last.SQL, last.Args...).Scan(&explain))
+		require.NoError(t, tx.Rollback(ctx))
+		var source []mcpPlanNode
+		explain[0].Plan.walk(func(node mcpPlanNode) {
+			if node.Relation == "entity" && strings.HasPrefix(node.Alias, "pe") && node.Loops > 0 {
+				source = append(source, node)
+			}
+		})
+		require.Len(t, source, 1)
+		require.Equal(t, float64(1), source[0].Loops)
+		require.LessOrEqual(t, source[0].Rows, float64(tc.last+1), "limit %d: a last round of %d packs", tc.limit, tc.last)
+		t.Logf("navigate_templates limit %d, last round: %d pack rows from the source, %d loop", tc.limit, int(source[0].Rows), int(source[0].Loops))
+	}
+}
+
+type mcpPlanNode struct {
+	Relation string        `json:"Relation Name"`
+	Alias    string        `json:"Alias"`
+	Rows     float64       `json:"Actual Rows"`
+	Loops    float64       `json:"Actual Loops"`
+	Plans    []mcpPlanNode `json:"Plans"`
+}
+
+func (n mcpPlanNode) walk(visit func(mcpPlanNode)) {
+	visit(n)
+	for _, child := range n.Plans {
+		child.walk(visit)
 	}
 }
 
@@ -2172,20 +2520,25 @@ func TestMCPAnalyzeAuditLogOverHTTP(t *testing.T) {
 	}
 
 	empty := read("audit-reader", "", map[string]any{"action": "summary", "windowDays": 1000, "category": "email_change"})
-	require.Equal(t, float64(365), empty["window"].(map[string]any)["days"])
+	require.Equal(t, float64(1000), empty["window"].(map[string]any)["days"], "a window above the old 365 days is the window asked (#237)")
 	require.Equal(t, float64(0), empty["totals"].(map[string]any)["entries"])
 	require.Contains(t, empty["interpretation"].([]any)[1], "No failure")
 	historyInput := map[string]any{"action": "user_history", "subjectUserId": f.outsider, "limit": 999}
 	history := read("audit-reader", "", historyInput)
 	require.Equal(t, float64(205), history["total"])
-	require.Equal(t, float64(200), history["returned"])
-	require.Equal(t, true, history["truncated"])
+	require.Equal(t, float64(205), history["returned"], "999 asks above the old 200: every entry up to the 500 maximum (#237)")
+	require.Equal(t, false, history["truncated"])
 	first := history["entries"].([]any)[0].(map[string]any)
 	require.Equal(t, "email_change", first["category"])
 	require.Equal(t, "conflict", first["failureReason"])
 	require.Equal(t, true, first["isAnomaly"])
 	require.NotContains(t, first, "details")
-	historyInput["includeDetails"], historyInput["category"], historyInput["limit"] = true, "email_change", 0
+	for _, limit := range []any{0, -1, 0.5} {
+		text, failed := invoke("audit-reader", "", map[string]any{"action": "user_history", "subjectUserId": f.outsider, "limit": limit})
+		require.True(t, failed)
+		require.Contains(t, text, "[VALIDATION]", "a size below one is invalid")
+	}
+	historyInput["includeDetails"], historyInput["category"], historyInput["limit"] = true, "email_change", 1
 	history = read("audit-reader", "", historyInput)
 	require.Equal(t, false, history["truncated"])
 	details := history["entries"].([]any)[0].(map[string]any)["details"].(map[string]any)

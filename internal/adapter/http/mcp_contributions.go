@@ -25,14 +25,17 @@ var contributionKinds = []contributionKind{
 	{"memo", "richtext", "Untitled Memo", "memos"},
 }
 
+// contributionsLimit is analyze_contributions' page maximum (#237): a larger limit is a full page of it and a cursor.
+const contributionsLimit = 500
+
 func callAnalyzeContributions(w http.ResponseWriter, ctx context.Context, _ app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
 	input := struct {
 		Scope, AnalysisType string
-		Limit               int32
+		Limit               int64
 		ContributionTypes   []string
 		Cursor              *string
 	}{AnalysisType: "summary", Limit: 20}
-	if _, err := app.DecodeStrictJSON(arguments, &input, "scope", "analysisType", "limit", "contributionTypes", "cursor"); err != nil ||
+	if _, err := app.DecodeStrictJSON(arguments, &input, "scope", "analysisType", "limit", "contributionTypes", "cursor"); err != nil || input.Limit < 1 ||
 		!slices.Contains([]string{"summary", "content", "semantic"}, input.AnalysisType) {
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}
@@ -60,7 +63,7 @@ func callAnalyzeContributions(w http.ResponseWriter, ctx context.Context, _ app.
 	}
 	slices.Sort(kinds)
 	query.Kinds = slices.Compact(kinds)
-	page, err := svc.ContributionPage(ctx, query, scope, min(max(input.Limit, 1), 50), input.Cursor)
+	page, err := svc.ContributionPage(ctx, query, scope, int(min(input.Limit, contributionsLimit)), input.Cursor)
 	if errors.Is(err, domain.ErrInvalid) {
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}

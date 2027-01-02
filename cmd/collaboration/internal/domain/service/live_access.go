@@ -31,20 +31,19 @@ func (r *Room) publishGrants() {
 type liveSession struct {
 	room  *Room
 	id    connID
-	pair  domain.LiveAccessPair
 	write bool
 }
 
 // Reauthorize checks the modes held by the members of every room, including pending joins, and hands each room the
-// sessions to end. It waits for no room's loop: a busy room ends its sessions when its loop next turns and delays only
-// itself. A member that joins after its room was read is checked by its own join (recheckJoined). An error means some
-// pairs got no answer, so the fact is delivered again.
+// sessions to end. Each batch Core answers ends its revoked sessions at once: a later batch that stalls holds back none of
+// them. It waits for no room's loop: a busy room ends its sessions when its loop next turns and delays only itself. A member
+// that joins after its room was read is checked by its own join (recheckJoined). An error means some pairs got no answer,
+// so the fact is delivered again.
 func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) error {
 	m.mu.Lock()
 	rooms := maps.Clone(m.rooms)
 	m.mu.Unlock()
-	var sessions []liveSession
-	pairs := map[domain.LiveAccessPair]struct{}{}
+	sessions := map[domain.LiveAccessPair][]liveSession{}
 	for id, room := range rooms {
 		document, err := uuid.Parse(string(id))
 		grants := room.grants.Load()
@@ -54,28 +53,27 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 		for _, grant := range *grants {
 			pair := domain.LiveAccessPair{Document: document, Actor: entity.ActorOrAnonymous(*grant.actorID)}
 			if scope.MatchesActor(pair.Actor) {
-				sessions = append(sessions, liveSession{room, grant.id, pair, grant.mode == model.ModeCollaborator})
-				pairs[pair] = struct{}{}
+				sessions[pair] = append(sessions[pair], liveSession{room, grant.id, grant.mode == model.ModeCollaborator})
 			}
 		}
 	}
-	if len(pairs) == 0 {
+	if len(sessions) == 0 {
 		return nil
 	}
-	levels, err := m.deps.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(pairs))})
-	if levels == nil {
-		return err
-	}
-	revoked := map[*Room][]connID{}
-	for _, session := range sessions {
-		if levels[session.pair].Loses(session.write) { // a failed batch left its pairs unchanged
-			revoked[session.room] = append(revoked[session.room], session.id)
-		}
-	}
-	for room, ids := range revoked {
-		go room.endRevoked(ids)
-	}
-	return err
+	return m.deps.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(sessions))},
+		func(_ context.Context, levels map[domain.LiveAccessPair]domain.LiveAccessLevel) {
+			revoked := map[*Room][]connID{}
+			for pair, level := range levels {
+				for _, session := range sessions[pair] {
+					if level.Loses(session.write) {
+						revoked[session.room] = append(revoked[session.room], session.id)
+					}
+				}
+			}
+			for room, ids := range revoked {
+				go room.endRevoked(ids)
+			}
+		})
 }
 
 // endRevoked queues the end of these sessions on the room loop, trying again while the queue is full. A room that is no

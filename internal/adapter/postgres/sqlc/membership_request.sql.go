@@ -946,61 +946,77 @@ func (q *Queries) MembershipRequestRows(ctx context.Context, arg MembershipReque
 }
 
 const MembershipRequestsPage = `-- name: MembershipRequestsPage :many
-WITH candidates AS MATERIALIZED (
- SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
- WHERE r.kind<>'membership_offer' AND ($1::text IS NULL OR r.state=$1::text)
-  AND ($1::text IS NOT NULL OR r.state NOT IN ('archived','cancelled'))
-  AND (re.parent_id=$2::uuid OR r.actor_id=$3::uuid)
-), allowed AS MATERIALIZED (
- SELECT d.target,d.privilege FROM authz_evaluate(ARRAY(
-   SELECT ROW($2::uuid,'READ')::public.authz_demand WHERE $2::uuid IS NOT NULL
-   UNION SELECT ROW(platform_id(),'PLATFORM_USERS_ADMIN')::public.authz_demand WHERE $3::uuid IS NOT NULL
-   UNION SELECT ROW(c.id,'READ')::public.authz_demand FROM candidates c
-   UNION SELECT ROW(c.resource,'READ_META')::public.authz_demand FROM candidates c
-  ),false) AS d(target,privilege,allowed,proofs) WHERE d.allowed
-), readable AS MATERIALIZED (
- SELECT c.id,c.created_at FROM candidates c JOIN allowed a ON a.target=c.id AND a.privilege='READ'
- WHERE EXISTS(SELECT FROM allowed m WHERE m.target=c.resource AND m.privilege='READ_META')
-), gate AS (
- SELECT EXISTS(SELECT FROM allowed a WHERE (a.target=$2::uuid AND a.privilege='READ')
-   OR ($3::uuid IS NOT NULL AND a.target=platform_id() AND a.privilege='PLATFORM_USERS_ADMIN')) AS admitted
-), page AS (
- SELECT r.id, r.created_at FROM readable r CROSS JOIN gate WHERE gate.admitted AND ($4::timestamptz IS NULL
-  OR (r.created_at,r.id)<($4::timestamptz,$5::uuid))
- ORDER BY r.created_at DESC,r.id DESC LIMIT $6::integer
+WITH gate AS MATERIALIZED (
+ SELECT EXISTS(SELECT FROM authz_evaluate(ARRAY(
+   SELECT ROW($1::uuid,'READ')::public.authz_demand WHERE $1::uuid IS NOT NULL
+   UNION SELECT ROW(platform_id(),'PLATFORM_USERS_ADMIN')::public.authz_demand WHERE $2::uuid IS NOT NULL
+  ),false) d(target,privilege,allowed,proofs) WHERE d.allowed) AS admitted
+), span AS MATERIALIZED (
+ SELECT q.id,q.created_at,q.resource FROM (
+  -- the resource's requests from its newest-first index (idx_entity_request_created), stopped at span; the walk compares
+  -- the cursor behind the kind and the resource, so only that index can start there
+  (SELECT re.id,re.created_at,re.parent_id AS resource FROM entity re
+   WHERE re.entity_type='membership_request' AND re.parent_id=$1::uuid
+    AND (re.entity_type,re.parent_id,re.created_at,re.id)<('membership_request',$1::uuid,
+     COALESCE($3::timestamptz,'infinity'),COALESCE($4::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+   ORDER BY re.created_at DESC,re.id DESC LIMIT $5::integer)
+  UNION
+  (SELECT re.id,re.created_at,re.parent_id FROM membership_request r
+   CROSS JOIN LATERAL (SELECT re.id,re.created_at,re.parent_id FROM entity re WHERE re.id=r.id OFFSET 0) re
+   WHERE r.actor_id=$2::uuid
+    AND (re.created_at,re.id)<(COALESCE($3::timestamptz,'infinity'),
+     COALESCE($4::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+   ORDER BY re.created_at DESC,re.id DESC LIMIT $5::integer)
+ ) q WHERE (SELECT admitted FROM gate)
+ ORDER BY q.created_at DESC,q.id DESC LIMIT $5::integer
+), listed AS MATERIALIZED (
+ -- the span's requests served here: no offer, the asked state or a state still open
+ SELECT s.id,s.resource FROM span s JOIN LATERAL (SELECT kind,state FROM membership_request WHERE id=s.id OFFSET 0) r ON true
+ WHERE r.kind<>'membership_offer' AND ($6::text IS NULL OR r.state=$6::text)
+  AND ($6::text IS NOT NULL OR r.state NOT IN ('archived','cancelled'))
+), decided AS MATERIALIZED (
+ SELECT v.target,v.privilege FROM authz_evaluate(ARRAY(SELECT DISTINCT q.demand FROM listed s CROSS JOIN LATERAL (VALUES
+   (ROW(s.id,'READ')::public.authz_demand),(ROW(s.resource,'READ_META')::public.authz_demand)) q(demand)),false)
+  v(target,privilege,allowed,proofs) WHERE v.allowed
 )
-SELECT gate.admitted::boolean AS admitted,(SELECT count(*) FROM readable)::int AS total,page.id
-FROM gate LEFT JOIN page ON true ORDER BY page.created_at DESC,page.id DESC
+SELECT gate.admitted::boolean AS admitted,s.id,s.created_at,
+ (s.id IN (SELECT l.id FROM listed l) AND s.id IN (SELECT d.target FROM decided d WHERE d.privilege='READ')
+  AND s.resource IN (SELECT d.target FROM decided d WHERE d.privilege='READ_META'))::boolean AS readable
+FROM gate LEFT JOIN span s ON gate.admitted ORDER BY s.created_at DESC,s.id DESC
 `
 
 type MembershipRequestsPageParams struct {
-	State        *string
 	Resource     *uuid.UUID
 	Actor        *uuid.UUID
 	AfterCreated *time.Time
 	AfterID      *uuid.UUID
-	PageSize     int32
+	Span         int32
+	State        *string
 }
 
 type MembershipRequestsPageRow struct {
-	Admitted bool
-	Total    int32
-	ID       *uuid.UUID
+	Admitted  bool
+	ID        *uuid.UUID
+	CreatedAt *time.Time
+	Readable  bool
 }
 
-// requests(resource | actor): the resource key keeps READ on the resource,
-// the actor key takes PLATFORM_USERS_ADMIN on the platform; under either, each request its own READ and READ_META on its
-// resource (the face the request answers with), in one evaluator call before the keyset page (newest first) and the
-// readable total. Offers are no request row here,
-// so every state served is a RequestState value.
+// One round of requests(resource | actor), newest first after the cursor, at most span of them: the resource key keeps
+// READ on the resource, the actor key takes PLATFORM_USERS_ADMIN on the platform, asked first. The resource's requests
+// are read from its newest-first index and stopped at span; an actor's requests carry their creation time in another
+// table, so their round reads the actor's request keys after the cursor and keeps the first span. Under either key a
+// request is readable when it is served here (no offer, the asked or an open state) and its own READ and READ_META on its
+// resource (the face the request answers with) are allowed, so a request the viewer may not read never takes a slot;
+// membership_request.go reads rounds of first+1, then twice the last, until the page is full or a round returns fewer
+// requests than its span (#237). Offers are no request row here, so every state served is a RequestState value.
 func (q *Queries) MembershipRequestsPage(ctx context.Context, arg MembershipRequestsPageParams) ([]MembershipRequestsPageRow, error) {
 	rows, err := q.db.Query(ctx, MembershipRequestsPage,
-		arg.State,
 		arg.Resource,
 		arg.Actor,
 		arg.AfterCreated,
 		arg.AfterID,
-		arg.PageSize,
+		arg.Span,
+		arg.State,
 	)
 	if err != nil {
 		return nil, err
@@ -1009,7 +1025,12 @@ func (q *Queries) MembershipRequestsPage(ctx context.Context, arg MembershipRequ
 	var items []MembershipRequestsPageRow
 	for rows.Next() {
 		var i MembershipRequestsPageRow
-		if err := rows.Scan(&i.Admitted, &i.Total, &i.ID); err != nil {
+		if err := rows.Scan(
+			&i.Admitted,
+			&i.ID,
+			&i.CreatedAt,
+			&i.Readable,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1018,6 +1039,40 @@ func (q *Queries) MembershipRequestsPage(ctx context.Context, arg MembershipRequ
 		return nil, err
 	}
 	return items, nil
+}
+
+const MembershipRequestsTotal = `-- name: MembershipRequestsTotal :one
+WITH requests AS MATERIALIZED (
+ SELECT q.id,q.resource FROM (
+  SELECT re.id,re.parent_id AS resource,r.kind,r.state FROM entity re JOIN membership_request r ON r.id=re.id
+  WHERE re.entity_type='membership_request' AND re.parent_id=$1::uuid
+  UNION
+  SELECT re.id,re.parent_id,r.kind,r.state FROM membership_request r JOIN entity re ON re.id=r.id WHERE r.actor_id=$2::uuid
+ ) q WHERE q.kind<>'membership_offer' AND ($3::text IS NULL OR q.state=$3::text)
+  AND ($3::text IS NOT NULL OR q.state NOT IN ('archived','cancelled'))
+), decided AS MATERIALIZED (
+ SELECT v.target,v.privilege FROM authz_evaluate(ARRAY(SELECT DISTINCT q.demand FROM requests r CROSS JOIN LATERAL (VALUES
+   (ROW(r.id,'READ')::public.authz_demand),(ROW(r.resource,'READ_META')::public.authz_demand)) q(demand)),false)
+  v(target,privilege,allowed,proofs) WHERE v.allowed
+)
+SELECT count(*)::int AS total FROM requests r
+WHERE r.id IN (SELECT d.target FROM decided d WHERE d.privilege='READ')
+ AND r.resource IN (SELECT d.target FROM decided d WHERE d.privilege='READ_META')
+`
+
+type MembershipRequestsTotalParams struct {
+	Resource *uuid.UUID
+	Actor    *uuid.UUID
+	State    *string
+}
+
+// requests' totalCount, run only when it is selected: every request of the key the rounds' rule makes readable,
+// cursor-free, in one evaluator call.
+func (q *Queries) MembershipRequestsTotal(ctx context.Context, arg MembershipRequestsTotalParams) (int32, error) {
+	row := q.db.QueryRow(ctx, MembershipRequestsTotal, arg.Resource, arg.Actor, arg.State)
+	var total int32
+	err := row.Scan(&total)
+	return total, err
 }
 
 const MembershipResource = `-- name: MembershipResource :one

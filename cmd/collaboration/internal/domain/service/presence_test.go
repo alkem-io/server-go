@@ -181,7 +181,7 @@ func TestResendingKnownContentIsNotAContribution(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode state: %v", err)
 		}
-		replayer.session.Forward(protocol.EncodeUpdate(state))
+		replayer.session.Forward(context.Background(), protocol.EncodeUpdate(state))
 	})
 	editor.session.Leave()
 	replayer.session.Leave()

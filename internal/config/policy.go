@@ -128,6 +128,7 @@ func DefaultCorePolicy() CorePolicy {
 	policy.Public = defaultPublicPolicy()
 	policy.Documents = DocumentPolicy{VersionsKeep: 20}
 	policy.Matrix.Session.DeviceIdle = 72 * time.Hour
+	// Synapse's cap (rest/client/room.py): a longer client timeout would show a stopped typist to others that long.
 	policy.Matrix.TypingTimeoutMax = 120 * time.Second
 	policy.Matrix.MentionableActorKinds = []string{"user", "organization", "virtual_contributor", "guest"}
 	policy.Identity.SessionFreshness = 15 * time.Minute

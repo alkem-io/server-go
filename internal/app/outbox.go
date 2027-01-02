@@ -43,8 +43,20 @@ type RelayService struct {
 	Publisher OutboxPublisher
 }
 
+// relayPage is how many pending rows one read takes; Run reads page after page until the backlog is published.
+const relayPage = 100
+
+// Run publishes every pending row: it reads pages until one comes back short, so a burst is not held to one page per
+// tick.
 func (r *RelayService) Run(ctx context.Context) (int, error) {
-	return r.Store.PublishBatch(ctx, 100, r.Publisher.Publish)
+	published := 0
+	for {
+		n, err := r.Store.PublishBatch(ctx, relayPage, r.Publisher.Publish)
+		published += n
+		if err != nil || n < relayPage {
+			return published, err
+		}
+	}
 }
 
 type ConsumerHandler interface {

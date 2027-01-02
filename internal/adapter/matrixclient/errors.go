@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/fileref"
@@ -65,10 +66,13 @@ func refusal(sess Session, authenticated *Error) *Error {
 func WriteError(w http.ResponseWriter, err error) {
 	var me *Error
 	var reference *fileref.UnavailableReference
+	var guidance *app.ValidationError
 	switch {
 	case errors.As(err, &me):
 	case errors.As(err, &reference):
 		me = InvalidParam(reference.Error())
+	case errors.As(err, &guidance) && errors.Is(err, domain.ErrInvalid):
+		me = InvalidParam(guidance.Message)
 	case errors.Is(err, domain.ErrForbidden):
 		me = Forbidden("forbidden")
 	case errors.Is(err, domain.ErrNotFound):

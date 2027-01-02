@@ -183,8 +183,8 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 	require.Equal(t, []string{"VALIDATION"}, answer.codes())
 }
 
-// TestStorageTabBudget measures the files root (budgets.tsv files): the resource's READ, one listing statement over the whole
-// scope with the file verdict, and one face batch for the folders and uploaders, whatever the page size.
+// TestStorageTabBudget measures the files root (budgets.tsv files): the resource's READ with its buckets and the selected
+// total, one listing round of first+1 files with their file verdicts, and one face batch for the folders and uploaders.
 func TestStorageTabBudget(t *testing.T) {
 	// Serial: asserts a latency budget.
 	f := newFileFixture(t)

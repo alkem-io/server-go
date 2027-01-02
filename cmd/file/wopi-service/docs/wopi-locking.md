@@ -36,7 +36,6 @@ The `locks` table enforces this: `UNIQUE (file_id)` — at most one lock row per
 | Quantity | Value | Source | Notes |
 |---|---|---|---|
 | **Lock expiry** (`DefaultLockDuration`) | **30 min** | `internal/domain/model/lock.go:10` (test asserts it: `lock_test.go:28`) | Set as `expires_at = now + 30m` on Lock **and** on every RefreshLock. This is the WOPI-standard orphan-lock window. |
-| **Zombie-takeover threshold** (`MaxLockLifetime`) | **4h** default | `internal/config/config.go:140` (`WOPI_MAX_LOCK_LIFETIME`, default `"4h"`; `0` disables) | A *different* number from the expiry. Gates the age-based takeover (see §4). |
 | **Access-token TTL** (`defaultTokenTTL`) | **8h** | `internal/domain/service/token_service.go:21` | Comfortably longer than the 30-min lock + refresh cadence. |
 | **Cleanup sweep interval** | **15 min** | `internal/domain/service/cleanup_service.go:28` | Deletes expired tokens **and** expired locks. Housekeeping only — not on the self-heal path (see §3). |
 
@@ -74,11 +73,9 @@ Lock state machine (`internal/domain/service/wopi_service.go`, `Lock`):
 
 1. No active lock → acquire, return 200.
 2. Existing lock, **same** lockID → refresh expiry (`now + 30m`), return 200.
-3. Existing lock, **different** lockID, within `MaxLockLifetime` → **409 Conflict**
+3. Existing lock, **different** lockID → **409 Conflict**
    with `X-WOPI-Lock: <current lock id>` (the handler sets that header —
-   `wopi_handler.go` `handleLockError`).
-4. Existing lock, **different** lockID, **past** `MaxLockLifetime` → atomic takeover
-   (see §4).
+   `wopi_handler.go` `handleLockError`), however old the lock is (see §4).
 
 `PutFile` (`wopi_service.go`): rejects with 409 only if a lock exists and the
 provided lockID is empty or mismatched. **If the file is unlocked, the write
@@ -87,23 +84,17 @@ saves — see §5.1.
 
 ---
 
-## 4. Zombie-lock takeover — what it is and its real limits
+## 4. No age-based takeover
 
-`Lock` case 4: when a new lockID requests a file whose existing lock is **older than
-`MaxLockLifetime`** (`now - created_at > MaxLockLifetime`, default 4h), the new
-session takes the lock over (atomic CAS on `lock_id`, resets `created_at`/
-`expires_at`; loses gracefully on a race — refetches and returns the real current
-lock). This defends against a DocBroker that refreshes its lock forever, blocking
-every new session.
+The imported age-based takeover (a different lockID taking over a lock older than
+`WOPI_MAX_LOCK_LIFETIME`, default 4h) is removed (alkem-io/server-go#237): it named no
+harm the **30-min expiry** (§3) does not already cover, and its only remaining effect
+was evicting a live editor who kept refreshing. A lock is freed by its Unlock or its
+expiry.
 
-**Two honest limitations, both relevant to real incidents:**
+**A limitation relevant to real incidents:**
 
-1. **It is gated on lock _age_, not owner _liveness_.** A crashed session's lock is
-   not "taken over" early just because its owner is provably dead — the new session
-   waits out the age threshold. With the default 4h, the takeover is effectively
-   irrelevant to crash recovery; the **30-min expiry** (§3) is what actually frees a
-   crashed lock first.
-2. **The `locks` table records no owner.** Columns are `id, file_id, lock_id,
+1. **The `locks` table records no owner.** Columns are `id, file_id, lock_id,
    expires_at, created_at` (`migrations/000002_create_locks.up.sql`) — there is
    **no** token/actor/session reference. So a "replace the lock if its owning token
    is dead" check (a liveness-gated takeover) is **not** implementable against the
@@ -223,16 +214,11 @@ today; each has a real caveat.
    tempting but **wrong in a multi-replica deployment**: another replica may hold live
    locks. Scope carefully to single-instance/dev, or gate on replica awareness.
 2. **Liveness-gated takeover.** Take a lock over as soon as its owner is provably
-   dead, instead of waiting `MaxLockLifetime`. **Blocked on schema:** the `locks`
+   dead, instead of waiting for its expiry. **Blocked on schema:** the `locks`
    table has no owner reference (§4), so there is nothing to join against
    `access_tokens` to decide liveness. Would require adding an owning-token/actor
    column to `locks` and populating it on Lock. Only worth it if the 30-min expiry
    window proves too long in practice.
-3. **Shorten `MaxLockLifetime` toward 30 min.** Blunt backstop. Note it mostly does
-   nothing for crash recovery today because the 30-min **expiry** already frees
-   crashed locks first; lowering it only matters for a session that keeps
-   *successfully refreshing* a lock it shouldn't (a true zombie DocBroker), which is
-   rarer.
 
 Rule of thumb before changing lock timing: the WOPI expiry exists for the case where
 the host **cannot tell** whether `coolwsd` is alive. It guarantees "don't lock

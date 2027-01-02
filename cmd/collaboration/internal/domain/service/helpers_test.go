@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 
@@ -131,7 +132,7 @@ func (c *fakeClient) setAwareness(state ycrdt.Object) {
 	defer c.mu.Unlock()
 	_ = c.aware.SetLocalState(state)
 	update := ycrdt.EncodeAwarenessUpdate(c.aware, []ycrdt.Number{c.aware.ClientID}, nil)
-	c.session.Forward(encodeAwareness(update))
+	c.session.Forward(context.Background(), encodeAwareness(update))
 }
 
 // awarenessUserOf returns the "user" field of the awareness state this client
@@ -176,9 +177,9 @@ func (c *fakeClient) pushBufferedAndResync() {
 		if err != nil {
 			c.t.Fatalf("encode client state: %v", err)
 		}
-		c.session.Forward(protocol.EncodeUpdate(full))
+		c.session.Forward(context.Background(), protocol.EncodeUpdate(full))
 		// Ask the server for anything the client is missing.
-		c.session.Forward(protocol.EncodeSyncStep1(doc))
+		c.session.Forward(context.Background(), protocol.EncodeSyncStep1(doc))
 	})
 }
 

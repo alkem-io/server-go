@@ -18,8 +18,9 @@ import (
 var errConnClosed = errors.New("ws: connection closed")
 
 // handshakeSendTimeout bounds how long the handshake batch will wait for queue
-// space. A peer that has not drained a single frame in this long is not reading
-// at all, and shedding it then is correct rather than merely impatient.
+// space: it is the only end for a client holding the connection without
+// reading, whose connection context stays open as long as TCP does. Kept by the
+// maintainer on 2026-12-30 (#237); 10 s has no measurement yet.
 const handshakeSendTimeout = 10 * time.Second
 
 // wsConn adapts a coder/websocket connection to the room's service.Conn port:
@@ -29,7 +30,10 @@ const handshakeSendTimeout = 10 * time.Second
 // cannot stall the room's single run loop — and makes all writes serialized
 // through one goroutine (coder/websocket forbids concurrent writes).
 type wsConn struct {
+	// ctx lasts through the write pump and ends when the connection closes, so whatever the connection is waiting on, a
+	// frame waiting for room in the queue included, ends with its socket.
 	ctx    context.Context //nolint:containedctx // The connection context lasts through its write pump.
+	cancel context.CancelFunc
 	conn   *websocket.Conn
 	logger *zap.Logger
 
@@ -96,8 +100,10 @@ func newWSConn(ctx context.Context, conn *websocket.Conn, buffer int, logger *za
 	if buffer <= 0 {
 		buffer = 64
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	return &wsConn{
 		ctx:    ctx,
+		cancel: cancel,
 		conn:   conn,
 		logger: logger,
 		send:   make(chan outgoing, buffer),
@@ -309,12 +315,14 @@ func (c *wsConn) finish() {
 	c.admit.Unlock()
 	if drain {
 		// Bound the wait for a peer that stops reading while a queued frame is being written.
-		timer := time.NewTimer(handshakeSendTimeout)
+		started, timer := time.Now(), time.NewTimer(handshakeSendTimeout)
 		defer timer.Stop()
 		select {
 		case <-c.closed:
 			return
 		case <-timer.C:
+			c.logger.Warn("session end did not reach the client within the handshake limit",
+				zap.Duration("limit", handshakeSendTimeout), zap.Duration("elapsed", time.Since(started)))
 		}
 	}
 	c.close()
@@ -343,6 +351,7 @@ func (c *wsConn) finish() {
 func (c *wsConn) close() {
 	c.closeOnce.Do(func() {
 		close(c.closed)
+		c.cancel()
 		go func() { _ = c.conn.CloseNow() }()
 	})
 }
@@ -369,7 +378,10 @@ func (c *wsConn) CloseAfterDrain(end model.SessionEnd) {
 func (c *wsConn) closeWith(end model.SessionEnd) {
 	status, reason := closeStatusFor(end)
 	_ = c.conn.Close(status, reason)
-	c.closeOnce.Do(func() { close(c.closed) })
+	c.closeOnce.Do(func() {
+		close(c.closed)
+		c.cancel()
+	})
 }
 
 // closeStatusFor maps a session end to the WebSocket status and reason that
@@ -379,19 +391,18 @@ func (c *wsConn) closeWith(end model.SessionEnd) {
 //
 // Every code is listed explicitly rather than derived from the disposition
 // alone, because the two transient codes want different statuses: a shutdown is
-// the endpoint going away, while a rate-limited member is being asked to come
-// back later, and 1013 says that precisely. The default is unreachable
+// the endpoint going away, while a member whose update was not accepted is being
+// asked to come back later, and 1013 says that precisely. The default is unreachable
 // (NewSessionEnd rejects unknown codes) but degrades on disposition rather than
 // inventing a status.
 func closeStatusFor(end model.SessionEnd) (websocket.StatusCode, string) {
 	switch end.Code {
 	case model.CodeServerShutdown:
 		return websocket.StatusGoingAway, end.Code
-	case model.CodeUpdateRateExceeded, model.CodeUpdateNotAccepted:
-		// 1013 Try Again Later for BOTH member-scoped transient causes: the client
+	case model.CodeUpdateNotAccepted:
+		// 1013 Try Again Later for the member-scoped transient cause: the client
 		// was refused, nothing about the document is wrong, and reconnecting with
-		// backoff is the right response. They stay distinguishable by the close
-		// REASON, which is the code itself.
+		// backoff is the right response.
 		return websocket.StatusTryAgainLater, end.Code
 	case model.CodeDocumentSizeLimitExceeded, model.CodeDocumentDeleted, model.CodeEditsNotSaved,
 		model.CodeContentRefused, model.CodeForbidden:

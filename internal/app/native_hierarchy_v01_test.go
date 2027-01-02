@@ -28,21 +28,45 @@ func (p rootedProjection) WorldReadable(_ context.Context, ids []uuid.UUID) (map
 	return p.readable(ids)
 }
 
+type rootedTree struct {
+	spaces func(actor, root uuid.UUID) ([]HierarchyNode, error)
+}
+
+func (t rootedTree) HierarchyRoot(_ context.Context, actor, root uuid.UUID, _ *uuid.UUID) ([]HierarchyNode, error) {
+	return t.spaces(actor, root)
+}
+
+func (t rootedTree) HierarchyBelow(uuid.UUID) HierarchyBelow { return t }
+
+func (rootedTree) Spaces(context.Context, []uuid.UUID) ([]HierarchyNode, error) {
+	return nil, errors.New("unexpected space read")
+}
+
+func (rootedTree) Rooms(context.Context, HierarchyRoomsQuery) ([]HierarchyNode, error) {
+	return nil, errors.New("unexpected room read")
+}
+
 func TestNativeV01HierarchyBindsRequestedRootBeforeDiscovery(t *testing.T) {
 	viewer, root := uuid.New(), uuid.New()
 	ctx := WithActor(context.Background(), ActorContext{Requester: viewer, Effective: viewer})
-	calls := 0
+	frames, calls := 0, 0
+	tree := rootedTree{spaces: func(actor, requested uuid.UUID) ([]HierarchyNode, error) {
+		frames++
+		require.Equal(t, viewer, actor)
+		require.Equal(t, root, requested, "the frame is read below the requested root")
+		return []HierarchyNode{{ID: root, IsRoot: true, Projected: true, Readable: true}}, nil
+	}}
 	projection := NativeProjectionService{Repository: rootedProjection{query: func(query ProjectionQuery) ([]ProjectedNode, error) {
 		calls++
 		require.Equal(t, viewer, query.ActorID)
-		require.Equal(t, &root, query.RootID, "hierarchy never requests platform-wide discovery")
-		require.Nil(t, query.IDs)
+		require.Nil(t, query.RootID)
+		require.Equal(t, []uuid.UUID{root}, query.IDs, "hierarchy never requests platform-wide discovery")
 		return []ProjectedNode{{ID: root, EntityType: "space", Readable: true}}, nil
 	}, readable: func(ids []uuid.UUID) (map[uuid.UUID]bool, error) {
 		require.Equal(t, []uuid.UUID{root}, ids)
 		return map[uuid.UUID]bool{root: true}, nil
 	}}}
-	hierarchy := NativeHierarchyService{Projection: &projection, Membership: membershipRepositoryFunc(func(_ context.Context, query RoomMembershipQuery) ([]RoomMembership, error) {
+	hierarchy := NativeHierarchyService{Tree: tree, Projection: &projection, Membership: membershipRepositoryFunc(func(_ context.Context, query RoomMembershipQuery) ([]RoomMembership, error) {
 		require.Equal(t, []uuid.UUID{root}, query.RoomIDs)
 		return []RoomMembership{{RoomID: root, Readable: true}}, nil
 	})}
@@ -51,6 +75,7 @@ func TestNativeV01HierarchyBindsRequestedRootBeforeDiscovery(t *testing.T) {
 	require.Len(t, page.Rooms, 1)
 	require.Equal(t, root, page.Rooms[0].Node.ID)
 	require.True(t, page.Rooms[0].WorldReadable)
+	require.Equal(t, 1, frames)
 	require.Equal(t, 1, calls)
 }
 

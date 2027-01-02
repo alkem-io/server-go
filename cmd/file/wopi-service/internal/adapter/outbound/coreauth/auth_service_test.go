@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -53,7 +52,7 @@ func coreAnswering(t *testing.T, status int, answer string) (*AuthService, *[]as
 		_, _ = w.Write([]byte(answer))
 	}))
 	t.Cleanup(core.Close)
-	service := New(core.URL+"/", time.Second, nil, uuid.Nil)
+	service := New(core.URL+"/", nil, uuid.Nil)
 	service.client = core.Client()
 	service.documents = oneDocument{document: theDocument}
 	return service, &calls
@@ -108,10 +107,10 @@ func TestWOPIChecksAskCoresTwoRoutes(t *testing.T) {
 		_, err := failing.CheckPrivilege(t.Context(), actor, "read", "file")
 		require.Error(t, err, status)
 	}
-	unreachable := New("http://127.0.0.1:1", time.Second, nil, uuid.Nil)
+	unreachable := New("http://127.0.0.1:1", nil, uuid.Nil)
 	_, err = unreachable.CheckPrivilege(t.Context(), actor, "read", "file")
 	require.Error(t, err)
-	malformed := New("http://core\x7f", time.Second, nil, uuid.Nil)
+	malformed := New("http://core\x7f", nil, uuid.Nil)
 	_, err = malformed.CheckPrivilege(t.Context(), actor, "read", "file")
 	require.Error(t, err)
 	truncated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -121,7 +120,7 @@ func TestWOPIChecksAskCoresTwoRoutes(t *testing.T) {
 		panic(http.ErrAbortHandler)
 	}))
 	t.Cleanup(truncated.Close)
-	cut := New(truncated.URL, time.Second, nil, uuid.Nil)
+	cut := New(truncated.URL, nil, uuid.Nil)
 	_, err = cut.CheckPrivilege(t.Context(), actor, "read", "file")
 	require.Error(t, err, "a truncated answer is never a yes")
 }

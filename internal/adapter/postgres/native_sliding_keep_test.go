@@ -86,13 +86,18 @@ func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 		}
 		Extensions map[string]json.RawMessage
 	}
+	var named string // the rooms the connection names, as a JSON list
 	sync := func(pos, window, requiredState string) (reply, map[string]int) {
 		t.Helper()
 		trace.mu.Lock()
 		trace.queries = nil
 		trace.mu.Unlock()
 		body := `{"conn_id":"` + window + `","lists":{"all":{"ranges":[[0,` + window + `]],"timeline_limit":1,"required_state":` +
-			requiredState + `}},"extensions":{"org.continuwuity.presence_v2.msc4559.presence":{"enabled":true}}}`
+			requiredState + `}},"extensions":{"org.continuwuity.presence_v2.msc4559.presence":{"enabled":true}}`
+		if named != "" {
+			body += `,"io.alkemio.rooms":` + named
+		}
+		body += "}"
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequestWithContext(viewing, http.MethodPost,
 			"/_matrix/client/unstable/org.matrix.simplified_msc3575/sync?pos="+url.QueryEscape(pos), strings.NewReader(body)))
@@ -186,4 +191,21 @@ func TestSlidingSyncOverHTTPReadsOnlyChangedRooms(t *testing.T) {
 	require.Equal(t, []string{ids.Room(older), ids.Room(newer)}, order(reconfigured))
 	_, counts = sync(reconfigured.Pos, all, topics)
 	require.Zero(t, roomState(counts), "then they are kept again: %v", counts)
+
+	// A room the connection names, a space the reader belongs to, is read again on every poll and keeps the list place of
+	// its own activity (its creation, for a space): a newer message in a chat leaves it first, as the full read listed it.
+	var host, account, space uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT (g->>'user_id')::uuid,(g->>'account_id')::uuid FROM (SELECT create_user_graph(NULL,$1,'Host','Host','Host') g) x`,
+		uuid.NewString()+"@example.test").Scan(&host, &account))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'named-'||left(gen_random_uuid()::text,8),'Named',
+ '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"closed","allow_platform_support_as_admin":false,"visibility":"active"}',
+ $1,$2)`, account, host).Scan(&space))
+	_, err = pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, viewer, space)
+	require.NoError(t, err)
+	named = `["` + ids.Room(space) + `"]`
+	start, _ := sync("", "8", names)
+	require.Equal(t, []string{ids.Room(space), ids.Room(older), ids.Room(newer)}, order(start), "the named space, created last, is listed first")
+	post(newer, 9000)
+	next, _ := sync(start.Pos, "8", names)
+	require.Equal(t, []string{ids.Room(space), ids.Room(newer), ids.Room(older)}, order(next), "the named room keeps its place after a change elsewhere")
 }

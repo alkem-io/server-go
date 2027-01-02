@@ -1,11 +1,9 @@
 package http
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -21,9 +19,7 @@ func MountWhiteboardEdit(router *chi.Mux, manager *service.Manager) {
 			ErrorResponse{Error: "invalid whiteboard id"}.Render(w, http.StatusBadRequest)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 11*time.Second)
-		defer cancel()
-		scene, outcome := manager.ReadWhiteboardScene(ctx, id)
+		scene, outcome := manager.ReadWhiteboardScene(r.Context(), id)
 		switch outcome {
 		case "":
 			w.Header().Set("Content-Type", "application/json")
@@ -43,9 +39,7 @@ func MountWhiteboardEdit(router *chi.Mux, manager *service.Manager) {
 			ErrorResponse{Error: "invalid whiteboard edit"}.Render(w, http.StatusBadRequest)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 11*time.Second)
-		defer cancel()
-		result := manager.EditWhiteboard(ctx, id, edit)
+		result := manager.EditWhiteboard(r.Context(), id, edit)
 		if result.Outcome != service.WhiteboardEditSuccess {
 			logging.ErrorID(w, "WHITEBOARD_EDIT_FAILED")
 		}

@@ -56,7 +56,7 @@ func (s *SubtreeService) loadTemplateDocuments(ctx context.Context, headers Boot
 	var documents []TemplateDocument
 	var after *string
 	for {
-		page, err := s.Page(ctx, query, SpacesPageSize, after)
+		page, err := s.Page(ctx, query, SubtreeListLimit, SubtreeListLimit, after)
 		if err != nil || page == nil {
 			return err
 		}
@@ -177,19 +177,22 @@ func connectTemplateFaces(headers BootDocument, ids []uuid.UUID, faces map[uuid.
 
 // TemplateQuery selects the library's, a scope's or a scope's defaults' templates: no scope is the
 // public library, an account scope its packs' templates, another scope its own; Defaults reads the scope's slots instead.
+// Total counts a page's exact readable total when it is selected.
 type TemplateQuery struct {
-	Scope        *uuid.UUID
-	Kinds, Terms []string
-	Defaults     bool
-	AfterAt      *time.Time
-	AfterID      *uuid.UUID
-	Page         *int32
+	Scope           *uuid.UUID
+	Kinds, Terms    []string
+	Defaults, Total bool
+	AfterAt         *time.Time
+	AfterID         *uuid.UUID
+	Page            *int32
 }
 
-// TemplateSet is one statement's verdicts over the complete eligible set: the scope's own READ and face, the exact
-// readable total, the readable page after the cursor, newest first, and, for defaults, each slot with its readable template.
+// TemplateSet is one statement's verdicts: the scope's own READ and face, the exact readable total when asked, the readable
+// page after the cursor, newest first, whether a readable template follows it and, for defaults, each slot with its readable
+// template.
 type TemplateSet struct {
 	ScopeRead, ScopeFace bool
+	HasNext              bool
 	Total                int
 	IDs                  []uuid.UUID
 	Created              []time.Time
@@ -226,10 +229,12 @@ func (s *BootService) Templates(ctx context.Context, query TemplateQuery, first 
 		query.AfterAt, query.AfterID = &cursor.At, &cursor.ID
 	}
 	if first != nil {
-		if *first < 1 || *first > 100 {
+		if *first < 1 {
 			return nil, domain.ErrInvalid
 		}
-		n := int32(*first + 1)
+		size := min(*first, templatesPageLimit)
+		first = &size
+		n := int32(size) // #nosec G115 -- size is at most templatesPageLimit.
 		query.Page = &n
 	}
 	return readDocument(ctx, s.Repository, func(ctx context.Context) (*TemplatePage, error) {
@@ -237,12 +242,9 @@ func (s *BootService) Templates(ctx context.Context, query TemplateQuery, first 
 		if err != nil {
 			return nil, err
 		}
-		page := &TemplatePage{IDs: set.IDs, Created: set.Created, HasPrevious: after != nil}
+		page := &TemplatePage{IDs: set.IDs, Created: set.Created, HasNext: set.HasNext, HasPrevious: after != nil}
 		if first != nil {
 			page.Total = &set.Total
-			if len(page.IDs) > *first {
-				page.HasNext, page.IDs, page.Created = true, page.IDs[:*first], page.Created[:*first]
-			}
 		}
 		page.Headers, err = s.listHeaders(ctx, page.IDs, selection, true)
 		return page, err

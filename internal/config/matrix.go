@@ -38,12 +38,6 @@ type MatrixSync struct {
 	// wait (CS API), not a floor: a cap below it, such as under an edge proxy's response cut, is well-formed and the
 	// client simply polls again. Explicit per deployment, no default.
 	MaxWait time.Duration
-	// Poll (MATRIX_SYNC_POLL) is parsed and checked against MaxWait but read nowhere else; it sets no probe interval.
-	// It stays while deployment files set it, since an unknown setting stops Core's start.
-	Poll time.Duration
-	// TypingHorizon (MATRIX_SYNC_TYPING_HORIZON) is parsed and validated but read nowhere else, and stays for the same
-	// reason; Core keeps a room's typing entries for MaxWait past their expiry (cmd/core/main.go, redisadapter.NewTyping).
-	TypingHorizon time.Duration
 	// DBSlots (MATRIX_SYNC_DB_SLOTS) is how many requests reading the conversation snapshot, syncs first, may work at
 	// once, each holding at most one database connection: from half of DATABASE_POOL_MAX, rounded up, to one less than
 	// it, or 1 for a pool of 1. With a pool of more than one, a wake burst never takes the last
@@ -63,12 +57,6 @@ func loadMatrix(inputs *Inputs) (Matrix, error) {
 	m := Matrix{ServerName: inputs.Get("MATRIX_SERVER_NAME"), PublicHomeserverURL: inputs.Get("MATRIX_HOMESERVER_URL"), MaxRequestBytes: limit,
 		Sync: MatrixSync{TokenKey: inputs.Get("MATRIX_SYNC_TOKEN_KEY")}}
 	if m.Sync.MaxWait, err = optionalDuration(inputs, "MATRIX_SYNC_MAX_WAIT"); err != nil {
-		return Matrix{}, err
-	}
-	if m.Sync.Poll, err = optionalDuration(inputs, "MATRIX_SYNC_POLL"); err != nil {
-		return Matrix{}, err
-	}
-	if m.Sync.TypingHorizon, err = optionalDuration(inputs, "MATRIX_SYNC_TYPING_HORIZON"); err != nil {
 		return Matrix{}, err
 	}
 	m.Calling = MatrixCalling{
@@ -140,20 +128,13 @@ func (c MatrixCalling) validate() error {
 	return nil
 }
 
-// Validate requires the sync runtime: a token key that decodes to at least 32 bytes, a positive long-poll cap, a
-// positive poll shorter than that cap, and a positive typing horizon.
+// Validate requires the sync runtime: a token key that decodes to at least 32 bytes and a positive long-poll cap.
 func (m MatrixSync) Validate(decodedKey []byte) error {
 	if len(decodedKey) < 32 {
 		return logging.Diagnostic("MATRIX_SYNC_TOKEN_KEY must decode to at least 32 bytes (hex/base64)")
 	}
 	if m.MaxWait <= 0 {
 		return logging.Diagnostic("MATRIX_SYNC_MAX_WAIT is required: a positive duration")
-	}
-	if m.Poll <= 0 || m.Poll >= m.MaxWait {
-		return logging.Diagnostic("MATRIX_SYNC_POLL is required: a positive duration shorter than MATRIX_SYNC_MAX_WAIT")
-	}
-	if m.TypingHorizon <= 0 {
-		return logging.Diagnostic("MATRIX_SYNC_TYPING_HORIZON is required: a positive duration")
 	}
 	return nil
 }

@@ -76,7 +76,7 @@ func readMCPSpace(ctx context.Context, svc app.MCPResourceService, id uuid.UUID)
 	children := make([]map[string]any, 0)
 	for cursor := (*string)(nil); ; {
 		page, err := svc.Boot.Reader.Page(ctx, app.SubtreeQuery{Root: id, List: &app.SpaceList{},
-			Selection: app.SpaceSelection{Fields: []string{"id", "handle", "displayName"}}}, app.MaxSubspaces, cursor)
+			Selection: app.SpaceSelection{Fields: []string{"id", "handle", "displayName"}}}, app.SubspacesLimit, app.SubspacesLimit, cursor)
 		if err != nil {
 			return nil, err
 		}

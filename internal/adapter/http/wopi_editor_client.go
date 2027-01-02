@@ -4,25 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
-// The legacy adapter's bounds (wopi.service.adapter.ts issueToken timeout 10000 ms, checkHealth 6000 ms: above the health
-// handler's own ~5 s budget, so a slow but healthy service is not reported down).
-const (
-	wopiTokenTimeout  = 10 * time.Second
-	wopiHealthTimeout = 6 * time.Second
-	wopiResponseLimit = 1 << 20
-)
+// wopiHealthTimeout bounds the save-path health probe: a probe must answer unavailable when Collabora hangs, and the page
+// request that asks has no deadline of its own. Kept by the maintainer on 2026-12-30 (#237); the value is legacy's
+// checkHealth 6000 ms and has no measurement yet.
+const wopiHealthTimeout = 6 * time.Second
 
 // WOPIEditorClient is core's client of the file container's moved wopi-service: plain h2c on the file
 // container's internal listener, with no service authentication.
@@ -58,8 +56,6 @@ type wopiTokenResponse struct {
 // IssueToken asks the file container for the actor's WOPI token on the content file; the token's expiry is accessTokenTTL,
 // milliseconds since the epoch (the imported token_service.go). 403, 404, 422 and 503 are the imported handler's refusals.
 func (c *WOPIEditorClient) IssueToken(ctx context.Context, request app.WOPITokenRequest) (app.WOPIToken, error) {
-	ctx, cancel := context.WithTimeout(ctx, wopiTokenTimeout)
-	defer cancel()
 	body, _ := json.Marshal(wopiTokenRequest{Actor: request.Actor, DocumentID: request.File, ActorName: request.ActorName, Lang: request.Lang,
 		Editable: request.Editable})
 	resp, err := c.do(ctx, http.MethodPost, "/internal/wopi/token", body)
@@ -81,7 +77,7 @@ func (c *WOPIEditorClient) IssueToken(ctx context.Context, request app.WOPIToken
 		return app.WOPIToken{}, fmt.Errorf("wopi token: unexpected status %d", resp.StatusCode)
 	}
 	var token wopiTokenResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, wopiResponseLimit)).Decode(&token); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
 		return app.WOPIToken{}, fmt.Errorf("wopi token response: %w", err)
 	}
 	if token.AccessToken == "" || token.EditorURL == "" || token.AccessTokenTTL <= 0 {
@@ -93,10 +89,15 @@ func (c *WOPIEditorClient) IssueToken(ctx context.Context, request app.WOPIToken
 
 // Available is the side-effect-free health check of the WOPI save path: any failure is unavailable (legacy checkHealth).
 func (c *WOPIEditorClient) Available(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, wopiHealthTimeout)
+	started := time.Now()
+	probe, cancel := context.WithTimeout(ctx, wopiHealthTimeout)
 	defer cancel()
-	resp, err := c.do(ctx, http.MethodGet, "/internal/wopi/health", nil)
+	resp, err := c.do(probe, http.MethodGet, "/internal/wopi/health", nil)
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(probe.Err(), context.DeadlineExceeded) {
+			app.RequestLogger(ctx).Warn("WOPI health probe stopped at its limit; save service reported unavailable",
+				zap.Duration("limit", wopiHealthTimeout), zap.Duration("elapsed", time.Since(started)))
+		}
 		return false
 	}
 	_ = resp.Body.Close()
@@ -105,8 +106,6 @@ func (c *WOPIEditorClient) Available(ctx context.Context) bool {
 
 // SchedulePreview asks File to refresh an Office preview after the document transaction commits.
 func (c *WOPIEditorClient) SchedulePreview(ctx context.Context, document uuid.UUID) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
 	resp, err := c.do(ctx, http.MethodPost, "/internal/wopi/documents/"+document.String()+"/refresh-preview", nil)
 	if err != nil {
 		return err

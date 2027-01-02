@@ -95,6 +95,7 @@ func TestCreateRoomInputKeepsNamedGroupMetadataAndCountsCreator(t *testing.T) {
 	var matrixErr *Error
 	require.ErrorAs(t, err, &matrixErr)
 	require.Equal(t, "M_INVALID_PARAM", matrixErr.Code)
+	require.Equal(t, "a group holds at most 100 people, the request names 101", matrixErr.Message)
 	got, err = ids.createRoomInput(creator, fmt.Appendf(nil, `{"invite":[%q]}`, users[0]))
 	require.NoError(t, err)
 	require.Equal(t, app.CreateConversationInput{Invitees: invitees[:1]}, got)

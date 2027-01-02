@@ -1,4 +1,6 @@
 -- name: ReadActivityPage :many
+-- One app.CollectPage round of the feed: page_limit candidates after the cursor, each with its visible flag; the first
+-- need-1 visible ones, the rows the page still serves, carry their message text.
 -- Authorize the scoped spaces in one evaluation before filtering the feed and cutting its keyset page.
 -- with_total reads the filtered rows once, cuts the page from them and counts them in the same READ batch;
 -- without it the page reads only the newest time windows it needs. The one total row drives the result, so an
@@ -156,9 +158,9 @@ WITH RECURSIVE roots AS (
  WHERE NOT sqlc.arg(require_space_read)::boolean OR EXISTS(SELECT FROM readable WHERE id=sqlc.narg(space)::uuid)
 ), positions AS (
  -- the page is planned as one row (two key arrays of unknown length), so a join would scan readable once for each page
- -- row; an uncorrelated IN reads it once into a hash table, whatever the estimate
- SELECT page.*,row_number() OVER (ORDER BY created_at DESC,row_id DESC) AS position,
-  COALESCE(page.scope_id IN (SELECT id FROM readable) AND page.subject_id IN (SELECT id FROM readable),false) AS visible FROM page
+ -- row; an uncorrelated IN reads it once into a hash table, whatever the estimate. position counts the visible rows.
+ SELECT v.*,row_number() OVER (PARTITION BY v.visible ORDER BY v.created_at DESC,v.row_id DESC) AS position FROM (SELECT page.*,
+  COALESCE(page.scope_id IN (SELECT id FROM readable) AND page.subject_id IN (SELECT id FROM readable),false) AS visible FROM page) v
 )
 SELECT p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.scope_id,p.payload,p.created_at,
  COALESCE(p.visible,false)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
@@ -177,7 +179,7 @@ LEFT JOIN LATERAL (
     AND e.owner_actor_id IS NULL AND e.payload ? 'body' AND NOT message_redacted(e.id)
   ORDER BY e.origin_server_ts DESC LIMIT 1
  ) edit ON true
- WHERE sqlc.arg(with_message_text)::boolean AND p.position<sqlc.arg(page_limit)::int
+ WHERE sqlc.arg(with_message_text)::boolean AND p.position<sqlc.arg(need)::int
    AND p.visible AND p.type IN ('discussion-comment','post-comment','update-sent')
    AND m.id=(p.payload->>'message_id')::uuid AND m.owner_actor_id IS NULL AND m.payload ? 'body'
    AND NOT message_redacted(m.id)

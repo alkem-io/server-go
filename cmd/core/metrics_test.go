@@ -15,7 +15,7 @@ func TestCoreMetrics(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	scrape := func() string {
 		response := httptest.NewRecorder()
-		coreMetrics(t.Context(), pool).ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody))
+		coreMetrics(pool).ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody))
 		require.Equal(t, http.StatusOK, response.Code)
 		return response.Body.String()
 	}

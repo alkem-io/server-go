@@ -221,7 +221,8 @@ func requestActor(id *uuid.UUID, faces app.BootDocument) model.Actor {
 }
 
 func (r *queryResolver) Requests(ctx context.Context, resource, actor *uuid.UUID, state *model.RequestState, first *int, after *string) (*model.MembershipRequestConnection, error) {
-	in := app.RequestPageInput{Resource: resource, Actor: actor}
+	in := app.RequestPageInput{Resource: resource, Actor: actor,
+		Total: selectsField(graphql.GetOperationContext(ctx), "totalCount", graphql.GetFieldContext(ctx).Field.Selections)}
 	if state != nil {
 		value := strings.ToLower(string(*state))
 		in.State = &value

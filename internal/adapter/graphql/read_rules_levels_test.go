@@ -1560,10 +1560,11 @@ func TestSubspacesContinueInTheParentsOrderOverHTTPAsRuntime(t *testing.T) {
 	require.Equal(t, []string{"VALIDATION"}, revoked.codes, "a revoked cursor row")
 }
 
-// A spaces list whose bounded chunks (first+1, twice and four times that) decide no listed row refuses the page with the
-// visit budget rather than a short page: fifteen archived top-level spaces ordered first hide everything from the visitor
-// in the top level's ACTIVE and ARCHIVED (rows 115/118 need an active, demo or inactive root). The witness moved off the
-// subspaces, where a private child keeps its face card wherever its parent is read.
+// A spaces list keeps doubling its chunks (first+1, twice that, ...) until first+1 rows are listed or no candidate is
+// left, never refusing the page (alkem-io/server-go#237): fifteen archived top-level spaces ordered first hide everything
+// from the visitor in the top level's ACTIVE and ARCHIVED (rows 115/118 need an active, demo or inactive root), and
+// first: 1 still pages through every active root once. The witness moved off the subspaces, where a private child keeps
+// its face card wherever its parent is read.
 func TestSpacesVisitBudgetOverHTTPAsRuntime(t *testing.T) {
 	t.Parallel()
 	f := newSpaceDialogFixture(t)
@@ -1584,39 +1585,44 @@ func TestSpacesVisitBudgetOverHTTPAsRuntime(t *testing.T) {
  ON f.entity_id=e.id AND f.fact_id='visibility' WHERE e.parent_id=platform_id() AND e.id<>e.parent_id AND e.entity_type='space'
  AND e.authoring_scope_id IS NULL AND (f.value).string_value='active'`).Scan(&active))
 	require.NoError(t, tx.Commit(ctx))
-	for first, code := range map[int]string{1: "VISIT_BUDGET_EXHAUSTED", 20: ""} {
-		var result struct {
-			Data *struct {
-				Spaces *struct {
-					Edges []struct{ Node struct{ ID uuid.UUID } }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.handler.ServeHTTP(w, r.WithContext(app.WithActor(r.Context(), f.actors["visitor"])))
+	}))
+	defer server.Close()
+	for _, first := range []int{1, 20} {
+		var listed []uuid.UUID
+		var after any
+		for more := true; more; {
+			var result struct {
+				Data *struct {
+					Spaces *struct {
+						Edges    []struct{ Node struct{ ID uuid.UUID } }
+						PageInfo struct {
+							HasNextPage bool
+							EndCursor   *string
+						}
+					}
+				}
+				Errors []struct {
+					Extensions struct{ Code string }
 				}
 			}
-			Errors []struct {
-				Extensions struct{ Code string }
-			}
-		}
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			f.handler.ServeHTTP(w, r.WithContext(app.WithActor(r.Context(), f.actors["visitor"])))
-		}))
-		body, err := json.Marshal(map[string]any{"query": `query($first:Int!){spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE,ARCHIVED]},first:$first){edges{node{id}}}}`,
-			"variables": map[string]any{"first": first}})
-		require.NoError(t, err)
-		response, err := server.Client().Post(server.URL, "application/json", bytes.NewReader(body))
-		require.NoError(t, err)
-		require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
-		require.NoError(t, response.Body.Close())
-		server.Close()
-		if code == "" {
-			require.Empty(t, result.Errors, "first 20 decides 21 then 42 candidates and lists the active roots")
-			listed := make([]uuid.UUID, 0, len(result.Data.Spaces.Edges))
-			for _, edge := range result.Data.Spaces.Edges {
+			body, err := json.Marshal(map[string]any{"query": `query($first:Int!,$after:String){spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE,ARCHIVED]},first:$first,after:$after){edges{node{id}} pageInfo{hasNextPage endCursor}}}`,
+				"variables": map[string]any{"first": first, "after": after}})
+			require.NoError(t, err)
+			response, err := server.Client().Post(server.URL, "application/json", bytes.NewReader(body))
+			require.NoError(t, err)
+			require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
+			require.NoError(t, response.Body.Close())
+			require.Empty(t, result.Errors, "first %d after fifteen hidden roots", first)
+			page := result.Data.Spaces
+			more, after = page.PageInfo.HasNextPage, page.PageInfo.EndCursor
+			require.Len(t, page.Edges, min(first, len(active)-len(listed)), "a full page, never a short one")
+			for _, edge := range page.Edges {
 				listed = append(listed, edge.Node.ID)
 			}
-			require.Equal(t, active, listed)
-			continue
 		}
-		require.Len(t, result.Errors, 1)
-		require.Equal(t, code, result.Errors[0].Extensions.Code, "fourteen candidates decided, none listed, more left")
+		require.Equal(t, active, listed, "first %d reaches every active root once", first)
 	}
 }
 

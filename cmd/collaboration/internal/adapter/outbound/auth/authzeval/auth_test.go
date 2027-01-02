@@ -1,11 +1,11 @@
 package authzeval
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -56,10 +56,10 @@ func TestCoreAuthorization(t *testing.T) {
 			server.Config.Protocols.SetUnencryptedHTTP2(true)
 			server.Start()
 			defer server.Close()
-			core, err := corehttp.NewFileCoreClient(server.URL, time.Second)
+			core, err := corehttp.NewFileCoreClient(server.URL)
 			require.NoError(t, err)
 			defer core.Close()
-			adapter := New(core, 1, time.Minute, 1)
+			adapter := New(core)
 			for range 2 {
 				result, err := adapter.Evaluate(t.Context(), model.Identity{ActorID: &test.actor}, model.DocumentID(document.String()), test.privilege)
 				require.Equal(t, test.fails, err != nil)
@@ -84,17 +84,19 @@ func TestAdmissionAfterLiveAccessFailure(t *testing.T) {
 	server.Config.Protocols.SetUnencryptedHTTP2(true)
 	server.Start()
 	defer server.Close()
-	core, err := corehttp.NewFileCoreClient(server.URL, time.Second)
+	core, err := corehttp.NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	defer core.Close()
-	adapter := New(core, 1, time.Minute, 1)
+	adapter := New(core)
 
 	document, actor := uuid.New(), uuid.New()
-	_, err = adapter.LiveAccess(t.Context(), domain.LiveAccessRequest{
-		Scope: domain.AccessScope{Kind: "actor", ID: actor},
-		Pairs: []domain.LiveAccessPair{{Document: document, Actor: actor}},
-	})
-	require.Error(t, err)
+	for range 3 { // no circuit breaker: three failed calls in a row do not refuse the next join
+		err = adapter.LiveAccess(t.Context(), domain.LiveAccessRequest{
+			Scope: domain.AccessScope{Kind: "actor", ID: actor},
+			Pairs: []domain.LiveAccessPair{{Document: document, Actor: actor}},
+		}, func(context.Context, map[domain.LiveAccessPair]domain.LiveAccessLevel) {})
+		require.Error(t, err)
+	}
 	admission, err := adapter.Evaluate(t.Context(), model.Identity{ActorID: &actor}, model.DocumentID(document.String()), model.PrivilegeRead)
 	require.NoError(t, err)
 	require.True(t, admission.Allowed)

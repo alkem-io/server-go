@@ -148,8 +148,6 @@ func TestSearchValidatesBeforeReachingTheIndex(t *testing.T) {
 		{Terms: []string{"term"}, Types: []string{"INVALID"}, Size: 4},
 		{Terms: []string{"term"}, Categories: []string{"SPACES", "SPACES"}, Size: 4},
 		{Terms: []string{"term"}, Categories: []string{"ACTORS"}, Size: 4},
-		{Terms: []string{"term"}, Size: 9},
-		{Terms: []string{"term"}, Categories: []string{"SPACES", "CONTRIBUTORS"}, Size: int(^uint(0) >> 1)},
 		{Terms: []string{"term"}, Size: 0},
 		{Terms: []string{"term"}, Categories: []string{"SPACES"}, Cursors: map[string]string{"CONTRIBUTORS": "x"}, Size: 4},
 		{Terms: []string{"term"}, Cursors: map[string]string{"SPACES": "invalid"}, Size: 4},
@@ -157,12 +155,37 @@ func TestSearchValidatesBeforeReachingTheIndex(t *testing.T) {
 		_, err := s.Search(ctx, req)
 		require.ErrorIs(t, err, domain.ErrInvalid, "%+v", req)
 	}
-	_, err := s.Search(ctx, SearchRequest{Terms: []string{strings.Repeat("é", 128)}, Size: 8})
-	require.NoError(t, err, "128 characters and size × five buckets = 40 are accepted")
+	_, err := s.Search(ctx, SearchRequest{Terms: []string{strings.Repeat("é", 128)}, Size: 9})
+	require.NoError(t, err, "128 characters and nine per bucket over the five buckets, 45 in all, are accepted")
 	require.Len(t, index.asked, 5)
 	s.Index = nil
 	_, err = s.Search(ctx, SearchRequest{Terms: []string{"term"}, Size: 4})
 	require.ErrorIs(t, err, domain.ErrUnavailable, "search off answers unavailable after validating")
+}
+
+// A size above a bucket's maximum is never refused (#237): the bucket gets a full page of SearchBucketLimit and a cursor
+// that reaches the rest, and search_content's limit above the old 8 per bucket is a full page too.
+func TestSearchSizeAboveTheBucketMaximumIsAFullPage(t *testing.T) {
+	s, index, reads := searchFixture(t)
+	ranks := make([]SearchRank, 600)
+	for i := range ranks {
+		ranks[i] = SearchRank{ID: uuid.New(), Score: float64(len(ranks) - i)}
+		reads.verdicts[ranks[i].ID] = SearchVerdict{Visible: true}
+	}
+	index.ranks["SPACES"] = ranks
+	ctx := searchAs(uuid.New())
+	request := SearchRequest{Terms: []string{"term"}, Categories: []string{"SPACES"}, Size: int(^uint(0) >> 1)}
+	first, err := s.Search(ctx, request)
+	require.NoError(t, err)
+	require.Len(t, first[0].Hits, SearchBucketLimit)
+	request.Cursors = map[string]string{"SPACES": *first[0].Cursor}
+	rest, err := s.Search(ctx, request)
+	require.NoError(t, err)
+	require.Len(t, rest[0].Hits, len(ranks)-SearchBucketLimit)
+	require.Nil(t, rest[0].Cursor, "no cursor after the last readable hit")
+	_, content, err := s.MCPContent(ctx, "term", 5000)
+	require.NoError(t, err)
+	require.Len(t, content[0].Hits, SearchBucketLimit)
 }
 
 func TestSearchReadFailuresDoNotBecomeEmptyResults(t *testing.T) {
@@ -304,40 +327,18 @@ func TestSearchScopeSelectsContentByAncestryAndActorsByMembership(t *testing.T) 
 	require.Equal(t, new(1), buckets[2].Total, "a scoped bucket counts the scope's members the caller may read, not every match")
 }
 
-// hungIndex answers only when its caller gives up, as a cluster that accepts a connection and never answers.
-type hungIndex struct{ searchIndexFixture }
-
-func (hungIndex) Rank(ctx context.Context, _ SearchCriteria) ([]SearchRank, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
-func TestSearchHungIndexHoldsTheRequestNoLongerThanItsDeadline(t *testing.T) {
-	s, _, reads := searchFixture(t)
-	s.Index = &hungIndex{}
-	saved := searchDeadline
-	searchDeadline = 50 * time.Millisecond
-	defer func() { searchDeadline = saved }()
-	start := time.Now()
-	_, err := s.Search(searchAs(uuid.New()), SearchRequest{Terms: []string{"term"}, Size: 4})
-	require.ErrorIs(t, err, domain.ErrUnavailable)
-	require.Less(t, time.Since(start), time.Second)
-	require.Empty(t, reads.asked, "no database read is open while the index is asked")
-}
-
-// TestSearchBeyondItsSlotsWaitsThenIsRefused: with every slot taken by running searches, one more waits no longer than its
-// deadline and asks neither the index nor the database; a slot that frees lets the next search run.
-func TestSearchBeyondItsSlotsWaitsThenIsRefused(t *testing.T) {
+// TestSearchBeyondItsSlotsWaitsAsLongAsItsCaller: with every slot taken by running searches, one more waits until its caller
+// gives up and asks neither the index nor the database; a slot that frees lets the next search run.
+func TestSearchBeyondItsSlotsWaitsAsLongAsItsCaller(t *testing.T) {
 	s, index, reads := searchFixture(t)
-	saved := searchDeadline
-	searchDeadline = 50 * time.Millisecond
-	defer func() { searchDeadline = saved }()
 	require.NoError(t, searchSlots.Acquire(t.Context(), 8))
 	held := int64(8)
 	defer func() { searchSlots.Release(held) }()
 	scope := uuid.New()
+	caller, cancel := context.WithTimeout(searchAs(uuid.New()), 50*time.Millisecond)
+	defer cancel()
 	start := time.Now()
-	_, err := s.Search(searchAs(uuid.New()), SearchRequest{Terms: []string{"term"}, Scope: &scope, Size: 4})
+	_, err := s.Search(caller, SearchRequest{Terms: []string{"term"}, Scope: &scope, Size: 4})
 	require.ErrorIs(t, err, domain.ErrUnavailable)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Less(t, time.Since(start), time.Second)

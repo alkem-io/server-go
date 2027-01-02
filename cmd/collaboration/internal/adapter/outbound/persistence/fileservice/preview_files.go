@@ -60,7 +60,7 @@ func (f *previewFiles) LookupPreviewAsset(ctx context.Context, id uuid.UUID) (po
 func (f *previewFiles) metadata(ctx context.Context, path string) (port.PreviewFile, error) {
 	ctx, cancel := context.WithTimeout(ctx, previewCallTimeout)
 	defer cancel()
-	raw, _, err := f.exchange(ctx, http.MethodGet, path, "", nil, 16<<10)
+	raw, _, err := f.exchange(ctx, http.MethodGet, path, "", nil, readAll)
 	if err != nil {
 		return port.PreviewFile{}, err
 	}
@@ -75,7 +75,7 @@ func (f *previewFiles) metadata(ctx context.Context, path string) (port.PreviewF
 func (f *previewFiles) ReadPreviewAsset(ctx context.Context, hash, mime, level string, maxBytes int64) (string, []byte, error) {
 	if len(hash) != 64 || strings.IndexFunc(hash, func(r rune) bool {
 		return (r < '0' || r > '9') && (r < 'a' || r > 'f')
-	}) >= 0 || maxBytes <= 0 || maxBytes > 32<<20 {
+	}) >= 0 || maxBytes <= 0 {
 		return "", nil, errors.New("invalid asset hash or read bound")
 	}
 	// File bounds the making of a missing level by BlobObjectTimeout, and the read takes that bound too: the preview worker
@@ -95,8 +95,8 @@ func (f *previewFiles) ReadPreviewAsset(ctx context.Context, hash, mime, level s
 
 // ReplacePreview changes bytes behind the ID without allocating a new row.
 func (f *previewFiles) ReplacePreview(ctx context.Context, id uuid.UUID, mediaType string, body []byte) error {
-	if id == uuid.Nil || previewFilename(mediaType) == "" || len(body) == 0 || len(body) > 8<<20 {
-		return errors.New("invalid preview ID or output size")
+	if err := checkPreviewOutput(id, mediaType, body); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, previewCallTimeout)
 	defer cancel()
@@ -105,13 +105,25 @@ func (f *previewFiles) ReplacePreview(ctx context.Context, id uuid.UUID, mediaTy
 }
 
 func (f *previewFiles) CreatePreview(ctx context.Context, bucket uuid.UUID, mediaType string, body []byte) (uuid.UUID, error) {
-	name := previewFilename(mediaType)
-	if bucket == uuid.Nil || name == "" || len(body) == 0 || len(body) > 8<<20 {
-		return uuid.Nil, errors.New("invalid preview bucket or output size")
+	if err := checkPreviewOutput(bucket, mediaType, body); err != nil {
+		return uuid.Nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, previewCallTimeout)
 	defer cancel()
-	return createFile(ctx, f.client, f.base, bucket.String(), f.actor, name, mediaType, 8<<20, true, body)
+	return createFile(ctx, f.client, f.base, bucket.String(), f.actor, previewFilename(mediaType), mediaType, 0, true, body)
+}
+
+// checkPreviewOutput names the one cause that refuses a preview write.
+func checkPreviewOutput(target uuid.UUID, mediaType string, body []byte) error {
+	switch {
+	case target == uuid.Nil:
+		return errors.New("preview write needs a file or bucket ID")
+	case previewFilename(mediaType) == "":
+		return fmt.Errorf("unsupported preview media type %q", mediaType)
+	case len(body) == 0:
+		return errors.New("preview output is empty")
+	}
+	return nil
 }
 
 func previewFilename(mediaType string) string {
@@ -125,7 +137,11 @@ func previewFilename(mediaType string) string {
 	}
 }
 
-// exchange answers the response body within limit and its content type.
+// readAll asks exchange for the whole response body.
+const readAll int64 = -1
+
+// exchange returns the body within its requested bound and the served content type: none when limit is 0, the whole
+// body when it is readAll.
 func (f *previewFiles) exchange(ctx context.Context, method, path, contentType string, data []byte, limit int64) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, method, f.base+path, bytes.NewReader(data))
 	if err != nil {
@@ -156,8 +172,12 @@ func (f *previewFiles) exchange(ctx context.Context, method, path, contentType s
 	default:
 		return nil, "", logging.Diagnostic(fmt.Sprintf("preview file-service status %d", res.StatusCode))
 	}
-	if limit == 0 {
+	switch limit {
+	case 0:
 		return nil, "", nil
+	case readAll:
+		raw, err := io.ReadAll(res.Body)
+		return raw, res.Header.Get("Content-Type"), err
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {

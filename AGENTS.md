@@ -135,6 +135,23 @@ Follow these from the start instead of meeting the gate.
 Reviews enforce these. Each comes with its reason; a change that breaks one needs the maintainer's agreement
 first.
 
+- **Lists page, and the database reads only the page.** Every paginated list has its own named maximum of 500 per
+  request (one constant per list, never shared). A larger request is served as a full page of 500 with `hasNextPage`
+  and a cursor (Matrix lists: the continuation token), never refused; a size below one is invalid. Clamp the size
+  before any `int32` conversion or `+1`. A request for 50 reads about 50 rows: put the keyset in the first read and
+  decide access for a span of `first+1` candidates, then twice as many, until the page is full (`DirectoryActors` is
+  the model); compute a total only when the request selects it. The public cursor is the last row actually served: scan
+  progress stays inside the round (`app.CollectPage`, `app.CollectPages` for lists read together and `app.SpanRead` for
+  the round of a one-row-per-candidate statement are the one rule), so a rejected, hidden or unserved row never anchors
+  a page and a tail of rejected rows ends the list. A list that reads all its candidates to return one page puts the
+  shared database on its knees.
+- **A limit needs a named harm and a measured number.** Do not add a limit, timeout, deadline, budget, cap or
+  allowlist unless it names the concrete harm it prevents under real behaviour and its number comes from a
+  measurement (the pod's memory limit, the caller's own timeout, a measured cost or a protocol maximum); prefer the
+  caller's own context or deadline over a private one. A limit that stays says which limit fired, its configured
+  value and the measured value, and one message never covers several causes. A limit that can stop a flow from
+  completing needs the maintainer's consent first. An unmeasured number fails real content later, and fails it for
+  users while protecting nothing.
 - **No new lock or trigger in the Alkemio database.** No advisory lock, `LOCK TABLE`, `SERIALIZABLE`
   transaction or `SELECT … FOR UPDATE/SHARE` used as a fence, and no new trigger. Locks serialize requests and
   cost throughput on the shared database. When two independent user actions may run in either order, each

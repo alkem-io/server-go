@@ -366,62 +366,95 @@ WITH selectors AS MATERIALIZED (
            ARRAY(SELECT value::uuid FROM jsonb_array_elements_text(s.value->'recipients')) AS recipients,
            ARRAY(SELECT value::authz_relation FROM jsonb_array_elements_text(s.value->'roles')) AS roles,
            ARRAY(SELECT value::authz_audience FROM jsonb_array_elements_text(s.value->'audiences')) AS audiences
-    FROM jsonb_array_elements($1::jsonb) s(value)
+    FROM jsonb_array_elements($2::jsonb) s(value)
+), actor_kinds AS MATERIALIZED (
+    SELECT entity_type,authz_audiences FROM entity_type_config WHERE is_actor
 ), recipients AS (
-    SELECT s.purpose_id,r.id FROM selectors s CROSS JOIN LATERAL unnest(s.recipients) r(id)
+    -- Each stream below is read in actor id order after the cursor and stopped at the span (a preview's, none for
+    -- intake), under the filters the candidates apply, so the first span distinct candidates are found in them.
+    -- the named recipients, probed in id order until the span is found
+    SELECT s.purpose_id,n.id FROM selectors s
+    CROSS JOIN LATERAL (
+        SELECT r.id FROM (SELECT DISTINCT u.id FROM unnest(s.recipients) u(id)
+                           WHERE u.id>COALESCE($3::uuid,'00000000-0000-0000-0000-000000000000') ORDER BY u.id) r
+        CROSS JOIN LATERAL (SELECT id,entity_type FROM entity WHERE id=r.id OFFSET 0) e
+        WHERE e.entity_type=ANY(ARRAY(SELECT k.entity_type FROM actor_kinds k))
+          AND e.id IS DISTINCT FROM s.excluded AND NOT e.id=ANY(s.excluded_others)
+          AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text)
+          AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
+        ORDER BY r.id LIMIT $1::int) n
     UNION
-    SELECT s.purpose_id,c.actor_id FROM selectors s
+    -- the holders of each role on each resource, one kind at a time (credential_holders_typed)
+    SELECT s.purpose_id,h.id FROM selectors s
     CROSS JOIN LATERAL unnest(array_append(s.resource_ids,s.resource_id)) resource(id)
-    JOIN credential c ON c.resource_id=resource.id AND c.role::authz_relation=ANY(s.roles)
-    WHERE (s.resource_type IS NULL OR c.resource_type::text=s.resource_type)
-      AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp())
+    CROSS JOIN LATERAL unnest(s.roles) role(name)
+    JOIN actor_kinds k ON s.actor_type IS NULL OR s.actor_type=k.entity_type::text
+    CROSS JOIN LATERAL (
+        SELECT c.actor_id AS id FROM credential c
+        WHERE c.resource_id=resource.id AND c.role::authz_relation=role.name AND c.actor_type=k.entity_type
+          AND c.actor_id>COALESCE($3::uuid,'00000000-0000-0000-0000-000000000000')
+          AND (s.resource_type IS NULL OR c.resource_type::text=s.resource_type)
+          AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp())
+          AND c.actor_id IS DISTINCT FROM s.excluded AND NOT c.actor_id=ANY(s.excluded_others)
+          AND (s.only_actor IS NULL OR s.only_actor=c.actor_id)
+          AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=c.actor_id)
+        ORDER BY c.resource_id,c.role,c.actor_type,c.actor_id LIMIT $1::int) h
     UNION
-    SELECT s.purpose_id,e.id FROM selectors s JOIN entity_type_config et ON et.authz_audiences && s.audiences
-    JOIN entity e ON e.entity_type=et.entity_type
+    -- an audience is every actor of its kinds, one kind at a time (idx_entity_type_id)
+    SELECT s.purpose_id,a.id FROM selectors s
+    JOIN actor_kinds k ON k.authz_audiences && s.audiences AND (s.actor_type IS NULL OR s.actor_type=k.entity_type::text)
+    CROSS JOIN LATERAL (
+        SELECT e.id FROM entity e WHERE e.entity_type=k.entity_type
+          AND e.id>COALESCE($3::uuid,'00000000-0000-0000-0000-000000000000')
+          AND e.id IS DISTINCT FROM s.excluded AND NOT e.id=ANY(s.excluded_others)
+          AND (s.only_actor IS NULL OR s.only_actor=e.id)
+          AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
+        ORDER BY e.id LIMIT $1::int) a
 ), candidates AS MATERIALIZED (
     -- A purpose addressed to actors outside the source (an invitee, an applicant) names the privilege they hold
     -- on it in source_privilege; every other recipient must READ the source.
     SELECT e.id AS recipient_id,e.entity_type,c.purpose_id,
-           COALESCE((t.options->>'source_privilege')::authz_privilege,$2::authz_privilege) AS privilege
-    FROM recipients c JOIN entity e ON e.id=c.id JOIN selectors s ON s.purpose_id=c.purpose_id
+           COALESCE((t.options->>'source_privilege')::authz_privilege,$4::authz_privilege) AS privilege
+    FROM recipients c CROSS JOIN LATERAL (SELECT id,entity_type FROM entity WHERE id=c.id OFFSET 0) e
+    JOIN selectors s ON s.purpose_id=c.purpose_id
     JOIN attribute_type t ON t.id=c.purpose_id
     JOIN entity_type_config et ON et.entity_type=e.entity_type
     WHERE et.is_actor AND c.id IS DISTINCT FROM s.excluded AND NOT c.id=ANY(s.excluded_others)
       AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text) AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
-), readable AS MATERIALIZED (
-    SELECT a.recipient_id,a.privilege
-    FROM (SELECT DISTINCT recipient_id,privilege FROM candidates) a
-    WHERE (SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
-           ARRAY[ROW($3::uuid,a.privilege)::authz_demand],false) verdict)
-), readers AS MATERIALIZED (
-    SELECT DISTINCT recipient_id FROM readable
-), push_counts AS MATERIALIZED (
-    SELECT d.recipient_id,count(*)::int AS used
-    FROM notification_delivery d
-    JOIN readers a ON a.recipient_id=d.recipient_id
-    JOIN attribute_type t ON t.kind='notification' AND t.name=d.purpose
-    WHERE d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
-      AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest'
-    GROUP BY d.recipient_id
-), push_limit AS MATERIALIZED (
-    SELECT (options#>>'{notifications,push,max_per_minute}')::int AS maximum
-    FROM entity_type_config WHERE entity_type='platform'
-), push_slots AS (
-    SELECT a.recipient_id,GREATEST(0,p.maximum-COALESCE(c.used,0))::int AS remaining
-    FROM readers a CROSS JOIN push_limit p
-    LEFT JOIN push_counts c ON c.recipient_id=a.recipient_id
+      AND ($3::uuid IS NULL OR e.id>$3::uuid)
+), taken AS MATERIALIZED (
+    -- a preview's span is the first span distinct candidates after its cursor, each with all its purposes, whoever may
+    -- read the source; intake passes no span
+    SELECT r.recipient_id,r.entity_type,r.purpose_id,r.privilege FROM (
+        SELECT c.recipient_id, c.entity_type, c.purpose_id, c.privilege,dense_rank() OVER (ORDER BY c.recipient_id) AS n FROM candidates c) r
+    WHERE $1::int IS NULL OR r.n<=$1::int
+), verdicts AS MATERIALIZED (
+    SELECT a.recipient_id,a.privilege,COALESCE((SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
+           ARRAY[ROW($5::uuid,a.privilege)::authz_demand],false) verdict),false) AS allowed
+    FROM (SELECT DISTINCT recipient_id,privilege FROM taken) a
 )
 SELECT c.recipient_id,c.entity_type,t.id AS purpose_id,t.name AS purpose,u.email AS address,
-       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,s.remaining
-FROM candidates c JOIN readable USING(recipient_id,privilege) JOIN push_slots s USING(recipient_id)
+       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,
+       GREATEST(0,(SELECT (options#>>'{notifications,push,max_per_minute}')::int FROM entity_type_config WHERE entity_type='platform')
+        -COALESCE(pushed.n,0))::int AS remaining,
+       ((c.recipient_id,c.privilege) IN (SELECT v.recipient_id,v.privilege FROM verdicts v WHERE v.allowed))::boolean AS reader
+FROM taken c
 JOIN attribute_type t ON t.id=c.purpose_id
 LEFT JOIN notification_preference p ON p.purpose_id=t.id AND p.user_id=c.recipient_id
 LEFT JOIN "user" u ON u.id=c.recipient_id
+LEFT JOIN LATERAL (
+    SELECT count(*)::int AS n FROM notification_delivery d
+    JOIN attribute_type dt ON dt.kind='notification' AND dt.name=d.purpose
+    WHERE d.recipient_id=c.recipient_id AND d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
+      AND dt.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest') pushed ON true
+WHERE $1::int IS NOT NULL OR (c.recipient_id,c.privilege) IN (SELECT v.recipient_id,v.privilege FROM verdicts v WHERE v.allowed)
 ORDER BY c.recipient_id,t.name
 `
 
 type NotificationRecipientDecisionsParams struct {
+	Span      *int32
 	Selectors []byte
+	After     *uuid.UUID
 	Privilege AuthzPrivilege
 	SourceID  uuid.UUID
 }
@@ -437,10 +470,21 @@ type NotificationRecipientDecisionsRow struct {
 	Email       *bool
 	Push        *bool
 	Remaining   int32
+	Reader      bool
 }
 
+// The span's candidates all return, with whether the source may be read for each, so a preview knows where its span
+// ended even when none of them may read it; intake keeps only the readers. A reader's push slots left this minute are the
+// platform's maximum less its recent push deliveries. The verdicts are a hashed set and the deliveries a keyed probe, so no
+// join of two candidate sets is left for the planner to nest.
 func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg NotificationRecipientDecisionsParams) ([]NotificationRecipientDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.Selectors, arg.Privilege, arg.SourceID)
+	rows, err := q.db.Query(ctx, NotificationRecipientDecisions,
+		arg.Span,
+		arg.Selectors,
+		arg.After,
+		arg.Privilege,
+		arg.SourceID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -459,6 +503,7 @@ func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg Notifi
 			&i.Email,
 			&i.Push,
 			&i.Remaining,
+			&i.Reader,
 		); err != nil {
 			return nil, err
 		}

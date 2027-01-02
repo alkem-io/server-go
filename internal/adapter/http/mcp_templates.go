@@ -23,17 +23,20 @@ var mcpTemplateKinds = map[string]string{
 	"guidelines": "community-guidelines", "classification": "classification",
 }
 
+// templatesLimit is navigate_templates' list and search maximum (#237): a larger limit answers that many.
+const templatesLimit = 500
+
 type templateNavigation struct {
 	Action, TemplateType, SearchQuery, OutputMode string
 	TemplateID, InnovationPackID                  *uuid.UUID
-	Limit                                         int
+	Limit                                         int64
 }
 
 func callNavigateTemplates(w http.ResponseWriter, ctx context.Context, _ app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
 	input := templateNavigation{OutputMode: "summary", Limit: 20}
 	if _, err := app.DecodeStrictJSON(arguments, &input, "action", "templateType", "searchQuery", "outputMode", "templateId", "innovationPackId", "limit"); err != nil ||
 		!slices.Contains([]string{"list", "search", "details"}, input.Action) || !slices.Contains([]string{"summary", "detailed", "semantic"}, input.OutputMode) ||
-		input.Action == "details" && input.TemplateID == nil {
+		input.Action == "details" && input.TemplateID == nil || input.Limit < 1 {
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}
 	if input.TemplateType != "" && !slices.Contains(slices.Collect(maps.Values(mcpTemplateKinds)), input.TemplateType) {
@@ -64,7 +67,7 @@ func (input templateNavigation) search(w http.ResponseWriter, ctx context.Contex
 			kinds = append(kinds, kind)
 		}
 	}
-	page, err := svc.Search.MCPTemplates(ctx, input.SearchQuery, input.InnovationPackID, kinds, min(max(input.Limit, 1), 50))
+	page, err := svc.Search.MCPTemplates(ctx, input.SearchQuery, input.InnovationPackID, kinds, int(min(input.Limit, templatesLimit)))
 	if errors.Is(err, domain.ErrInvalid) {
 		return mcpToolFailure(w, "VALIDATION", "Set query to the words you want to find.")
 	}
@@ -112,12 +115,25 @@ func (input templateNavigation) read(ctx context.Context, svc app.MCPResourceSer
 	if input.Action == "details" {
 		return readMCPTemplateDetails(ctx, svc, *input.TemplateID)
 	}
-	packs, err := readMCPTemplatePacks(ctx, svc, input.InnovationPackID)
+	limit := int(min(input.Limit, templatesLimit))
+	kinds, match := slices.Collect(maps.Keys(mcpTemplateKinds)), []string{}
+	for kind, wire := range mcpTemplateKinds {
+		if input.TemplateType == "" || input.TemplateType == wire {
+			match = append(match, kind)
+		}
+	}
+	rows, err := svc.Templates.ListMCPTemplates(ctx, input.InnovationPackID, kinds, match, limit)
 	if err != nil {
 		return nil, err
 	}
-	limit := min(max(input.Limit, 1), 50)
-	return listMCPTemplates(packs, input.TemplateType, input.OutputMode, limit), nil
+	if input.InnovationPackID != nil && len(rows) == 0 {
+		return nil, domain.ErrNotFound
+	}
+	faces, err := svc.Boot.MCPTemplateFaces(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	return listMCPTemplates(placeMCPTemplates(rows, faces), input.TemplateType, input.OutputMode, limit), nil
 }
 
 type mcpTemplatePackRef struct {
@@ -142,38 +158,21 @@ type mcpTemplatePack struct {
 	Items       []mcpTemplateItem
 }
 
-func readMCPTemplatePacks(ctx context.Context, svc app.MCPResourceService, packID *uuid.UUID) ([]mcpTemplatePack, error) {
-	candidates, err := svc.Templates.ListMCPTemplateCandidates(ctx, packID, slices.Collect(maps.Keys(mcpTemplateKinds)))
-	if err != nil {
-		return nil, err
-	}
+// placeMCPTemplates dresses the store's rows, each readable pack followed by its readable templates, with their faces.
+func placeMCPTemplates(rows []app.MCPTemplateCandidate, faces app.BootDocument) []mcpTemplatePack {
 	var packs []mcpTemplatePack
-	if len(candidates) != 0 {
-		faces, err := svc.Boot.MCPTemplateFaces(ctx, candidates)
-		if err != nil {
-			return nil, err
+	for _, row := range rows {
+		if row.Kind == "" {
+			face := mcpTemplateMetadata(faces[row.PackID], "")
+			packs = append(packs, mcpTemplatePack{Ref: mcpTemplatePackRef{ID: face.ID, Name: face.Name}, Handle: face.Handle, Description: face.Description})
+			continue
 		}
-		for _, row := range candidates {
-			header := faces[row.PackID]
-			if !header.Has("READ") {
-				continue
-			}
-			if len(packs) == 0 || packs[len(packs)-1].Ref.ID != row.PackID {
-				face := mcpTemplateMetadata(header, "")
-				packs = append(packs, mcpTemplatePack{Ref: mcpTemplatePackRef{ID: header.ID, Name: face.Name}, Handle: face.Handle, Description: face.Description})
-			}
-			if template := faces[row.NodeID]; row.Kind != "" && template.Has("READ") {
-				pack := &packs[len(packs)-1]
-				item := mcpTemplateMetadata(template, mcpTemplateKinds[row.Kind])
-				item.Pack = &pack.Ref
-				pack.Items = append(pack.Items, item)
-			}
-		}
+		pack := &packs[len(packs)-1]
+		item := mcpTemplateMetadata(faces[row.NodeID], mcpTemplateKinds[row.Kind])
+		item.Pack = &pack.Ref
+		pack.Items = append(pack.Items, item)
 	}
-	if packID != nil && len(packs) == 0 {
-		return nil, domain.ErrNotFound
-	}
-	return packs, nil
+	return packs
 }
 
 func mcpTemplateMetadata(h *app.NodeHeader, kind string) mcpTemplateItem {

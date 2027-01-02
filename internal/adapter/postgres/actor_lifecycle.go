@@ -275,6 +275,10 @@ func (t *transaction) scrubActorMessageBodies(ctx context.Context, ids []uuid.UU
 	if err := lifecycleRowsChanged(count, len(messages), err); err != nil {
 		return err
 	}
+	// A scrubbed reply, reaction or edit hides what hangs below it, as a redaction does, so that goes too.
+	if _, err = t.q.DeleteNativeRelationsBelow(ctx, keys); err != nil {
+		return err
+	}
 	// The rooms the blanked rows are in, left ones too: a blanked message counts as unread no more, so their counts change
 	// (#325). A client keeps a body it already holds, as with Synapse's erasure.
 	return t.q.MarkRoomChanges(ctx, slices.Collect(maps.Keys(rooms)))

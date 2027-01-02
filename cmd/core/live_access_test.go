@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -40,13 +42,16 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 	server.Config.Protocols.SetUnencryptedHTTP2(true)
 	server.Start()
 	defer server.Close()
-	client, err := httpadapter.NewFileCoreClient(server.URL, 5*time.Second)
+	client, err := httpadapter.NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	defer client.Close()
 	batch := func(scope domain.AccessScope, pairs []domain.LiveAccessPair) map[domain.LiveAccessPair]domain.LiveAccessLevel {
 		t.Helper()
-		got, err := client.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: pairs})
-		require.NoError(t, err)
+		got := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
+		require.NoError(t, client.LiveAccessEach(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: pairs},
+			func(_ context.Context, answered map[domain.LiveAccessPair]domain.LiveAccessLevel) {
+				maps.Copy(got, answered)
+			}))
 		asked := map[uuid.UUID][]string{} // each document's actors
 		for _, pair := range pairs {
 			asked[pair.Document] = append(asked[pair.Document], pair.Actor.String())

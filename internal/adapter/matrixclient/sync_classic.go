@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -84,9 +83,9 @@ func (s *SyncRoutes) createFilter(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	raw, err := readBody(r)
+	raw, err := readSendBody(w, r, s.MaxRequestBytes)
 	if err != nil {
-		WriteError(w, BadJSON("unreadable body"))
+		WriteError(w, err)
 		return
 	}
 	f, err := parseFilter(raw)
@@ -177,9 +176,4 @@ func (s *SyncRoutes) session(w http.ResponseWriter, r *http.Request) (Session, b
 func (s *SyncRoutes) fail(w http.ResponseWriter, what string, err error) {
 	s.Logger.Error(what, zap.Error(err))
 	WriteError(w, err)
-}
-
-func readBody(r *http.Request) ([]byte, error) {
-	defer func() { _ = r.Body.Close() }()
-	return io.ReadAll(io.LimitReader(r.Body, 1<<16))
 }

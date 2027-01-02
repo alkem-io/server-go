@@ -74,7 +74,7 @@ func TestSigningRoutesMakeOneCallPerIntent(t *testing.T) {
 			if id == cut {
 				return io.NopCloser(io.MultiReader(strings.NewReader("%PDF-part"), failingRead{})), nil
 			}
-			return io.NopCloser(io.LimitReader(zeros{}, 20<<20+1)), nil
+			return io.NopCloser(io.MultiReader(strings.NewReader(boardPDFHead), io.LimitReader(zeros{}, 25<<20))), nil
 		}}
 	type started struct {
 		start   app.SigningStart
@@ -123,10 +123,8 @@ func TestSigningRoutesMakeOneCallPerIntent(t *testing.T) {
 		status, answer := sign(id)
 		require.Equal(t, []any{want, ""}, []any{status, answer}, id)
 	}
-	for id, message := range map[uuid.UUID]string{memo: "Memo PDF supports at most 20 images", board: "Signing supports PDFs of at most 20 MiB"} {
-		status, answer := sign(id.String())
-		require.Equal(t, []any{http.StatusUnprocessableEntity, `{"message":"` + message + `"}`}, []any{status, answer})
-	}
+	status, answer := sign(memo.String())
+	require.Equal(t, []any{http.StatusUnprocessableEntity, `{"message":"Memo PDF supports at most 20 images"}`}, []any{status, answer})
 	// The fixtures carry valid synthetic signatures, with DocMDP P=1 on the certified one.
 	approval, err := os.ReadFile("testdata/signing/approval-signature.pdf")
 	require.NoError(t, err)
@@ -149,7 +147,7 @@ func TestSigningRoutesMakeOneCallPerIntent(t *testing.T) {
 	}
 	_, err = pool.Exec(ctx, `UPDATE storage_bucket SET quota_bytes=0 WHERE entity_id=$1`, bucket)
 	require.NoError(t, err)
-	status, answer := sign(contract.String())
+	status, answer = sign(contract.String())
 	require.Equal(t, []any{http.StatusUnprocessableEntity, `{"message":"QUOTA_EXCEEDED"}`}, []any{status, answer}, "the preview's bucket is full")
 	_, err = pool.Exec(ctx, `UPDATE storage_bucket SET quota_bytes=NULL WHERE entity_id=$1`, bucket)
 	require.NoError(t, err)
@@ -276,12 +274,22 @@ func TestSigningRoutesMakeOneCallPerIntent(t *testing.T) {
 	}
 	require.Error(t, err, "collab's read of a changed copy is a broken stream, never the file")
 
+	// a rendered PDF above the removed 20 MiB signing limit starts its journey on all of its bytes
+	status, answer = sign(board.String())
+	require.Equal(t, http.StatusOK, status, answer)
+	require.NoError(t, json.Unmarshal([]byte(answer), &journey))
+	require.Equal(t, int64(len(boardPDFHead)+25<<20), journey.Size)
+	require.Len(t, starts[len(starts)-1].pdf, len(boardPDFHead)+25<<20, "the journey starts on the whole rendered PDF")
+
 	unsigned := routes(handler, nil)
 	for _, path := range []string{"/internal/document/" + contract.String() + "/signature", "/internal/file/" + signed.String() + "/verification"} {
 		status, _ = unsigned(path, string(body))
 		require.Equal(t, http.StatusServiceUnavailable, status, "no signer: %s", path)
 	}
 }
+
+// boardPDFHead starts the whiteboard's rendered PDF, so the stage detects a PDF in the 25 MiB that follow.
+const boardPDFHead = "%PDF-1.4\n"
 
 type zeros struct{}
 

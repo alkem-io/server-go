@@ -26,7 +26,7 @@ const testMemoRoute = "/internal/memos/" + testSavedMemo + "/markdown"
 func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 	released := make(chan struct{})
 	defer close(released)
-	deps, cfg := memoFixtureDeps(t, func(w http.ResponseWriter, r *http.Request) {
+	deps := memoFixtureDeps(t, func(w http.ResponseWriter, r *http.Request) {
 		// A chunked stream that never ends would stall any reader that tries
 		// to buffer the blob before checking its size.
 		_, _ = w.Write(make([]byte, testMemoMaxBytes+1))
@@ -47,9 +47,6 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 	if resp.Code != http.StatusBadGateway || bytes.Contains(resp.Body.Bytes(), []byte("test-file")) {
 		t.Fatalf("large checkpoint did not get a generic 502: %d %q", resp.Code, resp.Body)
 	}
-	if cfg.FileService.MaxUploadSize != 30<<20 {
-		t.Fatal("memo reader changed the room checkpoint configuration")
-	}
 }
 
 func BenchmarkMemoHTTPCollaborationService(b *testing.B) {
@@ -61,7 +58,7 @@ func BenchmarkMemoHTTPCollaborationService(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	deps, _ := memoFixtureDeps(b, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(snapshot) })
+	deps := memoFixtureDeps(b, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(snapshot) })
 	handler := buildMemoHandler(deps, nil)
 	srv := httptest.NewServer(handler)
 	b.Cleanup(srv.Close)
@@ -89,7 +86,7 @@ func BenchmarkMemoHTTPCollaborationService(b *testing.B) {
 	}
 }
 
-func memoFixtureDeps(t testing.TB, reply http.HandlerFunc) (service.Deps, *config.Config) {
+func memoFixtureDeps(t testing.TB, reply http.HandlerFunc) service.Deps {
 	t.Helper()
 	fs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/internal/file/test-file/content" {
@@ -103,7 +100,7 @@ func memoFixtureDeps(t testing.TB, reply http.HandlerFunc) (service.Deps, *confi
 	cfg := standaloneConfig()
 	cfg.Limits.MaxDocBytes = testMemoMaxBytes
 	cfg.CheckpointStore = config.CheckpointStoreFileService
-	cfg.FileService = config.FileServiceConfig{BaseURL: fs.URL, MaxUploadSize: 30 << 20}
+	cfg.FileService = config.FileServiceConfig{BaseURL: fs.URL}
 	deps, cleanup, err := buildDeps(t.Context(), cfg, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +111,7 @@ func memoFixtureDeps(t testing.TB, reply http.HandlerFunc) (service.Deps, *confi
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return deps, cfg
+	return deps
 }
 
 // TestWhiteboardPDFServesTheSavedScene is the whiteboard and memo paths on the private listener:
@@ -136,7 +133,7 @@ func TestWhiteboardPDFServesTheSavedScene(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := saved
-	deps, _ := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(reply) })
+	deps := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(reply) })
 	if err := deps.Metadata.Save(t.Context(), model.Metadata{ID: testSavedBoard, ContentType: model.ContentTypeWhiteboard,
 		ContentPointer: "test-file"}); err != nil {
 		t.Fatal(err)

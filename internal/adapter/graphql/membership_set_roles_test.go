@@ -299,7 +299,8 @@ type directCandidatesResponse struct {
 	Data *struct {
 		Candidates struct {
 			Edges []struct {
-				Node struct {
+				Cursor string `json:"cursor"`
+				Node   struct {
 					ID        uuid.UUID `json:"id"`
 					ActorType string    `json:"actorType"`
 				} `json:"node"`
@@ -407,7 +408,7 @@ func (f *setRolesFixture) grant(t *testing.T, actor, resource uuid.UUID, roles .
 func TestSetRolesSubspaceAdminAndParentAdminAddAParentMemberAndOthersAreRefused(t *testing.T) {
 	t.Parallel()
 	f := newSetRolesFixture(t)
-	subAdmin, _ := f.user(t, "subadmin")
+	subAdmin := f.user(t, "subadmin")
 	f.grant(t, subAdmin, f.space, "member")
 	f.grant(t, subAdmin, f.subspace, "member", "admin")
 	requireCode(t, f.setRoles(t, f.member, f.subspace, f.outsider, "member"), "NOT_FOUND") // cannot read the private subspace
@@ -418,15 +419,15 @@ func TestSetRolesSubspaceAdminAndParentAdminAddAParentMemberAndOthersAreRefused(
 	require.Contains(t, f.roles(t, f.member, f.subspace), "member")
 }
 
-func (f *setRolesFixture) user(t *testing.T, name string) (uuid.UUID, uuid.UUID) {
+func (f *setRolesFixture) user(t *testing.T, name string) uuid.UUID {
 	t.Helper()
-	var id, account uuid.UUID
+	var id uuid.UUID
 	handle := name + "-" + uuid.NewString()[:8]
 	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(t.Context(), `SELECT (g->>'user_id')::uuid,(g->>'account_id')::uuid
-		 FROM create_user_graph($1,$2,$3,'Witness',$3) g`, handle, handle+"@example.test", name).Scan(&id, &account)
+		return tx.QueryRow(t.Context(), `SELECT (g->>'user_id')::uuid
+		 FROM create_user_graph($1,$2,$3,'Witness',$3) g`, handle, handle+"@example.test", name).Scan(&id)
 	}))
-	return id, account
+	return id
 }
 
 const leaveMutation = `mutation Leave($resource: UUID!) { leave(resource: $resource) { node { id } viewer { id } } }`

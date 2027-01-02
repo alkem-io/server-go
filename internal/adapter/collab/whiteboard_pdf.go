@@ -37,7 +37,7 @@ func (c *WhiteboardEditor) currentRead(ctx context.Context, path string) (io.Rea
 		return nil, err
 	}
 	logging.ForwardCorrelation(request)
-	response, err := c.reads.Do(request)
+	response, err := c.client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w: %w", path, domain.ErrUnavailable, err)
 	}

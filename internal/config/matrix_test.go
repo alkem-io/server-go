@@ -17,8 +17,6 @@ func matrixEnvironment(t *testing.T) {
 	t.Setenv("MATRIX_HOMESERVER_URL", "https://matrix.example.test")
 	t.Setenv("MATRIX_SYNC_TOKEN_KEY", testKey)
 	t.Setenv("MATRIX_SYNC_MAX_WAIT", "30s")
-	t.Setenv("MATRIX_SYNC_POLL", "1s")
-	t.Setenv("MATRIX_SYNC_TYPING_HORIZON", "10m")
 }
 
 func TestMatrixRequestLimitIsRequiredWithoutAnEnableFlag(t *testing.T) {
@@ -111,16 +109,14 @@ func TestMatrixSyncDBSlotsStayWithinThePool(t *testing.T) {
 
 // A malformed sync duration is refused at load even before identity decides whether the sync runtime is required.
 func TestMatrixSyncDurationsMustParse(t *testing.T) {
-	for _, key := range []string{"MATRIX_SYNC_MAX_WAIT", "MATRIX_SYNC_POLL", "MATRIX_SYNC_TYPING_HORIZON"} {
+	for _, key := range []string{"MATRIX_SYNC_MAX_WAIT"} {
 		t.Setenv("MATRIX_MAX_REQUEST_BYTES", "1048576")
 		t.Setenv("MATRIX_SERVER_NAME", "matrix.example.test")
 		t.Setenv("MATRIX_HOMESERVER_URL", "https://matrix.example.test")
 		t.Setenv("MATRIX_SYNC_MAX_WAIT", "30s")
-		t.Setenv("MATRIX_SYNC_POLL", "1s")
-		t.Setenv("MATRIX_SYNC_TYPING_HORIZON", "10m")
 		m, err := loadMatrix(&Inputs{})
 		require.NoError(t, err)
-		require.Equal(t, MatrixSync{MaxWait: 30 * time.Second, Poll: time.Second, TypingHorizon: 10 * time.Minute}, m.Sync)
+		require.Equal(t, MatrixSync{MaxWait: 30 * time.Second}, m.Sync)
 		t.Setenv(key, "thirty")
 		_, err = loadMatrix(&Inputs{})
 		require.ErrorContains(t, err, key)

@@ -8,15 +8,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/domain/port"
 )
-
-// maxDiscoveryBytes bounds the discovery response body read. A real discovery
-// XML is a few KB; the cap defends the health probe's time/memory budget against
-// a hung or oversized response without affecting legitimate documents.
-const maxDiscoveryBytes = 1 << 20 // 1 MiB
 
 // DiscoveryClient fetches WOPI discovery data from Collabora Online.
 type DiscoveryClient struct {
@@ -24,11 +18,11 @@ type DiscoveryClient struct {
 	httpClient   *http.Client
 }
 
-// NewDiscoveryClient creates a new DiscoveryClient.
+// NewDiscoveryClient creates a new DiscoveryClient; a fetch ends with its caller's context.
 func NewDiscoveryClient(collaboraURL string) *DiscoveryClient {
 	return &DiscoveryClient{
 		collaboraURL: strings.TrimSuffix(collaboraURL, "/"),
-		httpClient:   &http.Client{Timeout: 30 * time.Second},
+		httpClient:   &http.Client{},
 	}
 }
 
@@ -81,7 +75,7 @@ func (c *DiscoveryClient) FetchDiscovery(ctx context.Context) (*port.DiscoveryDa
 		return nil, fmt.Errorf("discovery status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDiscoveryBytes))
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read discovery body: %w", err)
 	}

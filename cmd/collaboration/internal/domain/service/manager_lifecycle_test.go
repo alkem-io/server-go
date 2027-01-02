@@ -62,14 +62,20 @@ func TestJoinDoesNotHangWhenRoomTearsDownAfterEnqueue(t *testing.T) {
 		joinErr <- err
 	}()
 
-	// Wait until Join has enqueued cmdJoin into the wedged (un-drained) room: at that
-	// point Join is committed to waiting for either the result or the teardown.
-	waitFor(t, "cmdJoin buffered in the wedged room", func() bool { return len(room.commands) == 1 })
-
 	// Tear the room down with its cmdJoin still unprocessed (mirrors a concurrent
 	// cmdClose / idle release): closes room.done and drops it from the registry.
-	// Without the fix, Join is parked on <-res forever.
-	room.teardown(model.NewSessionEnd(model.CodeServerShutdown), nil)
+	// Without the fix, Join is parked on <-res forever. A join has no retry count:
+	// three rooms in a row tear down under it, and the fourth admits it.
+	for i := range 3 {
+		// Join has enqueued cmdJoin into the wedged (un-drained) room: it is committed to
+		// waiting for either the result or the teardown.
+		waitFor(t, "cmdJoin buffered in the wedged room", func() bool { return len(room.commands) == 1 })
+		dead := room
+		if i < 2 { // the join's retry acquires the next wedged room; the last teardown leaves the registry empty
+			room = wedgeRoom(t, m, deps, id)
+		}
+		dead.teardown(model.NewSessionEnd(model.CodeServerShutdown), nil)
+	}
 
 	select {
 	case err := <-joinErr:
@@ -165,14 +171,13 @@ func TestCloseDeletedCommandBoundaries(t *testing.T) {
 		}
 	})
 
-	t.Run("room enqueue deadline is transient", func(t *testing.T) {
+	t.Run("a full room waits until the delivery ends", func(t *testing.T) {
 		m, room := newWedge(t, "enqueue-deadline-close")
 		fillCommands(room)
-		previous := enqueueDeadline
-		enqueueDeadline = time.Millisecond
-		defer func() { enqueueDeadline = previous }()
-		if err := m.CloseDeleted(context.Background(), room.id); !errors.Is(err, errRoomUnavailable) {
-			t.Fatalf("CloseDeleted = %v, want errRoomUnavailable", err)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		if err := m.CloseDeleted(ctx, room.id); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("CloseDeleted = %v, want the delivery's own deadline", err)
 		}
 	})
 }

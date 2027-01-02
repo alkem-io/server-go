@@ -327,7 +327,7 @@ func TestSendResponseErrors(t *testing.T) {
 		{"forbidden", domain.ErrForbidden, 403},
 		{"missing target", domain.ErrNotFound, 404},
 		{"invalid", domain.ErrInvalid, 400},
-		{"canonical envelope too large", fmt.Errorf("admission: %w", app.ErrNativeEventTooLarge), 413},
+		{"canonical envelope too large", fmt.Errorf("admission: %w", &app.NativeEventTooLarge{Bytes: 70000}), 413},
 		{"changed retry", domain.ErrConflict, 400},
 		{"storage failure", errors.New("private database detail"), 500},
 	} {
@@ -337,6 +337,9 @@ func TestSendResponseErrors(t *testing.T) {
 			w := putMessage(router, h.IDs.Room(uuid.New())+"/send/m.room.message/txn", `{"msgtype":"m.text","body":"hello"}`)
 			assert.Equal(t, tc.status, w.Code, w.Body.String())
 			assert.NotContains(t, w.Body.String(), "private database detail")
+			if tc.status == http.StatusRequestEntityTooLarge {
+				assert.Contains(t, w.Body.String(), "event is 70000 bytes, maximum is 65536")
+			}
 		})
 	}
 	h, _, m, router := sendRouter()

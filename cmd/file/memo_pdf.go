@@ -33,7 +33,7 @@ import (
 
 // A memo's PDF of collab's HTML of its current content, legacy's memo PDF (S:29f3090c8 memo.pdf.render.core.ts,
 // memo.pdf.fonts.ts, memo.pdf.image.resolver.ts, memo.pdf.limits.ts): A4, 40 pt margins, Roboto 10 pt with Noto Emoji and Noto Sans
-// Symbols 2 for what Roboto cannot set, embeds as links, the memo's own images within legacy's limits, each read at the cached size
+// Symbols 2 for what Roboto cannot set, embeds as links, the memo's own images each read at the cached size
 // level its box needs (#245). forme sets a document on one
 // sheet and does not paginate, so the memo is laid out on one tall sheet and each A4 page gets its part of it, its text only.
 
@@ -43,7 +43,6 @@ var memoFontFiles embed.FS
 const (
 	memoPageW, memoPageH, memoMargin = 595.28, 841.89, 40.0
 	memoColumnW, memoColumnH         = memoPageW - 2*memoMargin, memoPageH - 2*memoMargin
-	memoImages, memoImageBytes       = 20, 16 << 20
 	memoDPI                          = 150       // the images' target resolution on the page (#245)
 	memoSheetH, memoLine             = 1e6, 10.0 // a sheet no memo outgrows; the body text's size
 )
@@ -99,14 +98,13 @@ func memoInvalid(message string) error {
 	return &app.ValidationError{Message: message, Cause: app.ErrValidation}
 }
 
-// memoPrep is one memo's preparation: its own files, how to read them, and what its images have taken of legacy's limits.
+// memoPrep is one memo's preparation: its own files, how to read them, and the images read so far.
 type memoPrep struct {
-	owned       []uuid.UUID
-	open        memoOpen
-	imaging     memoImaging
-	images      memoImageSet
-	count, size int
-	origin      string
+	owned   []uuid.UUID
+	open    memoOpen
+	imaging memoImaging
+	images  memoImageSet
+	origin  string
 }
 
 // memoOpen reads one of the memo's own images at the cached size level that covers the pixels need asks for its recorded size
@@ -174,21 +172,18 @@ func (p *memoPrep) element(ctx context.Context, c *html.Node) (string, error) {
 	return "", nil
 }
 
-// image reads an image of the memo's own within legacy's limits, and labels any other (memo.pdf.image.resolver.ts:41-91).
+// image reads an image of the memo's own, and labels any other (memo.pdf.image.resolver.ts:41-91).
 func (p *memoPrep) image(ctx context.Context, c *html.Node) (string, error) {
 	source := memoAttr(c, "src")
 	locator, _ := fileref.ParseAsset(source, p.origin)
 	id := locator.ID
-	p.count++
 	switch {
-	case p.count > memoImages:
-		return "", memoInvalid(fmt.Sprintf("Memo PDF supports at most %d images", memoImages))
 	case id == uuid.Nil:
 		return "Image: " + cmp.Or(memoAttr(c, "alt"), source), nil
 	case !slices.Contains(p.owned, id):
 		return "", memoInvalid("Memo PDF image does not belong to the memo bucket")
 	}
-	data, err := memoImage(ctx, p.open, p.imaging, id, &p.size)
+	data, err := memoImage(ctx, p.open, p.imaging, id)
 	if errors.Is(err, errMemoUnrenderable) {
 		return "Image: " + cmp.Or(memoAttr(c, "alt"), source), nil
 	}
@@ -201,8 +196,7 @@ func (p *memoPrep) image(ctx context.Context, c *html.Node) (string, error) {
 	return "", err
 }
 
-// memoImaging is the imaging adapter's libvips, legacy's sharp for a memo's images: a header read of an image's size, and its one
-// normalising chain.
+// memoImaging is the imaging adapter's libvips, legacy's sharp for a memo's images: its one normalising chain.
 type memoImaging interface {
 	MeasureDims(ctx context.Context, src io.Reader, mime string) (int, int, error)
 	FlattenedJPEG(ctx context.Context, src []byte, edge, quality int) ([]byte, error)
@@ -222,9 +216,9 @@ func memoImageNeed(width, height int) (int, int) {
 
 // memoImage normalises one of the memo's images as legacy did (memo.pdf.image.resolver.ts:56-88), from the smallest cached size
 // level that covers its box at memoDPI, else its original, with no limit on the stored size (#245): the adapter's one chain fits
-// it to that box, those JPEG bytes counted against 16 MiB together. An image libvips cannot read is legacy's labelled link; a
-// build without libvips answers UNAVAILABLE, as signing does there.
-func memoImage(ctx context.Context, open memoOpen, imaging memoImaging, id uuid.UUID, size *int) ([]byte, error) {
+// it to that box. An image libvips cannot read is legacy's labelled link; a build without libvips answers UNAVAILABLE, as signing
+// does there.
+func memoImage(ctx context.Context, open memoOpen, imaging memoImaging, id uuid.UUID) ([]byte, error) {
 	if imaging == nil {
 		return nil, fmt.Errorf("memo PDF images: no imaging in this build: %w", domain.ErrUnavailable)
 	}
@@ -249,9 +243,6 @@ func memoImage(ctx context.Context, open memoOpen, imaging memoImaging, id uuid.
 	}
 	if err != nil {
 		return nil, cmp.Or(ctx.Err(), errMemoUnrenderable)
-	}
-	if *size += len(normalised); *size > memoImageBytes {
-		return nil, memoInvalid("Memo PDF images exceed the 16 MiB normalized size limit")
 	}
 	return normalised, nil
 }

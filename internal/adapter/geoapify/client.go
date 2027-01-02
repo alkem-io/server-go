@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 
@@ -44,7 +43,7 @@ func (c Client) Geocode(ctx context.Context, city, country string) (*app.Coordin
 	var result struct {
 		Results []struct{ Lat, Lon *float64 }
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil || result.Results == nil {
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil || result.Results == nil {
 		return nil, errors.New("invalid Geoapify response")
 	}
 	if len(result.Results) == 0 {

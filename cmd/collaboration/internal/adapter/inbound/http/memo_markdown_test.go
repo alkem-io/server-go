@@ -33,10 +33,10 @@ func TestMemoMarkdownHTTPContract(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			router := NewMemoMarkdownRouter(func(ctx context.Context, id model.DocumentID) (string, error) {
+			router := NewMemoMarkdownRouter(func(_ context.Context, id model.DocumentID) (string, error) {
 				calls++
-				if _, ok := ctx.Deadline(); !ok || id != memoFixtureID {
-					t.Fatalf("reader: id=%s or missing deadline", id)
+				if id != memoFixtureID {
+					t.Fatalf("reader: id=%s", id)
 				}
 				return tt.markdown, tt.err
 			})
@@ -67,8 +67,11 @@ func TestMemoMarkdownPublicRouterNeverReachesPrivateReader(t *testing.T) {
 	}
 }
 
-func TestMemoMarkdownSaturationAndCancellation(t *testing.T) {
-	started := make(chan struct{}, 3)
+// TestMemoMarkdownConcurrencyAndCancellation: five saved reads run at once, above the two once admitted, and a cancelled
+// caller's read ends with its request.
+func TestMemoMarkdownConcurrencyAndCancellation(t *testing.T) {
+	const readers = 5
+	started := make(chan struct{}, readers)
 	router := NewMemoMarkdownRouter(func(ctx context.Context, _ model.DocumentID) (string, error) {
 		started <- struct{}{}
 		<-ctx.Done()
@@ -76,27 +79,22 @@ func TestMemoMarkdownSaturationAndCancellation(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan struct{}, 2)
-	for range 2 {
+	done := make(chan struct{}, readers)
+	for range readers {
 		go func() {
 			router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, memoFixturePath, nil))
 			done <- struct{}{}
 		}()
 	}
-	for range 2 {
+	for range readers {
 		select {
 		case <-started:
 		case <-time.After(time.Second):
-			t.Fatal("two admitted memo readers did not start")
+			t.Fatal("the admitted memo readers did not all start")
 		}
 	}
-	saturated := httptest.NewRecorder()
-	router.ServeHTTP(saturated, httptest.NewRequest(http.MethodGet, memoFixturePath, nil))
-	if saturated.Code != http.StatusServiceUnavailable || len(started) != 0 {
-		t.Fatalf("third request got %d or reached the reader", saturated.Code)
-	}
 	cancel()
-	for range 2 {
+	for range readers {
 		select {
 		case <-done:
 		case <-time.After(time.Second):
@@ -105,8 +103,7 @@ func TestMemoMarkdownSaturationAndCancellation(t *testing.T) {
 	}
 }
 
-// TestCurrentReadsHTTPContract: the whiteboard PDF and memo HTML routes answer as the memo route, and a memo over legacy's PDF budget
-// is 422 with legacy's message.
+// TestCurrentReadsHTTPContract: the whiteboard PDF and memo HTML routes answer as the memo route.
 func TestCurrentReadsHTTPContract(t *testing.T) {
 	read := func(body string, err error) func(context.Context, model.DocumentID) ([]byte, error) {
 		return func(context.Context, model.DocumentID) ([]byte, error) { return []byte(body), err }
@@ -118,7 +115,7 @@ func TestCurrentReadsHTTPContract(t *testing.T) {
 	}{
 		{"/internal/whiteboards/" + memoFixtureID + "/pdf", "application/pdf", read("%PDF-", nil), 200},
 		{"/internal/memos/" + memoFixtureID + "/html", "text/html; charset=utf-8", read("<p>memo</p>", nil), 200},
-		{"/internal/memos/" + memoFixtureID + "/html", "application/json", read("", service.ErrMemoTooLarge), 422},
+		{"/internal/memos/" + memoFixtureID + "/html", "application/json", read("", service.ErrSavedContent), 502},
 	} {
 		router := NewMemoMarkdownRouter(nil)
 		MountCurrentReads(router, tt.read, tt.read)
@@ -126,9 +123,6 @@ func TestCurrentReadsHTTPContract(t *testing.T) {
 		router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, tt.path, nil))
 		if resp.Code != tt.status || !strings.HasPrefix(resp.Header().Get("Content-Type"), tt.mime) {
 			t.Fatalf("%s: %d %q", tt.path, resp.Code, resp.Header().Get("Content-Type"))
-		}
-		if tt.status == 422 && !strings.Contains(resp.Body.String(), "1,000,000 bytes") {
-			t.Fatalf("legacy's budget message: %q", resp.Body.String())
 		}
 	}
 }

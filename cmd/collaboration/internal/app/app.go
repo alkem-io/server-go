@@ -199,15 +199,6 @@ func buildDeps(ctx context.Context, cfg *config.Config, logger *zap.Logger) (ser
 		deps.PlaceFiles = core.PlaceFiles
 		deps.LiveAccess = core.LiveAccess
 	}
-	if cfg.CheckpointStore == config.CheckpointStoreFileService {
-		bounded := *cfg
-		bounded.FileService.MaxUploadSize = int64(cfg.Limits.MaxDocBytes)
-		deps.PreviewCheckpoint, err = buildCheckpoint(&bounded, metadata)
-		if err != nil {
-			cleanup()
-			return service.Deps{}, nil, err
-		}
-	}
 	// The durable topology already controls which writer may exist; private
 	// artifacts do not require a feature flag or another deployment check.
 	if cfg.CheckpointStore == config.CheckpointStoreFileService && cfg.HubMode == config.HubInMemory {
@@ -276,9 +267,7 @@ func startLifecycle(ctx context.Context, cfg *config.Config, manager *service.Ma
 	if cfg.MetadataStore != config.MetadataStorePostgres {
 		return nil
 	}
-	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	broker, err := nats.Connect(startup, cfg.NATSURL, logger.Named("nats"))
+	broker, err := nats.Connect(ctx, cfg.NATSURL, logger.Named("nats"))
 	if err != nil {
 		return err
 	}
@@ -290,8 +279,6 @@ func startLifecycle(ctx context.Context, cfg *config.Config, manager *service.Ma
 		}
 	})
 	stop, err := broker.ConsumeKind(ctx, "document.deleted.v1", "", func(ctx context.Context, event nats.Envelope) error {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
 		return manager.CloseDeleted(ctx, model.DocumentID(event.AggregateID.String()))
 	})
 	if err != nil {
@@ -335,7 +322,7 @@ func buildCheckpoint(cfg *config.Config, metadata port.MetadataStore) (persisten
 }
 
 func collaborationFileConfig(cfg *config.Config, metadata port.MetadataStore) persistfileservice.Config {
-	files := persistfileservice.Config{BaseURL: cfg.FileService.BaseURL, MaxUploadSize: cfg.FileService.MaxUploadSize}
+	files := persistfileservice.Config{BaseURL: cfg.FileService.BaseURL, MaxUploadSize: int64(cfg.Limits.MaxDocBytes)}
 	if durable, ok := metadata.(metapostgres.Store); ok {
 		protocols := new(http.Protocols)
 		protocols.SetUnencryptedHTTP2(true)
@@ -351,7 +338,7 @@ func collaborationFileConfig(cfg *config.Config, metadata port.MetadataStore) pe
 			}
 			return fileref.ValidateSnapshot(data, "", cfg.FileOrigin, owned)
 		}
-		files.HTTPClient = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Protocols: protocols},
+		files.HTTPClient = &http.Client{Transport: &http.Transport{Protocols: protocols},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return files
@@ -376,13 +363,12 @@ func buildAuthZ(cfg *config.Config, closers *[]func()) (port.AuthZ, error) {
 	if cfg.AuthZMode != config.AuthZModeEval {
 		return authopen.New(), nil
 	}
-	core, err := corehttp.NewFileCoreClient(cfg.AuthZEval.ServiceURL, 30*time.Second)
+	core, err := corehttp.NewFileCoreClient(cfg.AuthZEval.ServiceURL)
 	if err != nil {
 		return nil, err
 	}
 	*closers = append(*closers, core.Close)
-	c := cfg.AuthZEval
-	return authzeval.New(core, c.BreakerFailureThreshold, time.Duration(c.BreakerTimeoutSeconds)*time.Second, uint32(c.BreakerHalfOpenMaxReqs)), nil //nolint:gosec // validated positive configuration
+	return authzeval.New(core), nil
 }
 
 func buildRouter(ctx context.Context, cfg *config.Config, deps service.Deps, logger *zap.Logger) (http.Handler, *service.Manager) {
@@ -390,14 +376,7 @@ func buildRouter(ctx context.Context, cfg *config.Config, deps service.Deps, log
 
 	roomCfg := service.DefaultRoomConfig()
 	roomCfg.Limits = service.Limits{
-		MaxDocBytes:      cfg.Limits.MaxDocBytes,
-		MaxConnsPerRoom:  cfg.Limits.MaxConnsPerRoom,
-		UpdateRatePerSec: cfg.Limits.UpdateRatePerSec,
-		UpdateBurst:      cfg.Limits.UpdateBurst,
-		// 0 means "use the core default" rather than "escalate on the first failed
-		// flush", which a literal 0 threshold would mean — a single transient blip
-		// would then tear down a healthy room and discard its edits.
-		FlushFailureThreshold: cfg.Limits.FlushFailureThreshold,
+		MaxDocBytes: cfg.Limits.MaxDocBytes,
 	}
 	roomCfg.ContributionWindow = time.Duration(cfg.Limits.ContributionWindowSeconds) * time.Second
 	roomCfg.IdleTimeout = time.Duration(cfg.Limits.IdleReleaseSeconds) * time.Second

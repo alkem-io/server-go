@@ -9192,10 +9192,11 @@ extend type Mutation {
 }
 
 # ids, types and terms are the ordinary directory; any other key is the admin listing,
-# each kind under its admin_list_privilege; email needs READ_USER_PII, platformRole the role's holders-read privilege.
+# each kind under its admin_list_privilege, platformRole under the role's holders-read privilege; email and nameOrEmail
+# match an address only where READ_USER_PII allows, and a row's email shows under READ_USER_PII.
 input ActorFilter {
   admin:             Boolean # explicit admin-list admission and oldest-first order
-  nameOrEmail:       String # names or email, with the existing email search authority
+  nameOrEmail:       String # names, or an address readable under READ_USER_PII
   ids:               [UUID!]
   types:             [String!]
   terms:             String # display name; an organization's URL name, and its contact email, domain and website under READ_ORGANIZATION_DETAILS; a user's first and last name in the admin listing

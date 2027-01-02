@@ -25,7 +25,7 @@ func queryBoundaryStore(t *testing.T) (*Store, context.Context) {
 func TestActorAdminEmptyKindsRetainsAdmission(t *testing.T) {
 	t.Parallel()
 	store, ctx := queryBoundaryStore(t)
-	rows, _, err := store.ListActorsAdmin(ctx, app.ActorAdminFilter{Types: []app.AuthorizationEntityType{}}, 1, nil)
+	rows, _, _, err := store.ListActorsAdmin(ctx, app.ActorAdminFilter{Types: []app.AuthorizationEntityType{}}, 1, nil)
 	require.NoError(t, err)
 	require.Empty(t, rows)
 }
@@ -40,9 +40,10 @@ func TestActorAdminUnfilteredPage(t *testing.T) {
 	require.NoError(t, err)
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: operator.UserID, Effective: operator.UserID})
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
-	rows, total, err := store.ListActorsAdmin(ctx, app.ActorAdminFilter{Types: []app.AuthorizationEntityType{"user"}}, 1, nil)
+	rows, hasNext, total, err := store.ListActorsAdmin(ctx, app.ActorAdminFilter{Types: []app.AuthorizationEntityType{"user"}, Total: true}, 1, nil)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
+	require.True(t, hasNext, "two users: the page of one has a next page")
 	require.GreaterOrEqual(t, total, 2)
 }
 

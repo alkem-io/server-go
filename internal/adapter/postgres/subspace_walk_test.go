@@ -77,8 +77,10 @@ func TestSubspaceWalksReadSpacesOnly(t *testing.T) {
 			Scopes: scopes, Since: time.Now().AddDate(-1, 0, 0), PerRoot: 2, WithExcerpts: excerpts})
 		require.NoError(t, err)
 		days := map[uuid.UUID][]int{}
-		for _, row := range newest {
-			days[row.RootID] = append(days[row.RootID], int(time.Since(row.CreatedAt).Hours()/24))
+		for root, window := range newest {
+			for _, row := range window.Rows {
+				days[root] = append(days[root], int(time.Since(row.CreatedAt).Hours()/24))
+			}
 		}
 		require.Equal(t, map[uuid.UUID][]int{root: {1, 2}, sub: {2, 3}, deep: {3, 4}}, days, "excerpts: %t", excerpts)
 	}

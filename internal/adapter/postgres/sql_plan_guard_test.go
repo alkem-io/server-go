@@ -835,6 +835,14 @@ func (a *planAudit) generic(cfg *pgx.ConnConfig) int {
 		return 1
 	}
 	defer func() { _ = c.Close(ctx) }()
+	// A migration that builds an index on a non-empty table stamps its size into pg_class; the guard assumes unknown
+	// statistics (generic plans over never-analyzed tables), so it clears every size no ANALYZE or VACUUM wrote.
+	if err := pgx.BeginTxFunc(ctx, c, pgx.TxOptions{AccessMode: pgx.ReadWrite}, func(tx pgx.Tx) error {
+		return testkit.ClearStampedStats(ctx, tx)
+	}); err != nil {
+		fmt.Println("sql-plan cannot clear the table sizes migration index builds stamped")
+		return 1
+	}
 	// PostgreSQL can evaluate a stable bound-identity expression while planning.
 	if _, err := c.Exec(ctx, `SELECT set_config('app.requester',id::text,false),set_config('app.actor',id::text,false)
 	 FROM public.entity WHERE entity_type='anonymous'`); err != nil {

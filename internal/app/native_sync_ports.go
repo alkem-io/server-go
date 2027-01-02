@@ -44,7 +44,7 @@ type SyncProfile struct {
 	AvatarLocatorID *uuid.UUID
 }
 
-// SyncRoomFacts is what a read gathered about its rooms for the renderer: M5's memberships, the faces of their
+// SyncRoomFacts is what a read gathered about its rooms for the renderer: their memberships, the faces of their
 // members and each room's anonymous READ verdict.
 type SyncRoomFacts struct {
 	Members       map[uuid.UUID]RoomMembership
@@ -67,13 +67,13 @@ func (f *SyncRoomFacts) PresencePeers(viewer uuid.UUID) []uuid.UUID {
 	return slices.Compact(peers)
 }
 
-// SyncStateRenderer renders the complete current state of joined rooms for one wire protocol: M6's computed state
-// (the one computed-state renderer), the access presentation from the anonymous READ verdict, and M5's powers and
-// members. A room absent from the result has no current state for the actor and is narrowed out. Cleared is the
+// SyncStateRenderer renders the complete current state of joined rooms for one wire protocol: the computed state
+// (the one computed-state renderer), the access presentation from the anonymous READ verdict, and the membership's
+// powers and members. A room absent from the result has no current state for the actor and is narrowed out. Cleared is the
 // explicit "no longer set" content of an event type.
 type SyncStateRenderer interface {
 	RoomStates(ctx context.Context, actor uuid.UUID, rooms []uuid.UUID, facts SyncRoomFacts) (map[uuid.UUID][]SyncStateEvent, error)
-	// MembershipState is the part of a room's state M5 decides: its powers and selected members, as RoomStates renders
+	// MembershipState is the part of a room's state the membership decides: its powers and selected members, as RoomStates renders
 	// them; the emit recheck re-renders it alone under a fresher roster verdict.
 	MembershipState(m RoomMembership, profiles map[uuid.UUID]SyncProfile) ([]SyncStateEvent, error)
 	Cleared(eventType string) json.RawMessage
@@ -161,11 +161,13 @@ type ConversationSyncWindow struct {
 	Keep       bool // the connection holds the room as this window renders it, so a kept room needs no read (#22)
 }
 
+// TimelineLimit is a room history page's size, else a classic sync's per-room timeline; sliding sync sizes each window
+// itself (SlidingTimelineLimit).
 func (r ConversationSyncRead) TimelineLimit() int {
 	if r.Room != nil {
-		return min(r.Limit, maxRoomHistoryPage)
+		return min(r.Limit, roomHistoryPageLimit)
 	}
-	return min(r.Limit, maxTimelineWindow)
+	return min(r.Limit, classicSyncTimelineLimit)
 }
 
 type ConversationSyncRoom struct {
@@ -245,5 +247,5 @@ type ConversationEventPage struct {
 	Next   int64
 }
 
-func (r ConversationThreadRead) TimelineLimit() int   { return min(r.Limit, maxTimelineWindow) }
-func (r ConversationRelationRead) TimelineLimit() int { return min(r.Limit, maxTimelineWindow) }
+func (r ConversationThreadRead) TimelineLimit() int   { return min(r.Limit, threadTimelineLimit) }
+func (r ConversationRelationRead) TimelineLimit() int { return min(r.Limit, relationTimelineLimit) }

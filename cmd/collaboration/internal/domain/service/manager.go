@@ -33,15 +33,6 @@ var errRoomUnavailable = errors.New("collaboration room unavailable")
 // error made clients treat a routine restart as a server fault and retry into it.
 var ErrShuttingDown = errors.New("collaboration manager is shutting down")
 
-// ErrRoomFull is returned from Join when the room is at its connection cap
-// (max connections per room). The handshake is refused; existing
-// collaborators are unaffected.
-var ErrRoomFull = errors.New("collaboration room is full")
-
-// maxHeartbeatFrameBytes bounds transport-local echo amplification. The nonce
-// payload is opaque to the service and is echoed verbatim for client correlation.
-const maxHeartbeatFrameBytes = 256
-
 // ErrDocumentUnknown is returned from Join when no document with that id exists.
 //
 // It is deliberately NOT distinguishable from a denial on the wire — both close
@@ -78,8 +69,7 @@ type Metrics interface {
 	// RoomClosed is called when a room is released. It carries the document id
 	// because a released room can no longer be accepting edits it cannot persist,
 	// so this is also where degraded-durability tracking for that document ends —
-	// on EVERY teardown, including the ones that neither restore durability nor
-	// escalate.
+	// on EVERY teardown, including the ones that do not restore durability.
 	RoomClosed(doc string)
 	// ConnOpened is called when a connection joins a room.
 	ConnOpened()
@@ -92,8 +82,7 @@ type Metrics interface {
 	// DocumentUndurable reports that a document is accepting edits it has not
 	// managed to persist: consecutive is the number of failed flushes in a row,
 	// and since is how long it has been in that state. It is emitted on EVERY
-	// failed flush, not only at escalation, so the degraded window is visible
-	// before anyone is disconnected.
+	// failed flush, so the degraded window is visible for as long as it lasts.
 	// doc identifies WHICH document, so the reporter can keep per-document state
 	// and publish a correct aggregate. It is deliberately NOT a Prometheus label:
 	// one series per document is unbounded cardinality.
@@ -101,10 +90,6 @@ type Metrics interface {
 	// DocumentDurabilityRestored reports that a document that had been failing to
 	// persist has succeeded again.
 	DocumentDurabilityRestored(doc string)
-	// DocumentEscalated reports that repeated persist failures crossed the
-	// threshold and the document was torn down, DISCARDING undurable edits.
-	// undurableFor is how long it had been failing.
-	DocumentEscalated(doc string, undurableFor time.Duration)
 	// FanoutPublished is called on each successful cross-pod publish, carrying
 	// the publish latency (fan-out lag).
 	FanoutPublished(lag time.Duration)
@@ -234,7 +219,7 @@ func (m *Manager) offerPreview(candidate previewCandidate) {
 	accepted := m.previews.offer(candidate)
 	m.mu.Unlock()
 	if !accepted {
-		m.logger.Warn("document preview", zap.String("stage", "queue"), zap.String("outcome", "full"))
+		m.logger.Warn("document preview", zap.String("stage", "queue"), zap.String("outcome", "worker stopped"))
 	}
 }
 
@@ -251,8 +236,8 @@ type Session struct {
 	// independent of the failure it reports.
 	conn Conn
 	// dropped is set when an inbound frame from THIS session could not be handed
-	// to the room — the room left Active, or the command buffer stayed full past
-	// the enqueue deadline. It is read on the room loop via the command that
+	// to the room — the room left Active, or the command buffer stayed full until
+	// the connection ended. It is read on the room loop via the command that
 	// carries it, so a later durability request from a session that has already
 	// lost a mutation is REFUSED rather than answered.
 	//
@@ -290,9 +275,8 @@ type JoinRequest struct {
 // initial frame batch. The handler activates it only after that batch is queued,
 // so no room broadcast can overtake admission. The Manager evaluates per-document authZ before the room is
 // materialized, to set the session's collaborator mode, and again once the connection is registered in the room, so
-// an access change that raced the join is not lost; the room
-// enforces the connection cap. A join can therefore be refused
-// (ErrForbidden / errRoomFull) or fail closed on an authZ error.
+// an access change that raced the join is not lost. A join can therefore be
+// refused (ErrForbidden) or fail closed on an authZ error.
 func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte, error) {
 	// AUTHORIZE FIRST — before acquire, which materializes the room: it loads the
 	// document from durable storage, opens a fan-out subscription, and takes a
@@ -324,20 +308,24 @@ func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 		return nil, nil, err
 	}
 
-	// Retry once if the acquired room tears down between acquire and join (a
-	// narrow race where the last member left and the idle timer fired). A second
-	// acquire materializes a fresh room.
-	for attempt := 0; attempt < 2; attempt++ {
+	// Retry while the acquired room tears down between acquire and join (a narrow
+	// race where the last member left and the idle timer fired). Each acquire
+	// materializes a fresh room, so every retry makes progress; the caller's
+	// context ends the wait.
+	for {
 		room, err := m.acquire(ctx, req.ID, req.Content, epoch)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		res := make(chan joinResult, 1)
-		if !room.enqueue(command{
+		if !room.enqueueCtx(ctx, command{
 			kind: cmdJoin, conn: req.Conn, identity: req.Identity, mode: mode,
 			isMultiUser: meta.IsMultiUser, done: res,
 		}) {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
 			continue
 		}
 		select {
@@ -356,12 +344,10 @@ func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 			// before processing the join: its run loop has exited and nothing will
 			// ever write res, so a bare `<-res` would block this goroutine — and leak
 			// the hijacked WebSocket behind it — forever. Retry: a fresh acquire
-			// materializes a new room, and the 2-attempt budget then surfaces a
-			// genuinely unavailable room as errRoomUnavailable rather than hanging.
+			// materializes a new room.
 			continue
 		}
 	}
-	return nil, nil, errRoomUnavailable
 }
 
 // recheckJoined asks again, once the connection is a member of its room. An access change made after the first check and
@@ -712,17 +698,18 @@ func (m *Manager) remove(id model.DocumentID, room *Room) {
 }
 
 // Forward hands one inbound framed wire message to the session's room for
-// serialized processing. Non-blocking from the caller's view beyond the room's
-// command-channel buffer.
-func (s *Session) Forward(frame []byte) {
+// serialized processing. When the room's command buffer is full it waits for a
+// slot until the room ends or ctx, the connection's context, is done.
+func (s *Session) Forward(ctx context.Context, frame []byte) {
 	// Heartbeat is transport-local liveness. Validate and echo it through this
 	// session's already-serialized outbound port instead of occupying the room's
 	// command queue; a heartbeat flood can then shed only its own slow connection,
-	// never starve document commands for other collaborators.
+	// never starve document commands for other collaborators. The nonce payload is
+	// opaque to the service and is echoed verbatim for client correlation.
 	in := bytes.NewBuffer(frame)
 	msgType, _, err := protocol.ReadMessage(in)
 	if err == nil && model.WireMessageType(msgType) == model.WireHeartbeat {
-		if len(frame) <= maxHeartbeatFrameBytes && s.conn != nil {
+		if s.conn != nil {
 			_ = s.conn.Send(frame)
 		}
 		return
@@ -735,8 +722,8 @@ func (s *Session) Forward(frame []byte) {
 	// The two refusal reasons need OPPOSITE handling, and collapsing them is what
 	// caused the terminal-precedence bug this split exists to fix:
 	//
-	//	BACKPRESSURE   the room is ALIVE and could not take the frame in time.
-	//	               Nobody else will mention it, so this poisons the session AND
+	//	BACKPRESSURE   the room is ALIVE and the connection ended while waiting for
+	//	               a slot. Nobody else will mention it, so this poisons the session AND
 	//	               tells the client with a member-scoped transient end, then
 	//	               closes after drain so the reason is written before the close.
 	//
@@ -745,12 +732,12 @@ func (s *Session) Forward(frame []byte) {
 	//	               edits-not-saved, server-shutdown. This poisons the session and
 	//	               SAYS NOTHING: a competing member-scoped transient end would
 	//	               reach the connection's terminal boundary first and make the
-	//	               real one be refused, so a deletion or a data-loss escalation
+	//	               real one be refused, so a deletion or a data-loss end
 	//	               would reach the user as "try again later".
 	//
 	// The poison is set for BOTH, because the frame is lost either way and no
 	// durability barrier may be answered over it. Only the announcement differs.
-	outcome := s.room.enqueueWithReason(s.room.ctx, command{
+	outcome := s.room.enqueueWithReason(ctx, command{
 		kind:           cmdMessage,
 		src:            s.id,
 		data:           frame,
@@ -774,7 +761,7 @@ func (s *Session) Forward(frame []byte) {
 	// this member its own authoritative, document-scoped end — server-shutdown,
 	// document-deleted, or edits-not-saved. A member-scoped TRANSIENT end from here
 	// would reach the connection's terminal boundary FIRST and make the real one be
-	// refused, so an owner deletion or a data-loss escalation would be reported to
+	// refused, so an owner deletion or a data-loss end would be reported to
 	// the user as "try again later". Teardown is the sole owner of that ending.
 	//
 	// The poison above is still set, because the frame is lost either way and no
@@ -864,10 +851,9 @@ func (m *Manager) Close() {
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), budget+shutdownDrainGrace)
 	defer cancel()
 
-	// Signal every room CONCURRENTLY, bounded by shutdownCtx. A serial enqueue with
-	// an unbounded context would let ONE room whose command buffer is saturated block
-	// up to enqueueDeadline (30s) before the next room is even signalled — worst case
-	// N×30s before the drain phase begins, far past the shutdown deadline.
+	// Signal every room CONCURRENTLY, bounded by shutdownCtx. A serial enqueue
+	// would let ONE room whose command buffer is saturated block the signal to
+	// every later room until the shutdown deadline.
 	// Each signal goroutine parks at most until shutdownCtx fires, so a full buffer
 	// delays only its own room, never the others or the drain; defer cancel() releases
 	// any still-parked goroutine when Close returns.

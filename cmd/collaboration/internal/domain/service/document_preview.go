@@ -82,7 +82,7 @@ func (c previewCandidate) documentUUID() (uuid.UUID, bool) {
 	return id, err == nil && id != uuid.Nil && (c.missing || c.kind == model.ContentTypeMemo || c.kind == model.ContentTypeWhiteboard)
 }
 
-// previewWorker owns render goroutines and a short FIFO of compact saved
+// previewWorker owns render goroutines and a FIFO of compact saved
 // candidates; each goroutine draws a different document. Active rooms offer
 // candidates without waiting. A closing room renders its final preview directly
 // while it still owns the document.
@@ -98,11 +98,12 @@ type previewWorker struct {
 	cancel map[model.DocumentID]context.CancelFunc
 }
 
-func newPreviewWorker(parent context.Context, capacity, workers int, render func(context.Context, previewCandidate)) *previewWorker {
+// newPreviewWorker starts `workers` render goroutines over one queue. The queue holds at most one pending candidate per
+// document.
+func newPreviewWorker(parent context.Context, workers int, render func(context.Context, previewCandidate)) *previewWorker {
 	ctx, cancel := context.WithCancel(parent)
 	w := &previewWorker{
 		ctx: ctx, stop: cancel, render: render, wake: make(chan struct{}, workers),
-		queue:  make([]previewCandidate, 0, capacity),
 		active: map[model.DocumentID]previewCandidate{}, cancel: map[model.DocumentID]context.CancelFunc{},
 	}
 	for range workers {
@@ -132,9 +133,6 @@ func (w *previewWorker) offer(c previewCandidate) bool {
 	sameActive := drawing && active == c
 	if sameActive && !final {
 		return true
-	}
-	if slot < 0 && len(w.queue) == cap(w.queue) {
-		return false
 	}
 	if drawing && !sameActive {
 		w.cancel[c.id]()
@@ -205,7 +203,7 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 const PreviewSnapshotLimit = 0
 
 func newDocumentPreviewWorker(ctx context.Context, deps Deps, logger *zap.Logger) *previewWorker {
-	return newPreviewWorker(ctx, 4, runtime.GOMAXPROCS(0), documentPreviewFor(deps, logger).run)
+	return newPreviewWorker(ctx, runtime.GOMAXPROCS(0), documentPreviewFor(deps, logger).run)
 }
 
 func documentPreviewFor(deps Deps, logger *zap.Logger) documentPreview {

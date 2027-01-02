@@ -79,6 +79,7 @@ SELECT EXISTS (
 
 -- name: InsertNativeMessage :one
 -- The sender is the transaction's actor, except the VC whose notice a conversation reset posts.
+-- A reaction or edit names the root of its chain: its target's root, else the target's thread root, else the target.
 WITH candidate AS MATERIALIZED (
  SELECT t.id, (sqlc.narg(invocation)::uuid IS NULL OR EXISTS (
   SELECT FROM (
@@ -90,10 +91,12 @@ WITH candidate AS MATERIALIZED (
  ))::boolean AS invocation_allowed
  FROM attribute_type t WHERE t.namespace='native' AND t.name=sqlc.arg(event_kind)::text AND t.kind='message'
 ), inserted AS (
-INSERT INTO message(scope_id, kind_id, sender_id, state_key, relation_id, relation_kind, reply_root_id, payload, dedupe_key, request_hash,
-                    transaction_id, media_file_id, media_locator_id, origin_server_ts)
+INSERT INTO message(scope_id, kind_id, sender_id, state_key, relation_id, relation_kind, reply_root_id, relation_root_id, payload,
+                    dedupe_key, request_hash, transaction_id, media_file_id, media_locator_id, origin_server_ts)
 SELECT sqlc.arg(room)::uuid, t.id, COALESCE(sqlc.narg(sender)::uuid, bound_actor()), sqlc.narg(state_key)::text,
        sqlc.narg(relation_target)::uuid, sqlc.narg(relation_kind)::text, sqlc.narg(thread_root)::uuid,
+       (SELECT COALESCE(target.relation_root_id, target.reply_root_id, target.id) FROM message target
+        WHERE target.id = sqlc.narg(relation_target)::uuid AND sqlc.narg(relation_kind)::text IN ('reaction', 'replace')),
        sqlc.arg(payload)::jsonb,
        sqlc.arg(retry_key)::bytea, sqlc.arg(request_hash)::bytea, sqlc.narg(transaction_id)::text,
        sqlc.narg(media_file)::uuid, sqlc.narg(media_locator)::uuid,
@@ -106,6 +109,26 @@ RETURNING id, origin_server_ts
 SELECT id,origin_server_ts,false AS invocation_stale FROM inserted
 UNION ALL
 SELECT '00000000-0000-0000-0000-000000000000'::uuid,0::bigint,true FROM candidate WHERE NOT invocation_allowed;
+
+-- name: DeleteNativeRelationsBelow :execrows
+-- A redacted or scrubbed reply, reaction or edit hides what hangs below it, so its transaction removes that, at every level.
+-- The stub and its own redactions stay, and a chain root keeps its relations.
+WITH RECURSIVE below(id) AS (
+  SELECT child.id FROM unnest(sqlc.arg(targets)::uuid[]) AS requested(id)
+  CROSS JOIN LATERAL (
+    SELECT target.id FROM message target WHERE target.id = requested.id
+      AND (target.reply_root_id IS NOT NULL OR target.relation_kind IN ('reaction', 'replace')) OFFSET 0
+  ) target
+  CROSS JOIN LATERAL (
+    SELECT m.id FROM message m WHERE m.relation_id = target.id AND m.relation_kind IN ('reaction', 'replace') OFFSET 0
+  ) child
+  UNION
+  SELECT child.id FROM below
+  CROSS JOIN LATERAL (
+    SELECT m.id FROM message m WHERE m.relation_id = below.id AND m.relation_kind IN ('reaction', 'replace', 'redaction') OFFSET 0
+  ) child
+)
+DELETE FROM message WHERE id = ANY(ARRAY(SELECT id FROM below));
 
 -- name: RecordNativeMessageText :exec
 UPDATE room SET message_count = message_count + 1,

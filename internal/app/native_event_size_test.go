@@ -22,7 +22,9 @@ func TestNativeEventSizeAdmitsUpToTheBoundAndFailsClosed(t *testing.T) {
 	rec := app.MessageRecord{ID: uuid.New(), ScopeID: uuid.New()}
 	require.NoError(t, app.AdmitNativeEventSize(sizedRenderer{bytes: app.NativeEventMaxBytes}, rec), "exactly 65536 bytes is admitted")
 	err := app.AdmitNativeEventSize(sizedRenderer{bytes: app.NativeEventMaxBytes + 1}, rec)
-	require.ErrorIs(t, err, app.ErrNativeEventTooLarge, "one byte more is refused")
+	var tooLarge *app.NativeEventTooLarge
+	require.ErrorAs(t, err, &tooLarge, "one byte more is refused")
+	require.EqualError(t, err, "event is 65537 bytes, maximum is 65536 (Matrix event size limit)")
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	err = app.AdmitNativeEventSize(sizedRenderer{err: errors.New("unrenderable")}, rec)
 	require.Error(t, err)

@@ -9,16 +9,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/elastic/elastic-transport-go/v8/elastictransport"
 	"github.com/elastic/go-elasticsearch/v9"
 
 	"github.com/alkem-io/server-go/internal/logging"
 )
-
-// callTimeout bounds every call: no request of core waits for search, and the search root's own deadline is shorter.
-const callTimeout = 10 * time.Second
 
 // Index reads through the search alias and writes to the index for the compiled mapping.
 type Index struct {
@@ -87,10 +83,9 @@ func (s *Index) do(ctx context.Context, method, path string, body []byte, out an
 	return s.request(ctx, method, "/"+s.name+path, body, out)
 }
 
-// A transport failure is reported by Go type because its text quotes the address.
+// A call lasts as long as its caller's context allows: the search read has its request deadline, a write its consumer's
+// context. A transport failure is reported by Go type because its text quotes the address.
 func (s *Index) request(ctx context.Context, method, path string, body []byte, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
 	if err != nil {
 		return err

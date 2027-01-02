@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/secretbox"
 )
 
@@ -49,29 +48,6 @@ func (p mcpCursor[T]) encode() *string {
 	return new(base64.RawURLEncoding.EncodeToString(secretbox.Seal(p.key, p.scope, raw)))
 }
 
-type authorizedWindow[T any] struct {
-	after *T
-	left  int
-}
-
-// take stops at the last accepted slot or the visit bound. The extra source row is never consumed.
-func (w *authorizedWindow[T]) take(raw []T, width int, accept func(T) bool) {
-	visited := min(width, len(raw))
-	for i := range visited {
-		w.after = &raw[i]
-		if accept(raw[i]) {
-			w.left--
-			if w.left == 0 {
-				visited = i + 1
-				break
-			}
-		}
-	}
-	if visited == len(raw) {
-		w.after = nil
-	}
-}
-
 type MCPFaceRow[T any] struct {
 	Candidate T
 	Headers   BootDocument
@@ -90,62 +66,33 @@ func mcpFaceHeaders[T any](ctx context.Context, boot *BootService, selection Spa
 	for i, row := range rows {
 		ids[i] = id(row)
 	}
-	faces, err := boot.Reader.Page(ctx, SubtreeQuery{IDs: ids, Selection: selection, Keyed: keyed}, len(ids), nil)
+	faces, err := boot.Reader.Page(ctx, SubtreeQuery{IDs: ids, Selection: selection, Keyed: keyed}, len(ids), len(ids), nil)
 	if err != nil {
 		return nil, err
 	}
 	return faces.Headers, nil
 }
 
-func readMCPFaces[T, K any](ctx context.Context, boot *BootService, selection SpaceSelection, limit int, widths []int32,
-	position mcpCursor[K], resumed bool, fetch func(context.Context, *K, int32) ([]T, error),
-	id func(T) uuid.UUID, key func(T) K, admitted func(T) bool) (MCPFacePage[T], error) {
+// mcpFacePage hydrates a page the store has cut by app.CollectPage, readable rows only, and seals the continuation from
+// the page's last row when a readable row follows it.
+func mcpFacePage[T, K any](ctx context.Context, boot *BootService, selection SpaceSelection, keyed bool, position mcpCursor[K],
+	read func(context.Context) ([]T, bool, error), id func(T) uuid.UUID, key func(T) K) (MCPFacePage[T], error) {
 	var page MCPFacePage[T]
-	var after *K
-	if resumed {
-		after = &position.After
-	}
-	window := authorizedWindow[T]{left: limit}
+	more := false
 	err := boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
-		for _, width := range widths {
-			raw, err := fetch(ctx, after, width+1)
-			if err != nil {
-				return err
-			}
-			accept := admitted
-			var headers BootDocument
-			if accept == nil {
-				headers, err = mcpFaceHeaders(ctx, boot, selection, raw[:min(int(width), len(raw))], id, false)
-				if err != nil {
-					return err
-				}
-				accept = func(row T) bool { return headers[id(row)].Has("READ") }
-			}
-			window.take(raw, int(width), func(row T) bool {
-				if !accept(row) {
-					return false
-				}
-				page.Rows = append(page.Rows, MCPFaceRow[T]{Candidate: row, Headers: headers})
-				return true
-			})
-			if window.after == nil || window.left == 0 {
-				break
-			}
-			after = new(key(*window.after))
+		rows, hasNext, err := read(ctx)
+		if err != nil {
+			return err
 		}
-		if admitted != nil {
-			headers, err := mcpFaceHeaders(ctx, boot, selection, page.Rows, func(row MCPFaceRow[T]) uuid.UUID { return id(row.Candidate) }, true)
-			if err != nil {
-				return err
-			}
-			for i := range page.Rows {
-				page.Rows[i].Headers = headers
-			}
+		more = hasNext
+		headers, err := mcpFaceHeaders(ctx, boot, selection, rows, id, keyed)
+		for _, row := range rows {
+			page.Rows = append(page.Rows, MCPFaceRow[T]{Candidate: row, Headers: headers})
 		}
-		return nil
+		return err
 	})
-	if err == nil && window.after != nil {
-		position.After = key(*window.after)
+	if err == nil && more {
+		position.After = key(page.Rows[len(page.Rows)-1].Candidate)
 		page.NextCursor = position.encode()
 	}
 	return page, err
@@ -156,13 +103,15 @@ func (s MCPResourceService) WhiteboardPage(ctx context.Context, sortBy string, o
 	if err != nil || cursor != nil && position.After == uuid.Nil {
 		return MCPFacePage[MCPBoardCandidate]{}, domain.ErrInvalid
 	}
-	// Keep small pages small. Refill only when the verdicts leave the page short.
-	width := int32(min(limit+2, 101)) // #nosec G115 -- callListWhiteboards clamps limit to 1 through 100.
+	var after *uuid.UUID
+	if cursor != nil {
+		after = &position.After
+	}
 	boardID := func(row MCPBoardCandidate) uuid.UUID { return row.ID }
-	return readMCPFaces(ctx, s.Boot, SpaceSelection{Fields: []string{"id", "displayName", "about", "description", "url"}, Parents: true},
-		limit, []int32{width, 2 * width, 4 * width}, position, cursor != nil, func(ctx context.Context, key *uuid.UUID, sample int32) ([]MCPBoardCandidate, error) {
-			return s.Boards.ListMCPWhiteboardCandidates(ctx, sortBy, own, key, sample)
-		}, boardID, boardID, func(row MCPBoardCandidate) bool { return row.Readable })
+	return mcpFacePage(ctx, s.Boot, SpaceSelection{Fields: []string{"id", "displayName", "about", "description", "url"}, Parents: true}, true, position,
+		func(ctx context.Context) ([]MCPBoardCandidate, bool, error) {
+			return s.Boards.ListMCPWhiteboards(ctx, sortBy, own, after, limit)
+		}, boardID, boardID)
 }
 
 type mcpContributionPosition struct {
@@ -170,23 +119,21 @@ type mcpContributionPosition struct {
 	ID   uuid.UUID `json:"i"`
 }
 
-func (s MCPResourceService) ContributionPage(ctx context.Context, query MCPContributionQuery, scope string, limit int32, cursor *string) (MCPFacePage[MCPContributionCandidate], error) {
+func (s MCPResourceService) ContributionPage(ctx context.Context, query MCPContributionQuery, scope string, limit int, cursor *string) (MCPFacePage[MCPContributionCandidate], error) {
 	position, err := mcpPosition[mcpContributionPosition](ctx, s.CursorKey, cursor, []any{"analyze_contributions", scope, query.Kinds})
 	if err != nil || cursor != nil && position.After.ID == uuid.Nil {
 		return MCPFacePage[MCPContributionCandidate]{}, domain.ErrInvalid
 	}
+	if cursor != nil {
+		query.After = &MCPContributionCandidate{ID: position.After.ID, UpdatedAt: time.UnixMicro(position.After.Time)}
+	}
 	selection := SpaceSelection{Fields: []string{"id", "displayName", "about", "description", "content", "docType"},
 		Parents: true, PostFields: PostReadFields{Content: true, DocumentFields: []string{"docType"}}}
-	return readMCPFaces(ctx, s.Boot, selection, int(limit), []int32{3 * limit}, position, cursor != nil,
-		func(ctx context.Context, after *mcpContributionPosition, sample int32) ([]MCPContributionCandidate, error) {
-			if after != nil {
-				query.After = &MCPContributionCandidate{ID: after.ID, UpdatedAt: time.UnixMicro(after.Time)}
-			}
-			query.Sample = sample
-			return s.Contributions.ListMCPContributionCandidates(ctx, query)
-		}, func(row MCPContributionCandidate) uuid.UUID { return row.ID }, func(row MCPContributionCandidate) mcpContributionPosition {
-			return mcpContributionPosition{row.UpdatedAt.UnixMicro(), row.ID}
-		}, nil)
+	return mcpFacePage(ctx, s.Boot, selection, false, position, func(ctx context.Context) ([]MCPContributionCandidate, bool, error) {
+		return s.Contributions.ListMCPContributions(ctx, query, limit)
+	}, func(row MCPContributionCandidate) uuid.UUID { return row.ID }, func(row MCPContributionCandidate) mcpContributionPosition {
+		return mcpContributionPosition{row.UpdatedAt.UnixMicro(), row.ID}
+	})
 }
 
 type MCPActivityGroup struct {
@@ -205,12 +152,21 @@ type mcpActivityPosition struct {
 	Roots map[uuid.UUID]mcpActivityAnchor `json:"r"`
 }
 
-func (s MCPResourceService) CommunityActivityPage(ctx context.Context, guard Guard, query MCPCommunityActivityQuery, days int, cursor *string) ([]MCPActivityGroup, *string, error) {
+// DaysBefore is the start of a window of days ending at now, held at year 1: nothing predates it, and an earlier time
+// overflows the microseconds of a cursor and of the database's timestamps (an MCP window has no upper bound, #237).
+func DaysBefore(now time.Time, days int) time.Time {
+	if since := now.AddDate(0, 0, -days); since.After(time.Time{}) {
+		return since
+	}
+	return time.Time{}
+}
+
+func (s MCPResourceService) CommunityActivityPage(ctx context.Context, query MCPCommunityActivityQuery, days int, cursor *string) ([]MCPActivityGroup, *string, error) {
 	position, err := mcpPosition[mcpActivityPosition](ctx, s.CursorKey, cursor, []any{"community_activity_summary", days, query.Types})
 	if err != nil || cursor != nil && (position.After.Since == 0 || len(position.After.Roots) == 0) {
 		return nil, nil, domain.ErrInvalid
 	}
-	query.Since = time.Now().AddDate(0, 0, -days).Truncate(time.Microsecond)
+	query.Since = DaysBefore(time.Now(), days).Truncate(time.Microsecond)
 	if cursor != nil {
 		query.Since = time.UnixMicro(position.After.Since)
 	}
@@ -231,7 +187,7 @@ func (s MCPResourceService) CommunityActivityPage(ctx context.Context, guard Gua
 			query.After = append(query.After, MCPCommunityActivity{CreatedAt: time.UnixMicro(anchor.Time), RowID: anchor.Row})
 		}
 	}
-	remaining, err := s.activityWindows(ctx, guard, query, groups)
+	remaining, err := s.activityWindows(ctx, query, groups)
 	if len(remaining) == 0 {
 		return groups, nil, err
 	}
@@ -250,7 +206,7 @@ func (s MCPResourceService) activityRoots(ctx context.Context, after map[uuid.UU
 		ids[i] = root.ID
 	}
 	page, err := s.Boot.Reader.Page(ctx, SubtreeQuery{IDs: ids,
-		Selection: SpaceSelection{Fields: []string{"id", "displayName", "about"}}}, len(ids), nil)
+		Selection: SpaceSelection{Fields: []string{"id", "displayName", "about"}}}, len(ids), len(ids), nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -266,64 +222,21 @@ func (s MCPResourceService) activityRoots(ctx context.Context, after map[uuid.UU
 	return groups, slices.DeleteFunc(scopes, func(scope MCPActivityScope) bool { return !admitted[scope.RootID] }), nil
 }
 
-func (s MCPResourceService) activityWindows(ctx context.Context, guard Guard, query MCPCommunityActivityQuery, groups []MCPActivityGroup) (map[uuid.UUID]mcpActivityAnchor, error) {
-	width := int(query.PerRoot)
-	query.PerRoot++
-	index := make(map[uuid.UUID]int, len(groups))
-	for i := range groups {
-		index[groups[i].ID] = i
+// activityWindows places each community's page, which the store cut by app.CollectPage, and returns the anchors of the
+// communities a readable event follows: each continues after its last served event.
+func (s MCPResourceService) activityWindows(ctx context.Context, query MCPCommunityActivityQuery, groups []MCPActivityGroup) (map[uuid.UUID]mcpActivityAnchor, error) {
+	windows, err := s.Communities.ListMCPCommunityActivity(ctx, query)
+	if err != nil {
+		return nil, err
 	}
 	remaining := make(map[uuid.UUID]mcpActivityAnchor)
-	verdicts := make(map[uuid.UUID]bool)
-	for range 2 {
-		raw, err := s.Communities.ListMCPCommunityActivity(ctx, query)
-		if err != nil {
-			return nil, err
+	for i := range groups {
+		window := windows[groups[i].ID]
+		groups[i].Rows = window.Rows
+		if window.HasNext {
+			served := window.Rows[len(window.Rows)-1]
+			remaining[groups[i].ID] = mcpActivityAnchor{served.CreatedAt.UnixMicro(), served.RowID}
 		}
-		byRoot := make(map[uuid.UUID][]MCPCommunityActivity)
-		var subjects []uuid.UUID
-		for _, row := range raw {
-			byRoot[row.RootID] = append(byRoot[row.RootID], row)
-			if _, decided := verdicts[row.SubjectID]; !decided && len(byRoot[row.RootID]) <= width {
-				subjects = append(subjects, row.SubjectID)
-				verdicts[row.SubjectID] = false
-			}
-		}
-		if len(subjects) > 0 {
-			allowed, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), subjects, []credential.Privilege{credential.PrivilegeRead()})
-			if err != nil {
-				return nil, err
-			}
-			for i, subject := range subjects {
-				verdicts[subject] = allowed[i]
-			}
-		}
-		next := query.Roots[:0]
-		query.After = query.After[:0]
-		for _, root := range query.Roots {
-			group := &groups[index[root]]
-			window := authorizedWindow[MCPCommunityActivity]{left: width - len(group.Rows)}
-			window.take(byRoot[root], width, func(row MCPCommunityActivity) bool {
-				if !verdicts[row.SubjectID] {
-					return false
-				}
-				group.Rows = append(group.Rows, row)
-				return true
-			})
-			if window.after == nil {
-				delete(remaining, group.ID)
-				continue
-			}
-			remaining[group.ID] = mcpActivityAnchor{window.after.CreatedAt.UnixMicro(), window.after.RowID}
-			if len(group.Rows) < width {
-				next = append(next, group.ID)
-				query.After = append(query.After, *window.after)
-			}
-		}
-		if len(next) == 0 {
-			break
-		}
-		query.Roots = next
 	}
 	return remaining, nil
 }

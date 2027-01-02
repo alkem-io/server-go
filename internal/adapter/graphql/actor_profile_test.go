@@ -911,20 +911,20 @@ func TestDirectoryOrganizationSearchFields(t *testing.T) {
 }
 
 // A relation list is complete past the public page size: the node's listed ids are a keyed face set,
-// bounded by their own number, never by SpacesPageSize.
+// bounded by their own number, never by the spaces list's page maximum.
 func TestNodeListsPastPageSize(t *testing.T) {
 	t.Parallel()
 	f := newProfileFixture(t)
 	public := strings.Replace(inviteSpaceFacts, `"parent_rights_policy":"closed"`, `"parent_rights_policy":"inherit"`, 1)
-	for batch := range (app.SpacesPageSize + 1 + 49) / 50 { // short statements: one long one grows its deferred checks
+	for batch := range (app.SpacesListLimit + 1 + 49) / 50 { // short statements: one long one grows its deferred checks
 		_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role)
  SELECT $1,create_space_graph(platform_id(),'wide-'||g||'-'||left(gen_random_uuid()::text,6),'Wide space '||g,$2::jsonb,$3,$4),'member'
- FROM generate_series($5::int,least($5::int+49,$6::int)) g`, f.subject, public, f.account, f.admin, batch*50+1, app.SpacesPageSize+1)
+ FROM generate_series($5::int,least($5::int+49,$6::int)) g`, f.subject, public, f.account, f.admin, batch*50+1, app.SpacesListLimit+1)
 		require.NoError(t, err)
 	}
 	answer, _ := f.ask(t, &f.subject, `query($id:UUID!){node(id:$id){... on User{memberships{space{id}}}}}`, map[string]any{"id": f.subject})
 	require.Empty(t, answer.Errors)
-	require.Len(t, nodeOf[struct{ Memberships []struct{ Space identified } }](t, answer).Memberships, app.SpacesPageSize+3, "every space, with the fixture's public and private ones")
+	require.Len(t, nodeOf[struct{ Memberships []struct{ Space identified } }](t, answer).Memberships, app.SpacesListLimit+3, "every space, with the fixture's public and private ones")
 }
 
 // The directory lists an agent by its discovery scope, never by its READ: an own_organization one for its host and the

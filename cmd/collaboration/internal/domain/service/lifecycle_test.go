@@ -302,7 +302,7 @@ func TestDoubleLeaveAndForwardAfterReleaseAreSafe(t *testing.T) {
 
 	// These must be no-ops against the torn-down room, not panics/deadlocks.
 	session.Leave()
-	session.Forward([]byte{0})
+	session.Forward(context.Background(), []byte{0})
 }
 
 // The durability signals are no-ops in this counter: these tests predate them and
@@ -310,7 +310,6 @@ func TestDoubleLeaveAndForwardAfterReleaseAreSafe(t *testing.T) {
 // satisfying Metrics without pretending to observe what it does not check.
 func (m *countingMetrics) DocumentUndurable(string, int, time.Duration) {}
 func (m *countingMetrics) DocumentDurabilityRestored(string)            {}
-func (m *countingMetrics) DocumentEscalated(string, time.Duration)      {}
 
 // CloseAfterDrain implements service.Conn.
 func (c *erroringConn) CloseAfterDrain(_ model.SessionEnd) {}

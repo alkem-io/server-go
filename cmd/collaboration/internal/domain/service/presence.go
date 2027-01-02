@@ -45,7 +45,7 @@ func (r *Room) flushContribution(ctx context.Context) {
 	if err := r.emitContribution(ctx, detached); err != nil {
 		// A transient analytics failure must not erase the elapsed actor set.
 		r.mergeContributors(detached)
-		r.logger.Warn("contribution event emit failed", zap.Error(err))
+		r.logger.Warn("contribution event emit failed", zap.Error(backendLimited(ctx, err)))
 	}
 }
 
@@ -83,10 +83,10 @@ func (r *Room) startContributionFlush() {
 	}
 	flight := &contributionFlight{actors: detached, done: make(chan error, 1)}
 	r.contributionFlight = flight
-	ctx, cancel := r.opCtx()
+	ctx, cancel := r.opCtx(r.ctx, "contribution flush")
 	go func() {
 		defer cancel()
-		err := r.emitContribution(ctx, detached)
+		err := backendLimited(ctx, r.emitContribution(ctx, detached))
 		// Buffered (cap 1), so this never blocks and the result is available to
 		// settleContributionFlight even if the completion below never dispatches.
 		flight.done <- err

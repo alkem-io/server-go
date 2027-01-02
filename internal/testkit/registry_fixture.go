@@ -174,11 +174,25 @@ func buildRegistryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, c
 	require.NoError(t, err)
 	defer pool.Close()
 	require.NoError(t, migrations.Up(ctx, pool))
+	// copies plan as a fresh database with unknown statistics
+	require.NoError(t, ClearStampedStats(ctx, pool))
 	require.NoError(t, AnalyzeCatalogue(ctx, pool))
 	pool.Close()
 	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" ALLOW_CONNECTIONS false")
 	require.NoError(t, err)
 	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" RENAME TO "+pgx.Identifier{name}.Sanitize())
+	return err
+}
+
+// ClearStampedStats clears the table sizes that no ANALYZE or VACUUM wrote: a migration that builds an index on a
+// non-empty table stamps its size into pg_class, while a freshly migrated database is planned with unknown statistics
+// (generic plans over never-analyzed tables).
+func ClearStampedStats(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}) error {
+	_, err := db.Exec(ctx, `SELECT pg_clear_relation_stats(s.schemaname,s.relname) FROM pg_stat_user_tables s
+	 JOIN pg_class c ON c.oid=s.relid WHERE s.schemaname='public' AND c.reltuples>=0 AND s.last_analyze IS NULL
+	  AND s.last_autoanalyze IS NULL AND s.last_vacuum IS NULL AND s.last_autovacuum IS NULL`)
 	return err
 }
 

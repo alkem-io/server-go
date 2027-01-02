@@ -52,20 +52,22 @@ func TestActivityPageReadsScopeKeys(t *testing.T) {
 	bounded, cancel := context.WithTimeout(actor, 10*time.Second)
 	defer cancel()
 	for _, root := range []uuid.UUID{platform, deep} {
-		rows, n, err := store.ActivityPage(bounded, app.ActivityQuery{Space: &root, Limit: 3, Total: true})
+		rows, _, n, err := store.ActivityPage(bounded, app.ActivityQuery{Space: &root, First: 3, Total: true})
 		require.NoError(t, err)
 		require.Empty(t, rows)
 		require.Zero(t, n)
 	}
 	for _, scope := range []*uuid.UUID{&space, nil} {
 		for _, total := range []bool{true, false} {
-			first, n, err := store.ActivityPage(actor, app.ActivityQuery{Space: scope, Limit: 3, Total: total})
+			first, more, n, err := store.ActivityPage(actor, app.ActivityQuery{Space: scope, First: 3, Total: total})
 			require.NoError(t, err)
 			require.Len(t, first, 3)
-			rest, _, err := store.ActivityPage(actor, app.ActivityQuery{Space: scope, Limit: 3, Total: total,
+			require.True(t, more)
+			rest, more, _, err := store.ActivityPage(actor, app.ActivityQuery{Space: scope, First: 3, Total: total,
 				AfterCreated: &first[2].CreatedAt, AfterRow: &first[2].RowID})
 			require.NoError(t, err)
 			require.Len(t, rest, 2)
+			require.False(t, more, "five visible rows: the second page is the last")
 			require.True(t, rest[0].CreatedAt.Before(first[2].CreatedAt))
 			if total {
 				require.Equal(t, 5, n)

@@ -200,7 +200,7 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	require.Equal(t, "VALIDATION", refused.Errors[0].Extensions["code"], "a category that is not seeded")
 	params["categories"] = []string{"SPACES"}
 	for _, invalid := range []map[string]any{
-		{"terms": []string{token}, "size": 41},
+		{"terms": []string{token}, "size": 0},
 		{"terms": []string{" "}},
 		{"terms": []string{token}, "cursors": "invalid"},
 		{"terms": []string{token}, "cursors": map[string]int{"SPACES": 1}},

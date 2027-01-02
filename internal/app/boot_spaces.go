@@ -21,8 +21,15 @@ type SpacePage struct {
 	HasPrevious bool
 }
 
-// SpacesPageSize is temporary until release: 500 spaces for now.
-const SpacesPageSize = 500
+// Each spaces list names its own page maximum of 500 per request (#237). A request above it is a full page of the maximum
+// with a next page and a cursor where the list has one, never a refusal.
+const (
+	SpacesListLimit   = 500 // Query.spaces
+	SubtreeListLimit  = 500 // Query.subtree
+	WalkListLimit     = 500 // Query.walk
+	RecentSpacesLimit = 500 // Viewer.recentSpaces
+	SubspacesLimit    = 500 // Space.subspaces
+)
 
 func orEmptyPA(s []SpacePlanAssignment) []SpacePlanAssignment {
 	if s == nil {

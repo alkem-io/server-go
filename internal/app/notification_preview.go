@@ -22,14 +22,8 @@ type NotificationPreviewPage struct {
 
 func (s *NotificationService) Preview(ctx context.Context, source, purpose string, entity uuid.UUID, fields map[string]any, trigger *uuid.UUID, first int, after *string) (NotificationPreviewPage, error) {
 	out := NotificationPreviewPage{}
-	limit, err := clampFirst(first)
-	if err != nil {
+	if _, err := clampPage(&first, notificationPreviewPageLimit); err != nil {
 		return out, err
-	}
-	for _, field := range []string{"mentioned_actor_ids", "affected_actor_ids"} {
-		if ids, ok := fields[field].([]any); ok && len(ids) > pageMax {
-			return out, domain.ErrInvalid
-		}
 	}
 	if trigger != nil {
 		attribution, _ := fields["attribution"].(map[string]any)
@@ -45,14 +39,13 @@ func (s *NotificationService) Preview(ctx context.Context, source, purpose strin
 	if err != nil {
 		return out, err
 	}
-	rows, err := s.Repo.NotificationPreview(ctx, kind.OutboxEvent{Kind: source, AggregateID: entity, Payload: raw}, s.Origin, purpose, position.After, int(limit))
+	rows, hasNext, err := s.Repo.NotificationPreview(ctx, kind.OutboxEvent{Kind: source, AggregateID: entity, Payload: raw}, s.Origin, purpose, position.After, first)
 	if err != nil {
 		return out, err
 	}
-	if len(rows) > first {
-		position.After = rows[first-1].ID
+	if hasNext { // the cursor is the last recipient served
+		position.After = rows[len(rows)-1].ID
 		out.NextCursor = position.encode()
-		rows = rows[:first]
 	}
 	out.Recipients = rows
 	return out, nil

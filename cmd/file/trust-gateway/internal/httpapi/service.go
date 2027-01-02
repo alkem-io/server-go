@@ -29,24 +29,6 @@ const keyStatus = "status"
 // callback for a session is rejected (HTTP 409). Defined once so the handler and its tests agree.
 const errCodeAlreadyProcessing = "already_processing"
 
-// Request/document size caps for /v1/sign/start. The endpoint accepts a base64-encoded PDF inside a
-// JSON envelope; without a bound, a client could force huge allocations decoding the body.
-const (
-	// maxPDFBytes caps the decoded document. 20 MiB comfortably covers realistic signable PDFs while
-	// bounding per-request memory.
-	maxPDFBytes = 20 << 20 // 20 MiB
-	// maxPDFJSONBodyBytes caps a raw JSON request body carrying a PDF. The document travels
-	// base64-encoded (~4/3 expansion) inside JSON, so the body cap is maxPDFBytes*4/3 plus a small
-	// slack for the surrounding JSON fields.
-	maxPDFJSONBodyBytes = maxPDFBytes*4/3 + (1 << 16) // base64 expansion + 64 KiB JSON slack
-	// maxCompleteBodyBytes caps /v1/sign/complete bodies, which carry only short OAuth code/state/error
-	// fields — no document — so a small cap suffices and bounds the decode allocation.
-	maxCompleteBodyBytes = 1 << 16 // 64 KiB
-	// maxClientStateBytes is ample for an opaque one-time continuation token while preventing the
-	// gateway from becoming an arbitrary browser-reflected storage channel.
-	maxClientStateBytes = 1024
-)
-
 // Service holds the engine + store + profile and serves the REST API.
 type Service struct {
 	Engine  *flow.Engine
@@ -139,23 +121,9 @@ func decodeSingleJSON(body io.Reader, target any) error {
 }
 
 func (s *Service) handleStart(w http.ResponseWriter, r *http.Request) {
-	// Bound the body before reading it so a client cannot force a huge allocation decoding the JSON
-	// (which carries the base64 document). MaxBytesReader trips the decode with an *http.MaxBytesError
-	// once the cap is exceeded.
-	r.Body = http.MaxBytesReader(w, r.Body, maxPDFJSONBodyBytes)
 	var req startRequest
 	if err := decodeSingleJSON(r.Body, &req); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeErr(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body too large")
-			return
-		}
 		writeErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
-		return
-	}
-	// Validate the small opaque continuation before decoding a document that may be up to 20 MiB.
-	if len(req.ClientState) > maxClientStateBytes {
-		writeErr(w, http.StatusBadRequest, "bad_request", "clientState exceeds the size limit")
 		return
 	}
 	if s.Profile.ReturnURL != nil && req.ClientState == "" {
@@ -175,16 +143,9 @@ func (s *Service) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	doc := s.Sample
 	if req.Document != "" {
-		// The request body is already bounded by MaxBytesReader (maxPDFJSONBodyBytes) above, so decoding
-		// allocates at most that many bytes — bounded. Decode, then enforce the EXACT decoded-PDF cap
-		// (a pre-decode base64 DecodedLen check over-rejects by up to 2 bytes at the boundary).
 		b, err := base64.StdEncoding.DecodeString(req.Document)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "bad_request", "document is not valid base64")
-			return
-		}
-		if len(b) > maxPDFBytes {
-			writeErr(w, http.StatusRequestEntityTooLarge, "payload_too_large", "document exceeds the size limit")
 			return
 		}
 		doc = b
@@ -223,14 +184,8 @@ type verifyRequest struct {
 }
 
 func (s *Service) handleVerify(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxPDFJSONBodyBytes)
 	var req verifyRequest
 	if err := decodeSingleJSON(r.Body, &req); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeErr(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body too large")
-			return
-		}
 		writeErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
@@ -241,10 +196,6 @@ func (s *Service) handleVerify(w http.ResponseWriter, r *http.Request) {
 	document, err := base64.StdEncoding.DecodeString(req.Document)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", "document is not valid base64")
-		return
-	}
-	if len(document) > maxPDFBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, "payload_too_large", "document exceeds the size limit")
 		return
 	}
 	verification, err := s.Engine.SDK.VerifyPDF(document)
@@ -276,15 +227,8 @@ var (
 )
 
 func (s *Service) handleComplete(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxCompleteBodyBytes)
 	var req completeRequest
-	err := decodeSingleJSON(r.Body, &req)
-	var maxErr *http.MaxBytesError
-	if errors.As(err, &maxErr) {
-		writeErr(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body too large")
-		return
-	}
-	if err != nil {
+	if err := decodeSingleJSON(r.Body, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_request", "invalid body or missing state")
 		return
 	}

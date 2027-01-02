@@ -29,16 +29,15 @@ import (
 // listener, as the one system actor, over the canonical services. Requests, limits and error bodies
 // are file-service's (internal/adapter/inbound/http document_handler.go, content_batch_handler.go, response.go at e1f7f37).
 type legacyHandler struct {
-	fileOrigin    string
-	store         *postgres.Store
-	ingest        *app.FileIngestService
-	stall         time.Duration
-	maxUploadSize int64
-	deletes       *app.FileDeleteService
-	download      *app.FileDownloadService
-	system        uuid.UUID
-	logger        *zap.Logger
-	metrics       *app.FileMetrics
+	fileOrigin string
+	store      *postgres.Store
+	ingest     *app.FileIngestService
+	stall      time.Duration
+	deletes    *app.FileDeleteService
+	download   *app.FileDownloadService
+	system     uuid.UUID
+	logger     *zap.Logger
+	metrics    *app.FileMetrics
 }
 
 func legacyRoutes(r chi.Router, h *legacyHandler) {
@@ -54,13 +53,8 @@ func legacyRoutes(r chi.Router, h *legacyHandler) {
 	r.Post("/internal/file/content-batch", h.contentBatch)
 }
 
-const (
-	// file-service's bounds: 256 ids, a request body under 16 KiB, at most 32 MiB of content in one response
-	maxContentBatchSize                = 256
-	maxContentBatchRequestBytes  int64 = 16 << 10
-	maxContentBatchResponseBytes int64 = 32 << 20
-	maxLegacyJSONRequestBytes    int64 = 1 << 20
-)
+// maxContentBatchResponseBytes is file-service's bound on the content of one content-batch response: at most 32 MiB.
+const maxContentBatchResponseBytes int64 = 32 << 20
 
 type updateFileRequest struct {
 	Expected    *uuid.UUID `json:"expectedStorageBucketId"`
@@ -85,7 +79,7 @@ func (h *legacyHandler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body updateFileRequest
-	raw, ok := decodeStrictJSON(w, r, &body, maxLegacyJSONRequestBytes)
+	raw, ok := decodeStrictJSON(w, r, &body)
 	if !ok {
 		return
 	}
@@ -177,15 +171,12 @@ type contentBatchItem struct {
 // included; the ids are typed UUIDs, so a malformed one refuses the request at the edge (typed-UUID rule).
 func (h *legacyHandler) contentBatch(w http.ResponseWriter, r *http.Request) {
 	var body contentBatchRequest
-	if _, ok := decodeStrictJSON(w, r, &body, maxContentBatchRequestBytes); !ok {
+	if _, ok := decodeStrictJSON(w, r, &body); !ok {
 		return
 	}
 	switch {
 	case len(body.IDs) == 0:
 		writeJSONError(w, http.StatusBadRequest, "ids must not be empty")
-		return
-	case len(body.IDs) > maxContentBatchSize:
-		writeJSONError(w, http.StatusBadRequest, "too many ids in one batch")
 		return
 	case slices.Contains(body.IDs, uuid.Nil):
 		writeJSONError(w, http.StatusBadRequest, "ids must be UUIDs")
@@ -239,15 +230,10 @@ func (h *legacyHandler) fail(w http.ResponseWriter, err error, conflict string) 
 	}
 }
 
-// decodeStrictJSON is file-service's decodeStrictJSON: a bounded body, unknown fields and trailing data refused (413/400).
-func decodeStrictJSON[T any](w http.ResponseWriter, r *http.Request, dst *T, limit int64) ([]byte, bool) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+// decodeStrictJSON is file-service's decodeStrictJSON: unknown fields and trailing data refused (400).
+func decodeStrictJSON[T any](w http.ResponseWriter, r *http.Request, dst *T) ([]byte, bool) {
+	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
-			return nil, false
-		}
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return nil, false
 	}

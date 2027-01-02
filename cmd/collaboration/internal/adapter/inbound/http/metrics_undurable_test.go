@@ -25,7 +25,7 @@ func gaugeValue(t *testing.T, g prometheus.Gauge) float64 {
 // The durability gauges were bare, unlabeled Set() calls, so they were
 // last-writer-wins across every room on the pod. Document A failing every flush
 // set undurable_flush_failures=3; document B — perfectly healthy, and unrelated —
-// recovering or escalating then Set(0) on the SAME series. On a pod serving many
+// recovering then Set(0) on the SAME series. On a pod serving many
 // rooms the alarm oscillated to zero on every unrelated success, so
 // `collaboration_undurable_seconds > 0` never fired and the first thing an
 // operator learned was that users had been disconnected. That is exactly the
@@ -80,34 +80,14 @@ func TestOneDocumentRecoveringDoesNotClearAnotherDocumentsAlarm(t *testing.T) {
 	}
 }
 
-// TestEscalationClearsOnlyTheEscalatedDocument pins the same property for the
-// data-loss path: escalating A (its edits discarded, room gone) must not silence
-// B, which is still failing and still has members.
-func TestEscalationClearsOnlyTheEscalatedDocument(t *testing.T) {
-	m := PrometheusMetrics{}
-	t.Cleanup(func() { m.DocumentDurabilityRestored("doc-B") })
-
-	m.DocumentUndurable("doc-A", 5, 60*time.Second)
-	m.DocumentUndurable("doc-B", 2, 9*time.Second)
-
-	m.DocumentEscalated("doc-A", 60*time.Second)
-
-	if got := gaugeValue(t, UndurableDocuments); got != 1 {
-		t.Fatalf("undurable documents after one escalation = %v, want 1 (B still failing)", got)
-	}
-	if got := gaugeValue(t, UndurableFlushFailures); got != 2 {
-		t.Fatalf("flush failures after A escalated = %v, want 2 (B's, not zero)", got)
-	}
-}
-
 // TestAClosedRoomStopsBeingCountedUndurable is the regression for a registry
 // leak that outlived the room.
 //
-// DocumentDurabilityRestored and DocumentEscalated each remove their document,
-// but a room can end without reaching EITHER. Concrete supported producers:
+// DocumentDurabilityRestored removes its document, but a room can end without
+// reaching it. Concrete supported producers:
 //
 //  1. a document fails a flush, then an owner delete arrives — cmdCloseDeleted
-//     tears down with NO flush and no escalation;
+//     tears down with NO flush;
 //  2. an empty room with SaveDebounce<=0 whose final flush fails — releaseIfEmpty
 //     accepts the loss and releases;
 //  3. shutdown paths that end a failing room without flushing.
@@ -121,8 +101,7 @@ func TestEscalationClearsOnlyTheEscalatedDocument(t *testing.T) {
 // The drop belongs at the LIFECYCLE owner, not on the durability paths, because
 // only the lifecycle sees every ending. RoomClosed already fires exactly once per
 // released registered room, so it carries the id rather than a new method being
-// added. It does NOT mean "restored" — nothing was persisted, and
-// DurabilityEscalationsTotal remains the only data-loss signal.
+// added. It does NOT mean "restored" — nothing was persisted.
 //
 // Non-vacuity: drop the delete from RoomClosed and this fails — A's alarm
 // survives its own teardown and undurable_documents stays at 2.
@@ -147,8 +126,8 @@ func TestAClosedRoomStopsBeingCountedUndurable(t *testing.T) {
 		t.Fatalf("undurable documents = %v, want 2", got)
 	}
 
-	// A is deleted by its owner: torn down with no successful flush and no
-	// escalation. Neither durability path runs.
+	// A is deleted by its owner: torn down with no successful flush. The
+	// durability path does not run.
 	m.RoomClosed("doc-A")
 
 	if got := gaugeValue(t, UndurableDocuments); got != 1 {
@@ -169,30 +148,30 @@ func TestAClosedRoomStopsBeingCountedUndurable(t *testing.T) {
 	}
 }
 
-// TestEscalationThenTeardownRemovesOnce pins the idempotence that matters in
-// production: an escalating room removes its own entry, and the teardown that
+// TestRestoreThenTeardownRemovesOnce pins the idempotence that matters in
+// production: a recovering room removes its own entry, and the teardown that
 // follows removes again. The second removal must be a no-op for the registry.
 //
-// It is expressed as escalate-then-ONE-paired-RoomClosed rather than as two
+// It is expressed as restore-then-ONE-paired-RoomClosed rather than as two
 // RoomClosed calls, because RoomClosed is not idempotent — it decrements
 // RoomsActive — and a test that called it twice would be asserting idempotence of
 // something that does not have it, while corrupting a process-global gauge.
-func TestEscalationThenTeardownRemovesOnce(t *testing.T) {
+func TestRestoreThenTeardownRemovesOnce(t *testing.T) {
 	m := PrometheusMetrics{}
 	m.RoomOpened()
 	m.RoomOpened()
 	t.Cleanup(func() {
-		m.DocumentDurabilityRestored("doc-escalated")
+		m.DocumentDurabilityRestored("doc-restored")
 		m.DocumentDurabilityRestored("doc-still-failing")
 	})
 
-	m.DocumentUndurable("doc-escalated", 5, 60*time.Second)
+	m.DocumentUndurable("doc-restored", 5, 60*time.Second)
 	m.DocumentUndurable("doc-still-failing", 1, 3*time.Second)
 
-	// Escalation removes it once...
-	m.DocumentEscalated("doc-escalated", 60*time.Second)
+	// Recovery removes it once...
+	m.DocumentDurabilityRestored("doc-restored")
 	// ...and the teardown that follows removes it again.
-	m.RoomClosed("doc-escalated")
+	m.RoomClosed("doc-restored")
 
 	if got := gaugeValue(t, UndurableDocuments); got != 1 {
 		t.Fatalf("undurable documents = %v, want 1; the second removal must be a no-op, not a corruption", got)

@@ -77,10 +77,7 @@ func TestElasticCreate(t *testing.T) {
 			require.NotContains(t, err.Error(), "test-key")
 		})
 	}
-	t.Run("a hung call is bounded", func(t *testing.T) {
-		previous := writeTimeout
-		writeTimeout = 50 * time.Millisecond
-		t.Cleanup(func() { writeTimeout = previous })
+	t.Run("a hung call ends with the caller's context", func(t *testing.T) {
 		release := make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			select {
@@ -91,7 +88,9 @@ func TestElasticCreate(t *testing.T) {
 		}))
 		defer server.Close()
 		defer close(release)
-		err := testWriter(t, server, nil).create(t.Context(), "phoenix:test:7:TYPE", []byte(`{}`))
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		err := testWriter(t, server, nil).create(ctx, "phoenix:test:7:TYPE", []byte(`{}`))
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		requireNoAddress(t, err, server)
 	})

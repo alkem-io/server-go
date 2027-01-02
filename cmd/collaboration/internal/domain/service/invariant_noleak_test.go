@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 )
 
 // TestInvNoLeak — INV-NOLEAK. When a solo client trips the doc-size
-// (or rate) limit, the self-disconnect empties the room — and the now-empty room MUST
+// limit, the self-disconnect empties the room — and the now-empty room MUST
 // still be released, not leak its run-loop goroutine + Y.Doc. RED before the redesign: the
 // cmdMessage dispatch never re-armed the idle timer after a self-disconnect, so a
 // solo member that tripped a limit (and ignored the close control) pinned the room
@@ -34,7 +35,7 @@ func TestInvNoLeak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode peer state: %v", err)
 	}
-	c.session.Forward(protocol.EncodeUpdate(update))
+	c.session.Forward(context.Background(), protocol.EncodeUpdate(update))
 
 	// The emptied room must be released (idle timer re-armed after the disconnect),
 	// not leaked.

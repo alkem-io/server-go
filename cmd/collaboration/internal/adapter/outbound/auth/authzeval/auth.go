@@ -4,10 +4,8 @@ package authzeval
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/sony/gobreaker/v2"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	corehttp "github.com/alkem-io/server-go/internal/adapter/http"
@@ -15,16 +13,13 @@ import (
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
+// Adapter asks Core on every call, under the caller's context.
 type Adapter struct {
-	core    *corehttp.FileCoreClient
-	breaker *gobreaker.CircuitBreaker[bool]
+	core *corehttp.FileCoreClient
 }
 
-func New(core *corehttp.FileCoreClient, failures int, timeout time.Duration, halfOpen uint32) *Adapter {
-	return &Adapter{core: core, breaker: gobreaker.NewCircuitBreaker[bool](gobreaker.Settings{
-		Name: "core-authorization", Timeout: timeout, MaxRequests: halfOpen,
-		ReadyToTrip: func(c gobreaker.Counts) bool { return int(c.ConsecutiveFailures) >= failures },
-	})}
+func New(core *corehttp.FileCoreClient) *Adapter {
+	return &Adapter{core: core}
 }
 
 func (a *Adapter) Evaluate(ctx context.Context, identity model.Identity, id model.DocumentID, privilege model.Privilege) (model.AuthDecision, error) {
@@ -45,9 +40,7 @@ func (a *Adapter) Evaluate(ctx context.Context, identity model.Identity, id mode
 	default:
 		return model.AuthDecision{}, fmt.Errorf("unsupported collaboration privilege %q", privilege)
 	}
-	allowed, err := a.breaker.Execute(func() (bool, error) {
-		return a.core.EntityPrivilegeAs(ctx, document, grant, actor)
-	})
+	allowed, err := a.core.EntityPrivilegeAs(ctx, document, grant, actor)
 	return model.AuthDecision{Allowed: allowed}, err
 }
 
@@ -55,6 +48,6 @@ func (a *Adapter) PlaceFiles(ctx context.Context, document, actor uuid.UUID, fil
 	return a.core.PlaceCollaborationFiles(ctx, document, actor, files)
 }
 
-func (a *Adapter) LiveAccess(ctx context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
-	return a.core.LiveAccess(ctx, req)
+func (a *Adapter) LiveAccess(ctx context.Context, req domain.LiveAccessRequest, answered func(context.Context, map[domain.LiveAccessPair]domain.LiveAccessLevel)) error {
+	return a.core.LiveAccessEach(ctx, req, answered)
 }

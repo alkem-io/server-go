@@ -258,7 +258,8 @@ func (c *changeBefore) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook
 }
 
 // A record that changes between Update's read and its swap is read again: a Destroy in that gap still wins, another
-// Update in that gap is simply overwritten by the retry, and a record that never stops changing is an error, not a write.
+// Update in that gap is simply overwritten by the retry, and a record that never stops changing is read until the
+// caller's context ends, which is an error, not a write.
 func TestUpdateReadsAgainWhenTheRecordChangesBeforeTheSwap(t *testing.T) {
 	store, rdb := newTestStore(t, time.Minute)
 	ctx := context.Background()
@@ -302,16 +303,22 @@ func TestUpdateReadsAgainWhenTheRecordChangesBeforeTheSwap(t *testing.T) {
 		require.Equal(t, int64(3), got.LastRefreshedAt)
 	})
 
-	t.Run("a record that never settles is an error and is not overwritten", func(t *testing.T) {
+	t.Run("a record that never settles ends with the caller's context and is not overwritten", func(t *testing.T) {
 		sid, sess := newSession(t)
 		hook.swaps = 0
+		request, cancel := context.WithCancel(ctx)
+		defer cancel()
 		hook.before = func(attempt int) {
 			other := *sess
 			other.LastRefreshedAt = 100 + int64(attempt)
 			require.NoError(t, raw.Set(ctx, keyPrefix+sid, payload{&other}, time.Minute).Err())
+			if attempt == 10 {
+				cancel()
+			}
 		}
 		sess.LastRefreshedAt = 3
-		require.ErrorIs(t, store.Update(ctx, sid, sess), errUpdateContended)
+		require.ErrorIs(t, store.Update(request, sid, sess), context.Canceled)
+		require.GreaterOrEqual(t, hook.swaps, 10, "every lost swap is read again until the request ends")
 		got, err := store.Get(ctx, sid)
 		require.NoError(t, err)
 		require.NotEqual(t, int64(3), got.LastRefreshedAt, "an Update that lost every attempt wrote nothing")

@@ -299,6 +299,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 		Deliveries: store, RoomTags: store, Typing: typing,
 	}
 	hierarchy := &app.NativeHierarchyService{
+		Tree:       store,
 		Projection: &app.NativeProjectionService{Repository: store},
 		Membership: &app.NativeMembershipService{Repository: store},
 	}
@@ -406,6 +407,7 @@ func realMain(parent context.Context) int {
 	defer func() { _ = logger.Sync() }()
 	restoreLogger := zap.ReplaceGlobals(logger)
 	defer restoreLogger()
+	cfg.Unknown.Log(logger)
 	stopTracing, err := config.StartTracing(ctx, "core", logger)
 	if err != nil {
 		logger.Error("server exited with error", logging.ErrorDetails(err))
@@ -577,7 +579,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	internal := internalRouter(store, logger)
 	internal.Post(httpadapter.LiveAccessRoute(svc.CoreServiceActor, store.LiveAccess))
 	internal.Get("/internal/ai/invocations/{invocation}", httpadapter.VCInvocationInput(svc.vcInvocations))
-	internal.Method(http.MethodGet, "/metrics", coreMetrics(ctx, pool))
+	internal.Method(http.MethodGet, "/metrics", coreMetrics(pool))
 	if err := mountCoreInternalGateway(internal, cfg, authCfg, store, svc.Upload, matrix, graphql, logger); err != nil {
 		return logging.Diagnostic("mount Core internal routes").Annotate(err)
 	}

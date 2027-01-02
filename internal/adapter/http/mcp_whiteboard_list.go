@@ -15,22 +15,24 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+// whiteboardListLimit is list_whiteboards' page maximum (#237): a larger limit is a full page of it and a cursor.
+const whiteboardListLimit = 500
+
 func callListWhiteboards(w http.ResponseWriter, ctx context.Context, _ app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
 	input := struct {
 		Filter string
-		Limit  int
+		Limit  int64
 		SortBy string
 		Cursor *string
 	}{Filter: "all_accessible", Limit: 20, SortBy: "recent"}
 	if len(arguments) != 0 {
-		if _, err := app.DecodeStrictJSON(arguments, &input, "filter", "limit", "sortBy", "cursor"); err != nil ||
+		if _, err := app.DecodeStrictJSON(arguments, &input, "filter", "limit", "sortBy", "cursor"); err != nil || input.Limit < 1 ||
 			!slices.Contains([]string{"all_accessible", "my_contributions"}, input.Filter) ||
 			!slices.Contains([]string{"recent", "oldest", "name"}, input.SortBy) {
 			return mcpToolFailure(w, "VALIDATION", mcpArguments)
 		}
 	}
-	limit := min(max(input.Limit, 1), 100)
-	page, err := svc.WhiteboardPage(ctx, input.SortBy, input.Filter == "my_contributions", limit, input.Cursor)
+	page, err := svc.WhiteboardPage(ctx, input.SortBy, input.Filter == "my_contributions", int(min(input.Limit, whiteboardListLimit)), input.Cursor)
 	if errors.Is(err, domain.ErrInvalid) {
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}

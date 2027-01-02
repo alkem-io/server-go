@@ -170,7 +170,7 @@ func (w *syncWorld) RoomStates(_ context.Context, _ uuid.UUID, rooms []uuid.UUID
 	out := map[uuid.UUID][]SyncStateEvent{}
 	for _, id := range rooms {
 		n, ok := w.nodes[id]
-		if !ok || !n.Joined && !n.Readable || w.stateless[id] { // M6: every readable viewer, joined or not
+		if !ok || !n.Joined && !n.Readable || w.stateless[id] { // every readable viewer, joined or not
 			continue
 		}
 		history := "shared"
@@ -318,6 +318,15 @@ func TestRoomContextReadsAroundTheEvent(t *testing.T) {
 	assert.Equal(t, 2, reads.reads[1].Last)
 	assert.Equal(t, "c5", reads.reads[2].After)
 
+	for _, limit := range []int{501, 1000, 1 << 30} {
+		reads.reads = nil
+		_, err = svc.RoomContext(ctx, RoomContextRequest{Actor: viewer, Room: room, Event: event, Limit: limit})
+		require.NoError(t, err)
+		require.Len(t, reads.reads, 3)
+		assert.Equal(t, 250, reads.reads[1].Last, "limit %d is served as 500 events in all, split between the sides", limit)
+		assert.Equal(t, 250, reads.reads[2].First, "limit %d", limit)
+	}
+
 	reads.reads = nil
 	page, err = svc.RoomContext(ctx, RoomContextRequest{Actor: viewer, Room: room, Event: event})
 	require.NoError(t, err)
@@ -327,6 +336,19 @@ func TestRoomContextReadsAroundTheEvent(t *testing.T) {
 	reads.docs["event"] = MessageDocument{}
 	_, err = svc.RoomContext(ctx, RoomContextRequest{Actor: viewer, Room: room, Event: event})
 	assert.ErrorIs(t, err, domain.ErrNotFound)
+}
+
+// Classic sync, sliding sync and a room's history each have their own maximum of 500 events a room; a larger limit is
+// served as 500, a smaller one as asked (alkem-io/server-go#237).
+func TestSyncTimelineLimitsAreServedPerList(t *testing.T) {
+	room := uuid.New()
+	for _, limit := range []int{501, 1000, 1 << 30} {
+		assert.Equal(t, 500, ConversationSyncRead{Limit: limit}.TimelineLimit(), "classic sync, limit %d", limit)
+		assert.Equal(t, 500, ConversationSyncRead{Room: &room, Limit: limit}.TimelineLimit(), "room history, limit %d", limit)
+		assert.Equal(t, 500, SlidingTimelineLimit(limit), "sliding sync, timeline_limit %d", limit)
+	}
+	assert.Equal(t, 10, ConversationSyncRead{Limit: 10}.TimelineLimit())
+	assert.Equal(t, 10, SlidingTimelineLimit(10))
 }
 
 func TestRoomStateServesOnlyHeldReadableRooms(t *testing.T) {

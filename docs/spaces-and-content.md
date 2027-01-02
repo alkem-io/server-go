@@ -370,7 +370,7 @@ Retirement works on a subtree: it collects the root and every descendant, then r
 
 Nothing is deleted: posts, documents and files stay in place with their ids. No mutation restores a deleted space yet; the audit entry keeps what moving it back needs. The authorization rules name the umbrella nowhere, so nobody reads anything under it, and no listing carries the space. For now a file's uploader still reads their own file there. A subspace that exists when the delete reads the subtree makes it fail with a conflict instead of leaving with its parent. The delete takes no lock, so a subspace or a move that commits after that read is not detected; if a move commits in that window, the audit entry names the parent the delete read. `moveSpace` refuses a deleted space and a target inside one, because neither has an account.
 
-`deletePreflight(id)` answers whether a delete is allowed and what blocks it (`internal/app/delete_preflight.go`). Blocker kinds are data (`db/seed/types/delete_blocker_kind.tsv`): `CHILD_SPACES` (a space that still contains child spaces), `HOSTED` (an owner that still hosts spaces, virtual contributors, packs or hubs), `LAST_HOLDER` and `KNOWLEDGE_USERS` (a virtual contributor that uses the space as its knowledge source; it blocks only while the caller cannot delete one of them, since the delete parks the rest). The response gives a count per kind and a sample of up to 25 blocking nodes, each with whether the caller can resolve it. The same decision is run again inside the write transaction of the delete, so a blocker present when the delete runs refuses it whatever the preview said; the window described above, a subspace or move committed after the delete reads the subtree, remains.
+`deletePreflight(id)` answers whether a delete is allowed and what blocks it (`internal/app/delete_preflight.go`). Blocker kinds are data (`db/seed/types/delete_blocker_kind.tsv`): `CHILD_SPACES` (a space that still contains child spaces), `HOSTED` (an owner that still hosts spaces, virtual contributors, packs or hubs), `LAST_HOLDER` and `KNOWLEDGE_USERS` (a virtual contributor that uses the space as its knowledge source; it blocks only while the caller cannot delete one of them, since the delete parks the rest). The response gives a count per kind and every blocking node the caller may face, each with whether the caller can resolve it; one it may not face is counted, never named. The same decision is run again inside the write transaction of the delete, so a blocker present when the delete runs refuses it whatever the preview said; the window described above, a subspace or move committed after the delete reads the subtree, remains.
 
 A membership request is not removed by a generic delete: it ends through its lifecycle's `CANCEL` edge, which exists only in some states (`db/seed/attributes/lifecycle_transition.tsv`). For a request, `deletePreflight` answers `allowed: true` exactly while that edge is available, under the privilege the edge declares (`DELETE` today), the same check `respondToRequest(CANCEL)` makes. An accepted, rejected or archived invitation answers `allowed: false`, though its organization's admin holds the raw `DELETE` privilege, which `GenericNode.privileges` keeps listing.
 
@@ -410,14 +410,26 @@ URL paths are composed from handles by declared route rules (the `entity_route_d
 List fields use Relay-style connections: `edges { node, cursor }`, `pageInfo { hasNextPage, hasPreviousPage, startCursor, endCursor }` and an optional `totalCount`. The connection types (`SpaceConnection`, `PostConnection`, `TemplateConnection`, `NodeConnection` and others) are generated into `connections.gen.graphql` from `cmd/tools/gen-connections/manifest.txt`.
 
 - Pages are keyset pages: the cursor names the last row returned, and the next page starts after it in the list's order. Each read asks for `first + 1` rows; the extra row only sets `hasNextPage` and is never returned. `hasPreviousPage` is true when `after` was given.
-- `first` is bounded per list, and a value outside the bound is refused as invalid, not clamped:
+- Each list has a default `first` and its own named maximum; a larger `first` is served as a full page of the maximum with `hasNextPage` and a cursor, never refused, and `first` below 1 is invalid. `Viewer.recentSpaces` and `Space.subspaces` are plain lists without a cursor, so they stop at their maximum.
 
-  | List | Default | At most |
+  | List | Default | At most (named parameter) |
   |---|---|---|
-  | `subtree`, `walk`, `spaces`, `spaceEvents` | 500 | 500 (`SpacesPageSize` in `internal/app/boot_spaces.go`, `SpaceEventsLimit`) |
-  | `library` of packs or hubs | 20 | 500 |
-  | `library` of templates, `spacePosts`, `myTasks` | 20 | 100 |
-  | `Post.responses` | 3 | 100 |
-- A cursor is opaque. A `subtree`, `walk` or `spaces` cursor is bound to the whole request and to the requesting and effective actors; a post-list cursor to its filter. A cursor reused with different arguments, or for `subtree`, `walk` and `spaces` by another actor, is invalid.
-- Pages are never short for authorization reasons: rows the caller may not see are skipped before the page is cut. If a `subtree`, `walk` or `spaces` read would end before it can fill a page within its visit budget, the read is refused as unavailable rather than returning a partial page.
+  | `subtree`, `walk`, `spaces`, `spaceEvents` | 500 | 500 (`SubtreeListLimit`, `WalkListLimit`, `SpacesListLimit`, `SpaceEventsLimit`) |
+  | `Viewer.recentSpaces` | 5 | 500 (`RecentSpacesLimit`) |
+  | `Space.subspaces` | 60 | 500 (`SubspacesLimit`) |
+  | `library` of packs or hubs, `library` of templates | 20 | 500 (`libraryPageLimit`, `templatesPageLimit`) |
+  | `spacePosts`, `myTasks` | 20 | 500 (`SpacePostsLimit`, `myTasksPageLimit`) |
+  | `Post.responses` | 3 | 500 (`PostResponsesLimit`) |
+- A cursor is opaque. A `subtree`, `walk` or `spaces` cursor is bound to the whole request and to the requesting and effective actors; a post-list cursor to its filter, and a `spaceEvents` cursor to its time window. A `library` cursor carries only its place in the sort order (promotion, creation time, id). A cursor reused with different arguments it is bound to, or for `subtree`, `walk` and `spaces` by another actor, is invalid.
+- Pages are never short for authorization reasons: rows the caller may not see are skipped before the page is cut. A read keeps going after the cursor in growing spans until the page is full and a readable row follows it, or the candidates end; it has no visit budget and never refuses. A next page and its cursor are given only when a readable row follows the page, so a tail the caller cannot see ends the list.
+- `files`, `library` (packs, hubs and templates) read the page in rounds. A round reads the next span of rows after the
+  cursor from an index in the list's order and stops there, so a late page costs what the first one does: `files` reads
+  each bucket of the scope from `idx_file_bucket`, packs and hubs come from `idx_entity_catalogue_created` (promoted
+  packs first, from `idx_entity_fact_promoted`), an account's packs and each pack's or scope's templates from
+  `idx_entity_library_child_created`. Filters and access checks run on that span only. The first span is `first`+1 rows
+  and each next one twice the last, until the page is full or the rows end. `totalCount` is its own read of every
+  candidate, made only when the request selects it.
+- `spaceEvents` and `myTasks` have no index in their order: a space's events are read from its posts, and the caller's
+  tasks from its own assignee labels. One statement reads that set once, after the cursor, and checks access in the same
+  growing spans, so access is checked only for the rows the page needs.
 - `Post.responses` is itself a connection, with filters for stage, lane and the caller's own responses and an `order` of `MANUAL`, `NEWEST`, `OLDEST` or `MOST_ACTIVE`.

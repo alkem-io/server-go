@@ -39,7 +39,6 @@ type WOPIService struct {
 	lockRepo          port.LockRepository
 	baseURL           string
 	postMessageOrigin string
-	maxLockLifetime   time.Duration
 	renameEnabled     bool
 	logger            *zap.Logger
 }
@@ -50,18 +49,13 @@ type WOPIService struct {
 // Collabora uses it as the `PostMessageOrigin` target for save/connect
 // status notifications back to the host frame. Empty disables the field.
 //
-// maxLockLifetime is the hard upper bound on how long a single Collabora
-// lockID is allowed to persist via repeated refreshes. When a NEW lockID
-// requests Lock on a file whose existing lock has lived past this, the
-// new lockID is permitted to take over (zombie-defence). Zero or negative
-// disables the defence — same-lockID refreshes can extend the lock
-// indefinitely, which is the legacy behaviour.
+// A lock refreshed by its own lockID is kept however long it lives; another lockID meets a conflict until the lock
+// is released or expires (the legacy behaviour).
 func NewWOPIService(
 	fileSvc port.FileService,
 	lockRepo port.LockRepository,
 	baseURL string,
 	postMessageOrigin string,
-	maxLockLifetime time.Duration,
 	logger *zap.Logger,
 	opts ...WOPIServiceOption,
 ) *WOPIService {
@@ -70,7 +64,6 @@ func NewWOPIService(
 		lockRepo:          lockRepo,
 		baseURL:           baseURL,
 		postMessageOrigin: postMessageOrigin,
-		maxLockLifetime:   maxLockLifetime,
 		renameEnabled:     true,
 		logger:            logger,
 	}
@@ -204,20 +197,15 @@ func (s *WOPIService) PutFile(ctx context.Context, token *model.AccessToken, loc
 	}, nil
 }
 
-// Lock acquires, refreshes, or takes over a lock on a file.
+// Lock acquires or refreshes a lock on a file.
 //
 // Branches:
 //
 //   - No existing (non-expired) lock → acquire fresh.
 //   - Existing lock with the same lockID → refresh expiry.
-//   - Existing lock with a different lockID, within MaxLockLifetime →
-//     LockConflictError (the normal WOPI semantics: the lock belongs to
-//     someone else, the caller must back off).
-//   - Existing lock with a different lockID, **past MaxLockLifetime** →
-//     atomic takeover. This defends against zombie DocBrokers that keep
-//     refreshing their lock indefinitely, blocking every new session for
-//     the same file. The takeover resets created_at + expires_at; the
-//     old lockID is forever discarded.
+//   - Existing lock with a different lockID → LockConflictError (the
+//     normal WOPI semantics: the lock belongs to someone else, the caller
+//     must back off).
 //
 // Same-lockID refreshes are never capped — an actively held lock by a
 // real session must be allowed to continue regardless of how long the
@@ -238,41 +226,6 @@ func (s *WOPIService) Lock(ctx context.Context, fileID, lockID string) error {
 		if existing.LockID == lockID {
 			existing.ExpiresAt = now.Add(model.DefaultLockDuration)
 			return wrapStaleLock(s.lockRepo.RefreshExpiry(ctx, fileID, lockID, existing))
-		}
-
-		// Different lockID. If the existing lock is past the configured
-		// maximum lifetime, treat its holder as a presumed-dead zombie
-		// and let the new lockID take over. Otherwise honour normal WOPI
-		// lock-conflict semantics.
-		if s.maxLockLifetime > 0 && now.Sub(existing.CreatedAt) > s.maxLockLifetime {
-			s.logger.Info("zombie-lock takeover",
-				zap.String("fileId", fileID),
-				zap.String("oldLockId", existing.LockID),
-				zap.String("newLockId", lockID),
-				zap.Duration("age", now.Sub(existing.CreatedAt)),
-			)
-			err := s.lockRepo.Takeover(ctx, fileID, existing.LockID, lockID,
-				now, now.Add(model.DefaultLockDuration))
-			if errors.Is(err, port.ErrStaleLock) {
-				// Lost the takeover race — another caller won and the lock
-				// now holds a different ID than the snapshot we read. Refetch
-				// the current state so the conflict surfaced to Collabora
-				// reflects what's actually in the database; returning the
-				// stale snapshot would point Collabora's X-WOPI-Lock header
-				// at a lockID that no longer exists.
-				latest, findErr := s.lockRepo.FindByFileID(ctx, fileID)
-				if findErr != nil {
-					return fmt.Errorf("refetch lock after takeover race: %w", findErr)
-				}
-				if latest == nil {
-					// Winner already released between our race-loss and the
-					// refetch. Treat as an empty conflict so Collabora knows
-					// to retry without an OldLock value.
-					return &LockConflictError{ExistingLockID: ""}
-				}
-				return &LockConflictError{ExistingLockID: latest.LockID}
-			}
-			return err
 		}
 
 		return &LockConflictError{ExistingLockID: existing.LockID}

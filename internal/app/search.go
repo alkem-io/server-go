@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -21,15 +20,13 @@ import (
 // SearchRankLimit is how many candidates a bucket examines: nothing ranked lower is looked at.
 const SearchRankLimit = 1000
 
-const searchResultLimit = 40
-
-// searchDeadline bounds all the index work of one request: a person waits for it.
-var searchDeadline = 5 * time.Second
+// SearchBucketLimit is the page maximum of each search bucket (#237): a larger size is a full page of it and a cursor.
+const SearchBucketLimit = 500
 
 // searchSlots is how many searches one core evaluates at once: the root is anonymous and one request costs five ranking
 // queries and a verdict over up to 5,000 candidates, so a flood would otherwise take the database connections (a quarter
 // of the default 32 is left to search) and Elasticsearch capacity every other request shares. Beyond it a request waits
-// as long as for its index work, then is refused as unavailable.
+// for a slot as long as its caller does.
 var searchSlots = semaphore.NewWeighted(8)
 
 // SearchTuple is one entry of a seeded category's type set.
@@ -186,10 +183,8 @@ func (s *SearchService) Search(ctx context.Context, req SearchRequest) ([]Search
 			return emptySearch(buckets, req.Count), nil
 		}
 	}
-	ictx, cancel := context.WithTimeout(ctx, searchDeadline)
-	defer cancel()
 	for i := range buckets {
-		if buckets[i].ranks, err = s.Index.Rank(ictx, buckets[i].category.query(req)); err != nil {
+		if buckets[i].ranks, err = s.Index.Rank(ctx, buckets[i].category.query(req)); err != nil {
 			return nil, fmt.Errorf("search ranks: %w: %w", domain.ErrUnavailable, err)
 		}
 	}
@@ -200,7 +195,7 @@ func (s *SearchService) Search(ctx context.Context, req SearchRequest) ([]Search
 	if len(hits) == 0 {
 		return answer, nil
 	}
-	matched, err := s.Index.Match(ictx, SearchCriteria{Terms: req.Terms}, hits)
+	matched, err := s.Index.Match(ctx, SearchCriteria{Terms: req.Terms}, hits)
 	if err != nil {
 		return nil, fmt.Errorf("search highlights: %w: %w", domain.ErrUnavailable, err)
 	}
@@ -242,9 +237,10 @@ func (s *SearchService) open(ctx context.Context, req *SearchRequest) ([]searchB
 			return nil, domain.ErrInvalid
 		}
 	}
-	if req.Size < 1 || req.Size > searchResultLimit || req.Size*len(requested) > searchResultLimit {
+	if req.Size < 1 {
 		return nil, domain.ErrInvalid
 	}
+	req.Size = min(req.Size, SearchBucketLimit)
 	buckets, opened := make([]searchBucket, len(requested)), 0
 	for i, c := range requested {
 		var cursor *string
@@ -406,9 +402,7 @@ func (s *SearchService) acquireSearch(ctx context.Context) (func(), error) {
 	if s == nil || s.Index == nil {
 		return nil, domain.ErrUnavailable
 	}
-	wait, stop := context.WithTimeout(ctx, searchDeadline)
-	defer stop()
-	if err := searchSlots.Acquire(wait, 1); err != nil {
+	if err := searchSlots.Acquire(ctx, 1); err != nil {
 		return nil, fmt.Errorf("search slots: %w: %w", domain.ErrUnavailable, err)
 	}
 	return func() { searchSlots.Release(1) }, nil

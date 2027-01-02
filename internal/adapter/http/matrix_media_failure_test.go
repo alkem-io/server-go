@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -40,7 +39,7 @@ func TestMatrixMediaPropagatesTransportAndAuthorizationFailures(t *testing.T) {
 	}))
 	startCoreH2C(t, server)
 	defer server.Close()
-	client, err := NewFileCoreClient(server.URL, time.Second)
+	client, err := NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	defer client.Close()
 	for _, testMode := range []string{"bad-json", "truncated", "missing"} {

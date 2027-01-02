@@ -11,7 +11,8 @@ import (
 )
 
 func TestDeleteDoesNotAcknowledgeABusyRoomBeforeItAcceptsTheCommand(t *testing.T) {
-	for _, callerTimeout := range []bool{true, false} {
+	// The wait for the room is bounded by the caller's context only; with none the call would wait for the room.
+	{
 		synctest.Test(t, func(t *testing.T) {
 			m, _ := testManager(t, fastConfig())
 			const id model.DocumentID = "busy-on-owner-delete"
@@ -23,16 +24,10 @@ func TestDeleteDoesNotAcknowledgeABusyRoomBeforeItAcceptsTheCommand(t *testing.T
 				delete(m.rooms, id) // the controlled room has no running loop
 				m.Close()
 			}()
-			ctx := t.Context()
-			want := errRoomUnavailable
-			if callerTimeout {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, time.Second)
-				defer cancel()
-				want = context.DeadlineExceeded
-			}
-			if err := m.CloseDeleted(ctx, id); !errors.Is(err, want) {
-				t.Fatalf("busy owner deletion got %v, want %v; a success would let the owner remove live content", err, want)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := m.CloseDeleted(ctx, id); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("busy owner deletion got %v, want %v; a success would let the owner remove live content", err, context.DeadlineExceeded)
 			}
 			if m.RoomCount() != 1 || len(r.commands) != 1 {
 				t.Fatal("a timed-out deletion silently altered the live room or its command queue")

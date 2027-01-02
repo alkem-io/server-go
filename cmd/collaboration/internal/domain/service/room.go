@@ -150,8 +150,7 @@ type joinResult struct {
 // roomMember is the room-side bookkeeping for one connection: its outbound port,
 // the authenticated actor behind it, its immutable collaborator mode (viewer vs.
 // collaborator; a revocation re-check ends the member rather than changing it),
-// the per-connection update-rate
-// token bucket, and the y-awareness client id (learned from the member's first
+// and the y-awareness client id (learned from the member's first
 // awareness frame) used for server-forced eviction on leave.
 type roomMember struct {
 	id      connID
@@ -159,7 +158,6 @@ type roomMember struct {
 	actorID *uuid.UUID
 	mode    model.CollaboratorMode
 	pending bool
-	bucket  *tokenBucket
 	// modified latches the member's first content change on this connection: the one activity it records
 	modified bool
 	// awarenessID is the member's y-protocols awareness client id, learned when
@@ -259,11 +257,6 @@ type Room struct {
 	// server-owned decision on every join. Nil preserves the last known decision
 	// during a rolling deploy. The room never persists this field.
 	isMultiUser *bool
-	// maxConns is the room's effective connection cap. Today it is the configured
-	// fallback (RoomConfig.Limits.MaxConnsPerRoom); per-document refinement from the
-	// document's maxCollaborators (carried on the bus metadata contract) is not yet
-	// wired into the join path. Zero disables the cap.
-	maxConns int
 
 	// contributors is the set of actor ids that mutated the document in the
 	// current contribution window; flushed and reset on the window tick.
@@ -325,21 +318,44 @@ func (r *Room) backendTimeout() time.Duration {
 	return defaultBackendTimeout
 }
 
-// opCtx returns a timeout-bounded context for a single backend call made on the
-// run loop (authZ eval, persist, teardown, publish), derived from the room-lifetime
-// context. The returned cancel MUST be called (defer) to release the timer. The
-// timeout bounds a slow/hung backend so it cannot stall the single-writer loop;
-// the parent ctx cancellation unblocks the call immediately on room release.
-func (r *Room) opCtx() (context.Context, context.CancelFunc) {
+// opCtx returns a timeout-bounded context for the backend call op makes for the
+// room (open, restore, save, file placement, contribution flush, peer publish),
+// derived from parent (the room-lifetime context, or the registry's open context
+// for a restore), so release still ends it at once. The returned cancel MUST be
+// called (defer) to release the timer. When the bound ends the call, the
+// context's cause records op, the limit and when the call started, and
+// backendLimited names them in the call's error.
+func (r *Room) opCtx(parent context.Context, op string) (context.Context, context.CancelFunc) {
 	timeout := r.backendTimeout()
-	return context.WithTimeout(r.ctx, timeout)
+	return context.WithTimeoutCause(parent, timeout, &backendLimit{op: op, limit: timeout, started: time.Now()})
+}
+
+type backendLimit struct {
+	op      string
+	limit   time.Duration
+	started time.Time
+}
+
+func (l *backendLimit) Error() string {
+	return "room " + l.op + " exceeded the backend call limit of " + l.limit.String()
+}
+
+// backendLimited returns err naming the operation, the backend call limit, its
+// value and the elapsed time when that limit, not the room's release, ended the call.
+func backendLimited(ctx context.Context, err error) error {
+	var limit *backendLimit
+	if err == nil || !errors.As(context.Cause(ctx), &limit) {
+		return err
+	}
+	return fmt.Errorf("room %s stopped at the backend call limit of %s after %s: %w",
+		limit.op, limit.limit, time.Since(limit.started).Round(time.Millisecond), err)
 }
 
 // persistNow persists a snapshot under a bounded, room-scoped context. The run
 // loop calls this (never persist directly) so a slow/hung blob/metadata backend
 // cannot wedge the single-writer loop.
 func (r *Room) persistNow() {
-	ctx, cancel := r.opCtx()
+	ctx, cancel := r.opCtx(r.ctx, "save")
 	defer cancel()
 	r.persist(ctx)
 }
@@ -347,23 +363,14 @@ func (r *Room) persistNow() {
 // flushContributionNow flushes the contribution window under a bounded,
 // room-scoped context (the bus Contributor call must not stall the loop).
 func (r *Room) flushContributionNow() {
-	ctx, cancel := r.opCtx()
+	ctx, cancel := r.opCtx(r.ctx, "contribution flush")
 	defer cancel()
 	r.flushContribution(ctx)
 }
 
-// enqueueDeadline backstops a producer blocked on a full command channel:
-// the loop stays drained because every handler is bounded, so this rarely
-// fires, but a producer must never wait forever on a wedged loop.
-// A var, not a const, ONLY so a test can shorten it: the backpressure path is
-// otherwise unreachable inside a test's patience, and leaving it untested is what
-// let a lifecycle refusal and a genuine backpressure refusal share one code path.
-// Production never assigns it.
-var enqueueDeadline = 30 * time.Second
-
-// enqueue submits a command to the run loop, returning false if the room has torn
-// down or the deadline backstop elapses (so producers never block forever on a full
-// channel).
+// enqueue submits a command to the run loop under the room's own lifetime,
+// returning false if the room has torn down. A full channel is waited out: the
+// loop stays drained because every handler is bounded.
 func (r *Room) enqueue(cmd command) bool {
 	return r.enqueueCtx(r.ctx, cmd)
 }
@@ -379,8 +386,8 @@ func (r *Room) enqueue(cmd command) bool {
 //
 // Collapsing them into one bool is what let a member-scoped TRANSIENT
 // "update-not-accepted" be emitted during a real teardown and win the race against
-// the document-scoped TERMINAL end that followed, so a deletion or a data-loss
-// escalation could reach the user as "try again".
+// the document-scoped TERMINAL end that followed, so a deletion could reach the
+// user as "try again".
 type enqueueOutcome int
 
 const (
@@ -389,8 +396,8 @@ const (
 	// caller must NOT announce one of its own.
 	enqueueRefusedInactive
 	// enqueueRefusedBackpressure: the room is running but the command buffer stayed
-	// full past the caller's context or the deadline backstop. Nothing else will
-	// tell the client, so the caller must.
+	// full until the caller's context ended. Nothing else will tell the client, so
+	// the caller must.
 	enqueueRefusedBackpressure
 )
 
@@ -407,8 +414,6 @@ func (r *Room) enqueueWithReason(ctx context.Context, cmd command) enqueueOutcom
 		return enqueueRefusedInactive
 	default:
 	}
-	t := time.NewTimer(enqueueDeadline)
-	defer t.Stop()
 	select {
 	case r.commands <- cmd:
 		return enqueueAdmitted
@@ -416,24 +421,22 @@ func (r *Room) enqueueWithReason(ctx context.Context, cmd command) enqueueOutcom
 		return enqueueRefusedInactive
 	case <-ctx.Done():
 		return r.classifyRefusal()
-	case <-t.C:
-		return r.classifyRefusal()
 	}
 }
 
-// classifyRefusal decides what a timed-out enqueue MEANS, at the moment it is
+// classifyRefusal decides what an abandoned enqueue MEANS, at the moment it is
 // reported rather than at the moment it started.
 //
 // The pre-block check is not sufficient. A producer can enter the block while the
 // room is Active, the room can begin tearing down during the block, and the
-// deadline can then fire BEFORE done closes — a window bounded by however long
-// teardown's final flush takes, which is exactly the seconds-long window the
+// caller's context can then end BEFORE done closes — a window bounded by however
+// long teardown's final flush takes, which is exactly the seconds-long window the
 // terminal-precedence bug lived in. Reporting that as backpressure would let
 // Forward emit its member-scoped transient end during a teardown, which is the
 // bug this whole distinction exists to remove.
 //
 // Re-reading the lifecycle here costs one atomic load on a path that has already
-// waited out a deadline.
+// waited.
 func (r *Room) classifyRefusal() enqueueOutcome {
 	if !r.lc.is(stateActive) {
 		return enqueueRefusedInactive
@@ -481,62 +484,30 @@ type RoomConfig struct {
 // A breach disconnects only the offending connection with a control
 // message; other collaborators are unaffected.
 type Limits struct {
-	// FlushFailureThreshold is how many CONSECUTIVE failed flushes are tolerated
-	// before the room is torn down and its unsaved edits discarded. It is not 1 by
-	// design: one transient backend blip must not cost a healthy session. Zero uses
-	// the documented default.
-	FlushFailureThreshold int
 	// MaxDocBytes rejects an update that would grow the encoded snapshot past
-	// this size (default ~32 MiB). Zero disables the size check.
+	// this size (default 30 MiB). Zero disables the size check.
 	MaxDocBytes int
-	// MaxConnsPerRoom caps concurrent connections to a room (default 50).
-	// This is the global fallback; per-document refinement from a document's
-	// maxCollaborators is a future enhancement (not yet wired into the cap). Zero
-	// disables the connection cap.
-	MaxConnsPerRoom int
-	// UpdateRatePerSec is the per-connection token-bucket refill rate in messages
-	// per second (default ~50/s). Zero disables rate limiting.
-	UpdateRatePerSec int
-	// UpdateBurst is the token-bucket depth (max burst above the steady rate).
-	// Zero defaults to UpdateRatePerSec.
-	UpdateBurst int
 }
 
 // Default limit/presence values.
 const (
-	// MaxDocBytes is capped BELOW file-service's 32 MiB request-body limit on
-	// PUT /internal/file/{id}/content, not at it. A document sitting exactly on a
-	// 32 MiB budget would encode to slightly more than 32 MiB once v2 framing is
-	// added, so the snapshot would be refused by the transport after passing our
-	// own budget check — the document would be accepted and then permanently
-	// unsaveable. 30 MiB leaves headroom for framing.
-	// defaultFlushFailureThreshold is how many CONSECUTIVE failed flushes are
-	// tolerated before a room is torn down and its unsaved edits discarded. It is
-	// deliberately not 1: a single transient backend blip must not cost a healthy
-	// session, and the retry usually succeeds.
-	defaultFlushFailureThreshold = 5
-
-	// flushRetryMaxShift caps the exponent on the retry backoff, and
-	// maxFlushRetryBackoff caps the result. Together they keep a long outage from
-	// either hammering the backend or stretching the retry interval so far that
-	// escalation is unreachable in practice.
-	flushRetryMaxShift   = 5
-	maxFlushRetryBackoff = 30 * time.Second
-
+	// MaxDocBytes is the one stored-size limit of a Yjs document (MAX_DOC_BYTES;
+	// see the config package's defaultMaxDocBytes): File takes the snapshot whole,
+	// with no body cap of its own. The 30 MiB default was picked below File's
+	// former 32 MiB rewrite-body cap, which is gone; its number has no
+	// measurement of its own yet (#237).
 	defaultMaxDocBytes             = 30 << 20 // 30 MiB
-	defaultMaxConnsPerRoom         = 50
-	defaultUpdateRatePerSec        = 0
 	defaultContributionWindowEvery = 10 * time.Minute
-	// defaultBackendTimeout bounds each backend call on the run loop (authZ,
-	// persist, teardown, publish) so a hung backend cannot wedge the single-writer
-	// loop. Generous enough for a slow-but-alive backend; far below any human-
-	// noticeable room stall.
+	// defaultBackendTimeout bounds each backend call on the run loop (open,
+	// persist, file placement, contribution flush, publish): background room calls
+	// have no caller deadline, and a hung call would freeze the room for everyone.
+	// Kept by the maintainer on 2026-12-30 (#237); 30 s has no measurement yet.
 	defaultBackendTimeout = 30 * time.Second
 	// budgetSkipSlack is the fixed headroom (on top of the 2x update-length margin)
 	// the cheap MaxDocBytes short-circuit requires before skipping the exact
 	// O(docsize) re-encode. It absorbs the small per-snapshot v2 framing/varint
 	// overhead so the skip stays sound even at tiny limits; it is negligible against
-	// the ~32 MiB production cap, so the skip still fires on essentially every edit
+	// the 30 MiB default limit, so the skip still fires on essentially every edit
 	// until the doc nears half the cap.
 	budgetSkipSlack = 1024
 )
@@ -544,11 +515,7 @@ const (
 // DefaultLimits are the defaults (all config-tunable).
 func DefaultLimits() Limits {
 	return Limits{
-		MaxDocBytes:           defaultMaxDocBytes,
-		FlushFailureThreshold: defaultFlushFailureThreshold,
-		MaxConnsPerRoom:       defaultMaxConnsPerRoom,
-		UpdateRatePerSec:      defaultUpdateRatePerSec,
-		UpdateBurst:           defaultUpdateRatePerSec,
+		MaxDocBytes: defaultMaxDocBytes,
 	}
 }
 
@@ -621,7 +588,6 @@ func newRoom(ctx context.Context, id model.DocumentID, content model.ContentType
 		done:            make(chan struct{}),
 		members:         make(map[connID]roomMember),
 		awarenessOwners: make(map[ycrdt.Number]connID),
-		maxConns:        cfg.Limits.MaxConnsPerRoom,
 		contributors:    make(map[uuid.UUID]struct{}),
 		ctx:             roomCtx,
 		cancel:          cancel,
@@ -630,7 +596,7 @@ func newRoom(ctx context.Context, id model.DocumentID, content model.ContentType
 	// Bound the materialization I/O (metadata load + state fetch) so a hung backend
 	// cannot park the first-connect cohort indefinitely — the run loop's per-call
 	// opCtx bound is otherwise applied only after the room starts.
-	loadCtx, loadCancel := r.opCtx()
+	loadCtx, loadCancel := r.opCtx(r.ctx, "open")
 	defer loadCancel()
 
 	// The metadata row is read OUTSIDE the open function, because it is per-ROOM
@@ -642,7 +608,7 @@ func newRoom(ctx context.Context, id model.DocumentID, content model.ContentType
 	_, found, err := r.loadMetadata(loadCtx)
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, backendLimited(loadCtx, err)
 	}
 
 	// The DOCUMENT's content is initialized inside the open function, which is what
@@ -734,7 +700,7 @@ func newRoom(ctx context.Context, id model.DocumentID, content model.ContentType
 			// later reported ErrShuttingDown, for the same event.
 			return nil, ErrShuttingDown
 		}
-		return nil, fmt.Errorf("acquiring document: %w", err)
+		return nil, fmt.Errorf("acquiring document: %w", backendLimited(loadCtx, err))
 	}
 	doc := handle.Doc()
 	r.doc = doc
@@ -896,9 +862,9 @@ func (r *Room) loadMetadata(ctx context.Context) (model.Metadata, bool, error) {
 // against a context that carries no deadline — which is precisely what the core
 // hands the open function once the last-waiter semantics apply.
 func (r *Room) restoreBounded(openCtx context.Context, doc *ycrdt.Doc) error {
-	restoreCtx, cancel := context.WithTimeout(openCtx, r.backendTimeout())
+	restoreCtx, cancel := r.opCtx(openCtx, "restore")
 	defer cancel()
-	return r.restoreInto(restoreCtx, doc)
+	return backendLimited(restoreCtx, r.restoreInto(restoreCtx, doc))
 }
 
 func (r *Room) restoreInto(ctx context.Context, doc *ycrdt.Doc) error {
@@ -947,9 +913,8 @@ func (r *Room) run() {
 		if rec := recover(); rec != nil {
 			r.logger.Error("room run loop panicked; tearing down without persist",
 				zap.Any("panic", rec), zap.Stack("stack"))
-			// Unsaved edits are being abandoned here exactly as in escalation, so
-			// members are told the same thing: their work since the last flush is
-			// gone.
+			// Unsaved edits are being abandoned here, so members are told that their
+			// work since the last flush is gone.
 			r.teardown(model.NewSessionEnd(model.CodeEditsNotSaved), nil)
 		}
 	}()
@@ -990,20 +955,15 @@ func (r *Room) run() {
 
 		case <-saveTimer.C:
 			r.persistNow()
-			// persistNow can tear this room down: a flush failing past the threshold
-			// escalates, and escalation IS a teardown. Leave the loop when that has
-			// happened — every other branch that tears down returns, and this one
-			// falling through instead would re-arm the retry timer on a dead room and
-			// spin: fail, escalate again, log again, count another data-loss event,
-			// forever, with the goroutine never released.
+			// Leave the loop if the room is no longer serving: re-arming the retry
+			// timer on a dead room would spin with the goroutine never released.
 			if !r.lc.is(stateActive) {
 				return
 			}
 			// A failed flush leaves the document dirty, and the save timer is armed
 			// only on the CLEAN→DIRTY transition — so without this the room would
-			// never try again: further edits find it already dirty, the threshold is
-			// never reached, and the durability state machine stalls in `undurable`
-			// with escalation unreachable. Re-arm on backoff so the retry the state
+			// never try again: further edits find it already dirty and the durability
+			// state machine stalls in `undurable`. Re-arm so the retry the state
 			// machine promises actually happens.
 			r.armRetryTimer(saveTimer)
 
@@ -1036,7 +996,7 @@ func newOptionalTicker(every time.Duration) (*time.Timer, time.Duration) {
 }
 
 // handleMessageCmd applies an inbound client frame and arms the save timer on a
-// clean-to-dirty transition, and the idle timer if a rate/size-limit self-
+// clean-to-dirty transition, and the idle timer if a size-limit self-
 // disconnect inside handleMessage dropped the last member (so an
 // emptied room is released, not leaked). Extracted from dispatch to keep its
 // branching low.
@@ -1123,10 +1083,10 @@ func (r *Room) armIdleIfEmpty(armIdle func()) {
 	}
 }
 
-// handleJoin registers a connection after enforcing the connection cap.
+// handleJoin registers a connection.
 // It returns the joiner's id and the initial frames it must send (SyncStep1 + the
 // current awareness snapshot so the newcomer sees existing presence) and a
-// `read-only-state` control for a viewer; or ErrRoomFull.
+// `read-only-state` control for a viewer.
 //
 // Authorization is NOT decided here. The Manager evaluated it before this room
 // was materialized (authorizeSession) and passed the result in: a connection that
@@ -1140,9 +1100,6 @@ func (r *Room) handleJoin(
 	isMultiUser *bool,
 ) joinResult {
 	mode, readOnlyReason := r.resolveJoinCapability(identity, mode, isMultiUser)
-	if r.maxConns > 0 && len(r.members) >= r.maxConns {
-		return joinResult{err: ErrRoomFull}
-	}
 
 	r.nextID++
 	id := r.nextID
@@ -1152,7 +1109,6 @@ func (r *Room) handleJoin(
 		actorID: identity.ActorID,
 		mode:    mode,
 		pending: true,
-		bucket:  newTokenBucket(r.cfg.Limits.UpdateRatePerSec, r.cfg.Limits.UpdateBurst, time.Now),
 	}
 	admissionMode := model.AdmissionWrite
 	if mode == model.ModeViewer {
@@ -1374,10 +1330,6 @@ func (r *Room) dropMember(id connID) bool {
 // caller can arm the save timer. Sync messages are applied to the
 // authoritative doc — whose update observer fans the delta to the other members.
 // Awareness and ephemeral messages are fanned out but never touch the snapshot.
-//
-// Before any handling it enforces the per-connection update rate: a
-// connection that breaches its token bucket is disconnected with a control
-// message; other collaborators are unaffected.
 func (r *Room) handleMessage(src connID, frame []byte, sessionDropped bool) (mutated bool) {
 	// Ignore late frames from an already-evicted source. After disconnect/leave
 	// the socket can still forward buffered frames before its close propagates;
@@ -1390,17 +1342,9 @@ func (r *Room) handleMessage(src connID, frame []byte, sessionDropped bool) (mut
 	in := bytes.NewBuffer(frame)
 	msgType, payload, err := protocol.ReadMessage(in)
 	if err != nil {
-		// Malformed traffic still consumes the sender's rate budget. Valid,
-		// size-capped heartbeats are handled at Session.Forward and never enter the
-		// room; anything that reaches this parse failure is ordinary malformed input.
-		if !r.allowRate(src) {
-			r.disconnect(src, model.CodeUpdateRateExceeded)
-		}
+		// Valid heartbeats are handled at Session.Forward and never enter the room;
+		// anything that reaches this parse failure is ordinary malformed input.
 		r.logger.Warn("dropping malformed frame", zap.Error(err))
-		return false
-	}
-	if !r.allowRate(src) {
-		r.disconnect(src, model.CodeUpdateRateExceeded)
 		return false
 	}
 
@@ -1460,12 +1404,13 @@ func (r *Room) handleMessage(src connID, frame []byte, sessionDropped bool) (mut
 // order. That ordering is the entire correlation mechanism: no id is attached to
 // the update, and none is needed.
 func (r *Room) handleDurabilityRequest(src connID, payload []byte, sessionDropped bool) bool {
-	id := durabilityRequestID(payload)
-	if id == "" {
+	id, err := durabilityRequestID(payload)
+	if err != nil {
 		// Unreadable body, or an id that violates the contract. There is no id to
 		// correlate a failure to, so this is the ONE case answered with silence —
-		// which is why the guarantee below is stated for every VALID request.
-		r.logger.Warn("dropping a durability request with a missing or invalid request id")
+		// which is why the guarantee below is stated for every VALID request. The
+		// log names the cause and never carries the id itself.
+		r.logger.Warn("dropping a durability request", zap.Error(err))
 		return false
 	}
 
@@ -1530,10 +1475,8 @@ func (r *Room) handleDurabilityRequest(src connID, payload []byte, sessionDroppe
 	// only persist is the one at release, so a parked request would hang for the
 	// life of the room. Answer it now, correlated, rather than silently.
 	//
-	// Triggering a persist from here instead was considered and rejected: persist
-	// can escalate, escalation IS a teardown, and dispatch expects a normal return
-	// from this path — so it would add a re-entrant teardown route for a
-	// configuration that deliberately has no periodic saving.
+	// Triggering a persist from here instead was considered and rejected: it would
+	// reintroduce the periodic save in a configuration that deliberately has none.
 	if r.cfg.SaveDebounce <= 0 {
 		r.failBarrier(src, id, "durability requests are unavailable while periodic saving is disabled")
 		return false
@@ -1651,19 +1594,19 @@ func (r *Room) failBarriers(reason string) {
 
 // durabilityRequestID reads the request id out of a durability-request payload.
 // The body is a small JSON object rather than a bare string so the frame has room
-// to grow without a second wire type; an unreadable one yields "" and the request
-// is dropped rather than answered under a guessed id.
-func durabilityRequestID(payload []byte) string {
+// to grow without a second wire type; an unreadable one yields an error and the
+// request is dropped rather than answered under a guessed id.
+func durabilityRequestID(payload []byte) (string, error) {
 	var body struct {
 		RequestID string `json:"requestId"`
 	}
 	if err := json.Unmarshal(payload, &body); err != nil {
-		return ""
+		return "", errors.New("unreadable durability request body")
 	}
-	if !validRequestID(body.RequestID) {
-		return ""
+	if err := validRequestID(body.RequestID); err != nil {
+		return "", err
 	}
-	return body.RequestID
+	return body.RequestID, nil
 }
 
 // maxRequestIDLen bounds the caller-chosen request id. It is generous for a UUID
@@ -1671,7 +1614,7 @@ func durabilityRequestID(payload []byte) string {
 const maxRequestIDLen = 64
 
 // validRequestID enforces the request-id contract BEFORE the id is stored on a
-// member or echoed into a control frame.
+// member or echoed into a control frame, naming the one rule a refused id broke.
 //
 // This matters because the id is UNBOUNDED CLIENT INPUT that the server keeps and
 // then sends back. The socket's read limit is the document size limit — tens of
@@ -1682,30 +1625,22 @@ const maxRequestIDLen = 64
 // The contract is deliberately narrow and explicit rather than inferred from
 // whatever the first caller happens to send: at most 64 bytes of
 // [A-Za-z0-9._-]. A UUID satisfies it unchanged.
-func validRequestID(id string) bool {
-	if id == "" || len(id) > maxRequestIDLen {
-		return false
+func validRequestID(id string) error {
+	if id == "" {
+		return errors.New("durability request id is missing")
+	}
+	if len(id) > maxRequestIDLen {
+		return fmt.Errorf("durability request id of %d bytes exceeds maxRequestIDLen %d", len(id), maxRequestIDLen)
 	}
 	for _, c := range []byte(id) {
 		switch {
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
 		case c == '-', c == '_', c == '.':
 		default:
-			return false
+			return errors.New("durability request id has a byte outside [A-Za-z0-9._-]")
 		}
 	}
-	return true
-}
-
-// allowRate consumes a token from the source connection's bucket, reporting
-// whether the message is admitted (per-connection update rate). An unknown
-// source (already evicted) is admitted — there is nothing left to limit.
-func (r *Room) allowRate(src connID) bool {
-	m, ok := r.members[src]
-	if !ok || m.bucket == nil {
-		return true
-	}
-	return m.bucket.allow()
+	return nil
 }
 
 // trackAwarenessID records the y-awareness client id a member announced in its
@@ -2203,7 +2138,7 @@ func (r *Room) onDocUpdate(v ...interface{}) {
 // single-pod (the in-memory broadcaster's Publish returns immediately).
 func (r *Room) publishToPeers(frame []byte, ephemeral bool) {
 	start := time.Now()
-	ctx, cancel := r.opCtx()
+	ctx, cancel := r.opCtx(r.ctx, "peer publish")
 	defer cancel()
 	kind := hub.DocumentUpdate
 	if ephemeral {
@@ -2215,7 +2150,7 @@ func (r *Room) publishToPeers(frame []byte, ephemeral bool) {
 		Kind:       kind,
 		Payload:    frame,
 	}); err != nil {
-		r.logger.Warn("cluster fan-out publish failed", zap.Error(err))
+		r.logger.Warn("cluster fan-out publish failed", zap.Error(backendLimited(ctx, err)))
 		r.metrics.FanoutFailed()
 		return
 	}
@@ -2324,7 +2259,7 @@ func (r *Room) persist(ctx context.Context) {
 		Update:      snapshot,
 		StateVector: vector,
 	}); err != nil {
-		r.onFlushFailed(err)
+		r.onFlushFailed(backendLimited(ctx, err))
 		return
 	}
 
@@ -2386,10 +2321,8 @@ func (r *Room) armSaveTimer(saveTimer *time.Timer) {
 // dirty, so an undurable document keeps retrying instead of waiting for an edit
 // that may never come.
 //
-// The backoff is exponential in the consecutive-failure count and capped, so a
-// backend outage does not turn into a hot retry loop against a service that is
-// already struggling — but it stays bounded well under the escalation threshold's
-// worth of attempts, so escalation remains reachable in finite time.
+// The retry runs at the save debounce: one save per debounce interval per dirty
+// room is the write rate a healthy edit session already produces.
 //
 // It is a no-op when the flush succeeded (nothing to retry) and when periodic
 // saving is disabled (SaveDebounce <= 0 means persist only on release/close, and a retry
@@ -2398,12 +2331,8 @@ func (r *Room) armRetryTimer(saveTimer *time.Timer) {
 	if !r.dirty || r.flushFailures == 0 || r.cfg.SaveDebounce <= 0 {
 		return
 	}
-	backoff := r.cfg.SaveDebounce << min(r.flushFailures-1, flushRetryMaxShift)
-	if backoff > maxFlushRetryBackoff {
-		backoff = maxFlushRetryBackoff
-	}
 	stopTimer(saveTimer)
-	saveTimer.Reset(backoff)
+	saveTimer.Reset(r.cfg.SaveDebounce)
 }
 
 // armIdleTimer (re)arms the idle-release timer. A non-positive IdleTimeout means
@@ -2435,13 +2364,12 @@ func (r *Room) releaseIfEmpty(saveTimer, idleTimer *time.Timer) bool {
 	r.persistNow()
 
 	if !r.lc.is(stateActive) {
-		// persistNow escalated and tore the room down itself.
 		return true
 	}
 
-	// Still dirty after a failed flush: keep the room alive so the retry and
-	// escalation machine owns it, exactly as it would for a room with members.
-	// Escalation is what eventually ends it, loudly, if the backend stays down.
+	// Still dirty after a failed flush: keep the room alive so the retry machine
+	// owns it, exactly as it would for a room with members. It is released once a
+	// retry saves the document.
 	//
 	// Only when a retry is actually possible: with the debounce disabled there is
 	// no retry timer, so staying alive would leak an empty room forever. Then the
@@ -2498,9 +2426,9 @@ func (r *Room) teardown(end model.SessionEnd, flush func()) {
 	// of the queue rather than of timing. Send's error is ignored deliberately —
 	// a client that has already gone away still needs dropping, and there is no
 	// one left to report the failure to.
-	// PENDING BARRIERS FAIL FIRST, before the session-end frame is queued. Four of
-	// the five teardown endings run with NO successful flush (escalation, panic,
-	// owner delete, shutdown abort), so a request outstanding at teardown would
+	// PENDING BARRIERS FAIL FIRST, before the session-end frame is queued. Three of
+	// the four teardown endings run with NO successful flush (panic, owner delete,
+	// shutdown abort), so a request outstanding at teardown would
 	// otherwise be answered by nothing at all. Queuing the failure ahead of the
 	// end on the same per-connection FIFO means the client learns the barrier
 	// failed BEFORE it learns the session is over, rather than having to infer it.

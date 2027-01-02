@@ -3457,6 +3457,7 @@ type Message struct {
 	RequestHash    []byte
 	CreatedAt      time.Time
 	TransactionID  *string
+	RelationRootID *uuid.UUID
 }
 
 type MessageBudgetUsage struct {

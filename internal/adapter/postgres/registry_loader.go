@@ -22,7 +22,7 @@ import (
 )
 
 // RegistryData is the result of LoadRegistry: the validated runtime state of all
-// S18 registry tables. It is not a Go granting rule — authz stays in SQL.
+// registry declaration tables. It is not a Go granting rule — authz stays in SQL.
 type RegistryData struct {
 	FileStagingGrace time.Duration
 	FileProcessing   app.FileProcessing
@@ -37,11 +37,13 @@ type RegistryData struct {
 	meta             *metaCatalog   // ReadMeta's definitions per entity type
 	typeOptions      map[app.AuthorizationEntityType]map[string]json.RawMessage
 	lendingTypes     map[string]bool
-	actorTypes       map[string]bool
+	actorKinds       []sqlc.AuthzEntityType
 	inviteeTypes     map[string]bool // actor kinds that answer an invitation as themselves (principal-capable)
 	adminActorKinds  map[app.AuthorizationEntityType]app.AuthorizationPrivilege
 	fieldPolicy      map[app.AuthorizationEntityType]app.NodeDetails
 	matrixSpaceTypes []sqlc.AuthzEntityType
+	matrixSpacePath  []sqlc.AuthzEntityType // the types a walk enters to reach the Matrix spaces below a space
+	matrixRoomPath   []sqlc.AuthzEntityType // the types a walk enters to reach a space's rooms, never through a space
 	licensingTypes   []sqlc.AuthzEntityType // the types whose options declare an entitlement map: account_licensing_configs' keys
 	matrixFieldTypes []sqlc.AuthzEntityType
 	matrixFields     []string
@@ -79,7 +81,7 @@ func (r *RegistryData) loadReferenceSources(entityType string, raw json.RawMessa
 
 func (r RegistryData) ValidateMentionableActorKinds(kinds []string) error {
 	for _, name := range kinds {
-		if !r.actorTypes[name] {
+		if !slices.Contains(r.actorKinds, sqlc.AuthzEntityType(name)) {
 			return fmt.Errorf("core.matrix.mentionable_actor_kinds: %q is not an actor kind", name)
 		}
 	}
@@ -182,9 +184,9 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 	r.typeOptions = make(map[app.AuthorizationEntityType]map[string]json.RawMessage, len(types))
 	r.fieldPolicy = make(map[app.AuthorizationEntityType]app.NodeDetails)
 	r.lendingTypes = make(map[string]bool)
-	r.actorTypes = make(map[string]bool)
 	r.inviteeTypes = make(map[string]bool)
 	r.adminActorKinds = make(map[app.AuthorizationEntityType]app.AuthorizationPrivilege)
+	children := make(map[sqlc.AuthzEntityType][]string, len(types))
 	for _, row := range types {
 		entityType := app.AuthorizationEntityType(row.EntityType)
 		policy := r.fieldPolicy[entityType]
@@ -201,11 +203,14 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 			r.fieldPolicy[entityType] = policy
 			continue
 		}
+		children[row.EntityType] = row.ChildTypes
 		r.lendingTypes[string(row.EntityType)] = row.CanLend
-		r.actorTypes[string(row.EntityType)] = row.IsActor
 		r.inviteeTypes[string(row.EntityType)] = row.Invitee
-		if row.IsActor && row.AdminListPrivilege.Valid {
-			r.adminActorKinds[entityType] = app.AuthorizationPrivilege(row.AdminListPrivilege.AuthzPrivilege)
+		if row.IsActor {
+			r.actorKinds = append(r.actorKinds, row.EntityType)
+			if row.AdminListPrivilege.Valid {
+				r.adminActorKinds[entityType] = app.AuthorizationPrivilege(row.AdminListPrivilege.AuthzPrivilege)
+			}
 		}
 		if row.MatrixSpace {
 			r.matrixSpaceTypes = append(r.matrixSpaceTypes, row.EntityType)
@@ -223,7 +228,38 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 			return err
 		}
 	}
+	r.matrixSpacePath = declaredPath(children, r.matrixSpaceTypes, r.matrixSpaceTypes, nil)
+	r.matrixRoomPath = declaredPath(children, r.matrixSpaceTypes, []sqlc.AuthzEntityType{sqlc.AuthzEntityTypeRoom}, r.matrixSpaceTypes)
 	return nil
+}
+
+// declaredPath lists the types a walk down from a Matrix space enters to reach the targets: each type declared below a
+// space (entity_type_allowed_hierarchy, at any depth) that is a target or is declared above one, never through a type in
+// stop.
+func declaredPath(children map[sqlc.AuthzEntityType][]string, spaces, targets, stop []sqlc.AuthzEntityType) []sqlc.AuthzEntityType {
+	below := map[sqlc.AuthzEntityType]bool{}
+	for next := spaces; len(next) > 0; {
+		var found []sqlc.AuthzEntityType
+		for _, parent := range next {
+			for _, kid := range children[parent] {
+				if t := sqlc.AuthzEntityType(kid); !below[t] {
+					below[t], found = true, append(found, t)
+				}
+			}
+		}
+		next = found
+	}
+	out := slices.DeleteFunc(slices.Clone(targets), func(t sqlc.AuthzEntityType) bool { return !below[t] })
+	for grew := true; grew; {
+		grew = false
+		for parent, kids := range children {
+			if below[parent] && !slices.Contains(out, parent) && !slices.Contains(stop, parent) &&
+				slices.ContainsFunc(kids, func(kid string) bool { return slices.Contains(out, sqlc.AuthzEntityType(kid)) }) {
+				out, grew = append(out, parent), true
+			}
+		}
+	}
+	return out
 }
 
 // indexTypeOptions records what other reads key by a type's options: its reference sources and, with an entitlement

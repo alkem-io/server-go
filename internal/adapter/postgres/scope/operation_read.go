@@ -54,7 +54,7 @@ func (op *operationRead) finish(ctx context.Context, failed bool) error {
 	if op.held.tx == nil {
 		return nil // the only statement used an implicit transaction
 	}
-	defer rollback(ctx, op.held.tx)
+	defer op.held.rollback(ctx)
 	if failed {
 		return nil
 	}

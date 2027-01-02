@@ -44,6 +44,9 @@ func (s *BoundStore) recordNativeMessageChange(ctx context.Context, in nativeRoo
 	case "replace":
 		return s.recordNativeTextChange(ctx, in, *in.target)
 	case "redaction":
+		if _, err := s.q.DeleteNativeRelationsBelow(ctx, []uuid.UUID{*in.target}); err != nil {
+			return err
+		}
 		if in.admission.ReplacementRoot != uuid.Nil {
 			return s.recordNativeTextChange(ctx, in, in.admission.ReplacementRoot)
 		}

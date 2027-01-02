@@ -2,8 +2,6 @@ package app
 
 import "context"
 
-const MaxSubspaces = 200
-
 type BootFields struct {
 	AccountCreate    bool
 	ActorPublic      bool

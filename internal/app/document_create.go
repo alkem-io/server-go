@@ -318,15 +318,20 @@ func stageDocumentBlueprint(ctx context.Context, tx Transaction, in CreateDocume
 	return true, nil
 }
 
+// scheduleDocumentPreview offers the initial preview once the creation commits. The offer outlives the request and does not
+// hold its response (as the offer after a preview-settings change does, document_update.go): a request cancelled right after
+// the commit must not lose the preview, which only the next save of the content draws again.
 func (s *DocumentService) scheduleDocumentPreview(creation DocumentCreationRepository, id uuid.UUID, engine string, hasContent bool) {
 	if engine == engineWOPI && s.Preview != nil {
-		creation.AfterCommit(func(ctx context.Context) { s.Preview(context.WithoutCancel(ctx), id) })
+		creation.AfterCommit(func(ctx context.Context) { s.offer(ctx, func(offer context.Context) { s.Preview(offer, id) }) })
 	}
 	if engine == engineYjs && hasContent && s.CollabContent != nil {
 		creation.AfterCommit(func(ctx context.Context) {
-			if err := s.CollabContent.PublishMissingPreview(context.WithoutCancel(ctx), id); err != nil {
-				RequestLogger(ctx).Error("publish initial collaboration preview", zap.Stringer("document_id", id), zap.Error(err))
-			}
+			s.offer(ctx, func(offer context.Context) {
+				if err := s.CollabContent.PublishMissingPreview(offer, id); err != nil {
+					RequestLogger(offer).Error("publish initial collaboration preview", zap.Stringer("document_id", id), zap.Error(err))
+				}
+			})
 		})
 	}
 }

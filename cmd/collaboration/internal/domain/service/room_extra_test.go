@@ -115,7 +115,7 @@ func TestHeartbeatRoundTripsToSenderWithoutMutatingTheDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode heartbeat fixture: %v", err)
 	}
-	client.session.Forward(heartbeat)
+	client.session.Forward(context.Background(), heartbeat)
 
 	waitFor(t, "heartbeat echo", func() bool {
 		client.mu.Lock()
@@ -144,17 +144,12 @@ func TestHeartbeatRoundTripsToSenderWithoutMutatingTheDocument(t *testing.T) {
 	}
 }
 
-// TestHeartbeatBypassesTheRoomQueueAndUpdateRateBudget keeps transport liveness
-// independent of the shared document-command queue and its update-rate budget.
-func TestHeartbeatBypassesTheRoomQueueAndUpdateRateBudget(t *testing.T) {
+// TestHeartbeatBypassesTheRoomQueue keeps transport liveness independent of the
+// shared document-command queue, and echoes every heartbeat whatever its size.
+func TestHeartbeatBypassesTheRoomQueue(t *testing.T) {
 	room := newBareRoom(t)
 	client := &captureConn{}
-	room.members[1] = roomMember{
-		id:     1,
-		conn:   client,
-		mode:   model.ModeCollaborator,
-		bucket: newTokenBucket(1, 1, time.Now),
-	}
+	room.members[1] = roomMember{id: 1, conn: client, mode: model.ModeCollaborator}
 
 	heartbeat, err := hex.DecodeString(heartbeatFixtureHex)
 	if err != nil {
@@ -165,27 +160,17 @@ func TestHeartbeatBypassesTheRoomQueueAndUpdateRateBudget(t *testing.T) {
 	}
 	session := &Session{room: room, id: 1, conn: client}
 	for range 20 {
-		session.Forward(heartbeat)
-	}
-	if _, ok := room.members[1]; !ok {
-		t.Fatal("heartbeat traffic exhausted the update-rate budget")
+		session.Forward(context.Background(), heartbeat)
 	}
 	if got := client.count(); got != 20 {
 		t.Fatalf("heartbeat echoes = %d, want 20 while the room queue is full", got)
 	}
 
-	var oversizedHeartbeat bytes.Buffer
-	protocol.WriteMessage(&oversizedHeartbeat, uint8(model.WireHeartbeat), make([]byte, maxHeartbeatFrameBytes))
-	session.Forward(oversizedHeartbeat.Bytes())
-	if got := client.count(); got != 20 {
-		t.Fatalf("oversized heartbeat was echoed; frame count = %d, want 20", got)
-	}
-
-	var ordinary bytes.Buffer
-	protocol.WriteMessage(&ordinary, 99, nil)
-	room.handleMessage(1, ordinary.Bytes(), false)
-	room.handleMessage(1, ordinary.Bytes(), false)
-	if _, ok := room.members[1]; ok {
-		t.Fatal("ordinary traffic did not consume the same one-token budget")
+	// 1 KiB of nonce, four times the 256 bytes once silently dropped.
+	var large bytes.Buffer
+	protocol.WriteMessage(&large, uint8(model.WireHeartbeat), bytes.Repeat([]byte{7}, 1<<10))
+	session.Forward(context.Background(), large.Bytes())
+	if got := client.count(); got != 21 {
+		t.Fatalf("a 1 KiB heartbeat was not echoed; frame count = %d, want 21", got)
 	}
 }

@@ -12,19 +12,18 @@ import (
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 )
 
-// degradedManager wires a manager over a store that is failing every save, with
-// a threshold high enough that the test stays inside the degraded window and
-// never escalates.
-func degradedManager(t *testing.T, threshold int) (*Manager, *outageStore, *durabilityMetrics) {
+const saveDebounce = 20 * time.Millisecond
+
+// degradedManager wires a manager over a store that is failing every save.
+func degradedManager(t *testing.T) (*Manager, *outageStore, *durabilityMetrics) {
 	t.Helper()
 	store := newOutageStore()
 	metrics := &durabilityMetrics{}
 	open := authopen.New()
 	cfg := RoomConfig{
-		SaveDebounce: 10 * time.Millisecond,
+		SaveDebounce: saveDebounce,
 		IdleTimeout:  10 * time.Second,
 		SendBuffer:   256,
-		Limits:       Limits{FlushFailureThreshold: threshold},
 	}
 	mgr := NewManager(context.Background(), Deps{
 
@@ -43,13 +42,10 @@ func degradedManager(t *testing.T, threshold int) (*Manager, *outageStore, *dura
 //
 // The load-bearing part is the ordering. The degraded state has to be visible on
 // the METRIC surface while everyone is still connected — otherwise the first
-// signal an operator gets is users being kicked off, and by then the decision has
-// already been made for them. Asserting only that the metric was eventually
-// emitted would pass even if it fired at escalation, so each sample records how
+// signal an operator gets is users being kicked off. Each sample records how
 // many disconnects had happened when it was taken.
 func TestDegradedDurabilityKeepsServingAndIsVisibleBeforeAnyDisconnect(t *testing.T) {
-	// Threshold far above what this test drives: escalation is a different test.
-	mgr, store, metrics := degradedManager(t, 50)
+	mgr, store, metrics := degradedManager(t)
 
 	a := newFakeClient(t)
 	a.join(mgr, "degraded", model.ContentTypeMemo)
@@ -76,7 +72,9 @@ func TestDegradedDurabilityKeepsServingAndIsVisibleBeforeAnyDisconnect(t *testin
 		return contains(b.text(), "third ")
 	})
 
-	// 3. Every degraded sample was emitted while everyone was still connected.
+	// 3. No count of failed saves ends the room, and a failed save is retried at the debounce, never backed off: twenty
+	//    failures in a row, then every degraded sample was emitted while everyone was still connected.
+	waitFor(t, "twenty failed saves reported", func() bool { return len(metrics.undurableSamples()) >= 20 })
 	samples := metrics.undurableSamples()
 	if len(samples) == 0 {
 		t.Fatal("no DocumentUndurable metric emitted; the degraded window was invisible")
@@ -98,18 +96,18 @@ func TestDegradedDurabilityKeepsServingAndIsVisibleBeforeAnyDisconnect(t *testin
 
 	// 5. Recovery is announced too. A one-way notification leaves clients
 	//    believing their work is still at risk after the backend comes back
-	//    (both halves).
+	//    (both halves), and the first save after twenty failures lands within a few debounces, not after a backoff.
 	store.recover()
+	recovered := time.Now()
 	a.insertText("fourth ")
 	waitFor(t, "durability restored metric", func() bool { return metrics.restoredCount() > 0 })
 	waitFor(t, "clients told their work is safe again", func() bool {
 		return hasControlKind(a, model.ControlSaved)
 	})
-
-	// Nobody was disconnected across the whole degraded window.
-	if got := metrics.escalations(); len(got) != 0 {
-		t.Fatalf("escalated %d time(s) below the threshold; a transient outage must not tear the room down", len(got))
+	if waited := time.Since(recovered); waited >= 16*saveDebounce {
+		t.Fatalf("the save after recovery took %s, want about one debounce (%s)", waited, saveDebounce)
 	}
+
 	if _, err := store.LoadCheckpoint(context.Background(), "degraded"); err != nil {
 		t.Fatalf("after recovery the document should be durable again: %v", err)
 	}

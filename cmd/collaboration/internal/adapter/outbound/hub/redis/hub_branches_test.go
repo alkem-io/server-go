@@ -157,22 +157,22 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 	}
 }
 
-// TestOversizeIdentifiersAreTruncatedNotCorrupted covers the length caps. The
-// prefixes are uint32, so an identifier longer than the cap must be truncated
-// deliberately rather than silently wrapping the length and producing a frame
-// whose declared size does not match its contents.
-func TestOversizeIdentifiersAreTruncatedNotCorrupted(t *testing.T) {
-	huge := strings.Repeat("x", maxIDLen+100)
-	frame := encode(huge, backend.SourceID(huge), []byte("body"))
+// TestLongIdentifiersRoundTripWhole: identifiers are never truncated. A
+// 70,000-byte id, above the 65,536 bytes the frame once cut ids to, decodes back
+// byte for byte, and the payload after it is intact.
+func TestLongIdentifiersRoundTripWhole(t *testing.T) {
+	instanceID := strings.Repeat("i", 70_000)
+	sourceID := strings.Repeat("s", 70_000)
+	frame := encode(instanceID, backend.SourceID(sourceID), []byte("body"))
 	instance, source, payload, ok := decode(frame)
 	if !ok {
-		t.Fatal("a frame with oversize identifiers must still decode")
+		t.Fatal("a frame with long identifiers must decode")
 	}
-	if len(instance) != maxIDLen || len(source) != maxIDLen {
-		t.Fatalf("identifiers were not truncated to the cap: instance=%d source=%d", len(instance), len(source))
+	if instance != instanceID || string(source) != sourceID {
+		t.Fatalf("identifiers changed in the round trip: instance=%d source=%d bytes", len(instance), len(source))
 	}
 	if string(payload) != "body" {
-		t.Fatalf("payload corrupted by truncation: %q", payload)
+		t.Fatalf("payload corrupted: %q", payload)
 	}
 }
 

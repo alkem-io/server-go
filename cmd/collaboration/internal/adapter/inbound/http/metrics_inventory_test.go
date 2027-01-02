@@ -26,14 +26,12 @@ var preRebuildSignals = []string{
 
 // durabilitySignals are the signals the rebuild ADDED. Their obligation
 // is the mirror of the frozen set's: that one must not shrink, these must exist
-// at all. The degraded and escalated states must be visible as
+// at all. The degraded state must be visible as
 // METRICS rather than only as log lines, because an operator alerts on metrics
 // and reads logs afterwards.
 var durabilitySignals = []string{
 	"collaboration_undurable_flush_failures",
 	"collaboration_undurable_seconds",
-	"collaboration_durability_escalations_total",
-	"collaboration_escalation_undurable_seconds",
 }
 
 // The persistence layer was rebuilt onto a different contract and four adapters
@@ -66,7 +64,7 @@ func TestNoPersistenceSignalWasLostInTheRebuild(t *testing.T) {
 	}
 	for _, name := range durabilitySignals {
 		if !exported[name] {
-			t.Errorf("durability metric %q is not exported; the degraded/escalated state must be visible as a METRIC, not only in logs", name)
+			t.Errorf("durability metric %q is not exported; the degraded state must be visible as a METRIC, not only in logs", name)
 		}
 	}
 }
@@ -97,8 +95,6 @@ func TestEveryMetricsHookMovesItsSeries(t *testing.T) {
 		{"SnapshotFailed", "collaboration_snapshots_total", m.SnapshotFailed},
 		{"DocumentUndurable", "collaboration_undurable_flush_failures", func() { m.DocumentUndurable("doc-inv", 3, time.Second) }},
 		{"DocumentUndurable", "collaboration_undurable_seconds", func() { m.DocumentUndurable("doc-inv", 4, 5*time.Second) }},
-		{"DocumentEscalated", "collaboration_durability_escalations_total", func() { m.DocumentEscalated("doc-inv", time.Second) }},
-		{"DocumentEscalated", "collaboration_escalation_undurable_seconds", func() { m.DocumentEscalated("doc-inv", 2*time.Second) }},
 		{"FanoutFailed", "collaboration_fanout_total", m.FanoutFailed},
 		{"FanoutPublished", "collaboration_fanout_lag_seconds", func() { m.FanoutPublished(3 * time.Millisecond) }},
 		{"ContributingActors", "collaboration_contributing_actors_per_window", func() { m.ContributingActors(4) }},
@@ -187,7 +183,6 @@ func exerciseEveryMetricsHook() {
 	m.SnapshotFailed()
 	m.DocumentUndurable("doc-inv", 1, time.Second)
 	m.DocumentDurabilityRestored("doc-inv")
-	m.DocumentEscalated("doc-inv", 2*time.Second)
 	m.FanoutPublished(3 * time.Millisecond)
 	m.FanoutFailed()
 	m.ContributingActors(4)

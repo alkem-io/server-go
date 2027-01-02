@@ -204,6 +204,8 @@ An organization's admins and owners hold `PLATFORM_SUPPORT_ORG_MEMBERSHIP` throu
 
 Reads: `members(resource, ...)` pages the holders, `rolePolicies(resource)` returns the limits and current holder counts per role and actor type, and `candidates(resource, role, entry)` lists the actors a role could be given to directly (`DIRECT`) or invited to (`INVITE`).
 
+`members` checks a holder's `READ_META` only for the holders its page needs: in name order after the cursor, first `first`+1 holders, then twice as many as the span before, until the page is full or no holders are left. Each span is one statement. A holder's name is in its profile, not in its credential, so a round reads the credential keys of the holders after the cursor and keeps the first span by name. Rules, verdicts and faces are read for that span only. A holder whose face the caller may not read never takes a slot. Its `totalCount` checks every holder in a statement of its own, which runs only when the request selects `totalCount`. `candidates(entry: DIRECT)` reads its sources' keys the same way and checks eligibility for one span of the page size at a time.
+
 #### Organization role-limit errors
 
 Read the GraphQL error code from `extensions.code`. Each refusal also returns the lowercase role name in `extensions.role` and the numeric holder limit in `extensions.limit`. The table shows the default limits.
@@ -229,7 +231,7 @@ A request stores the roles it is for (the entry role first), a welcome message o
 
 `respondToRequest(id, event)` runs one transition. It is decided by the transition's own privilege on the request; a caller who can read the request but lacks it gets "forbidden", anyone else "not found". On an organization, an actor cannot approve its own application or cancel its own invitation; rejecting or withdrawing its own application stays possible. When a request leaves its open states, the credentials granted through it (the invitee role) are removed.
 
-`requests(resource | actor, state)` pages requests newest first. Keyed by resource it needs `READ` on the resource; keyed by actor it needs `PLATFORM_USERS_ADMIN` on the platform. Each request listed also needs its own `READ` and `READ_META` on its resource. Without `state`, archived and cancelled requests are omitted from the page and the total; an explicit `state` selects that state. Offers are not listed here.
+`requests(resource | actor, state)` pages requests newest first. Keyed by resource it needs `READ` on the resource; keyed by actor it needs `PLATFORM_USERS_ADMIN` on the platform. Each request listed also needs its own `READ` and `READ_META` on its resource. Without `state`, archived and cancelled requests are omitted from the page and the total; an explicit `state` selects that state. Offers are not listed here. Each request's `READ` and its resource's `READ_META` are checked in doubling spans, newest first, only for the requests the page needs. A resource's requests are read from its newest-first index starting at the cursor, and the read stops at the span. An actor's requests keep their creation time in another table, so their round reads the actor's request keys after the cursor. The total checks every request in a statement of its own and runs only when `totalCount` is selected.
 
 `Viewer.pendingInvitations` and `Viewer.pendingApplications` list the caller's open requests: its own, those addressed to a user or organization whose account the caller administers, and those addressed to the virtual contributors such an account hosts.
 
@@ -392,13 +394,13 @@ Each admin list and administration-console section has its own privilege on the 
 | Innovation packs, hubs | `library` with the platform as scope | `PLATFORM_LIST_INNOVATION_PACKS`, `PLATFORM_LIST_INNOVATION_HUBS` | `PLATFORM_CONTENT_FULL_ACCESS`, `PLATFORM_SUPPORT_LISTS_READ` |
 | Spaces (exact total of the top-level list) | `spaces` | `PLATFORM_LIST_SPACES` | `PLATFORM_CONTENT_FULL_ACCESS`, `PLATFORM_LICENSING_LISTS_READ` |
 
-The console sections are `PLATFORM_SECTION_SPACES`, `PLATFORM_SECTION_USERS`, `PLATFORM_SECTION_ORGANIZATIONS`, `PLATFORM_SECTION_AUTHORIZATION`, `PLATFORM_SECTION_AUTHORIZATION_POLICIES` and `PLATFORM_SECTION_TRANSFER`. Each is implied by the privileges of the roles that work there, except `PLATFORM_SECTION_TRANSFER`, which `resource-admin` is granted directly (`db/seed/rules/grant_rule.tsv`). The users list returns an email only where the caller holds `READ_USER_PII` on that user, and an email filter needs it on every user the other filters cover.
+The console sections are `PLATFORM_SECTION_SPACES`, `PLATFORM_SECTION_USERS`, `PLATFORM_SECTION_ORGANIZATIONS`, `PLATFORM_SECTION_AUTHORIZATION`, `PLATFORM_SECTION_AUTHORIZATION_POLICIES` and `PLATFORM_SECTION_TRANSFER`. Each is implied by the privileges of the roles that work there, except `PLATFORM_SECTION_TRANSFER`, which `resource-admin` is granted directly (`db/seed/rules/grant_rule.tsv`). The users list returns an email only where the caller holds `READ_USER_PII` on that user, and an email filter keeps a user matched only by address only where the caller holds it on that user (the admin listing row below).
 
 Administrative operations and the privilege each one checks:
 
 | Operation | Privilege |
 |---|---|
-| `actors(filter)` admin listing | The listed type's `admin_list_privilege` (above), or, with a `platformRole` filter, only the role's holders-read privilege |
+| `actors(filter)` admin listing | The listed type's `admin_list_privilege` (`PLATFORM_LIST_USERS`, `PLATFORM_LIST_ORGANIZATIONS`, `PLATFORM_LIST_VIRTUAL_CONTRIBUTORS`), or, with a `platformRole` filter, only the role's holders-read privilege (`PLATFORM_ROLE_HOLDERS_READ`, `FEATURE_ROLE_HOLDERS_READ` for a feature role); an `email` or `nameOrEmail` term adds no privilege of its own: names match for every admitted caller, and a user matched only by address is kept only where the caller holds `READ_USER_PII` on that user, as is a row's shown email |
 | `actors(filter)` ordinary directory | `READ_USERS` on the platform; a virtual contributor under a discovery scope other than public is listed only to a viewer who may update it (a direct link, or the host's own organization for anyone outside that account); an organization that `terms` meets only in its contact email, domain or website is listed only to a viewer who holds that field's declared read privilege on it (`READ_ORGANIZATION_DETAILS`) |
 | `requests(actor: "<user id>")` | `PLATFORM_USERS_ADMIN` |
 | `identities(...)`, `adminChangeEmail`, `ops("delete-identity")` | `PLATFORM_USERS_ADMIN` |
@@ -409,6 +411,8 @@ Administrative operations and the privilege each one checks:
 | `upsertPlan`, `deletePlan`; `assignPlan`, `revokePlan` | `CREATE`, `UPDATE` or `DELETE` on the licensing node; `GRANT` on it |
 | `mintApiKey` for another actor | `ACTOR_API_KEY_MINT` on that actor |
 | `auditEntries(...)` | `PLATFORM_AUDIT_READ` |
+
+The admin listing reads each listed kind in page order (by handle, or by creation time with oldest first) from the cursor through that kind's index, and stops at the span. It then applies the row filters to those rows. One evaluator call answers the admission and the span's address matches. The `canAcceptTransfer` filter checks `TRANSFER_RESOURCE_ACCEPT` only on the accounts of the span's matches, in the same doubling spans as `members`, and `READ_USER_PII` is asked only for the rows the page still needs. Its `totalCount` checks every match's account in a statement of its own and runs only when selected. The ordinary directory (`actors(filter: {types})`) and `mentionCandidates` read each kind in creation order from the cursor through the kind's own index, stopping at the span. A mention prefix or a private community's members are found first and their keys are read after the cursor. `actors(filter: {ids})` faces a batch that fits its page at once; a larger batch is ordered by creation time and faced in those spans, so an actor whose face the caller may not read never takes a slot.
 
 Promotion is a boolean fact named `promote` on a space, an innovation pack or a virtual contributor (`PromotionService` in `internal/app/promotion.go`). Discovery listings show promoted items first. Every successful `setPromotion` call writes an audit entry, including a call that sets the value it already had. The `promote` field reads as null for a caller without the privilege.
 

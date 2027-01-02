@@ -278,7 +278,7 @@ func newEvalCollaboration(t *testing.T, pool *pgxpool.Pool, coreURL string) *App
 	cfg.DB = coreconfig.DB{URL: dbURL.String(), TransactionTimeout: 10 * time.Second}
 	cfg.NATSURL = coreconfig.IntegrationNATSURL()
 	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
-	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: coreURL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
+	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: coreURL}
 	// the room logs through the test, so a failed run shows what the room did (#262)
 	collab, err := New(t.Context(), cfg, zaptest.NewLogger(t))
 	require.NoError(t, err)

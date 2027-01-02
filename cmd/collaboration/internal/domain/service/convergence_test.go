@@ -107,7 +107,7 @@ func TestAwarenessFanOutAndNotPersisted(t *testing.T) {
 	a.setAwareness(ycrdt.MakeObject("cursor", "10:4", "user", "alice"))
 
 	// An ephemeral cursor/emoji event — fanned out, never applied to the doc.
-	a.session.Forward(encodeEphemeral([]byte(`{"type":"EMOJI_REACTION","emoji":"party"}`)))
+	a.session.Forward(context.Background(), encodeEphemeral([]byte(`{"type":"EMOJI_REACTION","emoji":"party"}`)))
 
 	// B receives the awareness state.
 	waitFor(t, "awareness fan-out", func() bool {

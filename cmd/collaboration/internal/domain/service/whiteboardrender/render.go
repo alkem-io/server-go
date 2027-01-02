@@ -148,7 +148,7 @@ func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, eng
 		width, height, x, y, viewportWidth, viewportHeight, p.svg.String(), cropEnd)
 	rendered, err := engine.SVGToPNG(svg, aster.WithContext(ctx))
 	if errors.Is(err, aster.ErrLimit) {
-		return nil, logging.Diagnostic("whiteboard raster exceeds memory bounds").Wrap(errors.Join(ErrInvalidScene, err))
+		return nil, logging.Diagnostic(fmt.Sprintf("whiteboard raster exceeds renderMemory %d bytes", renderMemory)).Wrap(errors.Join(ErrInvalidScene, err))
 	}
 	return rendered, logging.Diagnostic("rasterize whiteboard SVG").Wrap(err)
 }
@@ -235,7 +235,8 @@ func (p *paintBuffer) Truncate(n int) { p.data = p.data[:n] }
 
 func (p *paintBuffer) require(n float64) {
 	if n > float64(paintCapacity-p.Len()) {
-		panic(logging.Diagnostic("saved whiteboard exceeds paint bound"))
+		panic(logging.Diagnostic(fmt.Sprintf("saved whiteboard exceeds paint bound: %d bytes built and %.0f more needed, paintCapacity %d",
+			p.Len(), n, paintCapacity)))
 	}
 }
 
@@ -373,8 +374,12 @@ func (a *assetImages) get(ctx context.Context, id string) (preparedAsset, error)
 		return cached, cached.err
 	}
 	mime, raw, err := a.load(ctx, locator, a.needs[locator], maxSourceBytes)
-	if err == nil && (len(raw) == 0 || len(raw) > maxSourceBytes) {
-		err = logging.Diagnostic("whiteboard asset is empty or exceeds the stored byte limit").Annotate(ErrInvalidScene)
+	if err == nil && len(raw) == 0 {
+		err = logging.Diagnostic(fmt.Sprintf("whiteboard asset %s is empty", id)).Annotate(ErrInvalidScene)
+	}
+	if err == nil && len(raw) > maxSourceBytes {
+		err = logging.Diagnostic(fmt.Sprintf("whiteboard asset %s of %d bytes exceeds maxSourceBytes %d",
+			id, len(raw), maxSourceBytes)).Annotate(ErrInvalidScene)
 	}
 	if err != nil {
 		if errors.Is(err, ErrInvalidScene) { // unreadable for every placement of the locator; cancellation and transport errors are not kept
@@ -384,7 +389,8 @@ func (a *assetImages) get(ctx context.Context, id string) (preparedAsset, error)
 	}
 	data, size, err := normalizeAsset(ctx, a.engine, mime, raw)
 	if err == nil && len(data) > maxPreparedBytes-a.bytes {
-		err = logging.Diagnostic("prepared whiteboard images exceed the render memory bound").Annotate(ErrInvalidScene)
+		err = logging.Diagnostic(fmt.Sprintf("whiteboard asset %s: prepared images would take %d bytes, over maxPreparedBytes %d",
+			id, a.bytes+len(data), maxPreparedBytes)).Annotate(ErrInvalidScene)
 	}
 	result := preparedAsset{size: size, vector: mime == "image/svg+xml", err: err}
 	if err == nil {
@@ -435,8 +441,12 @@ func normalizeRaster(ctx context.Context, mime string, raw []byte, maxPixels, fi
 	if err != nil {
 		return nil, image.Point{}, logging.Diagnostic("decode stored image header").Wrap(errors.Join(ErrInvalidScene, err))
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxPixels/cfg.Height {
-		return nil, image.Point{}, logging.Diagnostic("stored image has no pixels or more than its decode bound").Annotate(ErrInvalidScene)
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, image.Point{}, logging.Diagnostic(fmt.Sprintf("stored image header has a %dx%d size", cfg.Width, cfg.Height)).Annotate(ErrInvalidScene)
+	}
+	if cfg.Width > maxPixels/cfg.Height {
+		return nil, image.Point{}, logging.Diagnostic(fmt.Sprintf("stored image of %dx%d pixels exceeds its decode bound of %d pixels",
+			cfg.Width, cfg.Height, maxPixels)).Annotate(ErrInvalidScene)
 	}
 	var decoded image.Image
 	if mime == "image/avif" {

@@ -683,7 +683,7 @@ func directGrantable(res MembershipResource, target InviteTarget, rule InviteRul
 
 // Candidates is candidates(entry: INVITE): by name, the actors an invitation to the role would be SENT to and that cannot be granted
 // it directly (INVITE uses invite admission and excludes directly grantable actors), each
-// listed only with a visible face; filtering precedes the page and its cursor.
+// listed only with a visible face; each CollectPage round filters its span of the directory before the page and its cursor.
 func (s *MembershipService) Candidates(ctx context.Context, input MembershipListInput, first int, after *string) (*MembershipList, error) {
 	if input.Role == nil || *input.Role == "" {
 		return nil, domain.ErrInvalid
@@ -701,36 +701,34 @@ func (s *MembershipService) Candidates(ctx context.Context, input MembershipList
 	if err != nil {
 		return nil, err
 	}
-	if input, err = membershipListCursor(input, first, pageMax, after); err != nil {
+	if input, err = membershipListCursor(input, &first, membershipInvitesPageLimit, after); err != nil {
 		return nil, err
 	}
-	page := &MembershipList{Members: []MembershipMember{}, Headers: map[uuid.UUID]*NodeHeader{}, HasPrevious: after != nil}
+	page := &MembershipList{Headers: map[uuid.UUID]*NodeHeader{}, HasPrevious: after != nil}
 	actor := ActorFrom(ctx)
-	for len(page.Members) <= first {
-		chunk, err := s.Repository.InviteCandidates(ctx, res, role, input, input.First+1)
-		if err != nil {
-			return nil, err
+	page.Members, page.HasNext, err = CollectPage(ctx, first, func(ctx context.Context, span int) (read RoundRead[MembershipMember], err error) {
+		chunk, err := s.Repository.InviteCandidates(ctx, res, role, input, int32(span)) //nolint:gosec // spans start at the clamped page size
+		if err != nil || len(chunk.Members) == 0 {
+			return read, err
 		}
 		faces, err := s.Boot.Faces(ctx, inviteAdmitted(chunk, res, role, roles, parentInvite, selfInvite, actor), nil, input.Selection)
 		if err != nil {
-			return nil, err
+			return read, err
 		}
 		for _, member := range chunk.Members {
-			if header := faces.Actor(member.ActorID); header.Has("READ_META") && len(page.Members) <= first {
+			if header := faces.Actor(member.ActorID); header.Has("READ_META") {
 				face := *header
 				face.Privileges, face.Details.Actor = []string{"READ_META"}, nil
-				page.Members, page.Headers[member.ActorID] = append(page.Members, member), &face
+				read.Rows, page.Headers[member.ActorID] = append(read.Rows, member), &face
 			}
 		}
-		if len(chunk.Members) <= first {
-			break
-		}
+		read.Read = len(chunk.Members)
 		last := chunk.Members[len(chunk.Members)-1]
 		input.AfterUnpromoted, input.AfterName, input.AfterID = &last.Unpromoted, &last.DisplayName, &last.ActorID
-	}
-	page.HasNext = len(page.Members) > first
-	if page.HasNext {
-		page.Members = page.Members[:first]
+		return read, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return page, nil
 }

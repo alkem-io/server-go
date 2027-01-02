@@ -6,8 +6,6 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
-
-	"github.com/alkem-io/server-go/internal/domain"
 )
 
 // Meta is an entity's ReadMeta: its obligatory profile (displayName,
@@ -98,11 +96,8 @@ func (s *SubtreeService) ReadMeta(ctx context.Context, ids []uuid.UUID, fields [
 	if len(ids) == 0 {
 		return map[uuid.UUID]*Meta{}, nil
 	}
-	if len(ids) > SpacesPageSize {
-		return nil, domain.ErrInvalid
-	}
 	about := append([]string{"about"}, fields...)
-	page, err := s.Page(ctx, SubtreeQuery{MetaOnly: true, IDs: ids, Actors: ids, Selection: SpaceSelection{Fields: about, ActorFields: about, Facets: filters, ActorFacets: filters, Can: []string{}}}, len(ids), nil)
+	page, err := s.Page(ctx, SubtreeQuery{MetaOnly: true, IDs: ids, Actors: ids, Selection: SpaceSelection{Fields: about, ActorFields: about, Facets: filters, ActorFacets: filters, Can: []string{}}}, len(ids), len(ids), nil)
 	if err != nil || page == nil {
 		return nil, err
 	}

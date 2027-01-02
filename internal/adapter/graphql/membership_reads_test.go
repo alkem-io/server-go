@@ -3,6 +3,7 @@ package graphql_test
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -131,8 +132,13 @@ func TestMembersPage500OverHTTP(t *testing.T) {
 	none := ask(t, f.eco1Admin, page, map[string]any{"space": space, "first": 500, "terms": "no-member-has-this-name"})
 	require.Empty(t, none.Data.Members.Edges)
 	require.Equal(t, 0, *none.Data.Members.TotalCount)
-	for _, size := range []int{501, 0} {
-		require.Equal(t, "VALIDATION", ask(t, f.eco1Admin, page, map[string]any{"space": space, "first": size}).Errors[0].Extensions.Code)
+	require.Equal(t, "VALIDATION", ask(t, f.eco1Admin, page, map[string]any{"space": space, "first": 0}).Errors[0].Extensions.Code)
+	for _, size := range []int{501, 1000, math.MaxInt32} {
+		above := ask(t, f.eco1Admin, page, map[string]any{"space": space, "first": size})
+		require.Empty(t, above.Errors, "a page size above the maximum is never refused")
+		require.Len(t, above.Data.Members.Edges, 500, "it is served as a full page of 500")
+		require.True(t, above.Data.Members.PageInfo.HasNextPage)
+		require.Equal(t, first.Data.Members.PageInfo.EndCursor, above.Data.Members.PageInfo.EndCursor)
 	}
 	defaulted := ask(t, f.eco1Admin, page, map[string]any{"space": space})
 	require.Len(t, defaulted.Data.Members.Edges, 500, "first omitted takes the default 500")

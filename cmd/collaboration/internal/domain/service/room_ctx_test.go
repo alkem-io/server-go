@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/antst/go-yjs/backend/hub"
 	"github.com/antst/go-yjs/backend/persistence"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	persistinprocess "github.com/alkem-io/server-go/cmd/collaboration/internal/adapter/outbound/persistence/inprocess"
 
@@ -66,7 +68,6 @@ func TestBackendCallIsTimeoutBounded(t *testing.T) {
 	bc := &blockingHub{}
 	cfg := fastConfig()
 	cfg.BackendTimeout = 50 * time.Millisecond
-	cfg.Limits.UpdateRatePerSec = 0
 	deps := newTestDeps()
 	deps.Hub = bc
 	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
@@ -86,13 +87,30 @@ func TestBackendCallIsTimeoutBounded(t *testing.T) {
 	})
 }
 
+// A peer publish the backend call limit ends is logged naming the operation, the limit, its value and the elapsed time.
+func TestPeerPublishAtTheBackendLimitNamesIt(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	deps := newTestDeps()
+	deps.Hub = &blockingHub{}
+	r := &Room{ctx: t.Context(), id: "limit-named", cfg: RoomConfig{BackendTimeout: 50 * time.Millisecond}, deps: deps.Deps,
+		logger: zap.New(core), metrics: NopMetrics{}}
+	r.publishToPeers([]byte{1}, false)
+	entries := logs.FilterMessage("cluster fan-out publish failed").All()
+	if len(entries) != 1 {
+		t.Fatalf("got %d publish failure logs, want 1", len(entries))
+	}
+	if got, _ := entries[0].ContextMap()["error"].(string); !strings.HasPrefix(got, "room peer publish stopped at the backend call limit of 50ms after ") {
+		t.Fatalf("the log must name the operation, the limit, its value and the elapsed time; got %q", got)
+	}
+}
+
 // TestOpCtxDefaultsAndNilParent asserts opCtx is robust: it falls back to the
 // default timeout when BackendTimeout is unset, and roots at Background when the
 // room context is nil (a bare Room built directly in a test), never panicking.
 func TestOpCtxDefaultsAndNilParent(t *testing.T) {
 	// Bare room (no newRoom): r.ctx is nil, cfg.BackendTimeout is 0.
 	r := &Room{ctx: t.Context()}
-	ctx, cancel := r.opCtx()
+	ctx, cancel := r.opCtx(r.ctx, "test")
 	defer cancel()
 	if ctx == nil {
 		t.Fatal("opCtx returned a nil context")
@@ -108,7 +126,7 @@ func TestOpCtxDefaultsAndNilParent(t *testing.T) {
 
 	// With an explicit (short) BackendTimeout, opCtx honors it.
 	r2 := &Room{ctx: t.Context(), cfg: RoomConfig{BackendTimeout: 5 * time.Millisecond}}
-	ctx2, cancel2 := r2.opCtx()
+	ctx2, cancel2 := r2.opCtx(r2.ctx, "test")
 	defer cancel2()
 	dl2, ok2 := ctx2.Deadline()
 	if !ok2 || time.Until(dl2) > time.Second {
@@ -126,7 +144,6 @@ func TestHungBackendDoesNotWedgeRoomRelease(t *testing.T) {
 	cfg := fastConfig()
 	cfg.BackendTimeout = 50 * time.Millisecond
 	cfg.IdleTimeout = 10 * time.Millisecond
-	cfg.Limits.UpdateRatePerSec = 0
 	deps := newTestDeps()
 	deps.Hub = bc
 	mgr := NewManager(context.Background(), deps.Deps, cfg, nil, nil)
@@ -255,6 +272,9 @@ func TestRestoreIsBoundedWithoutAnyCallerDeadline(t *testing.T) {
 		}
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("the restore must end on the room's own deadline; got %v", err)
+		}
+		if !strings.HasPrefix(err.Error(), "room restore stopped at the backend call limit of 150ms after ") {
+			t.Fatalf("the error must name the operation, the limit, its value and the elapsed time; got %v", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("restore never returned: with a deadline-free open context, only the room's own bound can stop a wedged store")

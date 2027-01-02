@@ -11,13 +11,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/alkem-io/server-go/internal/config"
 )
-
-// writeTimeout bounds how long one hung call holds the reporting consumer; nothing else waits on it.
-var writeTimeout = 10 * time.Second
 
 type writer struct {
 	base, key string
@@ -46,10 +42,9 @@ func (r refusal) Error() string {
 	return fmt.Sprintf("elasticsearch refused the write: %d %s", r.status, r.kind)
 }
 
-// create writes one document create-only: 201 is written, 409 was written before.
+// create writes one document create-only: 201 is written, 409 was written before. It lasts as long as the consumer's
+// context allows.
 func (w *writer) create(ctx context.Context, key string, body []byte) error {
-	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
-	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPut, w.base+url.PathEscape(key), bytes.NewReader(body))
 	if err != nil {
 		return err

@@ -132,9 +132,9 @@ func TestAccessConsumerRetriesItsStartRecheckUntilItSucceeds(t *testing.T) {
 	<-done
 }
 
-// Closing the broker waits until the server has read what the client sent, the last acknowledgements included: the flush
-// is a second PING on the wire, after the one that opened the connection.
-func TestAccessConsumerFlushesItsBrokerOnClose(t *testing.T) {
+// Shutdown closes the broker connection under the shutdown context alone, which has no deadline: the connection ends and
+// the close logs no failure.
+func TestAccessConsumerClosesItsBrokerOnShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	target, err := url.Parse(config.IntegrationNATSURL())
@@ -164,7 +164,7 @@ func TestAccessConsumerFlushesItsBrokerOnClose(t *testing.T) {
 		cancel()
 		return nil
 	})
-	require.NoError(t, <-relayed)
-	require.Equal(t, 2, bytes.Count(sent.Bytes(), []byte("PING\r\n")), "one round trip to connect and one to flush before the close")
+	require.NoError(t, <-relayed, "the client closed its connection")
+	require.Positive(t, bytes.Count(sent.Bytes(), []byte("PING\r\n")), "the consumer had connected through the relay")
 	require.Empty(t, logs.FilterMessage("close NATS").All())
 }

@@ -20,7 +20,6 @@ import (
 )
 
 const outboxPollInterval = time.Second
-const outboxBatchTimeout = 5 * time.Second
 const outboxStartupMaxBackoff = 30 * time.Second
 
 type coreOutbox struct {
@@ -42,9 +41,7 @@ func connectBroker(ctx context.Context, url string, logger *zap.Logger) (*natsad
 		return nil, nil, logging.Diagnostic("start NATS broker").Wrap(err)
 	}
 	return broker, func() {
-		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxBatchTimeout)
-		defer cancel()
-		warnOnCloseError(logger, "outbox broker close failed", broker.Close(shutdown))
+		warnOnCloseError(logger, "outbox broker close failed", broker.Close(context.WithoutCancel(ctx)))
 	}, nil
 }
 
@@ -68,9 +65,9 @@ func serveWithOutbox(ctx context.Context, store app.RelayStore, outbox coreOutbo
 				return broker.Consumer(attempt, capability, bindings, nil, outbox.deadLetters, outbox.backoff,
 					natsadapter.ConsumerOptions{Coalescing: &natsadapter.Coalescing{Keys: search.Keys, Reconcile: outbox.search.Reconcile, Window: 250 * time.Millisecond}})
 			case search.ReindexCapability:
-				// A full pass has to finish its database and index pages before the broker redelivers.
+				// A full pass reports progress while it runs, so the broker does not hand it to a second instance.
 				return broker.Consumer(attempt, capability, bindings, outbox.handlers[bindings[0].Handler], outbox.deadLetters,
-					outbox.backoff, natsadapter.ConsumerOptions{AckWait: 30 * time.Minute})
+					outbox.backoff, natsadapter.ConsumerOptions{Heartbeat: true})
 			default:
 				return broker.Consumer(attempt, capability, bindings, outbox.handlers[bindings[0].Handler], outbox.deadLetters, outbox.backoff)
 			}
@@ -123,9 +120,7 @@ func outboxRunError(ctx context.Context, err error) error {
 func retryBrokerStartup[T any](ctx context.Context, operation string, logger *zap.Logger, run func(context.Context) (T, error)) (T, error) {
 	var zero T
 	for delay := time.Second; ctx.Err() == nil; delay = min(delay*2, outboxStartupMaxBackoff) {
-		attempt, cancel := context.WithTimeout(ctx, outboxBatchTimeout)
-		result, err := run(attempt)
-		cancel()
+		result, err := run(ctx)
 		if err == nil {
 			return result, nil
 		}
@@ -165,9 +160,7 @@ func runOutboxRelay(ctx context.Context, relay *app.RelayService, logger *zap.Lo
 	ticker := time.NewTicker(outboxPollInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		batch, cancel := context.WithTimeout(ctx, outboxBatchTimeout)
-		_, err := relay.Run(batch)
-		cancel()
+		_, err := relay.Run(ctx)
 		if err != nil && ctx.Err() == nil {
 			logger.Warn("outbox relay batch failed", zap.Error(err))
 		}

@@ -167,17 +167,18 @@ func curatedItems(header *app.NodeHeader, document app.BootDocument) ([]model.Cu
 	return items, nil
 }
 
-// Subspaces lists the children the reader's faces show, in the listed order, then cuts the list to first.
+// Subspaces lists the children the reader's faces show, in the listed order, then cuts the list to first, at most
+// SubspacesLimit.
 func (r *spaceResolver) Subspaces(_ context.Context, obj *model.Space, first *int) ([]model.Space, error) {
 	limit := 60
 	if first != nil {
 		limit = *first
 	}
-	if limit < 0 || limit > app.MaxSubspaces {
+	if limit < 1 {
 		return nil, domain.ErrInvalid
 	}
 	children := bootSpaceFaces(obj.Document[obj.ID].ChildIDs, obj.Document)
-	return children[:min(limit, len(children))], nil
+	return children[:min(limit, app.SubspacesLimit, len(children))], nil
 }
 
 func bootNode(n *app.NodeHeader, headers map[uuid.UUID]*app.NodeHeader) (model.Node, error) {
@@ -648,8 +649,10 @@ func (r *queryResolver) Library(ctx context.Context, filter model.LibraryFilter,
 	if first != nil {
 		n = *first
 	}
-	query := app.TemplateQuery{Scope: filter.Scope, Kinds: templateKinds(filter.Kinds...), Terms: filter.Terms}
-	page, err := r.Svc.Boot.Templates(ctx, query, &n, after, spaceSelection(graphql.GetOperationContext(ctx), connectionNodes(ctx)...))
+	operation := graphql.GetOperationContext(ctx)
+	query := app.TemplateQuery{Scope: filter.Scope, Kinds: templateKinds(filter.Kinds...), Terms: filter.Terms,
+		Total: selectsField(operation, "totalCount", graphql.GetFieldContext(ctx).Field.Selections)}
+	page, err := r.Svc.Boot.Templates(ctx, query, &n, after, spaceSelection(operation, connectionNodes(ctx)...))
 	if err != nil {
 		return nil, err
 	}

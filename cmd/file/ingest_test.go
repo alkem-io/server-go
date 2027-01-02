@@ -246,7 +246,7 @@ func TestTrustedFileServiceCreateCopyAndReplace(t *testing.T) {
 	require.Equal(t, ticketFile.String(), replay.body["id"])
 	_, err = pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=NULL WHERE entity_id=$1`, owner)
 	require.NoError(t, err)
-	status, _, raw = call(internal, http.MethodPut, ticketPath, "application/octet-stream", strings.NewReader(grown+"% unlimited growth\n"))
+	status, _, raw = call(internal, http.MethodPut, ticketPath, "application/octet-stream", strings.NewReader(grown+"% "+strings.Repeat("g", 33<<20)+"\n")) // unlimited growth, above the removed 32 MiB body limit
 	require.Equal(t, http.StatusOK, status, string(raw))
 
 	file := "/internal/file/" + one.ID.String()
@@ -347,7 +347,6 @@ func TestTrustedFileServiceCreateCopyAndReplace(t *testing.T) {
 func TestTrustedCreateRejectsMalformedMultipart(t *testing.T) {
 	pool := testkitPool(t)
 	bucket := uploadingUser(t, pool)
-	t.Setenv("MAX_UPLOAD_SIZE", "21000")
 	_, internal := startFileContainer(t, pool, t.TempDir())
 	endpoint := internal + "/internal/file"
 	client := h2cClient()
@@ -380,16 +379,17 @@ func TestTrustedCreateRejectsMalformedMultipart(t *testing.T) {
 	}{
 		{name: "missing file", code: 400, message: "missing file part"},
 		{name: "duplicate file", files: 2, data: content, code: 400, message: "duplicate file part"},
-		{name: "bad field size", files: 1, data: content, fields: [][2]string{{"displayName", strings.Repeat("x", 17<<10)}}, code: 400, message: "16 KiB"},
+		// above the removed 16 KiB field and 512-byte display-name limits
+		{name: "long display name", files: 1, data: content, fields: [][2]string{{"displayName", strings.Repeat("x", 20<<10)}}, code: 201, message: `"id"`},
 		{name: "bad maximum", files: 1, data: content, fields: [][2]string{{"maxFileSize", "-1"}}, code: 400, message: "invalid maxFileSize"},
 		{name: "invalid UTF-8", files: 1, data: content, fields: [][2]string{{"displayName", "\xff"}}, code: 400, message: "valid UTF-8"},
 		{name: "invalid name", files: 1, data: content, fields: [][2]string{{"displayName", "./bad.pdf"}}, code: 400, message: "path separators"},
 		{name: "blank name", files: 1, data: content, fields: [][2]string{{"displayName", "    "}}, code: 400, message: "whitespace-only"},
 		{name: "invalid field name", files: 1, data: content, fields: [][2]string{{"café", "x"}}, code: 400, message: "caf_"},
-		{name: "oversized form field within file budget", files: 1, data: strings.Repeat("x", 20000), fields: [][2]string{{"displayName", strings.Repeat("x", 2000)}}, code: 413, message: "file too large"},
 		{name: "invalid raw flag", files: 1, data: content, fields: [][2]string{{"skipImageProcessing", "maybe"}}, code: 400, message: "skipImageProcessing"},
 		{name: "contradictory raw flag", files: 1, data: content, fields: [][2]string{{"skipImageProcessing", "true"}}, contradictRawFlag: true, code: 400, message: "contradicts"},
-		{name: "request body limit", files: 1, data: strings.Repeat("x", 22000), code: 413, message: "file too large"},
+		{name: "a body above the removed 32 MiB limit", files: 1, data: strings.Repeat("a", 33<<20), code: 201, message: `"id"`},
+		{name: "the caller's maximum", files: 1, data: content, fields: [][2]string{{"maxFileSize", "4"}}, code: 413, message: "file too large"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var body bytes.Buffer

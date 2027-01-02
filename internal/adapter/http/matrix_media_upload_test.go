@@ -124,7 +124,7 @@ func newMatrixRawUploadTest(t *testing.T, tc matrixRawUploadCase) *matrixRawUplo
 	}))
 	startCoreH2C(t, server)
 	t.Cleanup(server.Close)
-	core, err := NewFileCoreClient(server.URL, time.Second)
+	core, err := NewFileCoreClient(server.URL)
 	require.NoError(t, err)
 	t.Cleanup(core.Close)
 	verdicts, err := fileverdict.NewCoreVerdictClient(core)

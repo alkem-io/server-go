@@ -101,10 +101,16 @@ func (s *Source) WithSession(ctx context.Context, lockTimeout time.Duration, use
 	if err != nil {
 		return err
 	}
+	// The close outlives a cancelled request so the server still gets its Terminate, for at most the connection's own
+	// DB_TRANSACTION_TIMEOUT (the operator's measured bound); pgconn closes the socket when that ends it.
 	defer func(ctx context.Context) {
-		closeContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		_ = connection.Close(closeContext)
+		ctx = context.WithoutCancel(ctx)
+		if s.bound > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, s.bound)
+			defer cancel()
+		}
+		_ = connection.Close(ctx)
 	}(ctx)
 	return use(ctx, &Session{connection: connection})
 }

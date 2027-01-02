@@ -12,19 +12,17 @@ import (
 //
 //	clean      no unsaved changes
 //	dirty      unsaved changes, flush armed
-//	undurable  flush failing, STILL SERVING
-//	escalated  invalidated, members disconnected, unsaved edits discarded
+//	undurable  flush failing, STILL SERVING, retrying at the save debounce
 //
 // The governing distinction is that a failed flush means NOT YET DURABLE, which
 // is not the same as DIVERGED. The in-memory document remains authoritative and
 // correct, so the session keeps serving and retries; invalidation is reserved for
 // state that has actually moved out from under us. Tearing a healthy session down
-// over one transient backend blip would trade a real outage for a theoretical one.
+// over a backend outage would discard edits the next retry could still save.
 //
-// Escalation exists so the other error does not happen either: edits cannot
-// accumulate unbacked forever. Past a bounded number of consecutive failures the
-// room is torn down WITHOUT a flush — see the teardown matrix — which
-// discards the undurable edits. That loss is accepted, but it is never silent.
+// No count of failures ends the room: it retries for as long as it lives, and
+// every failure is visible as it happens — logged, counted, and told to the
+// collaborators as "not yet saved".
 
 // onFlushSucceeded records a durable save, clearing any undurable state.
 func (r *Room) onFlushSucceeded() {
@@ -47,8 +45,8 @@ func (r *Room) onFlushSucceeded() {
 	// The transition is what the client reads: save-error, then saved.
 }
 
-// onFlushFailed records a failed save and escalates once the configured threshold
-// is crossed. The document stays dirty and keeps serving until then.
+// onFlushFailed records a failed save. The document stays dirty and keeps
+// serving; the run loop retries it at the save debounce.
 func (r *Room) onFlushFailed(err error) {
 	r.flushFailures++
 	if r.undurableSince.IsZero() {
@@ -61,53 +59,21 @@ func (r *Room) onFlushFailed(err error) {
 	// be indistinguishable from "still working".
 	r.failBarriers("the document could not be persisted")
 	r.metrics.SnapshotFailed()
-	// Emitted on EVERY failure, not only at escalation: the degraded window must be
-	// visible before anyone is disconnected, or the first signal an operator gets is
-	// users being kicked off.
+	// Emitted on EVERY failure: the degraded window must be visible for as long as
+	// it lasts, not only once.
 	r.metrics.DocumentUndurable(string(r.id), r.flushFailures, undurable)
 
-	threshold := r.cfg.Limits.FlushFailureThreshold
-	if threshold <= 0 {
-		threshold = defaultFlushFailureThreshold
-	}
-	if r.flushFailures < threshold {
-		r.logger.Warn("flush failed; document is not yet durable, retrying",
-			zap.String("doc", string(r.id)),
-			zap.Int("consecutive", r.flushFailures),
-			zap.Int("threshold", threshold),
-			zap.Duration("undurable_for", undurable),
-			zap.Error(err))
-		// Keep serving. Tell collaborators their recent edits are not yet safe.
-		r.broadcastControl(model.ControlMessage{
-			Kind:   model.ControlSaveError,
-			Reason: model.ReasonNotYetDurable,
-			Error:  "recent edits are not yet saved; retrying",
-		})
-		return
-	}
-	r.escalateUndurable(undurable, err)
-}
-
-// escalateUndurable tears the room down after repeated failures.
-//
-// The unsaved edits are DISCARDED — escalation fires precisely because the store
-// is unreachable, so there is nowhere else to put them, and a secondary storage
-// path would reintroduce the very adapters this feature removed. The
-// loss is accepted; what is forbidden is losing it quietly, so it is counted,
-// logged with the document and how long it had been failing, and reported to
-// collaborators with a reason that says what happened rather than a generic
-// disconnect.
-func (r *Room) escalateUndurable(undurable time.Duration, err error) {
-	r.logger.Error("durability escalation: discarding unsaved edits and closing the room",
+	r.logger.Warn("flush failed; document is not yet durable, retrying",
 		zap.String("doc", string(r.id)),
-		zap.Int("consecutive_failures", r.flushFailures),
+		zap.Int("consecutive", r.flushFailures),
 		zap.Duration("undurable_for", undurable),
 		zap.Error(err))
-	r.metrics.DocumentEscalated(string(r.id), undurable)
-	// Tear down WITHOUT flushing: the whole reason we are here is that the store
-	// will not accept writes, and the teardown matrix forbids persisting a document
-	// whose durability is in doubt.
-	r.teardown(model.NewSessionEnd(model.CodeEditsNotSaved), nil)
+	// Keep serving. Tell collaborators their recent edits are not yet safe.
+	r.broadcastControl(model.ControlMessage{
+		Kind:   model.ControlSaveError,
+		Reason: model.ReasonNotYetDurable,
+		Error:  "recent edits are not yet saved; retrying",
+	})
 }
 
 // undurableFor reports how long the document has been failing to persist.

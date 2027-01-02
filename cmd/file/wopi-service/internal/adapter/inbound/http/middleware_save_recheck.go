@@ -59,7 +59,7 @@ func (a TokenIssueAuth) CheckPrivilege(ctx context.Context, actor, privilege, fi
 // StatedActorMiddleware reads the admitted actor and editor mode on the trusted internal token route.
 func StatedActorMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		raw, err := io.ReadAll(r.Body)
 		var stated struct {
 			Actor    uuid.UUID `json:"actor"`
 			Editable *bool     `json:"editable"`

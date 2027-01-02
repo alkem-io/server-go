@@ -396,23 +396,32 @@ func (t *membershipTx) RetireRequestGrants(ctx context.Context, request uuid.UUI
 	return err
 }
 
-// MembershipRequestsPage reads one keyed page of the requests the caller may READ under its key, the readable total and
-// the key's admission.
-func (s *Store) MembershipRequestsPage(ctx context.Context, in app.RequestPageInput) (bool, int, []uuid.UUID, error) {
-	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.MembershipRequestsPageRow, error) {
-		return bound.q.MembershipRequestsPage(ctx, sqlc.MembershipRequestsPageParams{State: in.State, Resource: in.Resource, Actor: in.Actor,
-			AfterCreated: in.AfterCreated, AfterID: in.AfterID, PageSize: in.Limit})
-	})
-	if err != nil || len(rows) == 0 {
-		return false, 0, nil, mapErr(err)
-	}
-	var page []uuid.UUID
-	for _, row := range rows {
-		if row.ID != nil {
-			page = append(page, *row.ID)
+// MembershipRequestsPage reads one keyed page of the requests the caller may READ under its key in app.CollectPage
+// rounds, its first in.First and whether one follows them, the key's admission and, when in.Total asks for it, the
+// readable total in its own statement.
+func (s *Store) MembershipRequestsPage(ctx context.Context, in app.RequestPageInput) (bool, int, []uuid.UUID, bool, error) {
+	admitted, total, hasNext := false, 0, false
+	page, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (page []uuid.UUID, err error) {
+		params := sqlc.MembershipRequestsPageParams{State: in.State, Resource: in.Resource, Actor: in.Actor,
+			AfterCreated: in.AfterCreated, AfterID: in.AfterID}
+		page, hasNext, err = app.CollectPage(ctx, in.First, func(ctx context.Context, span int) (read app.RoundRead[uuid.UUID], err error) {
+			params.Span = int32(span) // #nosec G115 -- a span is the page size plus one, doubled after each full round.
+			rows, err := bound.q.MembershipRequestsPage(ctx, params)
+			if admitted = err == nil && len(rows) != 0 && rows[0].Admitted; !admitted {
+				return read, err
+			}
+			return app.SpanRead(rows, func(r sqlc.MembershipRequestsPageRow) bool { return r.Readable },
+				func(r sqlc.MembershipRequestsPageRow) uuid.UUID { return *r.ID },
+				func(r sqlc.MembershipRequestsPageRow) { params.AfterCreated, params.AfterID = r.CreatedAt, r.ID }), nil
+		})
+		if err != nil || !admitted || !in.Total {
+			return page, err
 		}
-	}
-	return rows[0].Admitted, int(rows[0].Total), page, nil
+		n, err := bound.q.MembershipRequestsTotal(ctx, sqlc.MembershipRequestsTotalParams{State: in.State, Resource: in.Resource, Actor: in.Actor})
+		total = int(n)
+		return page, err
+	})
+	return admitted, total, page, hasNext, mapErr(err)
 }
 
 func (s *Store) ViewerPendingRequests(ctx context.Context, viewer uuid.UUID, email *string) ([]*app.MembershipRequestRecord, error) {

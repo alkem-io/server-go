@@ -641,7 +641,8 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		existing := request(t, "PUT", path+"/send/m.reaction/new-transaction", annotation, peerCookie, http.StatusBadRequest)
 		require.Equal(t, "M_DUPLICATE_ANNOTATION", convJSONString(t, existing["errcode"]))
 		tooLong := fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":%q}}`, root, strings.Repeat("👍", 501))
-		request(t, "PUT", path+"/send/m.reaction/long-key", tooLong, peerCookie, http.StatusBadRequest)
+		require.Equal(t, "Aggregation key is too long: 501 characters, maximum is 500",
+			convJSONString(t, request(t, "PUT", path+"/send/m.reaction/long-key", tooLong, peerCookie, http.StatusBadRequest)["error"]))
 		secondAnnotation := fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":"👋"}}`, root)
 		secondReaction := convJSONString(t, request(t, "PUT", path+"/send/m.reaction/react-again", secondAnnotation, peerCookie, http.StatusOK)["event_id"])
 		annotations := readPath + "/relations/" + url.PathEscape(root) + "/m.annotation"
@@ -850,7 +851,12 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		v1room := "/v1/rooms/" + url.PathEscape(roomID)
 		anchor := url.PathEscape(event)
 		failRequest("NativeSyncThreadRoots", "GET", v1room+"/threads?include=all", "", "chunk")
+		failRequest("NativeSyncParticipatedThreadRoots", "GET", v1room+"/threads?include=participated", "", "chunk")
 		failRequest("NativeSyncEventRelations", "GET", v1room+"/relations/"+anchor, "", "chunk")
+		failRequest("NativeSyncEventRelationChain", "GET", v1room+"/relations/"+anchor+"?recurse=true", "", "chunk")
+		inside := convJSONString(t, request(t, "PUT", strings.Replace(sendPath, "/m.room.message/", "/m.reaction/", 1)+"fault-anchor",
+			fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":"👍"}}`, event), peerCookie, http.StatusOK)["event_id"])
+		failRequest("NativeSyncEventRelationTree", "GET", v1room+"/relations/"+url.PathEscape(inside)+"?recurse=true", "", "chunk")
 		failRequest("NativeSyncConversationEventPosition", "GET", v3room+"/event/"+anchor, "", "event_id")
 		failRequest("NativeSyncConversationNeighbors", "GET", v3room+"/context/"+anchor, "", "event")
 		failRequest("NativeSyncRelationBundles", "GET", v3room+"/event/"+anchor, "", "event_id")
@@ -1073,6 +1079,16 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	t.Run("room history honors requested page sizes within the history cap", func(t *testing.T) {
 		testMatrixRoomHistoryPageSizes(t, pool, member, peer, memberCookie, request)
 	})
+	t.Run("thread and relation lists equal the reads they replaced", func(t *testing.T) {
+		testMatrixThreadAndRelationPages(t, pool, router, member, peer, func(path string) *http.Request {
+			return newRequest(http.MethodGet, path, "", memberCookie)
+		})
+	})
+	t.Run("a redaction removes the relations below the redacted event", func(t *testing.T) {
+		// The peer signed out above; a new session of theirs writes here.
+		testMatrixRedactionRemovesRelationsBelow(t, pool, router, member, peer, memberCookie, cookie(peer, peerSub), request,
+			func(path string) *http.Request { return newRequest(http.MethodGet, path, "", memberCookie) })
+	})
 }
 
 func testMatrixRoomHistoryPageSizes(t *testing.T, pool *pgxpool.Pool, member, peer uuid.UUID,
@@ -1115,9 +1131,12 @@ func testMatrixRoomHistoryPageSizes(t *testing.T, pool *pgxpool.Pool, member, pe
 	forward := read("?dir=f&limit=200", 200, ids[0], ids[199])
 	require.NotEmpty(t, forward)
 	read("?dir=f&limit=200&from="+url.QueryEscape(forward), 200, ids[200], ids[399])
-	capped := read("?dir=b&limit=1200", 1000, ids[1004], ids[5])
+	// A limit above the page maximum of 500 is served as a full page of 500 with the continuation token, never refused.
+	capped := read("?dir=b&limit=1200", 500, ids[1004], ids[505])
 	require.NotEmpty(t, capped)
-	require.Empty(t, read("?dir=b&limit=1200&from="+url.QueryEscape(capped), 5, ids[4], ids[0]))
+	second := read("?dir=b&limit=1200&from="+url.QueryEscape(capped), 500, ids[504], ids[5])
+	require.NotEmpty(t, second)
+	require.Empty(t, read("?dir=b&limit=1200&from="+url.QueryEscape(second), 5, ids[4], ids[0]))
 }
 
 type convPresenceRequest func(method, path, body string, status int) map[string]json.RawMessage
@@ -2182,21 +2201,16 @@ func testMatrixProjectedRoomWrites(t *testing.T, pool *pgxpool.Pool, space, memb
 		readerUpdates := request(t, http.MethodGet, "/v3/sync?"+readerSelection.Encode(), "", outsiderCookie, http.StatusOK)
 		require.Contains(t, string(readerUpdates["rooms"]), update)
 		comment := convJSONString(t, send(comments, "comment", message, memberCookie, http.StatusOK)["event_id"])
-		t.Run("comment length uses displayed characters", func(t *testing.T) {
-			send := func(room uuid.UUID, txn, body string, status int) map[string]json.RawMessage {
-				return request(t, "PUT", path(room)+"/send/m.room.message/"+txn, body, memberCookie, status)
-			}
-			wrappedMention := "[@Ada](https://example.test/user/ada)"
-			atLimit := strings.Repeat("😀", 998) + wrappedMention
-			tooLong := atLimit + "!"
-			boundary := fmt.Sprintf(`{"msgtype":"m.text","body":%q}`, atLimit)
-			send(comments, "at-comment-limit", boundary, http.StatusOK)
-			over := fmt.Sprintf(`{"msgtype":"m.text","body":%q}`, tooLong)
-			result := send(comments, "over-comment-limit", over, http.StatusBadRequest)
-			require.Equal(t, "M_INVALID_PARAM", convJSONString(t, result["errcode"]))
-			edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* edit","m.new_content":{"msgtype":"m.text","body":%q},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, tooLong, comment)
-			send(comments, "over-edit-limit", edit, http.StatusBadRequest)
-			send(updates, "long-update", over, http.StatusOK)
+		t.Run("a comment of 5000 UTF-16 units is stored", func(t *testing.T) {
+			long := strings.Repeat("😀", 2500)
+			body := fmt.Sprintf(`{"msgtype":"m.text","body":%q}`, long)
+			event := convJSONString(t, send(comments, "long-comment", body, memberCookie, http.StatusOK)["event_id"])
+			edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* edit","m.new_content":{"msgtype":"m.text","body":%q},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, long+"!", event)
+			send(comments, "long-comment-edit", edit, memberCookie, http.StatusOK)
+			var stored int
+			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE scope_id=$1 AND payload->>'body' IN ($2,$3)`,
+				comments, long, long+"!").Scan(&stored))
+			require.Equal(t, 2, stored, "the comment and its edit are both stored")
 		})
 		reply := fmt.Sprintf(`{"msgtype":"m.text","body":"reply","m.relates_to":{"m.in_reply_to":{"event_id":%q}}}`, comment)
 		replyID := convJSONString(t, send(comments, "reply", reply, memberCookie, http.StatusOK)["event_id"])

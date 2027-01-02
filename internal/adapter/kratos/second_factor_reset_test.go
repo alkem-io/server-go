@@ -133,25 +133,6 @@ func TestKratosSupportResetOnNativeProvider(t *testing.T) {
 	}
 }
 
-func TestKratosSupportResetUsesFiveSecondRequestDeadline(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-time.After(7 * time.Second):
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
-	}))
-	t.Cleanup(server.Close)
-	ctx := t.Context()
-	client := kratos.NewClient(server.URL, server.URL)
-	begin := time.Now()
-	removed, err := client.RemoveSecondFactors(ctx, uuid.New())
-	require.ErrorContains(t, err, "context deadline exceeded")
-	require.Empty(t, removed)
-	require.InDelta(t, 5, time.Since(begin).Seconds(), 0.9)
-}
-
 // The reset's one PATCH removes TOTP, the recovery codes and the WebAuthn credential when it holds a key; a credential
 // without a key, the e-mail identifier entry, holds no factor and stays, and a passkey is its own method.
 func TestKratosSupportResetPatchesTheSecondFactors(t *testing.T) {

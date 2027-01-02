@@ -150,7 +150,7 @@ func (m *mockPublisher) Close() error { return nil }
 func setupWOPIHandler() (*WOPIHandler, *handlerMockFileService, *handlerMockLockRepo) {
 	fileSvc := newHandlerMockFileService()
 	lockRepo := newHandlerMockLockRepo()
-	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, "https://wopi.example.com", "https://wopi.example.com", 4*time.Hour, zap.NewNop())
+	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, "https://wopi.example.com", "https://wopi.example.com", zap.NewNop())
 	handler := NewWOPIHandler(wopiSvc, nil, &mockPublisher{}, zap.NewNop())
 	return handler, fileSvc, lockRepo
 }
@@ -418,7 +418,7 @@ func TestWOPIHandler_Lock_Conflict(t *testing.T) {
 	docID := uuid.New().String()
 	lockRepo.locks[docID] = &model.Lock{
 		FileID: docID, LockID: "lock-A",
-		CreatedAt: time.Now().Add(-5 * time.Minute), // within MaxLockLifetime so we get a real conflict
+		CreatedAt: time.Now().Add(-5 * time.Minute),
 		ExpiresAt: time.Now().Add(30 * time.Minute),
 	}
 

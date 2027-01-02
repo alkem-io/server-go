@@ -28,6 +28,7 @@ func TestConsumerCoalescesCurrentState(t *testing.T) {
 		wantCalls   int32
 	}{
 		{"bulk edit", 100, 1, true, 1},
+		{"burst of a thousand in one window", 1000, 1, true, 1},
 		{"two entities", 20, 2, true, 2},
 		{"event history", 100, 1, false, 100},
 	} {
@@ -218,23 +219,36 @@ func TestCoalescedBatchAcknowledgesDisjointSuccess(t *testing.T) {
 	awaitDeliverySettled(t, ctx, durable)
 }
 
-func TestConsumerAckWaitKeepsConfiguredRetryDelay(t *testing.T) {
+// A handler that runs twenty acknowledgement deadlines (the fixture's 50 ms backoff) is not handed to a second
+// instance meanwhile, and its explicit retry still follows the backoff.
+func TestConsumerHeartbeatKeepsALongHandlerToOneDelivery(t *testing.T) {
 	t.Parallel()
-	var attempts atomic.Int32
-	handler := handlerFunc(func(context.Context, app.OutboxMessage) error {
-		if attempts.Add(1) == 1 {
-			return errors.New("one retry")
+	var attempts, running atomic.Int32
+	var overlapped atomic.Bool
+	handler := handlerFunc(func(ctx context.Context, _ app.OutboxMessage) error {
+		if running.Add(1) > 1 {
+			overlapped.Store(true)
 		}
-		return nil
+		defer running.Add(-1)
+		if attempts.Add(1) > 1 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+		return errors.New("one retry")
 	})
-	ctx, consumer, durable, _ := coalescingFixture(t, 1, 1, handler, adapter.ConsumerOptions{AckWait: 30 * time.Minute})
+	ctx, consumer, durable, _ := coalescingFixture(t, 1, 1, handler, adapter.ConsumerOptions{Heartbeat: true})
 	info, err := durable.Info(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 30*time.Minute, info.Config.AckWait)
-	require.Empty(t, info.Config.BackOff)
+	require.Equal(t, 50*time.Millisecond, info.Config.AckWait)
 	runConsumer(t, ctx, consumer)
+	runConsumer(t, ctx, consumer) // a second instance pulling from the same durable
 	awaitDeliverySettled(t, ctx, durable)
-	require.EqualValues(t, 2, attempts.Load(), "explicit retries do not wait for the acknowledgement deadline")
+	require.False(t, overlapped.Load(), "no second run starts while the long run is still working")
+	require.EqualValues(t, 2, attempts.Load(), "one run per delivery: the long run, then its explicit retry")
 }
 
 func aggregateWindow(project func(context.Context, uuid.UUID) error) adapter.ConsumerOptions {
@@ -284,7 +298,7 @@ func coalescingFixture(t *testing.T, facts, keys int, handler app.ConsumerHandle
 		require.NoError(t, store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
 			return tx.Enqueue(ctx, events)
 		}))
-		published, err := store.PublishBatch(ctx, int32(count), broker.Publish) // #nosec G115 -- fixtures use at most 100 facts.
+		published, err := store.PublishBatch(ctx, int32(count), broker.Publish) // #nosec G115 -- fixtures use at most 1,000 facts.
 		require.NoError(t, err)
 		require.Equal(t, count, published)
 	}

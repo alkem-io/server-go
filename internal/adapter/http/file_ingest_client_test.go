@@ -8,12 +8,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/app"
@@ -56,7 +60,7 @@ func TestFileIngestClientReadsAndVerifiesImmutableBytes(t *testing.T) {
 }
 
 func TestFileIngestClientSendsTrustedMultipartCreate(t *testing.T) {
-	stored, owner := uuid.New(), uuid.New()
+	stored, owner, padding := uuid.New(), uuid.New(), strings.Repeat("p", 1<<20)
 	var status atomic.Int64
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, 2, r.ProtoMajor)
@@ -86,8 +90,12 @@ func TestFileIngestClientSendsTrustedMultipartCreate(t *testing.T) {
 			w.Header().Set("Location", "/internal/file")
 		}
 		w.WriteHeader(code)
+		// Answers above the 1 MiB once read are read whole.
 		if code == http.StatusCreated {
-			_ = json.NewEncoder(w).Encode(map[string]uuid.UUID{"id": stored})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": stored, "padding": padding})
+		}
+		if code == http.StatusConflict {
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "storage_quota_exceeded", "padding": padding})
 		}
 	}))
 	server.Config.Protocols = new(http.Protocols)
@@ -103,7 +111,7 @@ func TestFileIngestClientSendsTrustedMultipartCreate(t *testing.T) {
 	require.Equal(t, stored, result)
 	for code, sentinel := range map[int]error{http.StatusBadRequest: domain.ErrInvalid, http.StatusRequestEntityTooLarge: domain.ErrInvalid,
 		http.StatusUnsupportedMediaType: domain.ErrInvalid, http.StatusForbidden: domain.ErrForbidden, http.StatusNotFound: domain.ErrNotFound,
-		http.StatusServiceUnavailable: domain.ErrUnavailable} {
+		http.StatusServiceUnavailable: domain.ErrUnavailable, http.StatusConflict: app.ErrFileQuota} {
 		status.Store(int64(code))
 		_, err := client.Ingest(t.Context(), file, []byte("a,b"))
 		require.ErrorIs(t, err, sentinel, "status %d", code)
@@ -140,4 +148,38 @@ func TestFileIngestClientRejectsInvalidSuccessResponses(t *testing.T) {
 	id, err := client.Ingest(t.Context(), app.InternalFileCreate{}, nil)
 	require.Error(t, err)
 	require.Equal(t, uuid.Nil, id)
+}
+
+// A token answer above the 1 MiB once read is decoded whole.
+func TestWOPIEditorClientReadsATokenAnswerAboveOneMiB(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"accessToken":"token","accessTokenTTL":%d,"wopiSrc":"src","editorUrl":"editor","padding":%q}`,
+			time.Now().Add(time.Hour).UnixMilli(), strings.Repeat("p", 1<<20))
+	}))
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	t.Cleanup(server.Close)
+	token, err := httpadapter.NewWOPIEditorClient(server.URL).IssueToken(t.Context(), app.WOPITokenRequest{Actor: uuid.New(), File: uuid.New()})
+	require.NoError(t, err)
+	require.Equal(t, "token", token.AccessToken)
+}
+
+// A health probe that File does not answer within its limit reports the save service unavailable, and the log names
+// the limit, its value and the elapsed time.
+func TestWOPIHealthProbeLimitIsLoggedWithItsValueAndElapsedTime(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	t.Cleanup(server.Close)
+	core, logs := observer.New(zap.WarnLevel)
+	require.False(t, httpadapter.NewWOPIEditorClient(server.URL).Available(app.WithRequestLogger(t.Context(), zap.New(core))))
+	entries := logs.FilterMessage("WOPI health probe stopped at its limit; save service reported unavailable").All()
+	require.Len(t, entries, 1)
+	fields := entries[0].ContextMap()
+	require.Equal(t, 6*time.Second, fields["limit"])
+	require.GreaterOrEqual(t, fields["elapsed"], 6*time.Second)
 }

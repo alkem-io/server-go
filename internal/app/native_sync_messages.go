@@ -56,7 +56,7 @@ func (s *reading) roomMessages(ctx context.Context, req RoomMessagesRequest) (Ro
 // historyPage reads one page of M2's history from cursor in wire order (oldest first forwards, newest first
 // backwards) and the cursor that continues it ("" at the end).
 func (s *reading) historyPage(ctx context.Context, q MessageReadQuery, cursor string, forward bool, limit int) ([]MessageView, string, error) {
-	limit = min(max(limit, 1), maxRoomHistoryPage)
+	limit = min(max(limit, 1), roomHistoryPageLimit)
 	if forward {
 		q.First, q.After = limit, cursor
 	} else {

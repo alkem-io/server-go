@@ -271,7 +271,7 @@ type BootRepository interface {
 	Credentials() credential.Repository
 	ReadAgentPersona(context.Context, uuid.UUID) (AgentPersona, error)
 	ReadTemplates(context.Context, TemplateQuery) (*TemplateSet, error)
-	ReadLibraryCatalogue(context.Context, LibraryCatalogueQuery) (int, []LibraryItem, error)
+	ReadLibraryCatalogue(context.Context, LibraryCatalogueQuery) (int, []LibraryItem, bool, error)
 	// BatchSpaceEntitlements loads space_entitlements for a set of space IDs in one query.
 	BatchSpaceEntitlements(context.Context, []uuid.UUID) (map[uuid.UUID][]SpaceEntitlement, error)
 	// BatchSpacePlanAssignments loads plan_assignment rows for a set of space IDs in one query.
@@ -839,7 +839,7 @@ func (s *BootService) node(ctx context.Context, id uuid.UUID, selection SpaceSel
 		// type whose lists the document selects walks them instead, complete to ListFirst, unpaginated (010 R42, R45)
 		if page, err = s.Reader.page(ctx, query, max(1, len(query.IDs)), subtreeScope(ctx, query), nil, accounts); err == nil && page != nil {
 			if page.HasNext && query.bound(page.Headers, 0) > 0 { // walked lists are complete or refused, never cut
-				return fmt.Errorf("forum lists past %d rows: %w", forumListRows, domain.ErrUnavailable)
+				return fmt.Errorf("forum lists of %s hold more than forumListRows = %d rows: %w", id, forumListRows, domain.ErrUnavailable)
 			}
 			placeRelations(page.Headers, public)
 			point, err = page.Headers[id].withUserCredentials(ctx, selection.UserCredentialFields, s.Repository)

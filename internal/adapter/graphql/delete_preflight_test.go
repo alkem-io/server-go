@@ -53,8 +53,8 @@ type deletePreflightResult struct {
 }
 
 // deletePreflight(id): each declared blocker kind is a relation of the node whose
-// resource_kinds type its blocking targets; the decision covers every member, the samples are capped at 25 and named
-// only with a face and URL; the gate is the delete's own, masked as checkVisibleAction masks it.
+// resource_kinds type its blocking targets; the decision and the samples cover every member (#237 removes legacy's
+// cap of 25), each sample named only with a face and URL; the gate is the delete's own, masked as checkVisibleAction masks it.
 func TestDeletePreflightOverHTTP(t *testing.T) {
 	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newCreateSpaceFixture(t)
@@ -111,7 +111,7 @@ func TestDeletePreflightOverHTTP(t *testing.T) {
 		counts := map[string]int{}
 		for _, blocker := range result.Data.DeletePreflight.Blockers {
 			counts[blocker.Kind+"/"+blocker.ResourceKind] = blocker.Count
-			require.LessOrEqual(t, len(blocker.Samples), 25)
+			require.LessOrEqual(t, len(blocker.Samples), blocker.Count)
 			for _, sample := range blocker.Samples {
 				require.NotEmpty(t, sample.URL, "a sample is named only with its URL")
 			}
@@ -119,7 +119,7 @@ func TestDeletePreflightOverHTTP(t *testing.T) {
 		return counts
 	}
 
-	t.Run("child spaces past the sample cap", func(t *testing.T) {
+	t.Run("child spaces past the old sample cap", func(t *testing.T) {
 		parent := space(entity.PlatformID, &f.account)
 		admin := user()
 		grant(admin, parent, "admin")
@@ -135,8 +135,8 @@ func TestDeletePreflightOverHTTP(t *testing.T) {
 		}
 		require.Equal(t, map[string]int{"CHILD_SPACES/space": 30}, blockers(t, result))
 		preflight := result.Data.DeletePreflight
-		require.Len(t, preflight.Blockers[0].Samples, 25)
-		require.True(t, preflight.Truncated)
+		require.Len(t, preflight.Blockers[0].Samples, 30, "every child, past legacy's 25")
+		require.False(t, preflight.Truncated)
 		require.False(t, preflight.Allowed)
 		require.Nil(t, preflight.SessionFresh, "sessionFresh only when the node is the viewer")
 		require.Equal(t, 3, result.Extensions.SQL, "the bound session, the preflight statement and one sample page")
@@ -336,6 +336,9 @@ func TestDeletePreflightOverHTTP(t *testing.T) {
 		// isolated: this database withholds READ_META on VCs, so the hosted VC is a member the deleter cannot face
 		_, err = f.pool.Exec(ctx, `DELETE FROM grant_rule WHERE target_type='virtual_contributor' AND privilege IN ('READ_META','READ')`)
 		require.NoError(t, err)
+		// type-level grants are loaded on a backend's first evaluator call: without fresh backends the deleted rows still
+		// answer, as they did unseen while the old cap of 25 samples left this VC unsampled
+		traced.Reset()
 		result := ask(usersAdmin, f.org)
 		require.Empty(t, result.Errors)
 		total, named := sampleNamed(result, "virtual_contributor", hidden)

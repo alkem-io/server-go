@@ -32,15 +32,20 @@ WITH roots AS (
  ) a
 ), page AS MATERIALIZED (
  SELECT root_id, row_id, id, type, actor_id, subject_id, created_at, payload, position FROM newest WHERE position<=$8::integer
+), readable AS MATERIALIZED (
+ SELECT v.target FROM public.authz_evaluate(ARRAY(
+  SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM page p
+ ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 ), excerpts AS MATERIALIZED (
- -- the page rows' excerpt messages by their keys, only when excerpts are asked
- SELECT DISTINCT m.id,m.scope_id FROM page a
+ -- the readable page rows' excerpt messages by their keys, only when excerpts are asked
+ SELECT DISTINCT m.id,m.scope_id FROM page a JOIN readable v ON v.target=a.subject_id
  CROSS JOIN LATERAL (SELECT m.id,m.scope_id FROM message m
   WHERE $9::bool AND m.id=(a.payload->>'message_id')::uuid OFFSET 0) m
 )
 SELECT a.root_id::uuid AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,
-       m.scope_id AS message_room_id,m.id AS message_id
-FROM page a LEFT JOIN excerpts m ON m.id=(a.payload->>'message_id')::uuid
+       m.scope_id AS message_room_id,m.id AS message_id,(v.target IS NOT NULL)::boolean AS readable
+FROM page a LEFT JOIN readable v ON v.target=a.subject_id
+LEFT JOIN excerpts m ON v.target IS NOT NULL AND m.id=(a.payload->>'message_id')::uuid
 ORDER BY a.root_id,a.created_at DESC,a.row_id DESC
 `
 
@@ -66,11 +71,12 @@ type ListMCPCommunityActivityRow struct {
 	CreatedAt     time.Time
 	MessageRoomID *uuid.UUID
 	MessageID     *uuid.UUID
+	Readable      bool
 }
 
-// The admitted scope pairs apply to both equally sized windows. Each pair is read once: its scope's newest per_root rows
-// below its root's cursor, from the scope index, then ranked within the root, so a busy scope costs the page, not its
-// window, and no root reads another's pairs.
+// The admitted scope pairs apply to every community's equally sized window. Each pair is read once: its scope's newest
+// per_root rows below its root's cursor, from the scope index, then ranked within the root, so a busy scope costs the
+// page, not its window, and no root reads another's pairs. READ is decided on the subjects of the windows' rows.
 func (q *Queries) ListMCPCommunityActivity(ctx context.Context, arg ListMCPCommunityActivityParams) ([]ListMCPCommunityActivityRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPCommunityActivity,
 		arg.AfterAt,
@@ -100,6 +106,7 @@ func (q *Queries) ListMCPCommunityActivity(ctx context.Context, arg ListMCPCommu
 			&i.CreatedAt,
 			&i.MessageRoomID,
 			&i.MessageID,
+			&i.Readable,
 		); err != nil {
 			return nil, err
 		}
@@ -177,42 +184,56 @@ WITH scoped AS (
  SELECT e.id,e.parent_id,e.created_by,e.created_at,e.updated_at,p.content_kind
  FROM entity e JOIN post p ON p.id=e.id
  JOIN entity parent ON parent.id=e.parent_id AND parent.entity_type='post'
- WHERE e.entity_type='post' AND e.parent_id=$6::uuid
+ WHERE e.entity_type='post' AND e.parent_id=$1::uuid
  UNION ALL
  SELECT e.id,e.parent_id,e.created_by,e.created_at,e.updated_at,p.content_kind
  FROM entity parent CROSS JOIN LATERAL (
   SELECT child.id,child.parent_id,child.created_by,child.created_at,child.updated_at
   FROM entity child WHERE child.parent_id=parent.id AND child.entity_type='post' OFFSET 0
  ) e JOIN post p ON p.id=e.id
- WHERE $6::uuid IS NULL AND parent.entity_type='post' AND parent.parent_id=$7::uuid
+ WHERE $1::uuid IS NULL AND parent.entity_type='post' AND parent.parent_id=$2::uuid
  UNION ALL
  SELECT e.id,e.parent_id,e.created_by,e.created_at,e.updated_at,p.content_kind
  FROM entity e CROSS JOIN LATERAL (SELECT p.content_kind FROM post p WHERE p.id=e.id OFFSET 0) p
  JOIN entity parent ON parent.id=e.parent_id AND parent.entity_type='post'
- WHERE $6::uuid IS NULL AND $7::uuid IS NULL
+ WHERE $1::uuid IS NULL AND $2::uuid IS NULL
   AND e.entity_type='post' AND e.created_by=bound_actor()
+), span AS MATERIALIZED (
+ SELECT e.id,e.parent_id,e.created_by,e.created_at,e.updated_at,k.kind
+ FROM scoped e CROSS JOIN LATERAL (
+  SELECT COALESCE(CASE WHEN e.content_kind=$3::authz_entity_kind THEN
+   (SELECT d.doc_type FROM entity child JOIN document d ON d.id=child.id
+    WHERE child.parent_id=e.id AND child.entity_type='document' AND d.role='content') END,e.content_kind)::text AS kind
+ ) k
+ WHERE k.kind=ANY($4::text[])
+  AND ($5::timestamptz IS NULL OR (e.updated_at,e.id)<($5::timestamptz,$6::uuid))
+ ORDER BY e.updated_at DESC,e.id DESC
+ LIMIT $7::integer
+), demand AS MATERIALIZED (
+ -- READ on every row of the span. Explicit IDs enter the shared page through the declared face carrier, as the face read
+ -- the page is hydrated with.
+ SELECT array_agg(ROW(d.id,'READ')::public.authz_demand) AS asks FROM span d
+ WHERE EXISTS(SELECT FROM entity_type_config WHERE entity_type='post' AND read_meta_fields IS NOT NULL)
+ HAVING count(*)>0
+), readable AS MATERIALIZED (
+ SELECT v.target FROM demand d CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) v(target,privilege,allowed,proofs)
+ WHERE v.allowed
 )
-SELECT e.id,e.parent_id AS callout_id,e.created_by,e.created_at,e.updated_at,k.kind,
- EXISTS(SELECT 1 FROM entity child JOIN room r ON r.id=child.id WHERE child.parent_id=e.id AND r.kind='comments') AS has_comments
-FROM scoped e CROSS JOIN LATERAL (
- SELECT COALESCE(CASE WHEN e.content_kind=$1::authz_entity_kind THEN
-  (SELECT d.doc_type FROM entity child JOIN document d ON d.id=child.id
-   WHERE child.parent_id=e.id AND child.entity_type='document' AND d.role='content') END,e.content_kind)::text AS kind
-) k
-WHERE k.kind=ANY($2::text[])
- AND ($3::timestamptz IS NULL OR (e.updated_at,e.id)<($3::timestamptz,$4::uuid))
-ORDER BY e.updated_at DESC,e.id DESC
-LIMIT $5::integer
+SELECT s.id,s.parent_id AS callout_id,s.created_by,s.created_at,s.updated_at,s.kind,
+ EXISTS(SELECT 1 FROM entity child JOIN room r ON r.id=child.id WHERE child.parent_id=s.id AND r.kind='comments') AS has_comments,
+ (r.target IS NOT NULL)::boolean AS readable
+FROM span s LEFT JOIN readable r ON r.target=s.id
+ORDER BY s.updated_at DESC,s.id DESC
 `
 
 type ListMCPContributionCandidatesParams struct {
+	CalloutID    *uuid.UUID
+	SpaceID      *uuid.UUID
 	DocumentKind AuthzEntityKind
 	Kinds        []string
 	AfterAt      *time.Time
 	AfterID      *uuid.UUID
 	Sample       int32
-	CalloutID    *uuid.UUID
-	SpaceID      *uuid.UUID
 }
 
 type ListMCPContributionCandidatesRow struct {
@@ -223,18 +244,19 @@ type ListMCPContributionCandidatesRow struct {
 	UpdatedAt   time.Time
 	Kind        string
 	HasComments bool
+	Readable    bool
 }
 
 // Select from one bounded scope before classifying and ordering responses.
 func (q *Queries) ListMCPContributionCandidates(ctx context.Context, arg ListMCPContributionCandidatesParams) ([]ListMCPContributionCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPContributionCandidates,
+		arg.CalloutID,
+		arg.SpaceID,
 		arg.DocumentKind,
 		arg.Kinds,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.Sample,
-		arg.CalloutID,
-		arg.SpaceID,
 	)
 	if err != nil {
 		return nil, err
@@ -251,6 +273,7 @@ func (q *Queries) ListMCPContributionCandidates(ctx context.Context, arg ListMCP
 			&i.UpdatedAt,
 			&i.Kind,
 			&i.HasComments,
+			&i.Readable,
 		); err != nil {
 			return nil, err
 		}
@@ -263,40 +286,82 @@ func (q *Queries) ListMCPContributionCandidates(ctx context.Context, arg ListMCP
 }
 
 const ListMCPTemplateCandidates = `-- name: ListMCPTemplateCandidates :many
-SELECT p.id AS pack_id,COALESCE(candidate.id,p.id)::uuid AS node_id,COALESCE(candidate.kind::text,'')::text AS kind
-FROM innovation_pack p JOIN entity pe ON pe.id=p.id
-LEFT JOIN LATERAL (
- SELECT t.id,t.kind,e.created_at
+WITH bounds AS MATERIALIZED (
+ SELECT (SELECT e.created_at FROM entity e WHERE e.id=$1::uuid) AS after_at,
+  (SELECT e.created_at FROM entity e WHERE e.id=$2::uuid) AS pack_at
+), packs AS (
+ -- a named pack is the range of its own creation time, so both reads walk the pack order index; a pack is checked as
+ -- listed as it is read, before its templates
+ SELECT pe.id,pe.created_at FROM entity pe
+ WHERE pe.entity_type='innovation_pack' AND (SELECT p.listed FROM innovation_pack p WHERE p.id=pe.id)
+  AND pe.created_at<=COALESCE((SELECT b.after_at FROM bounds b),(SELECT b.pack_at FROM bounds b),'infinity')
+  AND pe.created_at>=CASE WHEN $2::uuid IS NULL THEN '-infinity' ELSE (SELECT b.pack_at FROM bounds b) END
+  AND ($2::uuid IS NULL OR pe.id=$2::uuid)
+  AND ($1::uuid IS NULL OR pe.created_at<(SELECT b.after_at FROM bounds b) OR pe.id>$1::uuid)
+), templates AS NOT MATERIALIZED (
+ SELECT e.parent_id,t.id,t.kind,e.created_at
  FROM entity e JOIN template t ON t.id=e.id
- WHERE e.parent_id=p.id AND t.kind=ANY($1::text[]::authz_entity_kind[])
-  AND (t.kind<>$2::authz_entity_kind OR EXISTS(
-   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=$3::authz_entity_kind
+ WHERE e.entity_type='template' AND t.kind=ANY($3::text[]::authz_entity_kind[])
+  AND (t.kind<>$4::authz_entity_kind OR EXISTS(
+   -- OFFSET 0 keeps the probe keyed by the template, never a hash of every board in the database
+   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=$5::authz_entity_kind OFFSET 0
   ))
-) candidate ON true
-WHERE p.listed AND ($4::uuid IS NULL OR p.id=$4::uuid)
-ORDER BY pe.created_at DESC,p.id,candidate.created_at DESC,candidate.id
+), head AS MATERIALIZED (
+ SELECT p.id AS pack_id,p.created_at AS pack_at,c.id,c.kind,c.created_at
+ FROM packs p LEFT JOIN LATERAL (SELECT c.id,c.kind,c.created_at FROM templates c WHERE c.parent_id=p.id) c ON true
+ ORDER BY p.created_at DESC,p.id,c.created_at DESC,c.id LIMIT $6::integer
+), whole AS MATERIALIZED (
+ SELECT pack_id, pack_at, id, kind, created_at FROM head
+ UNION ALL
+ SELECT l.pack_id,l.pack_at,c.id,c.kind,c.created_at
+ FROM (SELECT pack_id, pack_at, id, kind, created_at FROM head ORDER BY pack_at,pack_id DESC,created_at,id DESC LIMIT 1) l
+ JOIN templates c ON c.parent_id=l.pack_id AND (c.created_at<l.created_at OR c.created_at=l.created_at AND c.id>l.id)
+), readable AS MATERIALIZED (
+ -- Explicit IDs enter the shared page through their declared face carriers.
+ SELECT v.target FROM public.authz_evaluate(ARRAY(
+  SELECT DISTINCT ROW(w.pack_id,'READ')::public.authz_demand FROM whole w
+  WHERE EXISTS(SELECT FROM entity_type_config WHERE entity_type='innovation_pack' AND read_meta_fields IS NOT NULL)
+ )||ARRAY(
+  SELECT ROW(w.id,'READ')::public.authz_demand FROM whole w
+  WHERE w.id IS NOT NULL AND EXISTS(SELECT FROM entity_type_config WHERE entity_type='template' AND read_meta_fields IS NOT NULL)
+ ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+)
+SELECT w.pack_id::uuid AS pack_id,COALESCE(w.id,w.pack_id)::uuid AS node_id,COALESCE(w.kind::text,'')::text AS kind,
+       (rp.target IS NOT NULL)::boolean AS pack_readable,(rt.target IS NOT NULL)::boolean AS readable
+FROM whole w
+LEFT JOIN readable rp ON rp.target=w.pack_id
+LEFT JOIN readable rt ON rt.target=w.id
+ORDER BY w.pack_at DESC,w.pack_id,w.created_at DESC,w.id
 `
 
 type ListMCPTemplateCandidatesParams struct {
+	AfterPack    *uuid.UUID
+	PackID       *uuid.UUID
 	Kinds        []string
 	DocumentKind AuthzEntityKind
 	BoardType    AuthzEntityKind
-	PackID       *uuid.UUID
+	Span         int32
 }
 
 type ListMCPTemplateCandidatesRow struct {
-	PackID uuid.UUID
-	NodeID uuid.UUID
-	Kind   string
+	PackID       uuid.UUID
+	NodeID       uuid.UUID
+	Kind         string
+	PackReadable bool
+	Readable     bool
 }
 
-// Listed packs are seen even when outside public discovery. The shared page decides both pack and template READ.
+// The listed packs after the last pack read, newest first, each with its templates of the kinds (a pack without one is a
+// row of its own): the first span rows, then the rest of their last pack, since the list counts each shown pack's
+// templates. Listed packs are seen even when outside public discovery. READ is decided on the packs and their templates.
 func (q *Queries) ListMCPTemplateCandidates(ctx context.Context, arg ListMCPTemplateCandidatesParams) ([]ListMCPTemplateCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPTemplateCandidates,
+		arg.AfterPack,
+		arg.PackID,
 		arg.Kinds,
 		arg.DocumentKind,
 		arg.BoardType,
-		arg.PackID,
+		arg.Span,
 	)
 	if err != nil {
 		return nil, err
@@ -305,7 +370,13 @@ func (q *Queries) ListMCPTemplateCandidates(ctx context.Context, arg ListMCPTemp
 	var items []ListMCPTemplateCandidatesRow
 	for rows.Next() {
 		var i ListMCPTemplateCandidatesRow
-		if err := rows.Scan(&i.PackID, &i.NodeID, &i.Kind); err != nil {
+		if err := rows.Scan(
+			&i.PackID,
+			&i.NodeID,
+			&i.Kind,
+			&i.PackReadable,
+			&i.Readable,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -394,7 +465,7 @@ WITH anchor AS MATERIALIZED (
  ) c
 ), demand AS MATERIALIZED (
  SELECT array_agg(ROW(id,'READ')::public.authz_demand) AS asks FROM ordered
- WHERE pos<$4::integer AND id<>'00000000-0000-0000-0000-000000000000'::uuid
+ WHERE id<>'00000000-0000-0000-0000-000000000000'::uuid
  -- Explicit IDs enter the shared page through its declared face carrier.
  AND EXISTS(SELECT FROM entity_type_config WHERE entity_type='document' AND read_meta_fields IS NOT NULL)
  HAVING count(*)>0

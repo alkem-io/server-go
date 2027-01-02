@@ -169,7 +169,8 @@ func (q *Queries) NativeSyncChangedRooms(ctx context.Context, arg NativeSyncChan
 }
 
 const NativeSyncConversationEventPosition = `-- name: NativeSyncConversationEventPosition :one
-SELECT m.origin_server_ts
+SELECT m.origin_server_ts,
+  (m.reply_root_id IS NULL AND m.relation_kind IS DISTINCT FROM 'reaction' AND m.relation_kind IS DISTINCT FROM 'replace')::boolean AS chain_root
 FROM message m JOIN attribute_type t ON t.id = m.kind_id
 WHERE m.id = $1::uuid AND m.scope_id = $2::uuid
   AND m.owner_actor_id IS NULL AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
@@ -180,11 +181,17 @@ type NativeSyncConversationEventPositionParams struct {
 	RoomID  uuid.UUID
 }
 
-func (q *Queries) NativeSyncConversationEventPosition(ctx context.Context, arg NativeSyncConversationEventPositionParams) (int64, error) {
+type NativeSyncConversationEventPositionRow struct {
+	OriginServerTs int64
+	ChainRoot      bool
+}
+
+// The event's position and whether it roots its relation chain: neither a thread reply nor a reaction or edit.
+func (q *Queries) NativeSyncConversationEventPosition(ctx context.Context, arg NativeSyncConversationEventPositionParams) (NativeSyncConversationEventPositionRow, error) {
 	row := q.db.QueryRow(ctx, NativeSyncConversationEventPosition, arg.EventID, arg.RoomID)
-	var origin_server_ts int64
-	err := row.Scan(&origin_server_ts)
-	return origin_server_ts, err
+	var i NativeSyncConversationEventPositionRow
+	err := row.Scan(&i.OriginServerTs, &i.ChainRoot)
+	return i, err
 }
 
 const NativeSyncConversationLeaves = `-- name: NativeSyncConversationLeaves :many
@@ -192,7 +199,7 @@ SELECT DISTINCT ON (m.scope_id) m.id, m.scope_id, m.origin_server_ts, m.sender_i
 FROM (SELECT DISTINCT unnest($1::uuid[]) AS id) served
 CROSS JOIN LATERAL (SELECT r.id FROM room r WHERE r.id = served.id AND r.kind IN ('direct', 'group') OFFSET 0) r
 CROSS JOIN LATERAL (
-  SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at, m.transaction_id FROM message m JOIN attribute_type t ON t.id = m.kind_id
+  SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at, m.transaction_id, m.relation_root_id FROM message m JOIN attribute_type t ON t.id = m.kind_id
   WHERE m.scope_id = r.id AND t.namespace = 'native' AND t.name = 'member' AND t.kind = 'message'
     AND m.owner_actor_id IS NULL AND m.state_key = bound_actor()::text
     AND m.tx >= pg_snapshot_xmin($2::text::pg_snapshot)
@@ -390,7 +397,9 @@ type NativeSyncConversationRoomsRow struct {
 	Activity       int64
 }
 
-// The supplied joined IDs come from the native projection in this snapshot.
+// The supplied joined IDs come from the native projection in this snapshot. A sliding read also gets each room's
+// activity, its list place, as NativeSyncListRooms computes it: a continuing read re-reads the rooms it names, whose place
+// no other statement gives it (#22).
 func (q *Queries) NativeSyncConversationRooms(ctx context.Context, arg NativeSyncConversationRoomsParams) ([]NativeSyncConversationRoomsRow, error) {
 	rows, err := q.db.Query(ctx, NativeSyncConversationRooms, arg.Sliding, arg.JoinedIds)
 	if err != nil {
@@ -524,11 +533,11 @@ CROSS JOIN LATERAL (
          m.transaction_id, m.dedupe_key
   FROM (
     -- After a position, only rows its snapshot does not show: a tx range, not a walk back through the history.
-    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at, transaction_id FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
+    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at, transaction_id, relation_root_id FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
       AND $5::text IS NOT NULL AND room.fresh IS NOT TRUE
       AND m.tx >= pg_snapshot_xmin($5::text::pg_snapshot)
     UNION ALL
-    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at, transaction_id FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
+    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at, transaction_id, relation_root_id FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
       AND ($5::text IS NULL OR room.fresh IS TRUE)
   ) m
   JOIN attribute_type t ON t.id = m.kind_id
@@ -644,7 +653,115 @@ func (q *Queries) NativeSyncConversationTimeline(ctx context.Context, arg Native
 	return items, nil
 }
 
-const NativeSyncEventRelations = `-- name: NativeSyncEventRelations :many
+const NativeSyncEventRelationChain = `-- name: NativeSyncEventRelationChain :many
+SELECT child.id, child.origin_server_ts
+FROM unnest($1::text[]) AS requested(kind)
+CROSS JOIN LATERAL (
+  (SELECT m.id, m.origin_server_ts FROM message m
+   WHERE requested.kind = 'thread' AND NOT $2::boolean AND m.reply_root_id = $3::uuid
+     AND m.origin_server_ts < COALESCE($4::bigint, 9007199254740992)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+   ORDER BY m.origin_server_ts DESC LIMIT $5::bigint)
+  UNION ALL
+  (SELECT m.id, m.origin_server_ts FROM message m
+   WHERE requested.kind = 'thread' AND $2::boolean AND m.reply_root_id = $3::uuid
+     AND m.origin_server_ts > COALESCE($4::bigint, 0)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+   ORDER BY m.origin_server_ts LIMIT $5::bigint)
+  UNION ALL
+  (SELECT m.id, m.origin_server_ts FROM message m
+   LEFT JOIN LATERAL (
+     SELECT up.reply_root_id, up.relation_id FROM message up
+     WHERE up.id = m.relation_id AND m.relation_id <> $3::uuid
+       AND up.payload IS DISTINCT FROM jsonb_build_object('refs', up.payload->'refs') OFFSET 0
+   ) up ON true
+   LEFT JOIN LATERAL (
+     SELECT top.reply_root_id, top.relation_id FROM message top
+     WHERE top.id = up.relation_id AND up.reply_root_id IS NULL AND up.relation_id <> $3::uuid
+       AND top.payload IS DISTINCT FROM jsonb_build_object('refs', top.payload->'refs') OFFSET 0
+   ) top ON true
+   WHERE requested.kind <> 'thread' AND NOT $2::boolean
+     AND m.relation_root_id = $3::uuid AND m.relation_kind = requested.kind
+     AND m.origin_server_ts < COALESCE($4::bigint, 9007199254740992)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+     AND (m.relation_id = $3::uuid OR up.reply_root_id = $3::uuid
+       OR up.relation_id = $3::uuid OR top.reply_root_id = $3::uuid
+       OR top.relation_id = $3::uuid)
+   ORDER BY m.origin_server_ts DESC LIMIT $5::bigint)
+  UNION ALL
+  (SELECT m.id, m.origin_server_ts FROM message m
+   LEFT JOIN LATERAL (
+     SELECT up.reply_root_id, up.relation_id FROM message up
+     WHERE up.id = m.relation_id AND m.relation_id <> $3::uuid
+       AND up.payload IS DISTINCT FROM jsonb_build_object('refs', up.payload->'refs') OFFSET 0
+   ) up ON true
+   LEFT JOIN LATERAL (
+     SELECT top.reply_root_id, top.relation_id FROM message top
+     WHERE top.id = up.relation_id AND up.reply_root_id IS NULL AND up.relation_id <> $3::uuid
+       AND top.payload IS DISTINCT FROM jsonb_build_object('refs', top.payload->'refs') OFFSET 0
+   ) top ON true
+   WHERE requested.kind <> 'thread' AND $2::boolean
+     AND m.relation_root_id = $3::uuid AND m.relation_kind = requested.kind
+     AND m.origin_server_ts > COALESCE($4::bigint, 0)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+     AND (m.relation_id = $3::uuid OR up.reply_root_id = $3::uuid
+       OR up.relation_id = $3::uuid OR top.reply_root_id = $3::uuid
+       OR top.relation_id = $3::uuid)
+   ORDER BY m.origin_server_ts LIMIT $5::bigint)
+) child
+ORDER BY CASE WHEN $2::boolean THEN child.origin_server_ts END,
+         CASE WHEN NOT $2::boolean THEN child.origin_server_ts END DESC
+LIMIT $5::bigint
+`
+
+type NativeSyncEventRelationChainParams struct {
+	Kinds    []string
+	Forward  bool
+	EventID  uuid.UUID
+	FromTs   *int64
+	PageSize int64
+}
+
+type NativeSyncEventRelationChainRow struct {
+	ID             uuid.UUID
+	OriginServerTs int64
+}
+
+// The recursive relations of a chain root (MaxRelationDepth levels): thread replies by root, reactions and edits of every
+// level by their chain root and kind. One below the first level counts when its target, or that target's target, is a
+// reply of the root or a reaction or edit of it (up and top). Rows below a redacted or erased message are deleted with
+// it, so the levels above only skip a stub for what arrived after (a reaction committed beside its target's redaction).
+func (q *Queries) NativeSyncEventRelationChain(ctx context.Context, arg NativeSyncEventRelationChainParams) ([]NativeSyncEventRelationChainRow, error) {
+	rows, err := q.db.Query(ctx, NativeSyncEventRelationChain,
+		arg.Kinds,
+		arg.Forward,
+		arg.EventID,
+		arg.FromTs,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NativeSyncEventRelationChainRow
+	for rows.Next() {
+		var i NativeSyncEventRelationChainRow
+		if err := rows.Scan(&i.ID, &i.OriginServerTs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const NativeSyncEventRelationTree = `-- name: NativeSyncEventRelationTree :many
 WITH RECURSIVE relation_tree(id, origin_server_ts, rel, depth) AS (
   SELECT $5::uuid, 0::bigint, ''::text, 0
   UNION ALL
@@ -671,7 +788,7 @@ ORDER BY CASE WHEN $3::boolean THEN origin_server_ts END,
 LIMIT $4::bigint
 `
 
-type NativeSyncEventRelationsParams struct {
+type NativeSyncEventRelationTreeParams struct {
 	Kinds    []string
 	FromTs   *int64
 	Forward  bool
@@ -681,13 +798,14 @@ type NativeSyncEventRelationsParams struct {
 	RoomID   uuid.UUID
 }
 
-type NativeSyncEventRelationsRow struct {
+type NativeSyncEventRelationTreeRow struct {
 	ID             uuid.UUID
 	OriginServerTs int64
 }
 
-func (q *Queries) NativeSyncEventRelations(ctx context.Context, arg NativeSyncEventRelationsParams) ([]NativeSyncEventRelationsRow, error) {
-	rows, err := q.db.Query(ctx, NativeSyncEventRelations,
+// An event inside a chain: its own reactions and edits, level by level (at most MaxRelationDepth).
+func (q *Queries) NativeSyncEventRelationTree(ctx context.Context, arg NativeSyncEventRelationTreeParams) ([]NativeSyncEventRelationTreeRow, error) {
+	rows, err := q.db.Query(ctx, NativeSyncEventRelationTree,
 		arg.Kinds,
 		arg.FromTs,
 		arg.Forward,
@@ -695,6 +813,87 @@ func (q *Queries) NativeSyncEventRelations(ctx context.Context, arg NativeSyncEv
 		arg.EventID,
 		arg.Depth,
 		arg.RoomID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NativeSyncEventRelationTreeRow
+	for rows.Next() {
+		var i NativeSyncEventRelationTreeRow
+		if err := rows.Scan(&i.ID, &i.OriginServerTs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const NativeSyncEventRelations = `-- name: NativeSyncEventRelations :many
+SELECT child.id, child.origin_server_ts
+FROM unnest($1::text[]) AS requested(kind)
+CROSS JOIN LATERAL (
+  (SELECT m.id, m.origin_server_ts FROM message m
+   WHERE requested.kind = 'thread' AND NOT $2::boolean AND m.reply_root_id = $3::uuid
+     AND m.origin_server_ts < COALESCE($4::bigint, 9007199254740992)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+   ORDER BY m.origin_server_ts DESC LIMIT $5::bigint)
+  UNION ALL
+  (SELECT m.id, m.origin_server_ts FROM message m
+   WHERE requested.kind = 'thread' AND $2::boolean AND m.reply_root_id = $3::uuid
+     AND m.origin_server_ts > COALESCE($4::bigint, 0)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+   ORDER BY m.origin_server_ts LIMIT $5::bigint)
+  UNION ALL
+  (SELECT m.id, m.origin_server_ts FROM message m
+   WHERE requested.kind <> 'thread' AND NOT $2::boolean
+     AND m.relation_id = $3::uuid AND m.relation_kind = requested.kind
+     AND m.origin_server_ts < COALESCE($4::bigint, 9007199254740992)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+   ORDER BY m.origin_server_ts DESC LIMIT $5::bigint)
+  UNION ALL
+  (SELECT m.id, m.origin_server_ts FROM message m
+   WHERE requested.kind <> 'thread' AND $2::boolean
+     AND m.relation_id = $3::uuid AND m.relation_kind = requested.kind
+     AND m.origin_server_ts > COALESCE($4::bigint, 0)
+     AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+     AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs')
+   ORDER BY m.origin_server_ts LIMIT $5::bigint)
+) child
+ORDER BY CASE WHEN $2::boolean THEN child.origin_server_ts END,
+         CASE WHEN NOT $2::boolean THEN child.origin_server_ts END DESC
+LIMIT $5::bigint
+`
+
+type NativeSyncEventRelationsParams struct {
+	Kinds    []string
+	Forward  bool
+	EventID  uuid.UUID
+	FromTs   *int64
+	PageSize int64
+}
+
+type NativeSyncEventRelationsRow struct {
+	ID             uuid.UUID
+	OriginServerTs int64
+}
+
+// An event's direct relations of the requested kinds: one seek per kind of its own index, merged by time. The seeks name
+// no room (the event was read in the room, its relations lie in it by the composite key, and a thread reply's room is
+// its root's): a room condition would make the planner read all of the event's relations.
+func (q *Queries) NativeSyncEventRelations(ctx context.Context, arg NativeSyncEventRelationsParams) ([]NativeSyncEventRelationsRow, error) {
+	rows, err := q.db.Query(ctx, NativeSyncEventRelations,
+		arg.Kinds,
+		arg.Forward,
+		arg.EventID,
+		arg.FromTs,
+		arg.PageSize,
 	)
 	if err != nil {
 		return nil, err
@@ -734,6 +933,69 @@ func (q *Queries) NativeSyncLatestEdit(ctx context.Context, arg NativeSyncLatest
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const NativeSyncParticipatedThreadRoots = `-- name: NativeSyncParticipatedThreadRoots :many
+SELECT root.id, latest.origin_server_ts AS latest_ts
+FROM (
+  SELECT COALESCE(m.reply_root_id, m.id) AS id,
+    COALESCE(max(m.origin_server_ts) FILTER (WHERE m.reply_root_id IS NOT NULL), 0) AS floor
+  FROM message m
+  WHERE m.scope_id = $1::uuid AND m.sender_id = bound_actor()
+    AND m.state_key IS NULL AND (m.relation_kind IS NULL OR m.relation_kind = 'reply')
+    AND (m.reply_root_id IS NULL OR m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
+      AND m.payload IS DISTINCT FROM jsonb_build_object('refs', m.payload->'refs'))
+  GROUP BY 1
+) candidate
+CROSS JOIN LATERAL (
+  SELECT root.id FROM message root WHERE root.id = candidate.id AND root.scope_id = $1::uuid OFFSET 0
+) root
+CROSS JOIN LATERAL (
+  SELECT newest.origin_server_ts FROM message newest
+  WHERE newest.reply_root_id = root.id AND newest.origin_server_ts >= candidate.floor
+    AND newest.owner_actor_id IS NULL AND NOT message_redacted(newest.id)
+    AND newest.payload IS DISTINCT FROM jsonb_build_object('refs', newest.payload->'refs')
+  ORDER BY newest.origin_server_ts DESC
+  LIMIT 1
+) latest
+WHERE latest.origin_server_ts < COALESCE($2::bigint, 9007199254740992)
+ORDER BY latest.origin_server_ts DESC
+LIMIT $3::bigint
+`
+
+type NativeSyncParticipatedThreadRootsParams struct {
+	RoomID   uuid.UUID
+	BeforeTs *int64
+	PageSize int64
+}
+
+type NativeSyncParticipatedThreadRootsRow struct {
+	ID       uuid.UUID
+	LatestTs int64
+}
+
+// The roots the reader wrote or answered, by their newest valid reply, newest first: the reader's own roots and valid
+// replies in the room (idx_message_room_sender), one root read and one probe each. The probe seeks from the newest reply
+// down to the reader's own newest valid one there (the floor; 0 for a root of theirs) and names no room (a thread
+// reply's room is its root's, as every writer checks): without either, the planner reads all of the root's replies.
+func (q *Queries) NativeSyncParticipatedThreadRoots(ctx context.Context, arg NativeSyncParticipatedThreadRootsParams) ([]NativeSyncParticipatedThreadRootsRow, error) {
+	rows, err := q.db.Query(ctx, NativeSyncParticipatedThreadRoots, arg.RoomID, arg.BeforeTs, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NativeSyncParticipatedThreadRootsRow
+	for rows.Next() {
+		var i NativeSyncParticipatedThreadRootsRow
+		if err := rows.Scan(&i.ID, &i.LatestTs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const NativeSyncRelationBundles = `-- name: NativeSyncRelationBundles :many
@@ -807,27 +1069,66 @@ func (q *Queries) NativeSyncRelationBundles(ctx context.Context, eventIds []uuid
 	return items, nil
 }
 
+const NativeSyncRoomsBelow = `-- name: NativeSyncRoomsBelow :many
+WITH RECURSIVE up(room,id,parent_id) AS (
+  SELECT e.id,e.id,e.parent_id FROM unnest($2::uuid[]) r(id)
+  CROSS JOIN LATERAL (SELECT id,parent_id FROM entity WHERE id=r.id OFFSET 0) e
+  UNION ALL
+  SELECT u.room,e.id,e.parent_id FROM up u
+  CROSS JOIN LATERAL (SELECT id,parent_id FROM entity WHERE id=u.parent_id OFFSET 0) e
+  WHERE u.parent_id<>u.id AND NOT u.id=ANY($1::uuid[])
+)
+SELECT u.room::uuid AS room FROM up u WHERE u.id=ANY($1::uuid[])
+`
+
+type NativeSyncRoomsBelowParams struct {
+	Spaces []uuid.UUID
+	Rooms  []uuid.UUID
+}
+
+// The rooms below one of the spaces: only those can be a space's collapsed child. Each room walks up to the first of the
+// spaces or to the platform (the one entity that is its own parent).
+func (q *Queries) NativeSyncRoomsBelow(ctx context.Context, arg NativeSyncRoomsBelowParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, NativeSyncRoomsBelow, arg.Spaces, arg.Rooms)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var room uuid.UUID
+		if err := rows.Scan(&room); err != nil {
+			return nil, err
+		}
+		items = append(items, room)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const NativeSyncThreadRoots = `-- name: NativeSyncThreadRoots :many
-SELECT root.id, max(reply.origin_server_ts)::bigint AS latest_ts
+SELECT reply.reply_root_id::uuid AS id, reply.origin_server_ts AS latest_ts
 FROM message reply
-JOIN message root ON root.id = reply.reply_root_id AND root.scope_id = reply.scope_id
-WHERE reply.scope_id = $1::uuid AND reply.owner_actor_id IS NULL
-  AND reply.reply_root_id IS NOT NULL
-  AND NOT message_redacted(reply.id)
+WHERE reply.scope_id = $1::uuid AND reply.reply_root_id IS NOT NULL
+  AND reply.origin_server_ts < COALESCE($2::bigint, 9007199254740992)
+  AND reply.owner_actor_id IS NULL AND NOT message_redacted(reply.id)
   AND reply.payload IS DISTINCT FROM jsonb_build_object('refs', reply.payload->'refs')
-GROUP BY root.id, root.sender_id
-HAVING (NOT $2::boolean OR root.sender_id = bound_actor()
-        OR bool_or(reply.sender_id = bound_actor()))
-  AND ($3::bigint IS NULL OR max(reply.origin_server_ts) < $3::bigint)
-ORDER BY latest_ts DESC
-LIMIT $4::bigint
+  AND NOT EXISTS (
+    SELECT FROM message newer
+    WHERE newer.reply_root_id = reply.reply_root_id AND newer.origin_server_ts > reply.origin_server_ts
+      AND newer.scope_id IS NOT DISTINCT FROM reply.scope_id AND newer.owner_actor_id IS NULL
+      AND NOT message_redacted(newer.id)
+      AND newer.payload IS DISTINCT FROM jsonb_build_object('refs', newer.payload->'refs'))
+ORDER BY reply.origin_server_ts DESC
+LIMIT $3::bigint
 `
 
 type NativeSyncThreadRootsParams struct {
-	RoomID       uuid.UUID
-	Participated bool
-	BeforeTs     *int64
-	PageSize     int64
+	RoomID   uuid.UUID
+	BeforeTs *int64
+	PageSize int64
 }
 
 type NativeSyncThreadRootsRow struct {
@@ -835,13 +1136,11 @@ type NativeSyncThreadRootsRow struct {
 	LatestTs int64
 }
 
+// Roots by their newest valid reply, newest first. The root is the reply's reply_root_id, its row guaranteed by the
+// foreign key: joining it makes the generic plan merge-join the whole room's replies instead of stopping at the page. The
+// probe takes the room as a filter (IS NOT DISTINCT FROM), never as a key, so it seeks the root's own index.
 func (q *Queries) NativeSyncThreadRoots(ctx context.Context, arg NativeSyncThreadRootsParams) ([]NativeSyncThreadRootsRow, error) {
-	rows, err := q.db.Query(ctx, NativeSyncThreadRoots,
-		arg.RoomID,
-		arg.Participated,
-		arg.BeforeTs,
-		arg.PageSize,
-	)
+	rows, err := q.db.Query(ctx, NativeSyncThreadRoots, arg.RoomID, arg.BeforeTs, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}

@@ -13,16 +13,17 @@ import (
 )
 
 const ReadSpaceEventWindow = `-- name: ReadSpaceEventWindow :many
-WITH root AS MATERIALIZED (
- SELECT s.id,$3::boolean AND COALESCE((s.settings->>'events_from_subspaces')::boolean,true) AS include_children
- FROM space s WHERE s.id=$1::uuid
+WITH RECURSIVE root AS MATERIALIZED (
+ SELECT s.id,$2::boolean AND COALESCE((s.settings->>'events_from_subspaces')::boolean,true) AS include_children
+ FROM space s WHERE s.id=$3::uuid AND EXISTS(SELECT FROM public.authz_evaluate(
+  ARRAY[ROW($3::uuid,'READ')::public.authz_demand],false) a(target,privilege,allowed,proofs) WHERE a.allowed)
 ), calendar_scope AS (
  SELECT id,false AS inherited FROM root
  UNION ALL
  SELECT e.id,true FROM root r
  CROSS JOIN LATERAL (SELECT e.id FROM entity e WHERE e.entity_type='space' AND e.parent_id=r.id AND e.id<>r.id OFFSET 0) e
  WHERE r.include_children
-), windowed AS MATERIALIZED (
+), events AS MATERIALIZED (
  SELECT p.id,s.id AS space_id,p.starts
  FROM calendar_scope s
  CROSS JOIN LATERAL (SELECT e.id FROM entity e WHERE e.entity_type='post' AND e.parent_id=s.id OFFSET 0) e
@@ -31,22 +32,34 @@ WITH root AS MATERIALIZED (
  WHERE ($4::timestamptz IS NULL OR p.starts>$4::timestamptz)
   AND ($5::timestamptz IS NULL OR p.starts<$5::timestamptz)
   AND ($6::timestamptz IS NULL OR (p.starts,p.id)>($6::timestamptz,$7::uuid))
-), demands AS MATERIALIZED (
- SELECT array_agg(ROW(id,'READ')::public.authz_demand) AS ids FROM windowed HAVING count(*)>0
-), readable AS MATERIALIZED (
- SELECT a.target FROM demands d CROSS JOIN LATERAL public.authz_evaluate(
-  d.ids || ROW($1::uuid,'READ')::public.authz_demand,false) a(target,privilege,allowed,proofs)
- WHERE a.allowed
+), chunk(k,more,last_starts,last_id,found,id,space_id,starts) AS (
+ -- the progress row (id NULL) carries the last event decided, whether its span was full and the readable count; the
+ -- readable events ride beside it
+ SELECT 0,true,'-infinity'::timestamptz,'00000000-0000-0000-0000-000000000000'::uuid,0::bigint,NULL::uuid,NULL::uuid,NULL::timestamptz
+ UNION ALL
+ SELECT w.k+1,x.n=($1::integer::bigint<<w.k),x.starts[x.n],x.ids[x.n],w.found+count(d.id) OVER (),d.id,d.space_id,d.starts
+ FROM chunk w CROSS JOIN LATERAL (
+  SELECT count(*)::integer AS n,array_agg(y.id ORDER BY y.starts,y.id) AS ids,array_agg(y.space_id ORDER BY y.starts,y.id) AS spaces,
+   array_agg(y.starts ORDER BY y.starts,y.id) AS starts
+  FROM (SELECT y.id,y.space_id,y.starts FROM events y WHERE (y.starts,y.id)>(w.last_starts,w.last_id)
+   ORDER BY y.starts,y.id LIMIT $1::integer::bigint<<w.k) y
+ ) x CROSS JOIN LATERAL (
+  SELECT NULL::uuid AS id,NULL::uuid AS space_id,NULL::timestamptz AS starts
+  UNION ALL
+  SELECT c.id,x.spaces[c.n],x.starts[c.n] FROM unnest(x.ids::uuid[]) WITH ORDINALITY c(id,n)
+  JOIN public.authz_evaluate(ARRAY(SELECT ROW(i,'READ')::public.authz_demand FROM unnest(x.ids::uuid[]) i),false) v(target,privilege,allowed,proofs)
+   ON v.target=c.id WHERE v.allowed
+ ) d
+ WHERE w.id IS NULL AND w.more AND w.found<$1::integer AND x.n>0
 )
-SELECT w.id,w.space_id,w.starts FROM windowed w JOIN readable a ON a.target=w.id
-WHERE EXISTS(SELECT FROM readable scope WHERE scope.target=$1::uuid)
-ORDER BY w.starts,w.id LIMIT $2::integer
+SELECT c.id::uuid AS id,c.space_id::uuid AS space_id,c.starts::timestamptz AS starts FROM chunk c WHERE c.id IS NOT NULL
+ORDER BY c.starts,c.id LIMIT $1::integer
 `
 
 type ReadSpaceEventWindowParams struct {
-	Space            uuid.UUID
 	PageLimit        int32
 	IncludeSubspaces bool
+	Space            uuid.UUID
 	FromAt           *time.Time
 	ToAt             *time.Time
 	AfterAt          *time.Time
@@ -60,11 +73,14 @@ type ReadSpaceEventWindowRow struct {
 }
 
 // The parent's own setting gates flagged events in direct children. The same selection applies at every depth.
+// The space's READ admits the window. The window's events after the cursor are the calendar's own keyed set, read once
+// (each space's posts, idx_entity_type_parent); then each event's READ decides it before the page boundary in spans taken
+// in (starts, id) order after the last span, page_limit doubling, until the page is full or the events end (#237).
 func (q *Queries) ReadSpaceEventWindow(ctx context.Context, arg ReadSpaceEventWindowParams) ([]ReadSpaceEventWindowRow, error) {
 	rows, err := q.db.Query(ctx, ReadSpaceEventWindow,
-		arg.Space,
 		arg.PageLimit,
 		arg.IncludeSubspaces,
+		arg.Space,
 		arg.FromAt,
 		arg.ToAt,
 		arg.AfterAt,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/coder/websocket"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 )
@@ -35,12 +36,39 @@ func TestFinishWaitsForQueuedSessionEnd(t *testing.T) {
 func TestFinishClosesAtDrainDeadline(t *testing.T) {
 	server, _ := dialPair(t)
 	synctest.Test(t, func(t *testing.T) {
-		conn := newWSConn(t.Context(), server, 1, zap.NewNop())
+		core, logs := observer.New(zap.WarnLevel)
+		conn := newWSConn(t.Context(), server, 1, zap.New(core))
 		conn.CloseAfterDrain(model.NewSessionEnd(model.CodeServerShutdown))
 		started := time.Now()
 		conn.finish() // The writer never starts, so only the deadline can release teardown.
 		if elapsed := time.Since(started); elapsed != handshakeSendTimeout || !conn.isClosed() {
 			t.Fatalf("after %v, closed = %v, want closed at %v", elapsed, conn.isClosed(), handshakeSendTimeout)
+		}
+		entries := logs.FilterMessage("session end did not reach the client within the handshake limit").All()
+		if len(entries) != 1 || entries[0].ContextMap()["limit"] != handshakeSendTimeout || entries[0].ContextMap()["elapsed"] != handshakeSendTimeout {
+			t.Fatalf("the drain limit must be logged with its value and the elapsed time: %v", entries)
+		}
+	})
+}
+
+// A client that stops reading during the join is dropped at the handshake limit, and the log names the step it
+// stopped in, the limit's value and the elapsed time.
+func TestHandshakeLimitIsLoggedWithItsStepAndElapsedTime(t *testing.T) {
+	server, _ := dialPair(t)
+	synctest.Test(t, func(t *testing.T) {
+		core, logs := observer.New(zap.WarnLevel)
+		h := &Handler{Logger: zap.New(core)}
+		wc := newWSConn(t.Context(), server, 1, zap.NewNop()) // The writer never starts, so the queue never drains.
+		if err := h.handshake(t.Context(), wc, nil, [][]byte{{1}, {2}}, "limit-doc"); err == nil {
+			t.Fatal("a join whose client never drains must end at the handshake limit")
+		}
+		entries := logs.FilterMessage("join handshake stopped at the handshake limit").All()
+		if len(entries) != 1 {
+			t.Fatalf("got %d handshake limit logs, want 1", len(entries))
+		}
+		fields := entries[0].ContextMap()
+		if fields["step"] != "initial sync" || fields["limit"] != handshakeSendTimeout || fields["elapsed"] != handshakeSendTimeout || fields["doc"] != "limit-doc" {
+			t.Fatalf("the log must name the step, the limit's value and the elapsed time: %v", fields)
 		}
 	})
 }

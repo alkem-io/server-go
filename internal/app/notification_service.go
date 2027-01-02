@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -19,22 +18,19 @@ import (
 	"github.com/alkem-io/server-go/internal/secretbox"
 )
 
-// pageMax caps every 09a list page (budgets.tsv; the SDL default is 20).
-const pageMax = 100
-
 // NotificationRepository is the outbound port for the notifications
 // read surface and the push-device + setting writes.
 type NotificationRepository interface {
 	ResetPushBadgeCount(context.Context) error
 	NotificationInbox(ctx context.Context, recipient uuid.UUID, query NotificationInboxQuery) ([]NotificationRow, error)
-	NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, limit int) ([]NotificationPreviewRecipient, error)
+	NotificationPage(ctx context.Context, recipient uuid.UUID, first int, query NotificationInboxQuery) ([]NotificationRow, bool, error)
+	NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, first int) ([]NotificationPreviewRecipient, bool, error)
 	MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error
 	ListPush(ctx context.Context, userID uuid.UUID) ([]PushSub, error)
 	WithNotificationWrite(ctx context.Context, write func(context.Context, NotificationWriteTx) error) error
 }
 
 type NotificationInboxQuery struct {
-	Limit            *int32
 	AfterCreated     *time.Time
 	AfterID          *uuid.UUID
 	Categories       []string
@@ -133,22 +129,36 @@ func encodeJSONCursor(v any) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// Each list names its own limit until release.
+// Each list names its own page maximum of 500 per request (#237). A request above it is never refused: it gets a full page
+// of the maximum with a next page and a cursor, and the client keeps paging.
 const (
-	membersPageLimit    = 500
-	requestsPageLimit   = 500
-	actorFacesByIDLimit = 500
+	notificationsPageLimit       = 500
+	auditEntriesPageLimit        = 500
+	identitiesPageLimit          = 500
+	myTasksPageLimit             = 500
+	filesPageLimit               = 500
+	mentionCandidatesPageLimit   = 500
+	notificationPreviewPageLimit = 500
+	actorsPageLimit              = 500
+	membersPageLimit             = 500
+	membershipRolesPageLimit     = 500
+	membershipInvitesPageLimit   = 500
+	requestsPageLimit            = 500
+	libraryPageLimit             = 500
+	actorFacesByIDLimit          = 500
+	actorAdminPageLimit          = 500
+	templatesPageLimit           = 500
 )
 
-func clampFirst(first int) (int32, error) {
-	return clampPage(first, pageMax)
-}
-
-func clampPage(first, maxFirst int) (int32, error) {
-	if first < 1 || first > maxFirst || first >= math.MaxInt32 {
+// clampPage is a client's page size held to its list's maximum, and the rows to read: one more than the page, to see
+// whether a next page exists. A request above the maximum is a full page of the maximum, so the caller's size is set to what
+// it serves.
+func clampPage(first *int, maxFirst int) (int32, error) {
+	if *first < 1 {
 		return 0, domain.ErrInvalid
 	}
-	return int32(first + 1), nil // +1 over-fetch to detect hasNextPage
+	*first = min(*first, maxFirst)
+	return int32(*first + 1), nil // #nosec G115 -- *first is at most maxFirst above.
 }
 
 // Notifications returns the viewer's own inbox page. Anonymous viewers
@@ -159,11 +169,10 @@ func (s *NotificationService) Notifications(ctx context.Context, first int, afte
 	if a.Anonymous {
 		return &NotificationPageResult{}, nil
 	}
-	limit, err := clampFirst(first)
+	_, err := clampPage(&first, notificationsPageLimit)
 	if err != nil {
 		return nil, err
 	}
-	query.Limit = &limit
 	if after != nil {
 		var cursor notifCursor
 		decoded, err := base64.RawURLEncoding.DecodeString(*after)
@@ -192,13 +201,13 @@ func (s *NotificationService) Notifications(ctx context.Context, first int, afte
 // The page and the faces stay two statements: the notification tables are vacuumed and analysed often, and each time every
 // cached plan reading them is planned again, so the faces are kept out of that plan (#467).
 func (s *NotificationService) readPage(ctx context.Context, recipient uuid.UUID, first int, query NotificationInboxQuery, selection SpaceSelection, out *NotificationPageResult) error {
-	rows, err := s.Repo.NotificationInbox(ctx, recipient, query)
+	rows, hasNext, err := s.Repo.NotificationPage(ctx, recipient, first, query)
 	if err != nil {
 		return err
 	}
-	out.HasNext = len(rows) > first
+	out.HasNext = hasNext
 	ids := map[uuid.UUID]struct{}{}
-	for _, row := range rows[:min(first, len(rows))] {
+	for _, row := range rows {
 		item := NotificationItem{NotificationRow: row, Cursor: encodeJSONCursor(notifCursor{At: row.CreatedAt, ID: row.ID})}
 		if selection.Fields != nil {
 			if item.Refs, err = notificationRefs(row.Payload); err != nil {

@@ -45,8 +45,8 @@ const (
 )
 
 // AuthDecision is the result of an AuthZ evaluation. A non-nil error from the
-// port means the question could not be answered (transport failure, open
-// breaker, degraded auth service) and callers MUST fail closed — never treat an
+// port means the question could not be answered (transport failure, degraded
+// auth service) and callers MUST fail closed — never treat an
 // error as a healthy denial. A clean denial is AuthDecision{Allowed: false}.
 type AuthDecision struct {
 	Allowed bool

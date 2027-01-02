@@ -41,6 +41,3 @@ func (NopMetrics) DocumentUndurable(string, int, time.Duration) {}
 
 // DocumentDurabilityRestored does nothing.
 func (NopMetrics) DocumentDurabilityRestored(string) {}
-
-// DocumentEscalated does nothing.
-func (NopMetrics) DocumentEscalated(string, time.Duration) {}

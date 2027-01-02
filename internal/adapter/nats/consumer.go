@@ -20,7 +20,8 @@ import (
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
-const coalescingBatchSize = 100
+// coalescingPage is how many messages one pull of a window asks for; a window pulls page after page until it ends.
+const coalescingPage = 100
 
 // Coalescing reconciles current state once per target in a delivery window.
 type Coalescing struct {
@@ -29,9 +30,12 @@ type Coalescing struct {
 	Window    time.Duration
 }
 
+// ConsumerOptions are a consumer's optional modes. Heartbeat keeps a running handler's delivery: while the handler
+// runs, the broker is told the message is in progress at half its acknowledgement deadline, so a handler that runs
+// past the deadline is not delivered to a second instance meanwhile.
 type ConsumerOptions struct {
 	Coalescing *Coalescing
-	AckWait    time.Duration
+	Heartbeat  bool
 }
 
 type Consumer struct {
@@ -44,6 +48,7 @@ type Consumer struct {
 	receipt     app.CommandReceiptHandler
 	logger      *zap.Logger
 	coalescing  Coalescing
+	heartbeat   bool
 }
 
 func (c *Client) Consumer(ctx context.Context, capability string, bindings []kind.Binding, handler app.ConsumerHandler, deadLetters app.DeadLetterStore, backoff []time.Duration, options ...ConsumerOptions) (*Consumer, error) {
@@ -75,7 +80,7 @@ func (c *Client) Consumer(ctx context.Context, capability string, bindings []kin
 	if bindings[0].DeliverNew {
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
 	}
-	coalescing, err := configureConsumer(&config, handler, options)
+	coalescing, heartbeat, err := configureConsumer(&config, handler, options)
 	if err != nil {
 		return nil, err
 	}
@@ -83,34 +88,32 @@ func (c *Client) Consumer(ctx context.Context, capability string, bindings []kin
 	if err != nil {
 		return nil, fmt.Errorf("create consumer %s: %w", capability, err)
 	}
-	return &Consumer{source: source, capability: capability, handler: handler, deadLetters: deadLetters, backoff: backoff, kinds: declared, receipt: receipt, logger: c.logger, coalescing: coalescing}, nil
+	return &Consumer{source: source, capability: capability, handler: handler, deadLetters: deadLetters, backoff: backoff, kinds: declared, receipt: receipt, logger: c.logger, coalescing: coalescing, heartbeat: heartbeat}, nil
 }
 
-func configureConsumer(config *jetstream.ConsumerConfig, handler app.ConsumerHandler, options []ConsumerOptions) (Coalescing, error) {
+func configureConsumer(config *jetstream.ConsumerConfig, handler app.ConsumerHandler, options []ConsumerOptions) (Coalescing, bool, error) {
 	if len(options) == 0 {
-		return Coalescing{}, nil
+		return Coalescing{}, false, nil
 	}
 	chosen := options[0]
-	if len(options) != 1 || chosen.AckWait < 0 {
-		return Coalescing{}, fmt.Errorf("invalid consumer options")
+	if len(options) != 1 {
+		return Coalescing{}, false, fmt.Errorf("invalid consumer options")
 	}
 	if coalescing := chosen.Coalescing; coalescing != nil {
-		if handler != nil || coalescing.Keys == nil || coalescing.Reconcile == nil || coalescing.Window <= 0 {
-			return Coalescing{}, fmt.Errorf("invalid coalescing configuration")
+		if handler != nil || chosen.Heartbeat || coalescing.Keys == nil || coalescing.Reconcile == nil || coalescing.Window <= 0 {
+			return Coalescing{}, false, fmt.Errorf("invalid coalescing configuration")
 		}
-		// Hold the pull window before starting the handler. Explicit NAKs still use the original backoff.
-		config.AckWait = max(chosen.AckWait, coalescing.Window+max(30*time.Second, config.BackOff[0]))
+		// Hold the pull window before starting the handler. Explicit NAKs still use the original backoff. A window
+		// takes every message that arrives in it, so no count bounds how many are in flight.
+		config.AckWait = coalescing.Window + max(30*time.Second, config.BackOff[0])
 		config.BackOff = nil
-		config.MaxAckPending = coalescingBatchSize
-		return *coalescing, nil
+		config.MaxAckPending = -1
+		return *coalescing, false, nil
 	}
 	if handler == nil {
-		return Coalescing{}, fmt.Errorf("consumer requires a handler")
+		return Coalescing{}, false, fmt.Errorf("consumer requires a handler")
 	}
-	if chosen.AckWait > 0 {
-		config.AckWait, config.BackOff = chosen.AckWait, nil
-	}
-	return Coalescing{}, nil
+	return Coalescing{}, chosen.Heartbeat, nil
 }
 
 func commandReceiptHandler(bindings []kind.Binding, handler app.ConsumerHandler) (app.CommandReceiptHandler, error) {
@@ -153,11 +156,10 @@ func (c *Consumer) deliverWindow(ctx context.Context, first jetstream.Msg) error
 	window, cancel := context.WithTimeout(ctx, c.coalescing.Window)
 	defer cancel()
 	deadline, _ := window.Deadline()
-	msgs := make([]jetstream.Msg, 1, coalescingBatchSize)
-	msgs[0] = first
+	msgs := []jetstream.Msg{first}
 	// FetchContext expires the broker pull early to leave time for its reply.
-	for len(msgs) < coalescingBatchSize && window.Err() == nil {
-		more, err := c.source.Fetch(coalescingBatchSize-len(msgs), jetstream.FetchContext(window))
+	for window.Err() == nil {
+		more, err := c.source.Fetch(coalescingPage, jetstream.FetchContext(window))
 		if err != nil {
 			// FetchContext can reject an expired deadline before the context timer reports it.
 			if window.Err() != nil || errors.Is(err, jetstream.ErrInvalidOption) && time.Until(deadline) <= 0 {
@@ -301,7 +303,7 @@ func (c *Consumer) finish(ctx context.Context, d delivery, outcomes map[uuid.UUI
 	if d.reason == "" {
 		d.reason = "handler failed"
 		if c.coalescing.Keys == nil {
-			ack, retry, reason := retainedOutcome(c.handler.Handle(ctx, d.event))
+			ack, retry, reason := retainedOutcome(c.handle(ctx, d))
 			switch {
 			case ack:
 				return d.msg.DoubleAck(ctx)
@@ -318,6 +320,36 @@ func (c *Consumer) finish(ctx context.Context, d delivery, outcomes map[uuid.UUI
 		return c.quarantine(ctx, d.msg, d.metadata, d.event, d.reason)
 	}
 	return d.msg.NakWithDelay(c.delay(d.metadata.NumDelivered))
+}
+
+// handle runs the handler on one delivery; with a heartbeat it reports the message in progress until the handler returns.
+func (c *Consumer) handle(ctx context.Context, d delivery) error {
+	if !c.heartbeat {
+		return c.handler.Handle(ctx, d.event)
+	}
+	stop, beating := make(chan struct{}), make(chan struct{})
+	defer func() {
+		close(stop)
+		<-beating
+	}()
+	go func() {
+		defer close(beating)
+		// Half the deadline the broker applied; with a backoff list that is the list's first delay, the shortest one.
+		ticker := time.NewTicker(c.source.CachedInfo().Config.AckWait / 2)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if err := d.msg.InProgress(); err != nil {
+					c.logger.Warn("consumer progress report failed", zap.String("capability", c.capability),
+						zap.Int64("outboxID", d.event.ID), zap.Error(err))
+				}
+			}
+		}
+	}()
+	return c.handler.Handle(ctx, d.event)
 }
 
 // A handler that reads its source in its own transaction reports the same outcomes as checkSource.

@@ -3,8 +3,10 @@ package matrixclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -94,7 +96,12 @@ func readSendBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byt
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return nil, &Error{Status: http.StatusRequestEntityTooLarge, Code: "M_TOO_LARGE", Message: "request body too large"}
+		size := fmt.Sprintf("more than %d", maxBytes)
+		if r.ContentLength > maxBytes {
+			size = strconv.FormatInt(r.ContentLength, 10)
+		}
+		return nil, &Error{Status: http.StatusRequestEntityTooLarge, Code: "M_TOO_LARGE",
+			Message: fmt.Sprintf("request body is %s bytes, maximum is %d (MATRIX_MAX_REQUEST_BYTES)", size, maxBytes)}
 	}
 	if err != nil {
 		return nil, BadJSON("cannot read event content")
@@ -118,8 +125,9 @@ func messageError(ctx context.Context, logger *zap.Logger, err error) error {
 	if invalidDeviceBinding(err) {
 		return UnknownToken(false)
 	}
-	if errors.Is(err, app.ErrNativeEventTooLarge) {
-		return &Error{Status: http.StatusRequestEntityTooLarge, Code: "M_TOO_LARGE", Message: "event too large"}
+	var tooLarge *app.NativeEventTooLarge
+	if errors.As(err, &tooLarge) {
+		return &Error{Status: http.StatusRequestEntityTooLarge, Code: "M_TOO_LARGE", Message: tooLarge.Error()}
 	}
 	switch {
 	case errors.Is(err, app.ErrFileQuota):

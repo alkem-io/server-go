@@ -43,16 +43,16 @@ WITH RECURSIVE roots AS (
 ), scope_keys AS (
  -- One array of the scope keys, so the covering scope index is read in one pass; cap is the
  -- most keys a window may give before each scope gives only its newest rows
- SELECT k.ids,$2::integer*cardinality(k.ids) AS cap FROM (SELECT ARRAY(SELECT id FROM scopes) AS ids) k
+ SELECT k.ids,$5::integer*cardinality(k.ids) AS cap FROM (SELECT ARRAY(SELECT id FROM scopes) AS ids) k
 ), filtered AS MATERIALIZED (
  -- A selected total reads the filtered keys once; the page is cut from them below and only its rows are
  -- read from the table. Read in the scope index's order under a run-time limit (NULL: none), activity is read through
  -- the scope keys, never whole.
  SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
- WHERE $5::boolean AND a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
-  AND ($6::boolean IS NULL OR (a.actor_id=bound_actor())=$6::boolean)
-  AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
-  AND ($8::text[] IS NULL OR NOT (a.type=ANY($8::text[])))
+ WHERE $6::boolean AND a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
+  AND ($7::boolean IS NULL OR (a.actor_id=bound_actor())=$7::boolean)
+  AND ($8::text[] IS NULL OR a.type=ANY($8::text[]))
+  AND ($9::text[] IS NULL OR NOT (a.type=ANY($9::text[])))
  ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT NULL::bigint)
 ), windows(lo,span,c,r,n,created,rowid,subject,scope,many) AS (
  -- Without the total, time windows back from the cursor's month, adding their keys, until the page is full:
@@ -64,9 +64,9 @@ WITH RECURSIVE roots AS (
  -- lie together, so the window is about one probe, not one for each scope key (#448); wider windows and a single scope
  -- read the scope index. Months older than the page needs are never read. The cursor rides in the rows, so each window
  -- is planned for its scope keys.
- SELECT 'infinity'::timestamptz,1,$9::timestamptz,$10::bigint,0::bigint,
+ SELECT 'infinity'::timestamptz,1,$10::timestamptz,$11::bigint,0::bigint,
   '{}'::timestamptz[],'{}'::bigint[],'{}'::uuid[],'{}'::uuid[],(SELECT cardinality(ids)>1 FROM scope_keys)
- WHERE NOT $5::boolean
+ WHERE NOT $6::boolean
  UNION ALL
  SELECT x.lo,CASE WHEN w.lo='infinity' THEN 1 ELSE w.span*2 END,w.c,w.r,w.n+COALESCE(cardinality(COALESCE(d.created,p.created)),0),
   w.created||COALESCE(d.created,p.created),w.rowid||COALESCE(d.rowid,p.rowid),w.subject||COALESCE(d.subject,p.subject),
@@ -92,39 +92,39 @@ WITH RECURSIVE roots AS (
   WHERE date_trunc('month',a.created_at AT TIME ZONE 'UTC') BETWEEN x.first_month AND x.last_month
   AND a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
   AND (a.created_at,a.row_id)<(x.hi,x.hi_row) AND a.created_at<=COALESCE(w.c,'infinity')
-  AND ($6::boolean IS NULL OR (a.actor_id=bound_actor())=$6::boolean)
-  AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
-  AND ($8::text[] IS NULL OR NOT (a.type=ANY($8::text[])))
+  AND ($7::boolean IS NULL OR (a.actor_id=bound_actor())=$7::boolean)
+  AND ($8::text[] IS NULL OR a.type=ANY($8::text[]))
+  AND ($9::text[] IS NULL OR NOT (a.type=ANY($9::text[])))
   ORDER BY date_trunc('month',a.created_at AT TIME ZONE 'UTC'),a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT cap FROM scope_keys)+1)
   UNION ALL
   (SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
   WHERE x.first_month IS NULL AND a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
   AND (a.created_at,a.row_id)<(x.hi,x.hi_row) AND a.created_at>=x.lo AND a.created_at<w.lo AND a.created_at<=COALESCE(w.c,'infinity')
-  AND ($6::boolean IS NULL OR (a.actor_id=bound_actor())=$6::boolean)
-  AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
-  AND ($8::text[] IS NULL OR NOT (a.type=ANY($8::text[])))
+  AND ($7::boolean IS NULL OR (a.actor_id=bound_actor())=$7::boolean)
+  AND ($8::text[] IS NULL OR a.type=ANY($8::text[]))
+  AND ($9::text[] IS NULL OR NOT (a.type=ANY($9::text[])))
   ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT cap FROM scope_keys)+1)) pa) p
  CROSS JOIN LATERAL (SELECT array_agg(da.created_at) AS created,array_agg(da.row_id) AS rowid,array_agg(da.subject_id) AS subject,
   array_agg(da.scope_id) AS scope FROM scopes s
   CROSS JOIN LATERAL (SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
   WHERE a.scope_id=s.id AND a.visibility
   AND (a.created_at,a.row_id)<(x.hi,x.hi_row) AND a.created_at>=x.lo AND a.created_at<w.lo AND a.created_at<=COALESCE(w.c,'infinity')
-  AND ($6::boolean IS NULL OR (a.actor_id=bound_actor())=$6::boolean)
-  AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
-  AND ($8::text[] IS NULL OR NOT (a.type=ANY($8::text[])))
-  ORDER BY a.created_at DESC,a.row_id DESC LIMIT $2::integer-w.n) da
+  AND ($7::boolean IS NULL OR (a.actor_id=bound_actor())=$7::boolean)
+  AND ($8::text[] IS NULL OR a.type=ANY($8::text[]))
+  AND ($9::text[] IS NULL OR NOT (a.type=ANY($9::text[])))
+  ORDER BY a.created_at DESC,a.row_id DESC LIMIT $5::integer-w.n) da
   WHERE p.dense) d
- WHERE w.n<$2::integer AND w.lo>'-infinity'
+ WHERE w.n<$5::integer AND w.lo>'-infinity'
 ), candidates AS MATERIALIZED (
  -- the deepest window holds every key read
  (SELECT w.created[i]::timestamptz AS created_at,w.rowid[i]::bigint AS row_id,w.subject[i]::uuid AS subject_id,w.scope[i]::uuid AS scope_id
  FROM (SELECT lo, span, c, r, n, created, rowid, subject, scope, many FROM windows ORDER BY lo LIMIT 1) w CROSS JOIN LATERAL generate_subscripts(w.created,1) i
- ORDER BY 1 DESC,2 DESC LIMIT $2::integer)
+ ORDER BY 1 DESC,2 DESC LIMIT $5::integer)
  UNION ALL
  (SELECT f.created_at,f.row_id,f.subject_id,f.scope_id FROM filtered f
- WHERE $9::timestamptz IS NULL OR
-    (f.created_at,f.row_id)<($9::timestamptz,$10::bigint)
- ORDER BY f.created_at DESC,f.row_id DESC LIMIT $2::integer)
+ WHERE $10::timestamptz IS NULL OR
+    (f.created_at,f.row_id)<($10::timestamptz,$11::bigint)
+ ORDER BY f.created_at DESC,f.row_id DESC LIMIT $5::integer)
 ), readable AS MATERIALIZED (
  -- Batch both the containing space and the actual subject, bounded by the keyset page
  -- and, when the total is selected, by the filtered rows (one batch for the page and the total).
@@ -132,7 +132,7 @@ WITH RECURSIVE roots AS (
    SELECT ROW(s.id,'READ')::public.authz_demand FROM (
     SELECT scope_id AS id FROM candidates UNION SELECT subject_id FROM candidates
     UNION SELECT scope_id FROM filtered UNION SELECT subject_id FROM filtered
-    UNION SELECT $3::uuid WHERE $11::boolean
+    UNION SELECT $3::uuid WHERE $12::boolean
    ) s
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 ), total AS (
@@ -156,19 +156,19 @@ WITH RECURSIVE roots AS (
   SELECT a.created_at,a.row_id,a.subject_id,a.scope_id,a.id,a.type,a.actor_id,a.payload FROM activity a
   WHERE date_trunc('month',a.created_at AT TIME ZONE 'UTC')=k.month AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates))
    AND (a.created_at,a.row_id)<=(k.hi,k.hi_row) AND (a.created_at,a.row_id)>=(k.lo,k.lo_row) AND a.visibility
-   AND ($6::boolean IS NULL OR (a.actor_id=bound_actor())=$6::boolean)
-   AND ($7::text[] IS NULL OR a.type=ANY($7::text[]))
-   AND ($8::text[] IS NULL OR NOT (a.type=ANY($8::text[])))
+   AND ($7::boolean IS NULL OR (a.actor_id=bound_actor())=$7::boolean)
+   AND ($8::text[] IS NULL OR a.type=ANY($8::text[]))
+   AND ($9::text[] IS NULL OR NOT (a.type=ANY($9::text[])))
   UNION ALL
   SELECT a.created_at,a.row_id,a.subject_id,a.scope_id,a.id,a.type,a.actor_id,a.payload FROM activity a
   WHERE k.month IS NULL AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
  ) pr
- WHERE NOT $11::boolean OR EXISTS(SELECT FROM readable WHERE id=$3::uuid)
+ WHERE NOT $12::boolean OR EXISTS(SELECT FROM readable WHERE id=$3::uuid)
 ), positions AS (
  -- the page is planned as one row (two key arrays of unknown length), so a join would scan readable once for each page
- -- row; an uncorrelated IN reads it once into a hash table, whatever the estimate
- SELECT page.created_at, page.row_id, page.subject_id, page.scope_id, page.id, page.type, page.actor_id, page.payload,row_number() OVER (ORDER BY created_at DESC,row_id DESC) AS position,
-  COALESCE(page.scope_id IN (SELECT id FROM readable) AND page.subject_id IN (SELECT id FROM readable),false) AS visible FROM page
+ -- row; an uncorrelated IN reads it once into a hash table, whatever the estimate. position counts the visible rows.
+ SELECT v.created_at, v.row_id, v.subject_id, v.scope_id, v.id, v.type, v.actor_id, v.payload, v.visible,row_number() OVER (PARTITION BY v.visible ORDER BY v.created_at DESC,v.row_id DESC) AS position FROM (SELECT page.created_at, page.row_id, page.subject_id, page.scope_id, page.id, page.type, page.actor_id, page.payload,
+  COALESCE(page.scope_id IN (SELECT id FROM readable) AND page.subject_id IN (SELECT id FROM readable),false) AS visible FROM page) v
 )
 SELECT p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.scope_id,p.payload,p.created_at,
  COALESCE(p.visible,false)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
@@ -198,9 +198,10 @@ ORDER BY p.created_at DESC,p.row_id DESC
 
 type ReadActivityPageParams struct {
 	WithMessageText  bool
-	PageLimit        int32
+	Need             int32
 	Space            *uuid.UUID
 	Roles            []string
+	PageLimit        int32
 	WithTotal        bool
 	Mine             *bool
 	Types            []string
@@ -227,6 +228,8 @@ type ReadActivityPageRow struct {
 	MessageFilename  string
 }
 
+// One app.CollectPage round of the feed: page_limit candidates after the cursor, each with its visible flag; the first
+// need-1 visible ones, the rows the page still serves, carry their message text.
 // Authorize the scoped spaces in one evaluation before filtering the feed and cutting its keyset page.
 // with_total reads the filtered rows once, cuts the page from them and counts them in the same READ batch;
 // without it the page reads only the newest time windows it needs. The one total row drives the result, so an
@@ -234,9 +237,10 @@ type ReadActivityPageRow struct {
 func (q *Queries) ReadActivityPage(ctx context.Context, arg ReadActivityPageParams) ([]ReadActivityPageRow, error) {
 	rows, err := q.db.Query(ctx, ReadActivityPage,
 		arg.WithMessageText,
-		arg.PageLimit,
+		arg.Need,
 		arg.Space,
 		arg.Roles,
+		arg.PageLimit,
 		arg.WithTotal,
 		arg.Mine,
 		arg.Types,

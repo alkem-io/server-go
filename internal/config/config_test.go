@@ -23,9 +23,6 @@ func TestCoreStartupGates(t *testing.T) {
 		{name: "missing long-poll cap", setting: "MATRIX_SYNC_MAX_WAIT", wantErr: "MATRIX_SYNC_MAX_WAIT"},
 		{name: "negative long-poll cap", setting: "MATRIX_SYNC_MAX_WAIT", value: "-1s", wantErr: "MATRIX_SYNC_MAX_WAIT"},
 		{name: "shorter long-poll cap", setting: "MATRIX_SYNC_MAX_WAIT", value: "25s"},
-		{name: "missing Matrix poll interval", setting: "MATRIX_SYNC_POLL", wantErr: "MATRIX_SYNC_POLL"},
-		{name: "Matrix poll equal to the cap", setting: "MATRIX_SYNC_POLL", value: "30s", wantErr: "MATRIX_SYNC_POLL"},
-		{name: "missing Matrix typing horizon", setting: "MATRIX_SYNC_TYPING_HORIZON", wantErr: "MATRIX_SYNC_TYPING_HORIZON"},
 		{name: "missing OIDC timeout", setting: "OIDC_HTTP_TIMEOUT", wantErr: "OIDC_HTTP_TIMEOUT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

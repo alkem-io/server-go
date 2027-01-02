@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -109,13 +110,14 @@ func (s *slidingRoutes) sync(w http.ResponseWriter, r *http.Request) {
 }
 
 func (r slidingRequest) request(ids MatrixIDs) (*slidingSelection, error) {
-	if len(r.Lists) > 100 || len(r.ConnID) > 16 {
-		return nil, InvalidParam("too many lists or invalid conn_id")
+	// MSC4186: at most 100 lists, answered 400 M_INVALID_PARAM; a list name keeps Synapse's maximum of 64.
+	if len(r.Lists) > 100 {
+		return nil, InvalidParam(fmt.Sprintf("too many lists: %d, maximum is 100", len(r.Lists)))
 	}
 	request := &slidingSelection{request: r, lists: make(map[string]app.SyncListRequest), subscriptions: make(map[uuid.UUID]slidingRoomConfig)}
 	for name, list := range r.Lists {
 		if len(name) > 64 {
-			return nil, InvalidParam("list name is too long")
+			return nil, InvalidParam(fmt.Sprintf("list name is %d bytes, maximum is 64", len(name)))
 		}
 		if err := list.validate(); err != nil {
 			return nil, err
@@ -148,7 +150,7 @@ func (r slidingRequest) request(ids MatrixIDs) (*slidingSelection, error) {
 }
 
 func (c slidingRoomConfig) validate() error {
-	if c.TimelineLimit < 0 || c.TimelineLimit > 1000 {
+	if c.TimelineLimit < 0 {
 		return InvalidParam("timeline_limit")
 	}
 	for _, pair := range c.RequiredState {
@@ -204,7 +206,7 @@ func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *sy
 	out := make(map[uuid.UUID]app.ConversationSyncWindow, len(s.selected))
 	for room, cfg := range s.selected {
 		prior, delivered := delivery.rooms[room]
-		limit := (app.ConversationSyncRead{Limit: cfg.TimelineLimit}).TimelineLimit()
+		limit := app.SlidingTimelineLimit(cfg.TimelineLimit)
 		cfg.digest = cfg.digestOf(limit, account.Enabled && s.includes(account, room, ids), typing.Enabled && s.includes(typing, room, ids))
 		s.selected[room] = cfg
 		out[room] = app.ConversationSyncWindow{Limit: limit, Fresh: !delivered || limit > prior.TimelineDepth, FullRoster: cfg.fullRoster(),
@@ -411,7 +413,7 @@ func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts 
 	if err != nil {
 		return nil, err
 	}
-	limit := (app.ConversationSyncRead{Limit: cfg.TimelineLimit}).TimelineLimit()
+	limit := app.SlidingTimelineLimit(cfg.TimelineLimit)
 	_, seen := delivery.old[room.ID]
 	now := time.Now()
 	if typing != nil {

@@ -18,6 +18,8 @@ type DocumentService struct {
 	}
 	// Preview schedules the File process after a successfully committed Office creation.
 	Preview func(context.Context, uuid.UUID)
+	// Lifetime is the service's own life, which ends its offers (offer); the wiring sets it.
+	Lifetime context.Context //nolint:containedctx // The offers outlive their requests, and only the service's own life ends them.
 	// Files reads and stages native content through the file container's internal listener.
 	Files   InternalFileIngest
 	Signing SigningRepository
@@ -26,6 +28,19 @@ type DocumentService struct {
 	Trust      TrustGateway
 	Guard      *AuthzGuard
 	Identities SignerIdentities
+}
+
+// offer runs an offer made after a commit on a goroutine of its own, so the response does not wait for it. The offer keeps
+// the request's values and outlives the request, which may end right after the commit without losing the offer, and it ends
+// with the service's lifetime.
+func (s *DocumentService) offer(ctx context.Context, run func(context.Context)) {
+	offered, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(s.Lifetime, cancel)
+	go func(offered context.Context) {
+		defer stop()
+		defer cancel()
+		run(offered)
+	}(offered)
 }
 
 // InternalFileIngest calls the shared File internal blob read and multipart create routes.

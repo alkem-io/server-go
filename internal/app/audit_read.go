@@ -67,7 +67,7 @@ type AuditFaces struct {
 // Entries is one page of audit entries under PLATFORM_AUDIT_READ, their payloads masked, with one face batch for the
 // selected roles' ids.
 func (s *AuditReadService) Entries(ctx context.Context, query AuditQuery, first int, after *string, faces AuditFaces) (*AuditPage, error) {
-	limit, err := clampFirst(first)
+	limit, err := clampPage(&first, auditEntriesPageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -77,8 +77,11 @@ func (s *AuditReadService) Entries(ctx context.Context, query AuditQuery, first 
 	return s.readPage(ctx, query, limit, faces)
 }
 
+// AuditHistoryLimit is analyze_audit_log's user_history maximum (#237).
+const AuditHistoryLimit = 500
+
 func (s *AuditReadService) History(ctx context.Context, query AuditQuery, limit int32) (*AuditPage, error) {
-	return s.readPage(ctx, query, min(max(limit, 1), 200)+1, AuditFaces{})
+	return s.readPage(ctx, query, min(max(limit, 1), AuditHistoryLimit)+1, AuditFaces{})
 }
 
 func (s *AuditReadService) Summary(ctx context.Context, category *string, since time.Time) (AuditSummary, error) {

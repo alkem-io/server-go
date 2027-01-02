@@ -214,7 +214,12 @@ func TestDocumentDownloadServesEachKindsOnePath(t *testing.T) {
 	} else {
 		require.Equal(t, []any{http.StatusServiceUnavailable, "5", 0}, []any{status, header.Get("Retry-After"), len(body)}, "no libvips")
 	}
-	for id, message := range map[uuid.UUID]string{crowded: "Memo PDF supports at most 20 images", foreign: "Memo PDF image does not belong to the memo bucket",
+	status, header, body = reader(actor, crowded) // 21 images: above the removed 20-image limit, each a labelled link
+	require.Equal(t, []any{http.StatusOK, "application/pdf"}, []any{status, header.Get("Content-Type")}, "%s", body)
+	printed, err = pdf0.Read(bytes.NewReader(body), int64(len(body)))
+	require.NoError(t, err)
+	require.Equal(t, 21, strings.Count(strings.Join(pdftotextPages(t, body, printed.PageCount()), ""), "Image:"), "every image's label")
+	for id, message := range map[uuid.UUID]string{foreign: "Memo PDF image does not belong to the memo bucket",
 		huge: "memo PDF supports at most 1,000,000 bytes of memo editor content"} {
 		status, _, body = reader(actor, id)
 		require.Equal(t, []any{http.StatusUnprocessableEntity, `{"message":"` + message + `"}` + "\n"}, []any{status, string(body)})

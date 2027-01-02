@@ -94,9 +94,10 @@ reads:
 | `GET /internal/whiteboards/{id}/pdf` | The saved scene as a one-page PDF. |
 
 A saved read loads one saved snapshot and answers with
-`Cache-Control: no-store`. It neither joins a room nor writes a file. At most
-two saved reads run at a time. The private listener has no application
-authentication or authorization: do not route it publicly.
+`Cache-Control: no-store`. It neither joins a room nor writes a file. Saved
+reads run concurrently, each until its caller cancels the request. The private
+listener has no application authentication or authorization: do not route it
+publicly.
 
 ## Previews
 

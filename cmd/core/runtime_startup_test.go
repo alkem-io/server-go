@@ -133,9 +133,8 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		"ALKEMIO_WEB_CLIENT_ID": "alkemio-web-go", "OIDC_WEB_REDIRECT_URI": address + "/api/auth/oidc/callback",
 		"AUTH_ORY_KRATOS_PUBLIC_BASE_URL_SERVER": capture.PublicURL, "AUTH_ORY_KRATOS_ADMIN_BASE_URL_SERVER": capture.AdminURL,
 		"REDIS_HOST": redisHost, "REDIS_PORT": redisPort, "CORS_ALLOWED_ORIGINS": address,
-		"MATRIX_SERVER_NAME": "platform.test", "MATRIX_HOMESERVER_URL": address,
+		"MATRIX_SERVER_NAME": "platform.test", "MATRIX_HOMESERVER_URL": address, "MATRIX_SYNC_MAX_WAIT": "4s",
 		"MATRIX_MAX_REQUEST_BYTES": "1048576", "MATRIX_SYNC_TOKEN_KEY": strings.Repeat("ef", 32),
-		"MATRIX_SYNC_MAX_WAIT": "4s", "MATRIX_SYNC_POLL": "1s", "MATRIX_SYNC_TYPING_HORIZON": "10m",
 		"EMAIL_SMTP_HOST": smtpHost, "EMAIL_SMTP_PORT": smtpPort, "EMAIL_FROM": notifications.Notifications.SMTP.From,
 		"EMAIL_SMTP_USER": "", "EMAIL_SMTP_PASSWORD": "", "APNS_KEY_BASE64": "", "FCM_SERVICE_ACCOUNT_BASE64": "",
 		"NOTIFICATIONS_ORGANIZATION_INVITATION_SUPPORT_EMAIL": notifications.Notifications.SupportEmail,
@@ -1030,7 +1029,7 @@ func runtimeStartupFileAccess(t *testing.T, owner *pgxpool.Pool, runtimeURL, add
 	// Legacy rows without a recorded uploader, so only the owner verdict decides.
 	imported(`UPDATE file SET created_by=NULL WHERE id IN ($1,$2)`, attached, unattached)
 
-	core, err := httpadapter.NewFileCoreClient("http://"+internal, 5*time.Second)
+	core, err := httpadapter.NewFileCoreClient("http://" + internal)
 	require.NoError(t, err)
 	defer core.Close()
 	role := "attachment"

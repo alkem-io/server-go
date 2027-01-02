@@ -41,10 +41,7 @@ func TestCoreOutboxRegistrationRecoversAfterTwentySeconds(t *testing.T) {
 		logCore, logs := observer.New(zap.WarnLevel)
 		consumer := &natsadapter.Consumer{}
 		start := time.Now()
-		got, err := retryBrokerStartup(t.Context(), "register consumer notifications", zap.New(logCore), func(attempt context.Context) (*natsadapter.Consumer, error) {
-			deadline, ok := attempt.Deadline()
-			require.True(t, ok)
-			require.LessOrEqual(t, time.Until(deadline), outboxBatchTimeout)
+		got, err := retryBrokerStartup(t.Context(), "register consumer notifications", zap.New(logCore), func(_ context.Context) (*natsadapter.Consumer, error) {
 			if time.Since(start) < 20*time.Second {
 				return nil, errors.Join(natsgo.ErrDisconnected, errors.New("private broker detail"))
 			}
@@ -172,7 +169,7 @@ func TestCoreRemainsUnreadyUntilLateNATSRegisters(t *testing.T) {
 // testBroker is the one NATS client run() connects before building the store, closed when the test ends.
 func testBroker(t *testing.T, url string) *natsadapter.Client {
 	t.Helper()
-	startup, cancel := context.WithTimeout(t.Context(), outboxBatchTimeout)
+	startup, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	broker, closeBroker, err := connectBroker(startup, url, zap.NewNop())
 	require.NoError(t, err)
@@ -412,6 +409,9 @@ func TestCoreOutboxRelayPublishesOnceAndRetainsSource(t *testing.T) {
 	for i := range ids {
 		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind, aggregate_id, payload) VALUES ($1, $2, $3) RETURNING id`, kind, aggregate, payload).Scan(&ids[i]))
 	}
+	// A backlog beyond one 100-row page is published by the same relay run, not one page per tick.
+	_, err = pool.Exec(ctx, `INSERT INTO outbox(kind, aggregate_id, payload) SELECT $1, $2, '{}' FROM generate_series(1, 250)`, kind, uuid.New())
+	require.NoError(t, err)
 	logsCore, logs := observer.New(zap.WarnLevel)
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	lost := false
@@ -439,6 +439,9 @@ func TestCoreOutboxRelayPublishesOnceAndRetainsSource(t *testing.T) {
 			err := pool.QueryRow(ctx, `SELECT array_agg(id ORDER BY id) FROM outbox WHERE aggregate_id=$1 AND published_at IS NOT NULL`, aggregate).Scan(&retained)
 			require.NoError(collect, err)
 			require.Equal(collect, ids[:], retained)
+			var pending int
+			require.NoError(collect, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind=$1 AND published_at IS NULL`, kind).Scan(&pending))
+			require.Zero(collect, pending)
 		}, 8*time.Second, 25*time.Millisecond)
 		failures := logs.FilterMessage("outbox relay batch failed").All()
 		require.Len(t, failures, 1)

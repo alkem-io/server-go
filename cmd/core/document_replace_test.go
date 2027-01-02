@@ -331,7 +331,7 @@ func replacementFileRoutes(t *testing.T, f *documentFixture, root string) (http.
 	coreServer.Config.Protocols.SetUnencryptedHTTP2(true)
 	coreServer.Start()
 	t.Cleanup(coreServer.Close)
-	core, err := httpadapter.NewFileCoreClient(coreServer.URL, time.Second)
+	core, err := httpadapter.NewFileCoreClient(coreServer.URL)
 	require.NoError(t, err)
 	t.Cleanup(core.Close)
 	verdicts, err := fileverdict.NewCoreVerdictClient(core)
@@ -349,6 +349,6 @@ func replacementFileRoutes(t *testing.T, f *documentFixture, root string) (http.
 	files := chi.NewRouter()
 	httpadapter.FileDownloadRoutes(files, download, logger)
 	moved := wopi.New(wopi.Deps{Pool: f.pool, Download: download, Ingest: ingest, Documents: store, System: system,
-		CoreInternalURL: coreServer.URL, CoreTimeout: time.Second, MaxFileBytes: 1 << 20, Logger: logger})
+		CoreInternalURL: coreServer.URL, Logger: logger})
 	return files, moved.Router, ingest
 }

@@ -152,7 +152,7 @@ type fakeReader struct {
 	ch   chan *goredis.Message
 }
 
-func (f *fakeReader) ReceiveTimeout(context.Context, time.Duration) (any, error) {
+func (f *fakeReader) Receive(context.Context) (any, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.i >= len(f.msgs) {

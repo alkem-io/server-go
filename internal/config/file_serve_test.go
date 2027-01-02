@@ -14,7 +14,6 @@ func setFileServeEnv(t *testing.T) {
 	t.Setenv("CORE_INTERNAL_URL", "http://core:8443")
 	t.Setenv("FILE_CACHE_DIR", "/var/cache/file")
 	t.Setenv("FILE_CACHE_BYTES", "1073741824")
-	t.Setenv("FILE_CORE_TIMEOUT", "10s")
 	t.Setenv("FILE_PORT", "4003")
 	t.Setenv("UPLOAD_PUBLIC_KEYS", `{"test":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
 	t.Setenv("FILE_REPLICA_INTERVAL", "30s")
@@ -26,7 +25,7 @@ func TestLoadFilePicksUpServeSettings(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, FileServe{
 		DB:   DB{URL: "postgres://localhost:5432/db", TransactionTimeout: 30 * time.Second},
-		Port: 4003, CoreInternalURL: "http://core:8443", CoreTimeout: 10 * time.Second,
+		Port: 4003, CoreInternalURL: "http://core:8443",
 		CacheDirectory: "/var/cache/file", CacheBytes: 1073741824,
 	}, cfg.FileServe)
 }
@@ -38,7 +37,6 @@ func TestLoadFileServeRefusesMissingOrInvalidSettings(t *testing.T) {
 		"core url":            {"CORE_INTERNAL_URL", "", "CORE_INTERNAL_URL is required"},
 		"relative cache":      {"FILE_CACHE_DIR", "cache", "FILE_CACHE_DIR must be an absolute path"},
 		"cache bytes":         {"FILE_CACHE_BYTES", "0", "FILE_CACHE_BYTES must be positive"},
-		"core timeout":        {"FILE_CORE_TIMEOUT", "-1s", "FILE_CORE_TIMEOUT must be positive"},
 		"port":                {"FILE_PORT", "70000", "FILE_PORT must be a valid port"},
 	} {
 		t.Run(name, func(t *testing.T) {

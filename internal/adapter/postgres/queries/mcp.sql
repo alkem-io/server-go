@@ -109,7 +109,7 @@ WITH anchor AS MATERIALIZED (
  ) c
 ), demand AS MATERIALIZED (
  SELECT array_agg(ROW(id,'READ')::public.authz_demand) AS asks FROM ordered
- WHERE pos<sqlc.arg(sample)::integer AND id<>'00000000-0000-0000-0000-000000000000'::uuid
+ WHERE id<>'00000000-0000-0000-0000-000000000000'::uuid
  -- Explicit IDs enter the shared page through its declared face carrier.
  AND EXISTS(SELECT FROM entity_type_config WHERE entity_type='document' AND read_meta_fields IS NOT NULL)
  HAVING count(*)>0
@@ -140,18 +140,32 @@ WITH scoped AS (
  JOIN entity parent ON parent.id=e.parent_id AND parent.entity_type='post'
  WHERE sqlc.narg(callout_id)::uuid IS NULL AND sqlc.narg(space_id)::uuid IS NULL
   AND e.entity_type='post' AND e.created_by=bound_actor()
+), span AS MATERIALIZED (
+ SELECT e.id,e.parent_id,e.created_by,e.created_at,e.updated_at,k.kind
+ FROM scoped e CROSS JOIN LATERAL (
+  SELECT COALESCE(CASE WHEN e.content_kind=sqlc.arg(document_kind)::authz_entity_kind THEN
+   (SELECT d.doc_type FROM entity child JOIN document d ON d.id=child.id
+    WHERE child.parent_id=e.id AND child.entity_type='document' AND d.role='content') END,e.content_kind)::text AS kind
+ ) k
+ WHERE k.kind=ANY(sqlc.arg(kinds)::text[])
+  AND (sqlc.narg(after_at)::timestamptz IS NULL OR (e.updated_at,e.id)<(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid))
+ ORDER BY e.updated_at DESC,e.id DESC
+ LIMIT sqlc.arg(sample)::integer
+), demand AS MATERIALIZED (
+ -- READ on every row of the span. Explicit IDs enter the shared page through the declared face carrier, as the face read
+ -- the page is hydrated with.
+ SELECT array_agg(ROW(d.id,'READ')::public.authz_demand) AS asks FROM span d
+ WHERE EXISTS(SELECT FROM entity_type_config WHERE entity_type='post' AND read_meta_fields IS NOT NULL)
+ HAVING count(*)>0
+), readable AS MATERIALIZED (
+ SELECT v.target FROM demand d CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) v(target,privilege,allowed,proofs)
+ WHERE v.allowed
 )
-SELECT e.id,e.parent_id AS callout_id,e.created_by,e.created_at,e.updated_at,k.kind,
- EXISTS(SELECT 1 FROM entity child JOIN room r ON r.id=child.id WHERE child.parent_id=e.id AND r.kind='comments') AS has_comments
-FROM scoped e CROSS JOIN LATERAL (
- SELECT COALESCE(CASE WHEN e.content_kind=sqlc.arg(document_kind)::authz_entity_kind THEN
-  (SELECT d.doc_type FROM entity child JOIN document d ON d.id=child.id
-   WHERE child.parent_id=e.id AND child.entity_type='document' AND d.role='content') END,e.content_kind)::text AS kind
-) k
-WHERE k.kind=ANY(sqlc.arg(kinds)::text[])
- AND (sqlc.narg(after_at)::timestamptz IS NULL OR (e.updated_at,e.id)<(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid))
-ORDER BY e.updated_at DESC,e.id DESC
-LIMIT sqlc.arg(sample)::integer;
+SELECT s.id,s.parent_id AS callout_id,s.created_by,s.created_at,s.updated_at,s.kind,
+ EXISTS(SELECT 1 FROM entity child JOIN room r ON r.id=child.id WHERE child.parent_id=s.id AND r.kind='comments') AS has_comments,
+ (r.target IS NOT NULL)::boolean AS readable
+FROM span s LEFT JOIN readable r ON r.target=s.id
+ORDER BY s.updated_at DESC,s.id DESC;
 
 -- name: ListMCPCommunityScopes :many
 -- The caller's communities and their readable activity scopes in one read (#54). The communities are the live space
@@ -182,9 +196,9 @@ WHERE s.id=r.id OR v.target IS NOT NULL
 ORDER BY r.id,s.id;
 
 -- name: ListMCPCommunityActivity :many
--- The admitted scope pairs apply to both equally sized windows. Each pair is read once: its scope's newest per_root rows
--- below its root's cursor, from the scope index, then ranked within the root, so a busy scope costs the page, not its
--- window, and no root reads another's pairs.
+-- The admitted scope pairs apply to every community's equally sized window. Each pair is read once: its scope's newest
+-- per_root rows below its root's cursor, from the scope index, then ranked within the root, so a busy scope costs the
+-- page, not its window, and no root reads another's pairs. READ is decided on the subjects of the windows' rows.
 WITH roots AS (
  SELECT id,(sqlc.arg(after_at)::timestamptz[])[ord] AS after_at,(sqlc.arg(after_row)::bigint[])[ord] AS after_row
  FROM unnest(sqlc.arg(roots)::uuid[]) WITH ORDINALITY r(id,ord)
@@ -204,31 +218,72 @@ WITH roots AS (
  ) a
 ), page AS MATERIALIZED (
  SELECT * FROM newest WHERE position<=sqlc.arg(per_root)::integer
+), readable AS MATERIALIZED (
+ SELECT v.target FROM public.authz_evaluate(ARRAY(
+  SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM page p
+ ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 ), excerpts AS MATERIALIZED (
- -- the page rows' excerpt messages by their keys, only when excerpts are asked
- SELECT DISTINCT m.id,m.scope_id FROM page a
+ -- the readable page rows' excerpt messages by their keys, only when excerpts are asked
+ SELECT DISTINCT m.id,m.scope_id FROM page a JOIN readable v ON v.target=a.subject_id
  CROSS JOIN LATERAL (SELECT m.id,m.scope_id FROM message m
   WHERE sqlc.arg(with_excerpts)::bool AND m.id=(a.payload->>'message_id')::uuid OFFSET 0) m
 )
 SELECT a.root_id::uuid AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,
-       m.scope_id AS message_room_id,m.id AS message_id
-FROM page a LEFT JOIN excerpts m ON m.id=(a.payload->>'message_id')::uuid
+       m.scope_id AS message_room_id,m.id AS message_id,(v.target IS NOT NULL)::boolean AS readable
+FROM page a LEFT JOIN readable v ON v.target=a.subject_id
+LEFT JOIN excerpts m ON v.target IS NOT NULL AND m.id=(a.payload->>'message_id')::uuid
 ORDER BY a.root_id,a.created_at DESC,a.row_id DESC;
 
 -- name: ListMCPTemplateCandidates :many
--- Listed packs are seen even when outside public discovery. The shared page decides both pack and template READ.
-SELECT p.id AS pack_id,COALESCE(candidate.id,p.id)::uuid AS node_id,COALESCE(candidate.kind::text,'')::text AS kind
-FROM innovation_pack p JOIN entity pe ON pe.id=p.id
-LEFT JOIN LATERAL (
- SELECT t.id,t.kind,e.created_at
+-- The listed packs after the last pack read, newest first, each with its templates of the kinds (a pack without one is a
+-- row of its own): the first span rows, then the rest of their last pack, since the list counts each shown pack's
+-- templates. Listed packs are seen even when outside public discovery. READ is decided on the packs and their templates.
+WITH bounds AS MATERIALIZED (
+ SELECT (SELECT e.created_at FROM entity e WHERE e.id=sqlc.narg(after_pack)::uuid) AS after_at,
+  (SELECT e.created_at FROM entity e WHERE e.id=sqlc.narg(pack_id)::uuid) AS pack_at
+), packs AS (
+ -- a named pack is the range of its own creation time, so both reads walk the pack order index; a pack is checked as
+ -- listed as it is read, before its templates
+ SELECT pe.id,pe.created_at FROM entity pe
+ WHERE pe.entity_type='innovation_pack' AND (SELECT p.listed FROM innovation_pack p WHERE p.id=pe.id)
+  AND pe.created_at<=COALESCE((SELECT b.after_at FROM bounds b),(SELECT b.pack_at FROM bounds b),'infinity')
+  AND pe.created_at>=CASE WHEN sqlc.narg(pack_id)::uuid IS NULL THEN '-infinity' ELSE (SELECT b.pack_at FROM bounds b) END
+  AND (sqlc.narg(pack_id)::uuid IS NULL OR pe.id=sqlc.narg(pack_id)::uuid)
+  AND (sqlc.narg(after_pack)::uuid IS NULL OR pe.created_at<(SELECT b.after_at FROM bounds b) OR pe.id>sqlc.narg(after_pack)::uuid)
+), templates AS NOT MATERIALIZED (
+ SELECT e.parent_id,t.id,t.kind,e.created_at
  FROM entity e JOIN template t ON t.id=e.id
- WHERE e.parent_id=p.id AND t.kind=ANY(sqlc.arg(kinds)::text[]::authz_entity_kind[])
+ WHERE e.entity_type='template' AND t.kind=ANY(sqlc.arg(kinds)::text[]::authz_entity_kind[])
   AND (t.kind<>sqlc.arg(document_kind)::authz_entity_kind OR EXISTS(
-   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=sqlc.arg(board_type)::authz_entity_kind
+   -- OFFSET 0 keeps the probe keyed by the template, never a hash of every board in the database
+   SELECT FROM entity child JOIN document d ON d.id=child.id WHERE child.parent_id=t.id AND d.doc_type=sqlc.arg(board_type)::authz_entity_kind OFFSET 0
   ))
-) candidate ON true
-WHERE p.listed AND (sqlc.narg(pack_id)::uuid IS NULL OR p.id=sqlc.narg(pack_id)::uuid)
-ORDER BY pe.created_at DESC,p.id,candidate.created_at DESC,candidate.id;
+), head AS MATERIALIZED (
+ SELECT p.id AS pack_id,p.created_at AS pack_at,c.id,c.kind,c.created_at
+ FROM packs p LEFT JOIN LATERAL (SELECT c.id,c.kind,c.created_at FROM templates c WHERE c.parent_id=p.id) c ON true
+ ORDER BY p.created_at DESC,p.id,c.created_at DESC,c.id LIMIT sqlc.arg(span)::integer
+), whole AS MATERIALIZED (
+ SELECT * FROM head
+ UNION ALL
+ SELECT l.pack_id,l.pack_at,c.id,c.kind,c.created_at
+ FROM (SELECT * FROM head ORDER BY pack_at,pack_id DESC,created_at,id DESC LIMIT 1) l
+ JOIN templates c ON c.parent_id=l.pack_id AND (c.created_at<l.created_at OR c.created_at=l.created_at AND c.id>l.id)
+), readable AS MATERIALIZED (
+ -- Explicit IDs enter the shared page through their declared face carriers.
+ SELECT v.target FROM public.authz_evaluate(ARRAY(
+  SELECT DISTINCT ROW(w.pack_id,'READ')::public.authz_demand FROM whole w
+  WHERE EXISTS(SELECT FROM entity_type_config WHERE entity_type='innovation_pack' AND read_meta_fields IS NOT NULL)
+ )||ARRAY(
+  SELECT ROW(w.id,'READ')::public.authz_demand FROM whole w
+  WHERE w.id IS NOT NULL AND EXISTS(SELECT FROM entity_type_config WHERE entity_type='template' AND read_meta_fields IS NOT NULL)
+ ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+)
+SELECT w.pack_id::uuid AS pack_id,COALESCE(w.id,w.pack_id)::uuid AS node_id,COALESCE(w.kind::text,'')::text AS kind,
+       (rp.target IS NOT NULL)::boolean AS pack_readable,(rt.target IS NOT NULL)::boolean AS readable
+FROM whole w
+LEFT JOIN readable rp ON rp.target=w.pack_id
+LEFT JOIN readable rt ON rt.target=w.id
+ORDER BY w.pack_at DESC,w.pack_id,w.created_at DESC,w.id;
 
 -- name: ReadMCPTemplateSection :one
 -- Called for a READ-admitted template whose declared body is a section.

@@ -20,14 +20,18 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
+// communityActivityLimit is community_activity_summary's page maximum per community (#237): a larger limit is a full page
+// of it and a cursor.
+const communityActivityLimit = 500
+
+func callCommunityActivity(w http.ResponseWriter, ctx context.Context, _ app.WhiteboardEditService, svc app.MCPResourceService, arguments json.RawMessage) *mcpResult {
 	input := struct {
 		AnalysisType    string
-		Limit, DaysBack int32
+		Limit, DaysBack int64
 		Types           []string
 		Cursor          *string
 	}{AnalysisType: "summary", Limit: 20, DaysBack: 30}
-	if _, err := app.DecodeStrictJSON(arguments, &input, "analysisType", "limit", "daysBack", "types", "cursor"); err != nil ||
+	if _, err := app.DecodeStrictJSON(arguments, &input, "analysisType", "limit", "daysBack", "types", "cursor"); err != nil || input.Limit < 1 ||
 		!slices.Contains([]string{"summary", "detailed", "semantic"}, input.AnalysisType) {
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}
@@ -36,7 +40,7 @@ func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.
 			return mcpToolFailure(w, "VALIDATION", mcpArguments)
 		}
 	}
-	query := app.MCPCommunityActivityQuery{PerRoot: min(max(input.Limit, 1), 100),
+	query := app.MCPCommunityActivityQuery{PerRoot: int32(min(input.Limit, communityActivityLimit)), // #nosec G115 -- at most communityActivityLimit.
 		WithExcerpts: input.AnalysisType != "summary"}
 	if len(input.Types) != 0 {
 		slices.Sort(input.Types)
@@ -48,7 +52,8 @@ func callCommunityActivity(w http.ResponseWriter, ctx context.Context, edit app.
 	var descriptions map[uuid.UUID]string
 	err := svc.Boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
 		var err error
-		groups, next, err = svc.CommunityActivityPage(ctx, edit.Guard, query, int(min(max(input.DaysBack, 1), 365)), input.Cursor)
+		// the day count held to an int32's range: a wider window already starts before year 1 (DaysBefore)
+		groups, next, err = svc.CommunityActivityPage(ctx, query, int(min(max(input.DaysBack, 1), math.MaxInt32)), input.Cursor)
 		if err != nil || len(groups) == 0 || !query.WithExcerpts {
 			return err
 		}
@@ -88,7 +93,7 @@ func communityActivityDescriptions(ctx context.Context, svc app.MCPResourceServi
 	}
 	if len(subjects) != 0 {
 		page, err := svc.Boot.Reader.Page(ctx, app.SubtreeQuery{IDs: slices.Collect(maps.Keys(subjects)),
-			Selection: app.SpaceSelection{Fields: []string{"id", "displayName", "about", "description"}, Parents: true}}, len(subjects), nil)
+			Selection: app.SpaceSelection{Fields: []string{"id", "displayName", "about", "description"}, Parents: true}}, len(subjects), len(subjects), nil)
 		if err != nil {
 			return nil, err
 		}

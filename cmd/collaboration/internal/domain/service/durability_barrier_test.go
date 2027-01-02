@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -25,7 +26,7 @@ func requestDurability(c *fakeClient, id string) {
 	var frame bytes.Buffer
 	body := []byte(`{"requestId":"` + id + `"}`)
 	protocol.WriteMessage(&frame, uint8(model.WireDurabilityRequest), body)
-	c.session.Forward(frame.Bytes())
+	c.session.Forward(context.Background(), frame.Bytes())
 }
 
 // barrierOutcome returns the control answering id, or nil if none has arrived.
@@ -380,7 +381,7 @@ func TestOnePersistResolvesEveryParkedBarrier(t *testing.T) {
 // prerequisite: what Forward does at the moment an enqueue is refused.
 //
 // Forward used to DISCARD enqueue's refusal. A frame could vanish — the room left
-// Active, or the command buffer stayed full past its deadline — and the client
+// Active, or the command buffer stayed full until the connection ended — and the client
 // was told nothing, so it kept editing a generation the server never received.
 // Layer a durability barrier on that and the service answers "your work is safe"
 // about a mutation that never arrived.
@@ -389,9 +390,8 @@ func TestOnePersistResolvesEveryParkedBarrier(t *testing.T) {
 // can succeed, and only then is the client told with a typed member-scoped
 // TRANSIENT end and closed after drain.
 //
-// Driven at the Session level, against a room that is not Active, because that is
-// where the behaviour lives and it needs no wedged buffer or 30-second deadline to
-// reach deterministically.
+// Driven at the Session level, against a full command buffer and a connection
+// context that ends, because that is where the behaviour lives.
 //
 // SCOPE, stated so the name does not overclaim: this proves the POISON IS SET and
 // the typed end is delivered. That a later request actually carries the poison to
@@ -410,11 +410,13 @@ func TestARefusedFrameIsPoisonedAndTypedClosed(t *testing.T) {
 	room.lc.state.Store(int32(stateActive))
 	room.commands = make(chan command, 1)
 	room.commands <- command{kind: cmdLeave} // full, no consumer
-	enqueueDeadlineForTest(t, 20*time.Millisecond)
+	// The connection ends while its frame waits for a slot.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
 	conn := &recordingConn{}
 	session := &Session{room: room, id: 1, conn: conn}
 
-	session.Forward([]byte("an update that cannot be admitted"))
+	session.Forward(ctx, []byte("an update that cannot be admitted"))
 
 	if !session.dropped.Load() {
 		t.Fatal("the session was not poisoned after its frame was refused; a later durability request could still be answered")
@@ -438,7 +440,7 @@ func TestARefusedFrameIsPoisonedAndTypedClosed(t *testing.T) {
 
 	// A second refused frame must NOT queue a second session end.
 	before := conn.closes()
-	session.Forward([]byte("another one"))
+	session.Forward(ctx, []byte("another one"))
 	if conn.closes() != before {
 		t.Fatalf("a second refused frame queued another session end (%d -> %d)", before, conn.closes())
 	}
@@ -518,7 +520,6 @@ func TestAFailedPersistFailsThePendingBarrier(t *testing.T) {
 		SaveDebounce: 5 * time.Millisecond,
 		IdleTimeout:  10 * time.Second,
 		SendBuffer:   256,
-		Limits:       Limits{FlushFailureThreshold: 50}, // do not escalate during the test
 	}, nil, zap.NewNop())
 	t.Cleanup(mgr.Close)
 
@@ -633,6 +634,14 @@ func TestTheRequestIDContractIsEnforcedAtTheBoundary(t *testing.T) {
 			t.Fatalf("a UUID request id was not accepted (barrier = %q)", got)
 		}
 	})
+
+	t.Run("the length refusal names the bound and the size", func(t *testing.T) {
+		_, err := durabilityRequestID([]byte(`{"requestId":"` + strings.Repeat("x", maxRequestIDLen+1) + `"}`))
+		want := fmt.Sprintf("durability request id of %d bytes exceeds maxRequestIDLen %d", maxRequestIDLen+1, maxRequestIDLen)
+		if err == nil || err.Error() != want {
+			t.Fatalf("refusal = %v, want %q", err, want)
+		}
+	})
 }
 
 // TestADroppedSessionsRequestIsRefusedOnTheRoomLoop covers the poison arriving
@@ -699,7 +708,7 @@ func TestForwardIsSafeWithoutAConnection(t *testing.T) {
 	room.lc.state.Store(int32(stateDraining))
 	session := &Session{room: room, id: 1} // no conn
 
-	session.Forward([]byte("refused, with nobody to tell"))
+	session.Forward(context.Background(), []byte("refused, with nobody to tell"))
 
 	if !session.dropped.Load() {
 		t.Fatal("the session was not poisoned when its frame was refused")
@@ -750,7 +759,7 @@ func TestADroppedFrameThenARequestIsRefusedOnTheRunLoop(t *testing.T) {
 
 	// 1. The room stops accepting work, so U's enqueue is refused.
 	room.lc.state.Store(int32(stateDraining))
-	session.Forward([]byte("the update that never lands"))
+	session.Forward(context.Background(), []byte("the update that never lands"))
 	if !session.dropped.Load() {
 		t.Fatal("the session was not poisoned by the refused update")
 	}
@@ -783,15 +792,6 @@ func (c *recordingConn) outcome(id string) *model.ControlMessage {
 	return nil
 }
 
-// enqueueDeadlineForTest shortens the backpressure backstop for one test, so the
-// refusal path is reachable without a 30-second wait. Restored on cleanup.
-func enqueueDeadlineForTest(t *testing.T, d time.Duration) {
-	t.Helper()
-	prev := enqueueDeadline
-	enqueueDeadline = d
-	t.Cleanup(func() { enqueueDeadline = prev })
-}
-
 // TestATeardownEndingIsNeverOverriddenByATransientRefusal is the regression for a
 // defect that would have reported DATA LOSS AS A RETRY.
 //
@@ -803,7 +803,7 @@ func enqueueDeadlineForTest(t *testing.T, d time.Duration) {
 // A teardown's final flush takes real time, so a socket frame arriving during it
 // hits the lifecycle refusal — and the transient end raced AHEAD of the
 // authoritative one. The connection's terminal boundary then REFUSED the real
-// ending. An owner deletion (document-deleted, terminal) or an escalation
+// ending. An owner deletion (document-deleted, terminal) or abandoned edits
 // (edits-not-saved, terminal — the user's work is gone) would reach the client as
 // "try again later", and the client would cheerfully reconnect.
 //
@@ -819,7 +819,7 @@ func TestATeardownEndingIsNeverOverriddenByATransientRefusal(t *testing.T) {
 		code model.SessionEndCode
 	}{
 		{"owner deleted the document", model.CodeDocumentDeleted},
-		{"escalation discarded unsaved edits", model.CodeEditsNotSaved},
+		{"unsaved edits were abandoned", model.CodeEditsNotSaved},
 		{"graceful shutdown", model.CodeServerShutdown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -841,7 +841,7 @@ func TestATeardownEndingIsNeverOverriddenByATransientRefusal(t *testing.T) {
 					// We are INSIDE teardown: beginTeardown has already set Draining and
 					// the authoritative end has NOT been sent yet. This is exactly the
 					// window a real final flush holds open for seconds.
-					session.Forward([]byte("a frame that arrives mid-teardown"))
+					session.Forward(context.Background(), []byte("a frame that arrives mid-teardown"))
 					close(lateFrameHandled)
 				})
 			}()

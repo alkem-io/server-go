@@ -9,7 +9,6 @@ import (
 	"net/mail"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -57,9 +56,6 @@ func newEmailCommand(subject uuid.UUID, email, reason string, approver EmailAppr
 	if !validEmail(email) || reason == "" || approver.Name == "" || approver.Role == "" {
 		return nil, domain.ErrInvalid
 	}
-	if utf8.RuneCountInString(reason) > 512 || utf8.RuneCountInString(approver.Name) > 128 || utf8.RuneCountInString(approver.Role) > 128 || approver.Organization != nil && utf8.RuneCountInString(*approver.Organization) > 128 {
-		return nil, domain.ErrInvalid
-	}
 	return &emailCommand{
 		details: EmailChangeDetails{NewEmail: email, Reason: reason, Approver: &approver},
 		entry:   &audit.Write{Category: audit.CategoryEmailChange, Action: "email_change", SubjectID: &subject, InitiatorRole: audit.InitiatorPlatformAdmin},
@@ -79,9 +75,7 @@ func (s *EmailChangeService) Change(ctx context.Context, subject uuid.UUID, emai
 	if err != nil {
 		return nil, err
 	}
-	providerContext, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	current := s.observeAuthority(providerContext, command)
+	current := s.observeAuthority(ctx, command)
 	if command.failure == nil && strings.EqualFold(current.Email, command.details.NewEmail) && current.EmailVerified {
 		command.details.OutcomeDetail = "no_change"
 		correlation := uuid.New()
@@ -100,7 +94,7 @@ func (s *EmailChangeService) Change(ctx context.Context, subject uuid.UUID, emai
 	if command.failure != nil {
 		command.entry.Outcome = audit.OutcomeFailed
 	} else {
-		observed, err = s.confirmAndObserve(providerContext, command, current)
+		observed, err = s.confirmAndObserve(ctx, command, current)
 		if err != nil {
 			return s.projectionFailure(ctx, command, err)
 		}
@@ -313,16 +307,14 @@ func (s *EmailChangeService) settle(ctx context.Context, id uuid.UUID, expected,
 	return nil, errEmailPending
 }
 
-// Legacy user.email.change.retry.util.ts:36-38 pins three attempts and these gaps.
+// invalidateSessions asks the provider to end the identity's sessions and asks again after a failure, so one dropped
+// connection or a 503 does not leave the sessions of the old address alive: three attempts, half a second and then a second
+// and a half apart, jittered (legacy user.email.change.retry.util.ts:36-38). The last failure is returned, and the caller's
+// context ends the waiting.
 func (s *EmailChangeService) invalidateSessions(ctx context.Context, id uuid.UUID) error {
-	call, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	var err error
 	for attempt := range 3 {
-		if call.Err() != nil {
-			return call.Err()
-		}
-		if err = s.Identities.InvalidateSessions(call, id); err == nil {
+		if err = s.Identities.InvalidateSessions(ctx, id); err == nil {
 			return nil
 		}
 		if attempt == 2 {
@@ -331,9 +323,9 @@ func (s *EmailChangeService) invalidateSessions(ctx context.Context, id uuid.UUI
 		delay := []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}[attempt]
 		timer := time.NewTimer(time.Duration(float64(delay) * (0.8 + rand.Float64()*0.4))) //nolint:gosec // retry jitter is not a security token
 		select {
-		case <-call.Done():
+		case <-ctx.Done():
 			timer.Stop()
-			return call.Err()
+			return ctx.Err()
 		case <-timer.C:
 		}
 	}

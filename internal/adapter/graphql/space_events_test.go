@@ -204,7 +204,8 @@ func TestSpaceEventsWindowRollsUpDirectChildrenAndPagesAllowedEvents(t *testing.
 	require.Equal(t, []uuid.UUID{childOnly, childRolls}, ids(read(f.member, f.first, map[string]any{"include": true})))
 	require.Empty(t, read(f.stranger, f.space, map[string]any{}).Edges)
 	require.Empty(t, read(uuid.Nil, f.space, map[string]any{}).Edges)
-	f.refused(t, f.do(t, f.member, query, map[string]any{"space": f.space, "first": 501}), "VALIDATION")
+	require.Equal(t, []uuid.UUID{allDay, rootLast}, ids(read(f.member, f.space, map[string]any{"first": 501})), "above the maximum is a full page, never refused (#237)")
+	f.refused(t, f.do(t, f.member, query, map[string]any{"space": f.space, "first": 0}), "VALIDATION")
 	f.refused(t, f.do(t, f.member, query, map[string]any{"space": f.first, "after": root.PageInfo.EndCursor}), "VALIDATION")
 }
 

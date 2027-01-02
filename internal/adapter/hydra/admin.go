@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -28,10 +27,11 @@ type Client struct {
 	http      *http.Client
 }
 
-// NewClient talks to Hydra's admin API and, for discovery only, its public issuer.
+// NewClient talks to Hydra's admin API and, for discovery only, its public issuer. A call lasts as long as its caller's
+// context allows.
 func NewClient(adminBaseURL, publicBaseURL string) *Client {
 	return &Client{baseURL: strings.TrimRight(adminBaseURL, "/"), publicURL: strings.TrimRight(publicBaseURL, "/"),
-		http: &http.Client{Timeout: 10 * time.Second}}
+		http: &http.Client{}}
 }
 
 // do sends one admin call; 404/410 (unknown or already handled challenge, unknown client) map to
@@ -231,18 +231,14 @@ func (c *Client) DeleteLoginSessions(ctx context.Context, subject uuid.UUID) err
 // dashed form and deletes nothing with it (evidence 6f2d1776 run4); reading, uuid.UUID parses both forms.
 func consentRequestParam(id uuid.UUID) string { return hex.EncodeToString(id[:]) }
 
-// maxConsentSessionPages bounds one walk: at Hydra's default 100 per page it is 100,000 sessions, far beyond any
-// subject's devices, so a longer walk is a paging loop and fails rather than confirming.
-const maxConsentSessionPages = 1000
-
 // ConsentSessions lists the consent request ids of a subject's grants across every page (default page size 100,
-// Link rel="next" absent on the last page: evidence 6f2d1776 run5). A Link it cannot parse, a page seen twice or a
-// walk past the bound is an error: a revocation is never confirmed from a partial list.
+// Link rel="next" absent on the last page: evidence 6f2d1776 run5). A Link it cannot parse or a page seen twice (a
+// paging loop) is an error: a revocation is never confirmed from a partial list.
 func (c *Client) ConsentSessions(ctx context.Context, subject uuid.UUID) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
 	seen := map[string]bool{}
 	for path := "/admin/oauth2/auth/sessions/consent?subject=" + url.QueryEscape(subject.String()); path != ""; {
-		if seen[path] || len(seen) == maxConsentSessionPages {
+		if seen[path] {
 			return nil, fmt.Errorf("hydra consent sessions: paging does not terminate at %q", path)
 		}
 		seen[path] = true
