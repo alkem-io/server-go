@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -17,7 +18,8 @@ import (
 
 // A gateway's push counts as sent once its reply is read whole, with rejected an array of strings as the push gateway
 // API requires: any other reply leaves the outcome unknown, not sent, and retires no key; an empty array rejects none,
-// and a reply rejecting the pusher's key retires it.
+// and a reply rejecting the pusher's key retires it. A reply is read up to 64 KiB, the user's bound of 2027-01-02: one
+// byte more leaves the outcome unknown and the key in place.
 func TestMatrixGatewayReplyDecidesTheOutcome(t *testing.T) {
 	var reply atomic.Value
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -42,4 +44,11 @@ func TestMatrixGatewayReplyDecidesTheOutcome(t *testing.T) {
 	}
 	reply.Store(`{"rejected":["PUSHKEY"]}`)
 	require.ErrorIs(t, sender.Send(t.Context(), "", "", pusher, message), app.ErrNotificationEndpointGone)
+	atBound := `{"rejected":["PUSHKEY"]}` + strings.Repeat(" ", 64<<10-len(`{"rejected":["PUSHKEY"]}`))
+	reply.Store(atBound)
+	require.ErrorIs(t, sender.Send(t.Context(), "", "", pusher, message), app.ErrNotificationEndpointGone, "64 KiB is read whole")
+	reply.Store(atBound + " ")
+	err = sender.Send(t.Context(), "", "", pusher, message)
+	require.ErrorIs(t, err, app.ErrNotificationSendUnknown, "a longer reply is not read")
+	require.NotErrorIs(t, err, app.ErrNotificationEndpointGone)
 }

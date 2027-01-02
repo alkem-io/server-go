@@ -73,13 +73,21 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys json.RawMessa
 	return nil
 }
 
+// gatewayReplyLimit bounds how much of a gateway's reply is read: the gateway is a person's, so its reply is outside
+// input. The user's decision of 2027-01-02 (S15 consent), verbatim: "(b)", answering "should Core limit how much of a
+// push gateway's reply it reads? (b) 64 KiB, the same as Hydra".
+const gatewayReplyLimit = 64 << 10
+
 // gatewayRejects is whether a gateway's reply rejects the pushkey. Only one whole reply object whose "rejected", by that
-// exact key, is an array of strings is read, as the push gateway API requires of a 200; anything else leaves the outcome
-// unknown and the key in place. An empty array rejects nothing.
+// exact key, is an array of strings is read, as the push gateway API requires of a 200; anything else, or a reply longer
+// than gatewayReplyLimit, leaves the outcome unknown and the key in place. An empty array rejects nothing.
 func gatewayRejects(body io.Reader, pushKey string) (bool, error) {
 	var reply map[string]json.RawMessage
 	var keys []any
-	raw, err := io.ReadAll(body)
+	raw, err := io.ReadAll(io.LimitReader(body, gatewayReplyLimit+1))
+	if err == nil && len(raw) > gatewayReplyLimit {
+		err = errors.New("reply longer than 64 KiB")
+	}
 	if err == nil {
 		err = json.Unmarshal(raw, &reply)
 	}
