@@ -32,8 +32,9 @@ WITH accounts AS MATERIALIZED (
  WHERE r.field='hosted' AND cardinality(sqlc.arg(hosted)::uuid[])>0
   OR r.field IN ('entitlements','planAssignments') AND sqlc.arg(details)::boolean
 ), licensing_configs AS MATERIALIZED (
+ -- by key: the registry's types whose options declare an entitlement map
  SELECT c.options->'entitlement' AS map,c.creation_rules
- FROM entity_type_config c WHERE (c.options ? 'entitlement')=(SELECT true WHERE sqlc.arg(details)::boolean)
+ FROM entity_type_config c WHERE c.entity_type=ANY(CASE WHEN sqlc.arg(details)::boolean THEN sqlc.arg(licensing_types)::public.authz_entity_type[] END)
 
 ), granted AS MATERIALIZED (
  SELECT a.target,array_agg(a.privilege) AS privileges FROM authz_evaluate(ARRAY(
@@ -124,9 +125,8 @@ WITH accounts AS MATERIALIZED (
  -- neither plan table is read without an assignment to answer
  SELECT lp.* FROM license_plan lp WHERE EXISTS(SELECT FROM assignments) AND lp.id=ANY(ARRAY(SELECT DISTINCT plan_id FROM assignments))
 ), plan_entitlements AS MATERIALIZED (
- -- flags marks a flag entitlement (NULL quantity), so every stored integer, -1 included, keeps its value
- SELECT plan_id,array_agg(entitlement ORDER BY entitlement) AS names,array_agg(COALESCE(quantity,0) ORDER BY entitlement) AS quantities,
-  array_agg(quantity IS NULL ORDER BY entitlement) AS flags
+ -- a flag entitlement's quantity stays NULL in the array
+ SELECT plan_id,array_agg(entitlement ORDER BY entitlement) AS names,array_agg(quantity ORDER BY entitlement) AS quantities
  FROM plan_entitlement WHERE EXISTS(SELECT FROM plans) AND plan_id=ANY(ARRAY(SELECT id FROM plans)) GROUP BY plan_id
 ), details AS (
  -- one row for each creation option, then one for each plan assignment, never their product
@@ -134,11 +134,11 @@ WITH accounts AS MATERIALIZED (
   NULL::timestamptz AS expires_at,NULL::text AS external_ref,NULL::uuid AS plan,NULL::text AS plan_name,
   NULL::public.authz_entity_type AS plan_scope,NULL::text AS plan_tier,NULL::integer AS plan_sort_order,NULL::boolean AS plan_enabled,
   NULL::boolean AS plan_requires_contact,NULL::public.authz_entity_type[] AS plan_auto_assign_to,NULL::jsonb AS plan_pricing,
-  NULL::text[] AS plan_entitlements,NULL::integer[] AS plan_quantities,NULL::boolean[] AS plan_flags
+  NULL::text[] AS plan_entitlements,NULL::integer[] AS plan_quantities
  FROM licensing c WHERE c.kind IS NOT NULL
  UNION ALL
  SELECT pa.target_entity_id,pa.actors,NULL,NULL,NULL,NULL,NULL,pa.id,pa.assigned_at,pa.expires_at,pa.external_ref,lp.id,lp.name,lp.scope,
-  lp.tier,lp.sort_order,lp.enabled,lp.requires_contact,lp.auto_assign_to,lp.pricing,pe.names,pe.quantities,pe.flags
+  lp.tier,lp.sort_order,lp.enabled,lp.requires_contact,lp.auto_assign_to,lp.pricing,pe.names,pe.quantities
  FROM assignments pa JOIN plans lp ON lp.id=pa.plan_id LEFT JOIN plan_entitlements pe ON pe.plan_id=lp.id
 )
 SELECT a.actor,x.id,x.host,x.can_accept_transfer,x.subscription_linked,
@@ -150,7 +150,7 @@ SELECT a.actor,x.id,x.host,x.can_accept_transfer,x.subscription_linked,
  x.plan_assignments,x.entitlement_names,x.entitlement_limits,x.entitlement_usages,
  x.hosted_spaces,x.hosted_agents,x.hosted_packs,x.hosted_homepages,
  d.assignment,d.assigned_at,d.expires_at,d.external_ref,d.plan,d.plan_name,d.plan_scope,d.plan_tier,d.plan_sort_order,
- d.plan_enabled,d.plan_requires_contact,d.plan_auto_assign_to,d.plan_pricing,d.plan_entitlements,d.plan_quantities,d.plan_flags
+ d.plan_enabled,d.plan_requires_contact,d.plan_auto_assign_to,d.plan_pricing,d.plan_entitlements,d.plan_quantities
 FROM account_face x JOIN accounts a USING(id)
 LEFT JOIN details d ON d.account=x.id AND (d.assignment IS NULL OR a.actor=ANY(d.actors))
 ORDER BY a.actor,d.kind,d.name,d.assigned_at,d.assignment;

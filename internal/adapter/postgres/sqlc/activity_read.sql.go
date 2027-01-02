@@ -34,11 +34,12 @@ WITH RECURSIVE roots AS (
   -- in the type-parent index's order under a run-time limit (NULL: none), so the level is read through its keys
   SELECT array_agg(k.id) AS ids FROM (SELECT e.id FROM entity e
    WHERE e.entity_type='space' AND e.parent_id=ANY(l.ids) AND e.id<>e.parent_id
-    AND e.id<>ALL(ARRAY(SELECT id FROM roots))
+    AND e.id NOT IN (SELECT id FROM roots)
    ORDER BY e.parent_id,e.id LIMIT (SELECT NULL::bigint)) k
  ) c WHERE c.ids IS NOT NULL
 ), scopes AS (
- SELECT DISTINCT unnest(l.ids) AS id FROM levels l
+ -- each space lists once: roots are distinct and a root's subtree is walked only from it
+ SELECT unnest(l.ids) AS id FROM levels l
 ), scope_keys AS (
  -- One array of the scope keys, so the covering scope index is read in one pass; cap is the
  -- most keys a window may give before each scope gives only its newest rows

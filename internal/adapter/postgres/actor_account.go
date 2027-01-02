@@ -47,12 +47,7 @@ func accountPlanAssignment(row sqlc.ReadActorAccountsRow) app.SpacePlanAssignmen
 		SortOrder: *row.PlanSortOrder, Enabled: *row.PlanEnabled, RequiresContact: *row.PlanRequiresContact,
 		AutoAssignTo: row.PlanAutoAssignTo, Pricing: row.PlanPricing})
 	for i, name := range row.PlanEntitlements {
-		entitlement := app.PlanEntitlement{Name: name}
-		if !row.PlanFlags[i] {
-			quantity := row.PlanQuantities[i]
-			entitlement.Quantity = &quantity
-		}
-		plan.Entitlements = append(plan.Entitlements, entitlement)
+		plan.Entitlements = append(plan.Entitlements, app.PlanEntitlement{Name: name, Quantity: row.PlanQuantities[i]})
 	}
 	return app.SpacePlanAssignment{ID: *row.Assignment, Plan: plan, AssignedAt: *row.AssignedAt, ExpiresAt: row.ExpiresAt, ExternalRef: row.ExternalRef}
 }
@@ -61,7 +56,8 @@ func accountPlanAssignment(row sqlc.ReadActorAccountsRow) app.SpacePlanAssignmen
 // plans also get their account's plan assignments where its planAssignments verdict allows them.
 func (s *Store) ReadActorAccounts(ctx context.Context, actors, hosted, plans []uuid.UUID, details bool) (map[uuid.UUID]*app.ViewerAccount, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (map[uuid.UUID]*app.ViewerAccount, error) {
-		rows, err := bound.q.ReadActorAccounts(ctx, sqlc.ReadActorAccountsParams{Actors: actors, Hosted: hosted, Plans: plans, Details: details})
+		rows, err := bound.q.ReadActorAccounts(ctx, sqlc.ReadActorAccountsParams{Actors: actors, Hosted: hosted, Plans: plans, Details: details,
+			LicensingTypes: bound.registry.licensingTypes})
 		if err != nil {
 			return nil, mapErr(err)
 		}
