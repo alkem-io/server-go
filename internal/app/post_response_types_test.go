@@ -111,16 +111,7 @@ func TestPostResponseTypesRejectsContradictoryDocumentPolicy(t *testing.T) {
 }
 
 func TestPostResponseDefinitionNormalizesBeforeStoring(t *testing.T) {
-	schemas, err := kind.CompileSchemas(map[string][]byte{"entity_type/post.response_policy": []byte(`{
-		"type":"object","additionalProperties":false,
-		"properties":{
-			"read":{"enum":["all","admins","own"]},
-			"accept_new":{"type":"boolean"},
-			"comments_on_responses":{"type":"boolean","default":true},
-			"allowed_document_types":{"type":"array","items":{"type":"string"},"minItems":1}
-		}
-	}`)})
-	require.NoError(t, err)
+	schemas := responsePolicyTestSchemas(t)
 
 	raw := json.RawMessage(`{"read":"admins","accept_new":false,"ordinary":{"accept_new":false,"allowed_document_types":["office_sheet","excalidraw","office_text","richtext"]}}`)
 	definition, err := decodePostResponseDefinition("form", raw)
@@ -164,4 +155,65 @@ func TestPostResponseDefinitionNormalizesBeforeStoring(t *testing.T) {
 		require.ErrorIs(t, err, test.want, test.raw)
 		require.ErrorContains(t, err, test.message, test.raw)
 	}
+}
+
+func TestPostResponsePolicyEditKeepsExplicitRestrictions(t *testing.T) {
+	schemas := responsePolicyTestSchemas(t)
+	for _, framing := range []string{"text", "form"} {
+		t.Run(framing, func(t *testing.T) {
+			old := json.RawMessage(`{"allowed_document_types":["office_text"]}`)
+			if framing == "form" {
+				old = wrapPostOrdinarySettings(old)
+			}
+			state := &PostWriteState{Kind: framing, Authoring: true, ResponsePolicy: old}
+			for _, test := range []struct {
+				name           string
+				supplied       map[string]any
+				selected, kept []string
+				rejected       bool
+			}{
+				{"absent list drops inherited Office", map[string]any{"accept_new": false}, []string{"whiteboard"}, nil, false},
+				{"explicit Office without admission", map[string]any{"allowed_document_types": []any{"office_text"}}, []string{"whiteboard"}, nil, true},
+				{"explicit null", map[string]any{"allowed_document_types": nil}, []string{"whiteboard"}, nil, true},
+				{"explicit empty", map[string]any{"allowed_document_types": []any{}}, []string{"whiteboard"}, nil, true},
+				{"explicit whiteboard", map[string]any{"allowed_document_types": []any{"excalidraw"}}, []string{"whiteboard"}, nil, false},
+				{"absent list retains admitted Office", map[string]any{}, []string{"whiteboard", "collabora_document"}, []string{"office_text"}, false},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					patch := test.supplied
+					if framing == "form" {
+						patch = map[string]any{"ordinary": patch}
+					}
+					definition, previous, priorErr, err := resolvePostPolicyEdit(schemas, state, &UpdatePostInput{ResponsePolicy: patch}, framing, test.selected, test.selected)
+					if test.rejected {
+						require.ErrorIs(t, err, errPostDocumentType)
+						return
+					}
+					require.NoError(t, err)
+					require.NoError(t, priorErr)
+					require.Equal(t, []string{"office_text"}, previous)
+					stored, _, err := definition.store(framing, false, false)
+					require.NoError(t, err)
+					got, err := responseDocumentTypes(framing, stored)
+					require.NoError(t, err)
+					require.Equal(t, test.kept, got)
+				})
+			}
+		})
+	}
+}
+
+func responsePolicyTestSchemas(t *testing.T) *kind.Schemas {
+	t.Helper()
+	schemas, err := kind.CompileSchemas(map[string][]byte{"entity_type/post.response_policy": []byte(`{
+		"type":"object","additionalProperties":false,
+		"properties":{
+			"read":{"enum":["all","admins","own"]},
+			"accept_new":{"type":"boolean"},
+			"comments_on_responses":{"type":"boolean","default":true},
+			"allowed_document_types":{"type":"array","items":{"type":"string"},"minItems":1}
+		}
+	}`)})
+	require.NoError(t, err)
+	return schemas
 }

@@ -417,7 +417,7 @@ func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationReposi
 	if !state.Authoring && !slices.Equal(allowed, state.AllowedResponseTypes) {
 		return errPostImmutableResponses
 	}
-	definition, err := resolvePostPolicyEdit(s.Schemas, state, input, framing, selected, allowed)
+	definition, previous, previousErr, err := resolvePostPolicyEdit(s.Schemas, state, input, framing, selected, allowed)
 	if err != nil {
 		return err
 	}
@@ -425,9 +425,8 @@ func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationReposi
 	if err != nil {
 		return err
 	}
-	previous, err := responseDocumentTypes(framing, state.ResponsePolicy)
-	if err != nil {
-		return err
+	if previousErr != nil {
+		return previousErr
 	}
 	allowed = definition.allowed
 	subsetChanged := !slices.Equal(previous, definition.documents)
@@ -447,43 +446,30 @@ func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationReposi
 	return nil
 }
 
-func resolvePostPolicyEdit(schemas *kind.Schemas, state *PostWriteState, input *UpdatePostInput, framing string, selected, allowed []string) (postResponseDefinition, error) {
-	current := state.ResponsePolicy
+func resolvePostPolicyEdit(schemas *kind.Schemas, state *PostWriteState, input *UpdatePostInput, framing string, selected, allowed []string) (_ postResponseDefinition, previous []string, previousErr, err error) {
+	current, err := mergePostSetting(state.ResponsePolicy, nil)
+	if err != nil && !input.replaceResponse {
+		return postResponseDefinition{}, nil, nil, err
+	}
+	prior, previousErr := postResponseDefinitionFromMap(framing, current)
+	if err != nil {
+		previousErr = errPostDocumentType
+	}
 	if input.replaceResponse {
 		current = nil
 	}
-	policy, err := mergePostSetting(current, input.ResponsePolicy)
+	definition, err := postResponseDefinitionFromMap(framing, mergePostSettingMap(current, input.ResponsePolicy))
 	if err != nil {
-		return postResponseDefinition{}, err
-	}
-	// The patch is map[string]any at the public boundary. Marshal its merged values
-	// to JSON once so the schema sees JSON arrays and numbers, including typed inputs.
-	raw, err := json.Marshal(policy)
-	if err != nil {
-		return postResponseDefinition{}, err
-	}
-	definition, err := decodePostResponseDefinition(framing, raw)
-	if err != nil {
-		return postResponseDefinition{}, err
+		return postResponseDefinition{}, nil, nil, err
 	}
 	// A list-only edit can drop the stored Office restriction along with Office admission.
-	if selected != nil && !input.replaceResponse && !slices.Contains(selected, "collabora_document") {
-		patch, err := json.Marshal(input.ResponsePolicy)
-		if err != nil {
-			return postResponseDefinition{}, err
-		}
-		explicit, err := decodePostResponseDefinition(framing, patch)
-		if err != nil {
-			return postResponseDefinition{}, err
-		}
-		if len(explicit.documents) == 0 {
-			definition.narrow(selected)
-		}
+	patch, _ := postOrdinaryPolicy(framing, input.ResponsePolicy)
+	_, explicit := patch["allowed_document_types"]
+	if selected != nil && !input.replaceResponse && !slices.Contains(selected, "collabora_document") && !explicit {
+		definition.narrow(selected)
 	}
-	if err := definition.normalize(schemas, state.Kind, framing, allowed, input.legacyResponseKind); err != nil {
-		return postResponseDefinition{}, err
-	}
-	return definition, nil
+	err = definition.normalize(schemas, state.Kind, framing, allowed, input.legacyResponseKind)
+	return definition, prior.documents, previousErr, err
 }
 
 func mergePostSetting(stored json.RawMessage, patch map[string]any) (map[string]any, error) {
@@ -493,6 +479,10 @@ func mergePostSetting(stored json.RawMessage, patch map[string]any) (map[string]
 			return nil, err
 		}
 	}
+	return mergePostSettingMap(settings, patch), nil
+}
+
+func mergePostSettingMap(settings, patch map[string]any) map[string]any {
 	if settings == nil {
 		settings = make(map[string]any, len(patch))
 	}
@@ -506,7 +496,7 @@ func mergePostSetting(stored json.RawMessage, patch map[string]any) (map[string]
 		patch["ordinary"] = merged
 	}
 	maps.Copy(settings, patch)
-	return settings, nil
+	return settings
 }
 
 func (s *PostService) editContent(ctx context.Context, tx Transaction, state *PostWriteState, input map[string]any) ([]uuid.UUID, error) {

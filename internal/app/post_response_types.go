@@ -103,6 +103,10 @@ func decodePostResponseDefinition(framing string, raw json.RawMessage) (postResp
 	if err != nil || !ok && value != nil {
 		return postResponseDefinition{}, errPostDocumentType
 	}
+	return postResponseDefinitionFromMap(framing, base)
+}
+
+func postResponseDefinitionFromMap(framing string, base map[string]any) (postResponseDefinition, error) {
 	ordinary, err := postOrdinaryPolicy(framing, base)
 	if err != nil {
 		return postResponseDefinition{}, err
