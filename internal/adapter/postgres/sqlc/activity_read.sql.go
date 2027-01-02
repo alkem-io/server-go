@@ -23,14 +23,23 @@ WITH RECURSIVE roots AS (
    AND ($3::uuid IS NULL OR c.resource_id=$3::uuid)
    AND (c.expires_at IS NULL OR c.expires_at>now())
    AND c.role::text=ANY(COALESCE($4::text[],ARRAY['member','lead','admin']))
-), scopes AS (
+), levels(ids) AS (
  -- The roots and their subspaces, walked down through space nodes only, never through the self-parented
  -- platform. Activity is written only for live space content (no template or knowledge-base activity),
- -- so no other descendant is a scope.
- SELECT r.id FROM roots r
- UNION
- SELECT e.id FROM scopes s
- CROSS JOIN LATERAL (SELECT id FROM entity WHERE entity_type='space' AND parent_id=s.id AND id<>parent_id OFFSET 0) e
+ -- so no other descendant is a scope. Each level's children are read in one pass over its keys, not one probe per space.
+ -- A child that is itself a root is left out: its subtree is walked from the roots, so no space is expanded twice.
+ SELECT ARRAY(SELECT id FROM roots)
+ UNION ALL
+ SELECT c.ids FROM levels l CROSS JOIN LATERAL (
+  -- in the type-parent index's order under a run-time limit (NULL: none), so the level is read through its keys
+  SELECT array_agg(k.id) AS ids FROM (SELECT e.id FROM entity e
+   WHERE e.entity_type='space' AND e.parent_id=ANY(l.ids) AND e.id<>e.parent_id
+    AND e.id NOT IN (SELECT id FROM roots)
+   ORDER BY e.parent_id,e.id LIMIT (SELECT NULL::bigint)) k
+ ) c WHERE c.ids IS NOT NULL
+), scopes AS (
+ -- each space lists once: roots are distinct and a root's subtree is walked only from it
+ SELECT unnest(l.ids) AS id FROM levels l
 ), scope_keys AS (
  -- One array of the scope keys, so the covering scope index is read in one pass; cap is the
  -- most keys a window may give before each scope gives only its newest rows

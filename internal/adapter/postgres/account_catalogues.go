@@ -15,7 +15,7 @@ import (
 
 func (t *graphCreationTx) CatalogueCreation(ctx context.Context, account uuid.UUID, kind app.AuthorizationEntityType) (app.CatalogueCreation, error) {
 	row, err := t.q.ReadCatalogueCreation(ctx, sqlc.ReadCatalogueCreationParams{
-		EntityType: sqlc.AuthzEntityType(kind), Account: account,
+		EntityType: sqlc.AuthzEntityType(kind), Account: account, LicensingTypes: t.registry.licensingTypes,
 	})
 	return app.CatalogueCreation{
 		Privilege: row.Privilege, Available: row.Available, Listed: row.Listed, DiscoveryScope: row.DiscoveryScope,

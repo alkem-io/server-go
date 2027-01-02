@@ -1451,25 +1451,26 @@ type Space struct {
 func (Space) IsNode() {}
 
 type SpaceCan struct {
-	Privileges      []string        `json:"privileges"`
-	Read            bool            `json:"read"`
-	Update          bool            `json:"update"`
-	Delete          bool            `json:"delete"`
-	Archive         bool            `json:"archive"`
-	CreatePost      bool            `json:"createPost"`
-	CreateEvent     bool            `json:"createEvent"`
-	ManageStages    bool            `json:"manageStages"`
-	CreateSubspace  bool            `json:"createSubspace"`
-	CreateDocument  bool            `json:"createDocument"`
-	Invite          bool            `json:"invite"`
-	ManageMembers   bool            `json:"manageMembers"`
-	ManageTemplates bool            `json:"manageTemplates"`
-	Upload          bool            `json:"upload"`
-	ReadActivity    bool            `json:"readActivity"`
-	Join            bool            `json:"join"`
-	Apply           bool            `json:"apply"`
-	SaveAsTemplate  bool            `json:"saveAsTemplate"`
-	Header          *app.NodeHeader `json:"-"`
+	Privileges           []string        `json:"privileges"`
+	Read                 bool            `json:"read"`
+	Update               bool            `json:"update"`
+	Delete               bool            `json:"delete"`
+	Archive              bool            `json:"archive"`
+	CreatePost           bool            `json:"createPost"`
+	CreateEvent          bool            `json:"createEvent"`
+	ManageStages         bool            `json:"manageStages"`
+	CreateSubspace       bool            `json:"createSubspace"`
+	CreateDocument       bool            `json:"createDocument"`
+	Invite               bool            `json:"invite"`
+	ManageMembers        bool            `json:"manageMembers"`
+	ManageTemplates      bool            `json:"manageTemplates"`
+	Upload               bool            `json:"upload"`
+	ReadActivity         bool            `json:"readActivity"`
+	Join                 bool            `json:"join"`
+	Apply                bool            `json:"apply"`
+	SaveAsTemplate       bool            `json:"saveAsTemplate"`
+	EditPlatformSettings bool            `json:"editPlatformSettings"`
+	Header               *app.NodeHeader `json:"-"`
 }
 
 type SpaceConnection struct {

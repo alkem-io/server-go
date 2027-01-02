@@ -88,8 +88,9 @@ type MCPResourceService struct {
 		ListMCPContributions(ctx context.Context, query MCPContributionQuery, first int) (page []MCPContributionCandidate, hasNext bool, err error)
 	}
 	Communities interface {
-		ListMCPCommunities(context.Context) ([]MCPCommunity, error)
-		ListMCPReadableActivityScopes(context.Context, []uuid.UUID) ([]MCPActivityScope, error)
+		// ListMCPCommunityScopes reads the caller's communities (only those named, when any are) with their readable
+		// activity scopes in one statement.
+		ListMCPCommunityScopes(ctx context.Context, communities []uuid.UUID) ([]MCPCommunity, []MCPActivityScope, error)
 		ListMCPCommunityActivity(context.Context, MCPCommunityActivityQuery) (map[uuid.UUID]MCPActivityWindow, error)
 	}
 	Templates interface {

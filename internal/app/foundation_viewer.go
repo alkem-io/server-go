@@ -73,10 +73,9 @@ type ViewerService struct {
 	Reader   SubtreeRepository
 	Subtree  *SubtreeService
 	Accounts interface {
-		ReadActorAccounts(ctx context.Context, actors, hosted []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error)
+		ReadActorAccounts(ctx context.Context, actors, hosted, plans []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error)
 		ReadViewerPlatform(ctx context.Context, actor uuid.UUID, face *NodeHeader, settingsSelected bool) (roles, privileges []string, err error)
 		userCredentialReader
-		BatchSpacePlanAssignments(context.Context, []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error)
 		PlatformFieldReader
 	}
 	MatrixAccess *MatrixAccessService

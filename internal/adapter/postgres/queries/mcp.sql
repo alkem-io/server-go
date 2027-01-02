@@ -167,62 +167,72 @@ SELECT s.id,s.parent_id AS callout_id,s.created_by,s.created_at,s.updated_at,s.k
 FROM span s LEFT JOIN readable r ON r.target=s.id
 ORDER BY s.updated_at DESC,s.id DESC;
 
--- name: ListMCPCommunities :many
--- Starts with live credentials, including space admins and leads without a member credential.
-SELECT DISTINCT ON (c.resource_id) c.resource_id AS id,c.role::text AS role
-FROM credential c
-WHERE c.actor_id=bound_actor() AND c.resource_type=sqlc.arg(space_type)::authz_entity_type
- AND (c.expires_at IS NULL OR c.expires_at>now())
-ORDER BY c.resource_id,c.created_at,c.id;
-
--- name: ListMCPReadableActivityScopes :many
--- Deal with overlapping communities in one distinct descendant verdict batch.
-WITH RECURSIVE roots AS MATERIALIZED (SELECT unnest(sqlc.arg(roots)::uuid[]) AS id), scopes AS MATERIALIZED (
- -- each root and its subspaces, walked through space nodes only; the self-parented platform stops it
+-- name: ListMCPCommunityScopes :many
+-- The caller's communities and their readable activity scopes in one read (#54). The communities are the live space
+-- credentials, including space admins and leads without a member credential; a continuation names those it still pages.
+-- Each community and its subspaces are walked through space nodes only (the self-parented platform stops a walk), and
+-- every subspace, a community that is another's subspace included, takes its READ verdict in one distinct batch. A
+-- community's own scope rides on its own READ, which the page statement decides.
+WITH RECURSIVE roots AS MATERIALIZED (
+ SELECT DISTINCT ON (c.resource_id) c.resource_id AS id,c.role::text AS role
+ FROM credential c
+ WHERE c.actor_id=bound_actor() AND c.resource_type=sqlc.arg(space_type)::authz_entity_type
+  AND (c.expires_at IS NULL OR c.expires_at>now())
+  AND (sqlc.narg(communities)::uuid[] IS NULL OR c.resource_id=ANY(sqlc.narg(communities)::uuid[]))
+ ORDER BY c.resource_id,c.created_at,c.id
+), scopes AS MATERIALIZED (
  SELECT r.id AS root_id,e.id FROM roots r JOIN entity e ON e.id=r.id AND e.entity_type=sqlc.arg(space_type)::authz_entity_type
  UNION ALL
  SELECT s.root_id,c.id FROM scopes s CROSS JOIN LATERAL (
   SELECT id FROM entity WHERE entity_type=sqlc.arg(space_type)::authz_entity_type AND parent_id=s.id AND id<>parent_id OFFSET 0) c
 ), readable AS MATERIALIZED (
  SELECT v.target FROM public.authz_evaluate(ARRAY(
-  SELECT DISTINCT ROW(s.id,sqlc.arg(read_privilege)::authz_privilege)::public.authz_demand FROM scopes s
-  WHERE NOT EXISTS(SELECT FROM roots r WHERE r.id=s.id)
+  SELECT DISTINCT ROW(s.id,sqlc.arg(read_privilege)::authz_privilege)::public.authz_demand FROM scopes s WHERE s.id<>s.root_id
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 )
-SELECT s.root_id::uuid AS root_id,s.id::uuid AS scope_id FROM scopes s
-WHERE EXISTS(SELECT FROM roots r WHERE r.id=s.id) OR EXISTS(SELECT FROM readable v WHERE v.target=s.id);
+SELECT r.id::uuid AS root_id,r.role,s.id::uuid AS scope_id FROM roots r JOIN scopes s ON s.root_id=r.id
+LEFT JOIN readable v ON v.target=s.id -- one verdict per distinct subspace
+WHERE s.id=r.id OR v.target IS NOT NULL
+ORDER BY r.id,s.id;
 
 -- name: ListMCPCommunityActivity :many
--- The admitted scope pairs apply to every community's equally sized window. READ is decided on the subjects of the
--- windows' rows.
+-- The admitted scope pairs apply to every community's equally sized window. Each pair is read once: its scope's newest
+-- per_root rows below its root's cursor, from the scope index, then ranked within the root, so a busy scope costs the
+-- page, not its window, and no root reads another's pairs. READ is decided on the subjects of the windows' rows.
 WITH roots AS (
  SELECT id,(sqlc.arg(after_at)::timestamptz[])[ord] AS after_at,(sqlc.arg(after_row)::bigint[])[ord] AS after_row
  FROM unnest(sqlc.arg(roots)::uuid[]) WITH ORDINALITY r(id,ord)
 ), scopes AS (
  SELECT s.root_id,(sqlc.arg(scope_ids)::uuid[])[s.ord] AS id
  FROM unnest(sqlc.arg(scope_roots)::uuid[]) WITH ORDINALITY s(root_id,ord)
-), picked AS MATERIALIZED (
- SELECT r.id AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
- FROM roots r
+), newest AS (
+ SELECT r.id AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload,
+  row_number() OVER (PARTITION BY r.id ORDER BY a.created_at DESC,a.row_id DESC) AS position
+ FROM scopes s JOIN roots r ON r.id=s.root_id
  CROSS JOIN LATERAL (
-  SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload
-  FROM scopes s JOIN activity a ON a.scope_id=s.id
-  WHERE s.root_id=r.id AND a.visibility AND a.created_at>=sqlc.arg(since)::timestamptz
+  SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,a.payload FROM activity a
+  WHERE a.scope_id=s.id AND a.visibility AND a.created_at>=sqlc.arg(since)::timestamptz
    AND (sqlc.narg(types)::text[] IS NULL OR a.type=ANY(sqlc.narg(types)::text[]))
    AND (r.after_at IS NULL OR (a.created_at,a.row_id)<(r.after_at,r.after_row))
   ORDER BY a.created_at DESC,a.row_id DESC LIMIT sqlc.arg(per_root)::integer
  ) a
+), page AS MATERIALIZED (
+ SELECT * FROM newest WHERE position<=sqlc.arg(per_root)::integer
 ), readable AS MATERIALIZED (
  SELECT v.target FROM public.authz_evaluate(ARRAY(
-  SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM picked p
+  SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM page p
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+), excerpts AS MATERIALIZED (
+ -- the page rows' excerpt messages by their keys, only when excerpts are asked
+ SELECT DISTINCT m.id,m.scope_id FROM page a
+ CROSS JOIN LATERAL (SELECT m.id,m.scope_id FROM message m
+  WHERE sqlc.arg(with_excerpts)::bool AND m.id=(a.payload->>'message_id')::uuid OFFSET 0) m
 )
-SELECT p.root_id::uuid AS root_id,p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.created_at,
+SELECT a.root_id::uuid AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,
        m.scope_id AS message_room_id,m.id AS message_id,(v.target IS NOT NULL)::boolean AS readable
-FROM picked p
-LEFT JOIN readable v ON v.target=p.subject_id
-LEFT JOIN message m ON sqlc.arg(with_excerpts)::bool AND m.id=(p.payload->>'message_id')::uuid
-ORDER BY p.root_id,p.created_at DESC,p.row_id DESC;
+FROM page a LEFT JOIN excerpts m ON m.id=(a.payload->>'message_id')::uuid
+LEFT JOIN readable v ON v.target=a.subject_id
+ORDER BY a.root_id,a.created_at DESC,a.row_id DESC;
 
 -- name: ListMCPTemplateCandidates :many
 -- The listed packs after the last pack read, newest first, each with its templates of the kinds (a pack without one is a
