@@ -20,7 +20,8 @@ import (
 )
 
 // previewCallTimeout bounds each metadata read, preview create and preview replace on its own: they move small
-// bodies, and a file service that accepts one and never answers would otherwise hold the preview worker.
+// bodies, and a file service that accepts one and never answers would otherwise hold one of the preview worker's
+// render goroutines.
 const previewCallTimeout = 30 * time.Second
 
 type previewFiles struct {

@@ -34,7 +34,7 @@ func TestFinalPreviewOfferCoversOnlyAnUnsuccessfulActivePublication(t *testing.T
 				c.published = new(atomic.Bool)
 				resume := make(chan struct{})
 				calls := 0
-				worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, got previewCandidate) {
+				worker := newPreviewWorker(context.Background(), 1, 1, func(ctx context.Context, got previewCandidate) {
 					calls++
 					if calls == 1 {
 						select {
@@ -75,7 +75,7 @@ func TestFinalPreviewOfferCoversOnlyAnUnsuccessfulActivePublication(t *testing.T
 func TestPreviewWorkerCoalescesBoundsAndInvalidates(t *testing.T) {
 	started := make(chan previewCandidate, 5)
 	release := make(chan struct{})
-	worker := newPreviewWorker(context.Background(), 2, func(ctx context.Context, candidate previewCandidate) {
+	worker := newPreviewWorker(context.Background(), 2, 1, func(ctx context.Context, candidate previewCandidate) {
 		started <- candidate
 		select {
 		case <-ctx.Done():
@@ -144,7 +144,7 @@ func TestPreviewWorkerNewRevisionCancelsAnOlderRender(t *testing.T) {
 	started := make(chan previewCandidate, 2)
 	a := previewTestCandidate("same", "1")
 	b := previewTestCandidate("same", "2")
-	worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, candidate previewCandidate) {
+	worker := newPreviewWorker(context.Background(), 1, 1, func(ctx context.Context, candidate previewCandidate) {
 		started <- candidate
 		if candidate == a {
 			<-ctx.Done()
@@ -183,7 +183,7 @@ func TestPreviewWorkerCancelsActiveRevisionWhenReplacingItsQueuedFinalOffer(t *t
 		old := previewTestCandidate("same", "old revision")
 		newer := previewTestCandidate("same", "newer revision")
 		var started []previewCandidate
-		worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, candidate previewCandidate) {
+		worker := newPreviewWorker(context.Background(), 1, 1, func(ctx context.Context, candidate previewCandidate) {
 			started = append(started, candidate)
 			if candidate == old {
 				<-ctx.Done()
@@ -209,6 +209,69 @@ func TestPreviewWorkerCancelsActiveRevisionWhenReplacingItsQueuedFinalOffer(t *t
 		synctest.Wait()
 		if !slices.Equal(started, []previewCandidate{old, newer}) {
 			t.Fatalf("obsolete render blocked the newer revision: started %v", started)
+		}
+	})
+}
+
+// N render goroutines draw different documents at once, and never one document twice: a newer revision of a document
+// still being drawn waits for that draw to exit, even while a goroutine is free.
+func TestPreviewWorkerDrawsDocumentsInParallelButEachOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldA, b, c, d := previewTestCandidate("a", "old"), previewTestCandidate("b", "b"), previewTestCandidate("c", "c"), previewTestCandidate("d", "d")
+		newA := previewTestCandidate("a", "new")
+		release := map[previewCandidate]chan struct{}{oldA: make(chan struct{}), b: make(chan struct{}), c: make(chan struct{})}
+		freed := map[previewCandidate]bool{}
+		free := func(held previewCandidate) {
+			if !freed[held] {
+				freed[held] = true
+				close(release[held])
+			}
+		}
+		startedCh := make(chan previewCandidate, 8)
+		worker := newPreviewWorker(context.Background(), 4, 3, func(_ context.Context, got previewCandidate) {
+			startedCh <- got
+			if held, ok := release[got]; ok {
+				<-held // the old revision ignores its cancellation until released
+			}
+		})
+		defer worker.close()
+		defer func() { free(oldA); free(b); free(c) }() // a failed check must not leave draws holding close
+		var started []previewCandidate
+		drain := func() {
+			for {
+				select {
+				case got := <-startedCh:
+					started = append(started, got)
+				default:
+					return
+				}
+			}
+		}
+		for _, candidate := range []previewCandidate{oldA, b, c, d} {
+			if !worker.offer(candidate) {
+				t.Fatalf("offer %s refused", candidate.id)
+			}
+		}
+		synctest.Wait()
+		drain()
+		if len(started) != 3 || slices.Contains(started, d) {
+			t.Fatalf("started %v, want the first three documents at once and d waiting", started)
+		}
+		if !worker.offer(newA) {
+			t.Fatal("newer revision refused")
+		}
+		free(b) // b's goroutine takes d
+		free(c) // c's goroutine is free, but a is still being drawn
+		synctest.Wait()
+		drain()
+		if slices.Contains(started, newA) || !slices.Contains(started, d) {
+			t.Fatalf("started %v: the newer revision must wait for the old draw of a", started)
+		}
+		free(oldA)
+		synctest.Wait()
+		drain()
+		if started[len(started)-1] != newA {
+			t.Fatalf("started %v, want the newer revision after the old draw exited", started)
 		}
 	})
 }
@@ -274,7 +337,7 @@ func TestManagerOwnerInvalidationCancelsAnActiveMemoPublication(t *testing.T) {
 	m.offerPreview(candidate)
 	m.previews.mu.Lock()
 	defer m.previews.mu.Unlock()
-	if len(m.previews.queue) != 0 || m.previews.active == candidate {
+	if len(m.previews.queue) != 0 || m.previews.active[candidate.id] == candidate {
 		t.Fatal("tombstoned document accepted derivative work")
 	}
 }

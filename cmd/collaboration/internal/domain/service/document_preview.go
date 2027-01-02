@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"image"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -81,34 +82,38 @@ func (c previewCandidate) documentUUID() (uuid.UUID, bool) {
 	return id, err == nil && id != uuid.Nil && (c.missing || c.kind == model.ContentTypeMemo || c.kind == model.ContentTypeWhiteboard)
 }
 
-// previewWorker owns one render goroutine and a short FIFO of compact saved
-// candidates. Active rooms offer candidates without waiting. A closing room
-// renders its final preview directly while it still owns the document.
+// previewWorker owns render goroutines and a short FIFO of compact saved
+// candidates; each goroutine draws a different document. Active rooms offer
+// candidates without waiting. A closing room renders its final preview directly
+// while it still owns the document.
 type previewWorker struct {
 	render func(context.Context, previewCandidate)
 	ctx    context.Context //nolint:containedctx // The preview worker owns cancellable publication.
 	stop   context.CancelFunc
 	wake   chan struct{}
-	done   chan struct{}
+	done   sync.WaitGroup
 	mu     sync.Mutex
 	queue  []previewCandidate
-	active previewCandidate
-	cancel context.CancelFunc
+	active map[model.DocumentID]previewCandidate // a document stays here until its draw exits
+	cancel map[model.DocumentID]context.CancelFunc
 }
 
-func newPreviewWorker(parent context.Context, capacity int, render func(context.Context, previewCandidate)) *previewWorker {
+func newPreviewWorker(parent context.Context, capacity, workers int, render func(context.Context, previewCandidate)) *previewWorker {
 	ctx, cancel := context.WithCancel(parent)
 	w := &previewWorker{
-		ctx: ctx, stop: cancel, render: render, wake: make(chan struct{}, 1), done: make(chan struct{}),
-		queue: make([]previewCandidate, 0, capacity),
+		ctx: ctx, stop: cancel, render: render, wake: make(chan struct{}, workers),
+		queue:  make([]previewCandidate, 0, capacity),
+		active: map[model.DocumentID]previewCandidate{}, cancel: map[model.DocumentID]context.CancelFunc{},
 	}
-	go w.run(render)
+	for range workers {
+		w.done.Go(func() { w.run(render) })
+	}
 	return w
 }
 
 func (w *previewWorker) close() {
 	w.stop()
-	<-w.done
+	w.done.Wait()
 }
 
 func (w *previewWorker) offer(c previewCandidate) bool {
@@ -123,15 +128,16 @@ func (w *previewWorker) offer(c previewCandidate) bool {
 	final := c.final
 	c.final = false // scheduling intent is not part of the work identity
 	slot := slices.IndexFunc(w.queue, func(pending previewCandidate) bool { return pending.id == c.id })
-	sameActive := w.cancel != nil && w.active == c
+	active, drawing := w.active[c.id]
+	sameActive := drawing && active == c
 	if sameActive && !final {
 		return true
 	}
 	if slot < 0 && len(w.queue) == cap(w.queue) {
 		return false
 	}
-	if w.cancel != nil && w.active.id == c.id && !sameActive {
-		w.cancel()
+	if drawing && !sameActive {
+		w.cancel[c.id]()
 	}
 	if slot >= 0 {
 		w.queue[slot] = c
@@ -140,7 +146,7 @@ func (w *previewWorker) offer(c previewCandidate) bool {
 	w.queue = append(w.queue, c)
 	select {
 	case w.wake <- struct{}{}:
-	default: // the one wake-up already covers all pending candidates
+	default: // every render goroutine already has a wake-up pending
 	}
 	return true
 }
@@ -149,26 +155,27 @@ func (w *previewWorker) invalidate(id model.DocumentID) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.queue = slices.DeleteFunc(w.queue, func(c previewCandidate) bool { return c.id == id })
-	if w.cancel != nil && w.active.id == id {
-		w.cancel()
+	if cancel, drawing := w.cancel[id]; drawing {
+		cancel()
 	}
 }
 
 func (w *previewWorker) next() (previewCandidate, context.Context, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.ctx.Err() != nil || len(w.queue) == 0 {
+	// A document already being drawn waits until that draw exits.
+	i := slices.IndexFunc(w.queue, func(c previewCandidate) bool { _, drawing := w.active[c.id]; return !drawing })
+	if w.ctx.Err() != nil || i < 0 {
 		return previewCandidate{}, nil, false
 	}
-	w.active = w.queue[0]
-	w.queue = slices.Delete(w.queue, 0, 1)
+	candidate := w.queue[i]
+	w.queue = slices.Delete(w.queue, i, i+1)
 	ctx, cancel := context.WithCancel(w.ctx)
-	w.cancel = cancel
-	return w.active, ctx, true
+	w.active[candidate.id], w.cancel[candidate.id] = candidate, cancel
+	return candidate, ctx, true
 }
 
 func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
-	defer close(w.done)
 	for {
 		select {
 		case <-w.ctx.Done():
@@ -185,9 +192,9 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 					render(ctx, candidate)
 				}
 				w.mu.Lock()
-				w.cancel()
-				w.cancel = nil
-				w.active = previewCandidate{}
+				w.cancel[candidate.id]()
+				delete(w.cancel, candidate.id)
+				delete(w.active, candidate.id)
 				w.mu.Unlock()
 			}
 		}
@@ -198,7 +205,7 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 const PreviewSnapshotLimit = 0
 
 func newDocumentPreviewWorker(ctx context.Context, deps Deps, logger *zap.Logger) *previewWorker {
-	return newPreviewWorker(ctx, 4, documentPreviewFor(deps, logger).run)
+	return newPreviewWorker(ctx, 4, runtime.GOMAXPROCS(0), documentPreviewFor(deps, logger).run)
 }
 
 func documentPreviewFor(deps Deps, logger *zap.Logger) documentPreview {
