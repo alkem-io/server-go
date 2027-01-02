@@ -302,6 +302,9 @@ func chatCopy(route string, spec chatNotice) chatRenderer {
 
 func chatDigest(roomKind, purpose string) NotificationDue {
 	return func(ctx context.Context, input NotificationRenderInput, origin string, reads NotificationReads) (json.RawMessage, error) {
+		if input.Channel != "email" { // a chat's digest is its e-mail: a push window opened before #450 ends empty
+			return nil, nil
+		}
 		rooms, firstName, err := reads.Unread(ctx, *input.Recipient, roomKind, purpose)
 		if err != nil || len(rooms) == 0 {
 			return nil, err

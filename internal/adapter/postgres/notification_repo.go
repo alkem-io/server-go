@@ -706,7 +706,7 @@ func (s *Store) MaterializeDueNotification(ctx context.Context, origin string) (
 			return false, err
 		}
 		parts := strings.Split(row.StateKey, "/")
-		if parts[1] != "email" || row.Email == nil || *row.Email == "" { // a digest is a chat's e-mail, its push window obsolete (#450)
+		if parts[1] == "email" && (row.Email == nil || *row.Email == "") {
 			return true, nil
 		}
 		handler, err := kind.Notification(parts[0])
