@@ -135,7 +135,7 @@ func (r membershipRoles) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[u
 func (s *Store) DirectScan(input app.MembershipListInput) func(context.Context, int) (app.RoundRead[app.DirectCandidate], map[app.AuthorizationPrivilege]bool, error) {
 	var allowed map[app.AuthorizationPrivilege]bool
 	resource, role := input.Resource, *input.Role
-	params := sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: input.ActorType, Terms: input.Terms,
+	params := sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: input.ActorType, Terms: input.Terms, ActorKinds: s.registry.actorKindList(),
 		AfterID: input.AfterID, AfterUnpromoted: input.AfterUnpromoted, AfterName: input.AfterName}
 	return func(ctx context.Context, span int) (read app.RoundRead[app.DirectCandidate], _ map[app.AuthorizationPrivilege]bool, err error) {
 		err = s.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {

@@ -21,27 +21,27 @@ WITH resource AS MATERIALIZED (
   SELECT a.id,a.entity_type,COALESCE(p.display_name,'') AS display_name,f.promoted IS NULL AS unpromoted
   FROM (SELECT c.actor_id AS id FROM credential c JOIN resource r ON c.resource_id IN (r.id,r.parent_id)
     UNION SELECT e.id FROM entity e JOIN resource r ON e.parent_id=r.account_id) s
-  CROSS JOIN LATERAL (SELECT a.id,a.entity_type FROM entity a JOIN entity_type_config tc ON tc.entity_type=a.entity_type AND tc.is_actor
-   WHERE a.id=s.id OFFSET 0) a
+  CROSS JOIN LATERAL (SELECT a.id,a.entity_type FROM entity a
+   WHERE a.id=s.id AND a.entity_type=ANY($2::public.authz_entity_type[]) OFFSET 0) a
   LEFT JOIN LATERAL (SELECT display_name FROM profile WHERE entity_id=a.id OFFSET 0) p ON true
   LEFT JOIN LATERAL (SELECT true AS promoted FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='promote'
    AND (f.value).boolean_value LIMIT 1) f ON true
-  WHERE ($2::text IS NULL OR a.entity_type::text=$2::text)
-    AND ($3::text IS NULL OR p.display_name ILIKE '%'||$3::text||'%')) a
- WHERE $4::uuid IS NULL OR (a.unpromoted,a.display_name COLLATE "C",a.id)
-   >($5::boolean,$6::text COLLATE "C",$4::uuid)
+  WHERE ($3::text IS NULL OR a.entity_type::text=$3::text)
+    AND ($4::text IS NULL OR p.display_name ILIKE '%'||$4::text||'%')) a
+ WHERE $5::uuid IS NULL OR (a.unpromoted,a.display_name COLLATE "C",a.id)
+   >($6::boolean,$7::text COLLATE "C",$5::uuid)
  ORDER BY a.unpromoted,a.display_name COLLATE "C",a.id
- LIMIT $7::int
+ LIMIT $8::int
 ), rules AS MATERIALIZED (
  -- the rule of each kind in the span, as parallel arrays: a candidate finds its kind's rule by position, as a join of the
  -- rules and the span would read the rules again for each candidate
  SELECT array_agg(((k.demand).actor_type).entity_type) AS kinds,array_agg(k.policy) AS policies
  FROM authz_credential_role_selection(ARRAY(
-  SELECT DISTINCT ROW($1::uuid,$8::text::public.authz_credential_role,
+  SELECT DISTINCT ROW($1::uuid,$9::text::public.authz_credential_role,
    ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
   FROM span a
  ),false) AS k(demand,policy,admits)
- WHERE k.admits AND (k.policy).grant_privilege::text=ANY($9::text[])
+ WHERE k.admits AND (k.policy).grant_privilege::text=ANY($10::text[])
 )
 SELECT o.id,o.display_name,o.unpromoted::boolean AS unpromoted,
  (q.pos IS NOT NULL AND public.actor_active(o.id)
@@ -61,6 +61,7 @@ ORDER BY o.unpromoted,o.display_name COLLATE "C",o.id
 
 type DirectCandidatesParams struct {
 	Resource        uuid.UUID
+	ActorKinds      []AuthzEntityType
 	ActorType       *string
 	Terms           *string
 	AfterID         *uuid.UUID
@@ -89,6 +90,7 @@ type DirectCandidatesRow struct {
 func (q *Queries) DirectCandidates(ctx context.Context, arg DirectCandidatesParams) ([]DirectCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, DirectCandidates,
 		arg.Resource,
+		arg.ActorKinds,
 		arg.ActorType,
 		arg.Terms,
 		arg.AfterID,

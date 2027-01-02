@@ -343,8 +343,7 @@ func TestKeptLegacyInternalRoutes(t *testing.T) {
 // read that carries no verdict.
 func TestKeptInternalRoutesAreNeverPublic(t *testing.T) {
 	pool := testkitPool(t)
-	base := startFileContainer(t, pool, t.TempDir())
-	internal := "http://" + os.Getenv("FILE_INTERNAL_ADDRESS")
+	base, internal := startFileContainer(t, pool, t.TempDir())
 	call := func(client *http.Client, method, url, body string) (int, string) {
 		t.Helper()
 		request, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body)) //nolint:gosec // the test's own listeners

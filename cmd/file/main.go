@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -500,15 +501,14 @@ func reconcileCache(ctx context.Context, actor uuid.UUID, cache reconciler, inte
 }
 
 // serveAll runs the public and the internal listener until ctx ends; either one failing stops both.
-func serveAll(ctx context.Context, logger *zap.Logger, servers ...*http.Server) error {
+func serveAll(ctx context.Context, logger *zap.Logger, public, internal *http.Server) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	results := make(chan error, len(servers))
-	for _, server := range servers {
-		go func() { results <- serve(ctx, server, logger) }()
-	}
+	results := make(chan error, 2)
+	go func() { results <- serve(ctx, "public", public, logger) }()
+	go func() { results <- serve(ctx, "internal", internal, logger) }()
 	var first error
-	for range servers {
+	for range 2 {
 		if err := <-results; err != nil && first == nil {
 			first = err
 			cancel()
@@ -517,12 +517,15 @@ func serveAll(ctx context.Context, logger *zap.Logger, servers ...*http.Server) 
 	return first
 }
 
-func serve(ctx context.Context, server *http.Server, logger *zap.Logger) error {
+// serve binds before it logs, so the line names the port bound: the one the kernel chose when given port 0.
+func serve(ctx context.Context, name string, server *http.Server, logger *zap.Logger) error {
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	logger.Info("file server listening", zap.String("listener", name), zap.Int("port", listener.Addr().(*net.TCPAddr).Port))
 	result := make(chan error, 1)
-	go func() {
-		logger.Info("file server listening", zap.String("address", server.Addr))
-		result <- server.ListenAndServe()
-	}()
+	go func() { result <- server.Serve(listener) }()
 	select {
 	case err := <-result:
 		return err

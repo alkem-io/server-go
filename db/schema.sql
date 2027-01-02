@@ -2328,8 +2328,9 @@ CREATE TABLE plan_entitlement (
   quantity    integer,                               -- NULL = boolean flag (any active grant); account quantities combine by MAX; space-scope rows always grant flags, never numeric space limits
   PRIMARY KEY (plan_id, entitlement)
 );
--- Space creation starts from the entitlement flags for the requested kind.
-CREATE INDEX idx_plan_entitlement_flag ON plan_entitlement(entitlement,plan_id);
+-- Space creation starts from the entitlement flags for the requested kind. plan_id is included, not a key: as a key column
+-- skip scan could serve plan_id lookups from this index instead of the primary key (server-go#62).
+CREATE INDEX idx_plan_entitlement_flag ON plan_entitlement(entitlement) INCLUDE (plan_id);
 
 CREATE TABLE plan_assignment (
   id               uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -3877,70 +3878,49 @@ END $$;
 -- An MXC selects exactly its original room. Other file owners must never widen
 -- that locator's audience through another occurrence. Before association only
 -- the creator reads it, and the creator reads their own live file through any locator.
-CREATE OR REPLACE FUNCTION public.matrix_media_access(p_actor uuid,p_mxc text)
-RETURNS TABLE(file_id uuid,can_read boolean)
+-- One evaluator call answers a statement's whole locator set, read by link id; an unknown locator returns no row.
+CREATE OR REPLACE FUNCTION public.matrix_media_access(p_actor uuid,p_locators uuid[])
+RETURNS TABLE(locator uuid,file_id uuid,can_read boolean)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=pg_catalog,public AS $$
-DECLARE
- binding_ public.authz_binding := public.authz_bound_identity();
- locator_ record;
- decisions_ public.authz_decision[];
- demands_ public.authz_demand[];
- readable_ boolean;
+DECLARE binding_ public.authz_binding := public.authz_bound_identity();
 BEGIN
  IF p_actor IS DISTINCT FROM binding_.effective THEN
   RAISE EXCEPTION 'alternate media-read identity is not admitted' USING ERRCODE='0A000';
  END IF;
- SELECT l.id,l.file_id,l.owner_entity_id,l.created_by,
-  l.role=public.link_protocol_role('mxc_avatar') AS is_avatar,
-  t.id AS room_id,public.face_is_fixed(c.options) AS fixed_face,
-  c.read_field_privileges
- INTO locator_
- FROM public.link l
- LEFT JOIN public.room t ON t.id=l.owner_entity_id
- LEFT JOIN public.entity e ON e.id=l.owner_entity_id
- LEFT JOIN public.entity_type_config c ON c.entity_type=e.entity_type
- WHERE l.role IN (public.link_protocol_role('mxc'),public.link_protocol_role('mxc_avatar'))
-  AND l.uri=p_mxc;
- IF NOT FOUND THEN
-  PERFORM 1 FROM public.authz_evaluate('{}'::public.authz_demand[],false);
-  RETURN;
- END IF;
- IF locator_.is_avatar THEN
-  SELECT ARRAY(
-   SELECT ROW(locator_.owner_entity_id,p.privilege)::public.authz_demand
-   FROM (
-    SELECT 'READ'::public.authz_privilege privilege
-    UNION SELECT 'READ_META'::public.authz_privilege
-    UNION SELECT r.privilege FROM unnest(locator_.read_field_privileges) r
-     WHERE r.field='avatar'::public.authz_read_field
-   ) p ORDER BY p.privilege
-  ) INTO demands_;
-  SELECT COALESCE(array_agg(d),'{}'::public.authz_decision[]) INTO decisions_
-   FROM public.authz_evaluate(demands_,false) d;
-  readable_:=COALESCE(NOT locator_.fixed_face
-   AND locator_.file_id=(SELECT p.avatar_file_id FROM public.profile p
-    WHERE p.entity_id=locator_.owner_entity_id)
-   AND EXISTS(SELECT FROM unnest(decisions_) d WHERE d.allowed
-    AND d.privilege IN ('READ'::public.authz_privilege,'READ_META'::public.authz_privilege))
-   AND NOT EXISTS(SELECT FROM unnest(locator_.read_field_privileges) r
-    WHERE r.field='avatar'::public.authz_read_field
-     AND NOT EXISTS(SELECT FROM unnest(decisions_) d
-      WHERE d.privilege=r.privilege AND d.allowed)),false);
- ELSIF locator_.room_id IS NOT NULL THEN
-  SELECT COALESCE(bool_and(d.allowed),false) INTO readable_
-  FROM public.authz_evaluate(ARRAY[ROW(locator_.room_id,'READ'::public.authz_privilege)
-   ::public.authz_demand],false) d;
-  readable_:=readable_ AND EXISTS(SELECT FROM public.message m
-   WHERE m.scope_id=locator_.room_id AND m.media_file_id=locator_.file_id
-    AND m.media_locator_id=locator_.id);
- ELSE
-  PERFORM 1 FROM public.authz_evaluate('{}'::public.authz_demand[],false);
- END IF;
- -- through any locator, unassociated, room or avatar, the unmasked creator reads their live file.
- readable_:=COALESCE(readable_,false) OR EXISTS(SELECT FROM public.file f
-  WHERE f.id=locator_.file_id AND f.created_by=binding_.effective)
-  AND (binding_.requester=binding_.effective OR public.actor_acts_for(binding_.requester,binding_.effective));
- RETURN QUERY SELECT locator_.file_id,readable_;
+ RETURN QUERY WITH locators AS MATERIALIZED (
+  SELECT l.id,l.file_id,l.owner_entity_id AS owner,t.id AS room_id,
+   l.role=public.link_protocol_role('mxc_avatar') AS is_avatar,
+   public.face_is_fixed(c.options) AS fixed_face,c.read_field_privileges AS fields
+  FROM (SELECT k.id,k.file_id,k.owner_entity_id,k.role FROM public.link k WHERE k.id=ANY(p_locators) OFFSET 0) l -- by id alone
+  LEFT JOIN public.room t ON t.id=l.owner_entity_id
+  LEFT JOIN public.entity e ON e.id=l.owner_entity_id
+  LEFT JOIN public.entity_type_config c ON c.entity_type=e.entity_type
+  WHERE l.role IN (public.link_protocol_role('mxc'),public.link_protocol_role('mxc_avatar'))
+ ), occurrences AS MATERIALIZED ( -- a room locator's messages, read as one set by locator
+  SELECT DISTINCT m.media_locator_id AS id,m.scope_id,m.media_file_id FROM public.message m
+  WHERE m.media_locator_id=ANY(ARRAY(SELECT l.id FROM locators l WHERE NOT l.is_avatar AND l.room_id IS NOT NULL))
+ ), demands AS MATERIALIZED ( -- an avatar: READ or READ_META, and every avatar read-field privilege (gate); a room: READ
+  SELECT l.id,l.owner AS target,w.privilege,w.gate FROM locators l
+  CROSS JOIN LATERAL (VALUES('READ'::public.authz_privilege,false),('READ_META',false)
+   UNION ALL SELECT r.privilege,true FROM unnest(l.fields) r WHERE r.field='avatar') w(privilege,gate)
+  WHERE l.is_avatar
+  UNION ALL SELECT l.id,l.room_id,'READ',false FROM locators l WHERE NOT l.is_avatar AND l.room_id IS NOT NULL
+ ), answers AS ( -- evaluated first, even for no demand: the call admits the bound acting identity
+  SELECT COALESCE(array_agg(ROW(d.target,d.privilege)::public.authz_demand) FILTER (WHERE d.allowed),'{}') AS allowed
+  FROM public.authz_evaluate(ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demands d),false) d
+ )
+ SELECT r.* FROM answers a CROSS JOIN LATERAL (
+  SELECT l.id,l.file_id,COALESCE(v.ok AND CASE WHEN l.is_avatar THEN NOT l.fixed_face AND l.file_id=p.avatar_file_id
+    ELSE o.id IS NOT NULL END,false)
+   OR COALESCE(f.created_by=binding_.effective AND (SELECT binding_.requester=binding_.effective
+    OR public.actor_acts_for(binding_.requester,binding_.effective)),false) -- the binding's fact, once
+  FROM locators l LEFT JOIN (
+   SELECT d.id,bool_or(x.target IS NOT NULL AND NOT d.gate) AND bool_and(x.target IS NOT NULL OR NOT d.gate) AS ok
+   FROM demands d LEFT JOIN unnest(a.allowed) x ON x.target=d.target AND x.privilege=d.privilege GROUP BY d.id
+  ) v ON v.id=l.id
+  LEFT JOIN occurrences o ON o.id=l.id AND o.scope_id=l.room_id AND o.media_file_id=l.file_id
+  LEFT JOIN public.profile p ON p.entity_id=l.owner LEFT JOIN public.file f ON f.id=l.file_id OFFSET 0
+ ) r;
 END $$;
 
 
@@ -5558,7 +5538,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public.authz_file_occurrence(uuid,uuid,text) FROM PUBLIC;
 
-REVOKE ALL ON FUNCTION public.matrix_media_access(uuid,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.matrix_media_access(uuid,uuid[]) FROM PUBLIC;
 
 
 

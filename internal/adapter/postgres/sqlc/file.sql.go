@@ -197,11 +197,14 @@ func (q *Queries) BackfillFileDimensions(ctx context.Context, arg BackfillFileDi
 }
 
 const BlobReadTargets = `-- name: BlobReadTargets :many
-SELECT r.target FROM blob_replica r JOIN storage_target t ON t.name=r.target
-WHERE r.content_hash=$1 AND r.state='present' AND t.enabled
-ORDER BY t.priority,t.name
+WITH named_targets AS MATERIALIZED (
+ SELECT t.name,t.priority,t.enabled FROM storage_target t WHERE t.name=ANY(ARRAY(
+  SELECT r.target FROM blob_replica r WHERE r.content_hash=$1 AND r.state='present'))
+)
+SELECT t.name AS target FROM named_targets t WHERE t.enabled ORDER BY t.priority,t.name
 `
 
+// The present replicas' targets are read by name and the enabled ones kept after (DownloadFile says why the two steps).
 func (q *Queries) BlobReadTargets(ctx context.Context, hash []byte) ([]string, error) {
 	rows, err := q.db.Query(ctx, BlobReadTargets, hash)
 	if err != nil {
@@ -255,18 +258,17 @@ const ClaimBlobReplicas = `-- name: ClaimBlobReplicas :many
 WITH due AS NOT MATERIALIZED (
  SELECT r.content_hash,r.target,r.updated_at FROM blob_replica r
  JOIN blob b ON b.content_hash=r.content_hash
- JOIN storage_target t ON t.name=r.target
- WHERE t.enabled AND b.committed
+ WHERE r.target=ANY($2::text[]) AND b.committed
   AND r.state IN ('pending','failed') AND r.attempts<8
   AND (r.attempts=0 OR r.updated_at<=now()-make_interval(mins=>power(2,r.attempts)::integer))
-  AND EXISTS(SELECT FROM blob_replica s JOIN storage_target st ON st.name=s.target
-   WHERE s.content_hash=r.content_hash AND s.state='present' AND st.enabled)
+  AND EXISTS(SELECT FROM blob_replica s
+   WHERE s.content_hash=r.content_hash AND s.state='present' AND s.target=ANY($2::text[]))
 ), regular AS (
- SELECT d.content_hash, d.target, d.updated_at FROM due d WHERE NOT(d.target=ANY(COALESCE($2::text[],'{}')))
-  AND NOT(d.target=ANY(COALESCE($3::text[],'{}')))
+ SELECT d.content_hash, d.target, d.updated_at FROM due d WHERE NOT(d.target=ANY(COALESCE($3::text[],'{}')))
+  AND NOT(d.target=ANY(COALESCE($4::text[],'{}')))
  ORDER BY d.updated_at,d.content_hash,d.target LIMIT $1
 ), half_open AS (
- SELECT p.content_hash, p.target, p.updated_at FROM unnest($3::text[]) AS candidate(target)
+ SELECT p.content_hash, p.target, p.updated_at FROM unnest($4::text[]) AS candidate(target)
  CROSS JOIN LATERAL (SELECT d.content_hash, d.target, d.updated_at FROM due d WHERE d.target=candidate.target
   ORDER BY d.updated_at,d.content_hash LIMIT 1) p
 )
@@ -277,6 +279,7 @@ ORDER BY candidates.updated_at,candidates.content_hash,candidates.target LIMIT $
 
 type ClaimBlobReplicasParams struct {
 	BatchSize int32
+	Enabled   []string
 	Cooling   []string
 	Probes    []string
 }
@@ -287,8 +290,14 @@ type ClaimBlobReplicasRow struct {
 }
 
 // Exclude cooling targets before applying the batch limit. Targets ready to half-open contribute at most one probe.
+// The enabled targets come from the caller, read through FileStorageTargets, the one complete read of storage_target.
 func (q *Queries) ClaimBlobReplicas(ctx context.Context, arg ClaimBlobReplicasParams) ([]ClaimBlobReplicasRow, error) {
-	rows, err := q.db.Query(ctx, ClaimBlobReplicas, arg.BatchSize, arg.Cooling, arg.Probes)
+	rows, err := q.db.Query(ctx, ClaimBlobReplicas,
+		arg.BatchSize,
+		arg.Enabled,
+		arg.Cooling,
+		arg.Probes,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -582,10 +591,14 @@ const DownloadFile = `-- name: DownloadFile :many
 WITH download AS MATERIALIZED (
  SELECT f.id,f.content_hash,f.mime,f.size,f.name,f.owner_entity_id,b.name AS blob_name
  FROM file f JOIN blob b ON b.content_hash=f.content_hash WHERE f.id=$4 AND b.committed
+), named_targets AS MATERIALIZED (
+ -- The present replicas' targets are read by name and the enabled ones kept after: with t.enabled in this read, the
+ -- (priority,name) index of enabled targets would serve the names by a skip scan of every enabled target (server-go#62).
+ SELECT t.name,t.priority,t.enabled FROM storage_target t WHERE t.name=ANY(ARRAY(
+  SELECT r.target FROM download d JOIN blob_replica r ON r.content_hash=d.content_hash
+  WHERE d.content_hash IS DISTINCT FROM $1::bytea AND r.state='present'))
 ), read_targets AS MATERIALIZED (
- SELECT ARRAY(SELECT t.name FROM storage_target t WHERE t.enabled AND t.name=ANY(ARRAY(
-  SELECT r.target FROM blob_replica r WHERE r.content_hash=d.content_hash AND r.state='present'))
-  ORDER BY t.priority,t.name)::text[] AS names
+ SELECT ARRAY(SELECT t.name FROM named_targets t WHERE t.enabled ORDER BY t.priority,t.name)::text[] AS names
  FROM download d WHERE d.content_hash IS DISTINCT FROM $1::bytea
 )
 SELECT f.content_hash,f.mime,
@@ -2081,15 +2094,20 @@ func (q *Queries) StartBlobReplicaPut(ctx context.Context, arg StartBlobReplicaP
 }
 
 const StartBlobReplicaWork = `-- name: StartBlobReplicaWork :one
+WITH named_targets AS MATERIALIZED (
+ SELECT st.name,st.priority,st.enabled FROM storage_target st WHERE st.name=ANY(ARRAY(
+  SELECT s.target FROM blob_replica s WHERE s.content_hash=$1))
+)
 UPDATE blob_replica r SET updated_at=now()
-FROM blob b, storage_target t
+FROM blob b, named_targets t
 WHERE r.content_hash=$1 AND r.target=$2 AND b.content_hash=r.content_hash AND t.name=r.target
   AND t.enabled AND b.committed
   AND r.state IN ('pending','failed') AND r.attempts<8
   AND (r.attempts=0 OR r.updated_at<=now()-make_interval(mins=>power(2,r.attempts)::integer))
 RETURNING b.name,b.size,
-  ARRAY(SELECT s.target FROM blob_replica s JOIN storage_target st ON st.name=s.target
-   WHERE s.content_hash=r.content_hash AND s.state='present' AND st.enabled ORDER BY st.priority,st.name)::text[] AS sources,
+  -- the enabled targets holding the blob, by the names of its present replicas
+  ARRAY(SELECT st.name FROM named_targets st WHERE st.enabled AND st.name=ANY(ARRAY(SELECT s.target FROM blob_replica s
+   WHERE s.content_hash=r.content_hash AND s.state='present')) ORDER BY st.priority,st.name)::text[] AS sources,
   r.attempts
 `
 
@@ -2108,6 +2126,7 @@ type StartBlobReplicaWorkRow struct {
 // The start stamps the row, so the backoff holds off a second worker; the attempt itself is recorded when the destination put
 // starts (StartBlobReplicaPut). No claim lock: two workers that still start
 // the same row both write the same bytes under the same name, which is harmless.
+// The targets of the blob's replicas are read by name and checked for enabled after (DownloadFile says why the two steps).
 func (q *Queries) StartBlobReplicaWork(ctx context.Context, arg StartBlobReplicaWorkParams) (StartBlobReplicaWorkRow, error) {
 	row := q.db.QueryRow(ctx, StartBlobReplicaWork, arg.Hash, arg.Target)
 	var i StartBlobReplicaWorkRow

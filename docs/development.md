@@ -18,10 +18,12 @@ One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/fi
 | `psql` (PostgreSQL 18 client) | — | `make migrate-version`, schema checks against an external database |
 | sqlc | pinned in `scripts/ci/check.sh` (`sqlc` case) | `make sqlc` |
 | gqlgen | pinned in `go.mod`, run through `tools/gqlgen` | `make gqlgen` |
+| go-apispec | the `tool` directive in `go.mod` | `make openapi` |
 | golangci-lint v2 | pinned in `scripts/ci/check.sh` and `.github/workflows/ci.yml` | `make lint`, `make vips-check` |
 | libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file` and `internal/adapter/imaging` with the `vips` build tag |
 
-gqlgen needs no separate installation: `make gqlgen` runs it with `go run`. sqlc and golangci-lint must be on
+gqlgen and go-apispec need no separate installation: `make gqlgen` runs gqlgen with `go run`, and `make openapi`
+runs go-apispec with `go tool`, built against the module's own `golang.org/x/tools`. sqlc and golangci-lint must be on
 `PATH`.
 
 Core, Collaboration and the migrator build with `CGO_ENABLED=0`. Code that needs libvips is behind the `vips`
@@ -148,6 +150,7 @@ Run `make <target>` from the repository root.
 | `test-collaboration-e2e` | Installs the JavaScript client's packages and runs the `e2e`-tagged Collaboration tests; fails when one is skipped. Needs Node. |
 | `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
 | `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-privileges`, `gen-connections`, `sqlc`, `gqlgen`. |
+| `openapi` | Regenerates the root `openapi.yaml`, Core's REST surface, with go-apispec. Not part of `generate` or `drift-checks`. |
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |
 | `check-gates` | All source gates that need no database. |
 | `check-gate-selftests` | Unit tests of the gate scripts in `tools/gates`. |
@@ -172,6 +175,7 @@ Generated files are never edited by hand. Change the source, run the generator, 
 | `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
 | `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
 | `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |
+| `make openapi` (go-apispec; the packages are the Makefile's `OPENAPI_PACKAGES`, the title and licence `apispec.yaml`) | Core's route registrations and handlers in `cmd/core`, `internal/adapter/http` and `internal/adapter/matrixclient` | `openapi.yaml`, not yet complete: go-apispec misses routes and paths (its open issues are listed in #434). The File and Collaboration specs have their own targets |
 
 Add the migration SQL before running `make generate`. sqlc reads the migration files and gqlgen reads the
 generated connection types.
@@ -370,7 +374,7 @@ below the number in `coverage.baseline`. The baseline is raised as coverage impr
 | `sql-objects` | `tools/gates/gates.py` | The number of SQL functions and triggers and the total function body lines may not grow compared with the merge base. |
 | `kernel-loops` | `tools/gates/gates.py` | Every loop in `integration/authz/native/kernel.c` uses one of the pinned loop macros, so data-dependent loops check for query cancellation on each iteration. |
 | `sql-plan-baseline` | `tools/gates/gates.py` | `internal/adapter/postgres/sql-plan-baseline.tsv`, an optional list of query-plan exceptions, may not gain or widen entries compared with the merge base. The file does not exist today, so there are no exceptions. |
-| `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly: in any file type through one of its SQL entry points `authz_evaluate`, `authz_evaluate_bound`, `authz_subtree_batch`, `authz_holders`, `authz_file_access`, `matrix_media_access` or `authz_native_check`, and in Go code through `.Decide(`. SQL names are matched case-insensitively and a call may span lines; comments never count, and Go string contents count only for the SQL entry points, which sqlc output and the scope package hold in strings. Tracked files only, test files and Markdown aside. A listed file or prefix that no longer has a call fails, and the list can only shrink or narrow against the merge base. |
+| `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly: in any file type through one of its SQL entry points `authz_evaluate`, `authz_evaluate_bound`, `authz_subtree_batch`, `authz_holders`, `authz_file_access`, `matrix_media_access` or `authz_native_check`, and in Go code through `.Decide(`. SQL names are matched case-insensitively and a call may span lines; comments never count, and Go string contents count only for the SQL entry points, which sqlc output and the scope package hold in strings. Tracked files only, test files and Markdown aside. In a numbered migration, a `CREATE FUNCTION`, `GRANT` or `REVOKE` statement that `db/schema.sql` holds verbatim, and a `DROP FUNCTION` statement, define rather than call. A listed file or prefix that no longer has a call fails, and the list can only shrink or narrow against the merge base. |
 
 The `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`; `GATE_BASE` defaults to
 `origin/develop`. CI sets it to the pull request's target branch and `GATE_BRANCH` to its source branch.

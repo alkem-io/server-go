@@ -5,7 +5,7 @@ WITH refs AS MATERIALIZED (
   FROM unnest(sqlc.arg(room_ids)::uuid[]) WITH ORDINALITY AS r(room_id, pos)
   JOIN unnest(sqlc.arg(message_ids)::uuid[]) WITH ORDINALITY AS m(message_id, pos) USING (pos)
 ), rooms AS MATERIALIZED (
-  SELECT r.id, (row_number() OVER (ORDER BY r.id) - 1) / 100 AS batch
+  SELECT r.id
   FROM (SELECT DISTINCT room_id FROM refs) p JOIN room r ON r.id = p.room_id
   WHERE r.kind NOT IN ('direct', 'group') OR EXISTS (
     SELECT FROM credential c WHERE c.resource_id = r.id AND c.actor_id = bound_actor()
@@ -13,8 +13,8 @@ WITH refs AS MATERIALIZED (
   )
 ), readable AS MATERIALIZED (
   SELECT v.target
-  FROM (SELECT array_agg(ROW(id, 'READ'::authz_privilege)::authz_demand) AS demands FROM rooms GROUP BY batch) b
-  CROSS JOIN LATERAL public.authz_evaluate(b.demands, false) AS v(target, privilege, allowed, proofs)
+  FROM public.authz_evaluate(ARRAY(SELECT ROW(id, 'READ'::authz_privilege)::authz_demand FROM rooms), false)
+   AS v(target, privilege, allowed, proofs)
   WHERE v.allowed
 ), admitted AS MATERIALIZED (
   SELECT p.room_id,p.message_id FROM refs p

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -67,8 +66,7 @@ func TestTrustedFileServiceCreateCopyAndReplace(t *testing.T) {
 	pool := testkitPool(t)
 	owner, other := uploadingUser(t, pool), uploadingUser(t, pool)
 	signer := fileEnv(t)
-	public := startFileContainer(t, pool, t.TempDir())
-	internal := "http://" + os.Getenv("FILE_INTERNAL_ADDRESS")
+	public, internal := startFileContainer(t, pool, t.TempDir())
 	payload := "%PDF-1.4\n% original bytes\n%%EOF\n"
 	assertQuotaRefusal := func(raw []byte, header http.Header) {
 		t.Helper()
@@ -349,8 +347,8 @@ func TestTrustedFileServiceCreateCopyAndReplace(t *testing.T) {
 func TestTrustedCreateRejectsMalformedMultipart(t *testing.T) {
 	pool := testkitPool(t)
 	bucket := uploadingUser(t, pool)
-	startFileContainer(t, pool, t.TempDir())
-	endpoint := "http://" + os.Getenv("FILE_INTERNAL_ADDRESS") + "/internal/file"
+	_, internal := startFileContainer(t, pool, t.TempDir())
+	endpoint := internal + "/internal/file"
 	client := h2cClient()
 	witness := func(t *testing.T, contentType string, body io.Reader, want int, message string) {
 		t.Helper()

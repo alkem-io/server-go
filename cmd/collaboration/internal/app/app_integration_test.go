@@ -13,7 +13,6 @@ import (
 	"image/color"
 	"image/png"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -106,24 +105,17 @@ func newNativeCollaborationFixture(t *testing.T) nativeCollaborationFixture {
 	core.Start()
 	t.Cleanup(core.Close)
 
-	fileAddress, filePort := testAddress(t), strings.Split(testAddress(t), ":")[1]
 	pub, _, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
 	file := exec.CommandContext(ctx, fileBinary)
 	file.Env = append(os.Environ(),
 		"DATABASE_URL="+dbURL, "DB_TRANSACTION_TIMEOUT=10s",
-		"CORE_INTERNAL_URL="+core.URL, "FILE_CACHE_DIR="+t.TempDir(), "FILE_CACHE_BYTES=1048576",
-		"FILE_PORT="+filePort, "FILE_INTERNAL_ADDRESS="+fileAddress, "FILE_REPLICA_INTERVAL=1s",
+		"CORE_INTERNAL_URL="+core.URL, "FILE_CACHE_DIR="+t.TempDir(), "FILE_CACHE_BYTES=1048576", "FILE_REPLICA_INTERVAL=1s",
 		"UPLOAD_PUBLIC_KEYS={\"fixture\":\""+base64.StdEncoding.EncodeToString(pub)+"\"}",
 	)
-	file.Stdout, file.Stderr = os.Stdout, os.Stderr
-	require.NoError(t, file.Start())
-	t.Cleanup(func() {
-		_ = file.Process.Kill()
-		_ = file.Wait()
-	})
+	filePublic, fileAddress := testkit.StartFileServer(t, file)
 	require.Eventually(t, func() bool {
-		res, err := http.Get("http://127.0.0.1:" + filePort + "/health")
+		res, err := http.Get("http://" + filePublic + "/health")
 		if err != nil {
 			return false
 		}
@@ -851,14 +843,6 @@ func checkNativeStartupPreviews(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return logs.FilterMessage("list missing collaboration previews").Len() == 1
 	}, 5*time.Second, 20*time.Millisecond)
-}
-
-func testAddress(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer listener.Close()
-	return listener.Addr().String()
 }
 
 func readNativeTestFile(t *testing.T, address string, id uuid.UUID) string {

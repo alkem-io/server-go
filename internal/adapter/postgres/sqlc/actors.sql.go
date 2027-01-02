@@ -112,12 +112,11 @@ const ListActorsAdmin = `-- name: ListActorsAdmin :many
 WITH requested AS MATERIALIZED (
     SELECT r.entity_type,cfg.is_actor,cfg.admin_list_privilege,cfg.specialization_table
     FROM (SELECT DISTINCT unnest($1::public.authz_entity_type[]) AS entity_type) r
-    LEFT JOIN LATERAL (
-        SELECT is_actor,admin_list_privilege,specialization_table FROM entity_type_config WHERE entity_type=r.entity_type OFFSET 0
-    ) cfg ON true
+    LEFT JOIN entity_type_config cfg ON cfg.entity_type=r.entity_type
 ), role_question AS MATERIALIZED (
     SELECT DISTINCT r.holders_read_privilege AS privilege FROM credential_allowed_role r
-    WHERE r.resource_type='platform' AND r.resource_id IS NULL AND r.role::text=$2::text
+    WHERE r.resource_type='platform' AND r.resource_id IS NULL AND r.role::public.authz_relation=(SELECT l FROM unnest(enum_range(NULL::public.authz_relation)) l
+      WHERE l::text=$2::text)
 ), place AS MATERIALIZED (
     SELECT COALESCE($3::timestamptz,'-infinity') AS at,COALESCE($4::text,'') AS handle,
         COALESCE($5::uuid,'00000000-0000-0000-0000-000000000000') AS id
@@ -128,43 +127,42 @@ WITH requested AS MATERIALIZED (
     -- cursor and stopped at span: a walk compares the cursor behind its kind, so only an index led by the kind can start
     -- there; a handle walk skips the handleless rows as the order always did; created_at>'-infinity' and handle>'' are
     -- the two indexes' predicates, which no other statement states
-    SELECT c.id, c.entity_type, c.handle, c.created_at, c.sort_created, c.sort_handle FROM (
-        (SELECT e.id, e.entity_type, e.handle, e.created_at,e.created_at AS sort_created,''::text AS sort_handle
-         FROM unnest($1::public.authz_entity_type[]) k(kind) CROSS JOIN LATERAL (
-            SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=k.kind
-             AND (e.entity_type,e.created_at,e.id)>(k.kind,(SELECT p.at FROM place p),(SELECT p.id FROM place p))
+    SELECT c.id, c.entity_type, c.handle, c.created_at, c.sort_created, c.sort_handle, c.specialization_table FROM (
+        (SELECT e.id, e.entity_type, e.handle, e.created_at,e.created_at AS sort_created,''::text AS sort_handle,k.specialization_table AS specialization_table
+         FROM requested k CROSS JOIN LATERAL (
+            SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=k.entity_type
+             AND (e.entity_type,e.created_at,e.id)>(k.entity_type,(SELECT p.at FROM place p),(SELECT p.id FROM place p))
              AND e.created_at>'-infinity' ORDER BY e.created_at,e.id LIMIT $6::int) e
          WHERE $7::boolean)
         UNION ALL
-        (SELECT e.id, e.entity_type, e.handle, e.created_at,'epoch'::timestamptz,e.handle
-         FROM unnest($1::public.authz_entity_type[]) k(kind) CROSS JOIN LATERAL (
-            SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=k.kind
-             AND (e.entity_type,e.handle,e.id)>(k.kind,(SELECT p.handle FROM place p),(SELECT p.id FROM place p))
+        (SELECT e.id, e.entity_type, e.handle, e.created_at,'epoch'::timestamptz,e.handle,k.specialization_table
+         FROM requested k CROSS JOIN LATERAL (
+            SELECT e.id, e.entity_type, e.handle, e.created_at FROM walked e WHERE e.entity_type=k.entity_type
+             AND (e.entity_type,e.handle,e.id)>(k.entity_type,(SELECT p.handle FROM place p),(SELECT p.id FROM place p))
              AND e.handle>'' ORDER BY e.handle,e.id LIMIT $6::int) e
          WHERE NOT $7::boolean)
     ) c ORDER BY c.sort_created,c.sort_handle,c.id LIMIT $6::int
 ), candidates AS MATERIALIZED (
     -- the round's rows the row filters keep, each detail read only when an active filter needs it
-    SELECT c.id,c.sort_created,c.sort_handle,cfg.specialization_table,u.email,
+    SELECT c.id,c.sort_created,c.sort_handle,c.specialization_table,u.email,
         $8::text IS NOT NULL OR s.q IS NOT NULL
          AND NOT COALESCE(p.display_name ILIKE s.q OR u.first_name ILIKE s.q OR u.last_name ILIKE s.q,false) AS by_address
     FROM span c CROSS JOIN (SELECT '%'||NULLIF($9::text,'')||'%' AS q) s
-    JOIN LATERAL (SELECT specialization_table FROM entity_type_config WHERE entity_type=c.entity_type OFFSET 0) cfg ON true
     LEFT JOIN LATERAL (
         SELECT display_name FROM profile WHERE entity_id=c.id
           AND ($10::text IS NOT NULL OR NULLIF($9::text,'') IS NOT NULL) LIMIT 1
     ) p ON true
     LEFT JOIN LATERAL (
-        SELECT email,first_name,last_name,status FROM "user" WHERE cfg.specialization_table='user' AND id=c.id
+        SELECT email,first_name,last_name,status FROM "user" WHERE c.specialization_table='user' AND id=c.id
           AND ($10::text IS NOT NULL OR $8::text IS NOT NULL
             OR NULLIF($9::text,'') IS NOT NULL OR $11::text IS NOT NULL) LIMIT 1
     ) u ON true
     LEFT JOIN LATERAL (
-        SELECT verification_state,status FROM organization WHERE cfg.specialization_table='organization' AND id=c.id
+        SELECT verification_state,status FROM organization WHERE c.specialization_table='organization' AND id=c.id
           AND ($12::text IS NOT NULL OR $11::text IS NOT NULL) LIMIT 1
     ) o ON true
     LEFT JOIN LATERAL (
-        SELECT status,listed,discovery_scope FROM agent WHERE cfg.specialization_table='agent' AND id=c.id
+        SELECT status,listed,discovery_scope FROM agent WHERE c.specialization_table='agent' AND id=c.id
           AND ($11::text IS NOT NULL OR $13::boolean IS NOT NULL
             OR $14::text IS NOT NULL) LIMIT 1
     ) ag ON true
@@ -232,19 +230,18 @@ WITH requested AS MATERIALIZED (
         p.display_name,p.tagline,p.description,ue.email,o.verification_state,ag.kind::public.authz_entity_kind AS agent_kind
     FROM span c
     CROSS JOIN LATERAL (SELECT COALESCE(c.id=ANY((SELECT array_agg(x.id) FROM windowed x)::uuid[]),false) AS passes) w
-    JOIN LATERAL (SELECT specialization_table FROM entity_type_config WHERE entity_type=c.entity_type OFFSET 0) cfg ON true
     LEFT JOIN LATERAL (
         SELECT display_name,tagline,description FROM profile WHERE entity_id=c.id AND w.passes LIMIT 1
     ) p ON true
     LEFT JOIN LATERAL (
-        SELECT email FROM "user" WHERE cfg.specialization_table='user' AND id=c.id
+        SELECT email FROM "user" WHERE c.specialization_table='user' AND id=c.id
           AND c.id=ANY((SELECT array_agg(v.target) FROM pii v)::uuid[]) LIMIT 1
     ) ue ON true
     LEFT JOIN LATERAL (
-        SELECT verification_state FROM organization WHERE cfg.specialization_table='organization' AND id=c.id AND w.passes LIMIT 1
+        SELECT verification_state FROM organization WHERE c.specialization_table='organization' AND id=c.id AND w.passes LIMIT 1
     ) o ON true
     LEFT JOIN LATERAL (
-        SELECT kind FROM agent WHERE cfg.specialization_table='agent' AND id=c.id AND w.passes LIMIT 1
+        SELECT kind FROM agent WHERE c.specialization_table='agent' AND id=c.id AND w.passes LIMIT 1
     ) ag ON true
 )
 SELECT a.admitted,p.id,p.entity_type,p.handle,p.created_at,COALESCE(p.passes,false)::boolean AS passes,p.display_name,p.tagline,p.description,p.email,
@@ -355,12 +352,12 @@ const ListActorsAdminTotal = `-- name: ListActorsAdminTotal :one
 WITH requested AS MATERIALIZED (
     SELECT r.entity_type,cfg.is_actor,cfg.admin_list_privilege,cfg.specialization_table
     FROM (SELECT DISTINCT unnest($2::public.authz_entity_type[]) AS entity_type) r
-    LEFT JOIN LATERAL (
-        SELECT is_actor,admin_list_privilege,specialization_table FROM entity_type_config WHERE entity_type=r.entity_type OFFSET 0
-    ) cfg ON true
+    LEFT JOIN entity_type_config cfg ON cfg.entity_type=r.entity_type
 ), role_question AS MATERIALIZED (
+    -- The role by its key; a name that is no role finds none, as before, instead of failing the cast.
     SELECT DISTINCT r.holders_read_privilege AS privilege FROM credential_allowed_role r
-    WHERE r.resource_type='platform' AND r.resource_id IS NULL AND r.role::text=$3::text
+    WHERE r.resource_type='platform' AND r.resource_id IS NULL AND r.role::public.authz_relation=(SELECT l FROM unnest(enum_range(NULL::public.authz_relation)) l
+      WHERE l::text=$3::text)
 ), candidates AS MATERIALIZED (
     SELECT e.id,e.entity_type,e.handle,e.created_at,p.display_name,p.tagline,p.description,u.email,
         o.verification_state, ag.kind::public.authz_entity_kind AS agent_kind, u.first_name,u.last_name,r.specialization_table
@@ -382,11 +379,10 @@ WITH requested AS MATERIALIZED (
         SELECT verification_state,status FROM organization WHERE r.specialization_table='organization' AND id=e.id
           AND ($8::text IS NOT NULL OR $7::text IS NOT NULL) LIMIT 1
     ) o ON true
-    LEFT JOIN LATERAL (
-        SELECT kind,status,listed,discovery_scope FROM agent WHERE r.specialization_table='agent' AND id=e.id
+    -- an agent's columns by its key, joined so a small agent table is read once rather than once per candidate (#62)
+    LEFT JOIN agent ag ON r.specialization_table='agent' AND ag.id=e.id
           AND ($7::text IS NOT NULL OR $9::boolean IS NOT NULL
-            OR $10::text IS NOT NULL) LIMIT 1
-    ) ag ON true
+            OR $10::text IS NOT NULL)
     WHERE ($4::text IS NULL OR p.display_name ILIKE '%'||$4::text||'%'
            OR u.first_name ILIKE '%'||$4::text||'%' OR u.last_name ILIKE '%'||$4::text||'%')
       AND ($8::text IS NULL OR o.verification_state = $8::text)
@@ -416,9 +412,10 @@ WITH requested AS MATERIALIZED (
 ), admission AS MATERIALIZED (
     -- Enter the checked boundary even when no kinds or candidates remain.
     SELECT (SELECT count(*) FROM answers)>=0 AND NOT EXISTS (
-        SELECT FROM requested r LEFT JOIN answers a ON a.target=platform_id() AND a.privilege=r.admin_list_privilege
+        SELECT FROM requested r
         WHERE r.is_actor IS DISTINCT FROM true OR $3::text IS NULL
-          AND (r.admin_list_privilege IS NULL OR a.allowed IS DISTINCT FROM true)
+          AND (r.admin_list_privilege IS NULL OR r.admin_list_privilege<>ALL(ARRAY(
+            SELECT a.privilege FROM answers a WHERE a.target=platform_id() AND a.allowed)))
     ) AND ($3::text IS NULL OR EXISTS(SELECT FROM role_question q JOIN answers a
         ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed)) AS admitted
 ), matched AS MATERIALIZED (

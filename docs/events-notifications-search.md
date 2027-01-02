@@ -186,7 +186,7 @@ The `search` consumer runs in coalescing mode. After the first message it keeps 
 
 ### Retention of published rows
 
-A periodic sweep (`SweepExpiredPublishedOutbox`, every `SWEEPER_INTERVAL_S` seconds, 60 by default) deletes published rows older than the kind's lifetime since publication, at most 1,000 rows in all per run, oldest first per kind. The seed gives every kind seven days, except the security commands, which never expire. The normal expiry of a published event writes no audit entry; only a row whose notification intake never completed is an abandonment, and the sweep writes its `outbox`/`abandoned` audit entry in the same transaction. The same sweep deletes finished AI invocations once the longest lifetime has passed since they finished: their result's message has expired by then.
+A periodic sweep (`SweepExpiredPublishedOutbox`, every `SWEEPER_INTERVAL_S` seconds, 60 by default) deletes published rows older than the kind's lifetime since publication, at most 1,000 rows in all per run, found in one read of the published-row index and taken in no particular order: every due row goes in some sweep. The seed gives every kind seven days, except the security commands, which never expire. The normal expiry of a published event writes no audit entry; only a row whose notification intake never completed is an abandonment, and the sweep writes its `outbox`/`abandoned` audit entry in the same transaction. The same sweep deletes finished AI invocations once the longest lifetime has passed since they finished: their result's message has expired by then.
 
 ## Activity
 

@@ -188,10 +188,12 @@ SELECT DISTINCT recipient_id FROM inbox ORDER BY recipient_id;
 -- name: CapNotificationInbox :exec
 -- After intake, in its transaction, each recipient that received rows keeps its newest inbox_cap rows, the new ones
 -- ranked among them by their own time (#413).
-DELETE FROM notification n USING unnest(sqlc.arg(recipients)::uuid[]) r(id)
-CROSS JOIN LATERAL (
-    SELECT o.created_at,o.id FROM notification o WHERE o.recipient_id=r.id
-    ORDER BY o.created_at DESC,o.id DESC OFFSET sqlc.arg(inbox_cap)::int
+-- The recipients' rows are read once by their keys (idx_notification_retained) and ranked per recipient (#62).
+DELETE FROM notification n USING (
+    SELECT o.created_at,o.id FROM (
+        SELECT o.created_at,o.id,row_number() OVER (PARTITION BY o.recipient_id ORDER BY o.created_at DESC,o.id DESC) AS position
+        FROM notification o WHERE o.recipient_id=ANY(sqlc.arg(recipients)::uuid[])
+    ) o WHERE o.position>sqlc.arg(inbox_cap)::int
 ) old
 WHERE n.created_at=old.created_at AND n.id=old.id;
 

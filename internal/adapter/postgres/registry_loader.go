@@ -515,3 +515,16 @@ func compileRegistryAttributes(attrTypes []sqlc.LoadRegistryAttributeTypesRow) (
 
 	return schemas, purposes, nil
 }
+
+// actorKindList is the entity types that are actors, in name order: statements take them as an argument, so none reads
+// the declarations once per candidate.
+func (r *RegistryData) actorKindList() []sqlc.AuthzEntityType {
+	var kinds []sqlc.AuthzEntityType
+	for name, actor := range r.actorTypes {
+		if actor {
+			kinds = append(kinds, sqlc.AuthzEntityType(name))
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
+}

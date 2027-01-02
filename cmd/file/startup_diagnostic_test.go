@@ -35,14 +35,14 @@ func (b *lockedBuffer) String() string {
 // A refused broker at startup is logged with the step that failed, not only the error's type.
 func TestFileLogsTheNATSStepWhenTheBrokerRefuses(t *testing.T) {
 	pool := testkitPool(t)
-	port := fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
+	fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
 	t.Setenv("WOPI_COLLABORA_URL", "http://127.0.0.1:1")
 	t.Setenv("WOPI_BASE_URL", "https://editor.example.test")
 	t.Setenv("WOPI_TOKEN_SECRET", "no-broker-fixture")
 	t.Setenv("WOPI_PROOF_VALIDATION", "false")
 	t.Setenv("NATS_URL", "nats://127.0.0.1:1")
 	var output lockedBuffer
-	serveFileTestContainerLogged(t, port, logging.New(&output, "file", logging.Settings{}))
+	serveFileTestContainerLogged(t, logging.New(&output, "file", logging.Settings{}))
 	require.Eventually(t, func() bool {
 		return strings.Contains(output.String(), `"errorMessage":"NATS connection`)
 	}, 10*time.Second, 50*time.Millisecond, output.String())

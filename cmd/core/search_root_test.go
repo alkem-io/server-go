@@ -15,10 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strconv"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -282,8 +279,8 @@ func TestCoreOpsRefreshAvatarOverHTTP(t *testing.T) {
 	if binary := os.Getenv("SEARCH_TEST_FILE_BINARY"); binary != "" {
 		filePublic = mountAvatarRepairFile(t, f, store, ops, binary)
 	} else {
-		// Native CI's non-vips build keeps the Core transaction witness. The package gate
-		// supplies the real vips File binary to exercise the same cases across both mains.
+		// Native CI's non-vips build keeps the Core transaction witness. make vips-check supplies the
+		// vips File binary, which measures images as an avatar slot requires, to run the same cases across both mains.
 		ops.AvatarFiles = avatarIngestFixture{store: func(candidate app.InternalFileCreate, data []byte) uuid.UUID {
 			require.Equal(t, bucket, candidate.Bucket)
 			require.True(t, candidate.Temporary)
@@ -397,10 +394,10 @@ func TestCoreOpsRefreshAvatarOverHTTP(t *testing.T) {
 	require.Equal(t, 1, fetches)
 
 	if filePublic != "" {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, filePublic+"/api/files/"+id.String(), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, filePublic+"/api/files/"+id.String(), nil) //nolint:gosec // G704: the loopback address this test's File process bound (testkit.StartFileServer)
 		require.NoError(t, err)
 		req.Header.Set(middleware.ForwardedActorIDHeader, owner.String())
-		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req) //nolint:gosec // G704: the loopback address this test's File process bound (testkit.StartFileServer)
 		require.NoError(t, err)
 		defer func() { _ = resp.Body.Close() }()
 		require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -458,33 +455,18 @@ func mountAvatarRepairFile(t *testing.T, f *fileFixture, store *postgres.Store, 
 	access.Start()
 	t.Cleanup(access.Close)
 
-	port, internalPort := runtimeStartupPort(t), runtimeStartupPort(t)
-	public := "http://127.0.0.1:" + strconv.Itoa(port)
-	private := "127.0.0.1:" + strconv.Itoa(internalPort)
 	command := exec.CommandContext(ctx, binary) //nolint:gosec // The gate supplies its prebuilt local cmd/file binary.
 	command.Env = append(os.Environ(), "DATABASE_URL="+runtimeStartupDatabase(t, f.pool), "CORE_INTERNAL_URL="+access.URL,
-		"FILE_PORT="+strconv.Itoa(port), "FILE_INTERNAL_ADDRESS="+private, "FILE_CACHE_DIR="+t.TempDir(),
-		"FILE_CACHE_BYTES=1048576", "FILE_STORAGE_CREDENTIALS=", "FILE_REPLICA_INTERVAL=10s",
+		"FILE_CACHE_DIR="+t.TempDir(), "FILE_CACHE_BYTES=1048576", "FILE_STORAGE_CREDENTIALS=", "FILE_REPLICA_INTERVAL=10s",
 		"DB_TRANSACTION_TIMEOUT=30s", "UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t))
-	log, err := os.Create(filepath.Join(t.TempDir(), "file.log"))
-	require.NoError(t, err)
-	command.Stdout, command.Stderr = log, log
-	require.NoError(t, command.Start())
-	t.Cleanup(func() {
-		_ = command.Process.Signal(syscall.SIGTERM)
-		_ = command.Wait()
-		_ = log.Close()
-		if t.Failed() {
-			lines, _ := os.ReadFile(log.Name())
-			t.Log(string(lines))
-		}
-	})
+	publicAddress, private := testkit.StartFileServer(t, command)
+	public := "http://" + publicAddress
 	require.Eventually(t, func() bool {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, public+"/health", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, public+"/health", nil) //nolint:gosec // G704: the loopback address this test's File process bound (testkit.StartFileServer)
 		if err != nil {
 			return false
 		}
-		resp, err := (&http.Client{Timeout: time.Second}).Do(req)
+		resp, err := (&http.Client{Timeout: time.Second}).Do(req) //nolint:gosec // G704: the loopback address this test's File process bound (testkit.StartFileServer)
 		if err != nil {
 			return false
 		}

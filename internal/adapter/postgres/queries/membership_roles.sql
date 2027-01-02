@@ -110,8 +110,8 @@ WITH resource AS MATERIALIZED (
   SELECT a.id,a.entity_type,COALESCE(p.display_name,'') AS display_name,f.promoted IS NULL AS unpromoted
   FROM (SELECT c.actor_id AS id FROM credential c JOIN resource r ON c.resource_id IN (r.id,r.parent_id)
     UNION SELECT e.id FROM entity e JOIN resource r ON e.parent_id=r.account_id) s
-  CROSS JOIN LATERAL (SELECT a.id,a.entity_type FROM entity a JOIN entity_type_config tc ON tc.entity_type=a.entity_type AND tc.is_actor
-   WHERE a.id=s.id OFFSET 0) a
+  CROSS JOIN LATERAL (SELECT a.id,a.entity_type FROM entity a
+   WHERE a.id=s.id AND a.entity_type=ANY(sqlc.arg(actor_kinds)::public.authz_entity_type[]) OFFSET 0) a
   LEFT JOIN LATERAL (SELECT display_name FROM profile WHERE entity_id=a.id OFFSET 0) p ON true
   LEFT JOIN LATERAL (SELECT true AS promoted FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='promote'
    AND (f.value).boolean_value LIMIT 1) f ON true

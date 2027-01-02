@@ -218,6 +218,94 @@ func TestReplaceDocumentKeepsTheOfficeFile(t *testing.T) {
 	assertContributionDocuments(t, f.pool, f.store, contributionWitness{"COLLABORA_DOCUMENT_REPLACED", title, f.office, f.space, f.admin})
 }
 
+// The WOPI lock lives on the document whose content file the WOPI file is (document.wopi_lock with its expiry and
+// acquisition time), each change one compare-and-set on that row, through the mounted WOPI routes (#91). Another lock id
+// conflicts and is told the holder, and neither locks nor saves; a refresh and a relock need the current id; an unlock
+// clears the row; an expired lock is no lock, and a new one is acquired afresh.
+func TestWOPILocksLiveOnTheDocument(t *testing.T) {
+	// Serial: unsetDocumentOpen changes the environment.
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	token := uuid.NewString()
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO access_tokens(token,file_id,actor_id,permissions,expires_at)
+ VALUES($1,$2,$3,'write',now()+interval '1 hour')`, token, f.content, f.admin)
+	require.NoError(t, err)
+	_, wopiRoutes, _ := replacementFileRoutes(t, f, t.TempDir())
+	file := "/wopi/files/" + f.content.String()
+	call := func(path string, headers map[string]string, want int) string {
+		t.Helper()
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path+"?access_token="+token, strings.NewReader("locked out"))
+		for name, value := range headers {
+			request.Header.Set(name, value)
+		}
+		response := httptest.NewRecorder()
+		wopiRoutes.ServeHTTP(response, request)
+		require.Equal(t, want, response.Code, "%v: %s", headers, response.Body)
+		return response.Header().Get("X-WOPI-Lock")
+	}
+	lock := func(override, id string, want int) string {
+		t.Helper()
+		return call(file, map[string]string{"X-WOPI-Override": override, "X-WOPI-Lock": id}, want)
+	}
+	held := func() (id string, expires, acquired time.Time) {
+		t.Helper()
+		var lockID *string
+		var until, since *time.Time
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT wopi_lock,wopi_lock_expires_at,wopi_lock_acquired_at FROM document WHERE id=$1`,
+			f.office).Scan(&lockID, &until, &since))
+		if lockID == nil {
+			require.Nil(t, until, "an unlocked document keeps no expiry")
+			require.Nil(t, since, "an unlocked document keeps no acquisition time")
+			return "", time.Time{}, time.Time{}
+		}
+		return *lockID, *until, *since
+	}
+	const window = 30 * time.Minute // the WOPI lock duration
+
+	lock("LOCK", "editor-a", http.StatusOK)
+	id, expires, acquired := held()
+	require.Equal(t, "editor-a", id)
+	require.WithinDuration(t, time.Now().Add(window), expires, time.Minute)
+	require.WithinDuration(t, time.Now(), acquired, time.Minute)
+	require.Equal(t, "editor-a", lock("LOCK", "editor-b", http.StatusConflict), "another lock id is told the holder")
+	require.Equal(t, "editor-a", call(file+"/contents", map[string]string{"X-WOPI-Lock": "editor-b"}, http.StatusConflict), "and may not save")
+	var version int64
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT content_version FROM document WHERE id=$1`, f.office).Scan(&version))
+	require.Zero(t, version, "the refused save wrote nothing")
+	id, _, _ = held()
+	require.Equal(t, "editor-a", id)
+
+	_, err = f.pool.Exec(t.Context(), `UPDATE document SET wopi_lock_expires_at=now()+interval '1 minute' WHERE id=$1`, f.office)
+	require.NoError(t, err)
+	require.Equal(t, "editor-a", lock("REFRESH_LOCK", "editor-b", http.StatusConflict))
+	lock("REFRESH_LOCK", "editor-a", http.StatusOK)
+	_, expires, _ = held()
+	require.WithinDuration(t, time.Now().Add(window), expires, time.Minute, "a refresh renews the expiry")
+
+	relock := func(id, old string, want int) string {
+		t.Helper()
+		return call(file, map[string]string{"X-WOPI-Override": "LOCK", "X-WOPI-Lock": id, "X-WOPI-OldLock": old}, want)
+	}
+	require.Equal(t, "editor-a", relock("editor-c", "editor-b", http.StatusConflict))
+	relock("editor-c", "editor-a", http.StatusOK)
+	id, _, _ = held()
+	require.Equal(t, "editor-c", id)
+	require.Equal(t, "editor-c", lock("UNLOCK", "editor-a", http.StatusConflict))
+	lock("UNLOCK", "editor-c", http.StatusOK)
+	id, _, _ = held()
+	require.Empty(t, id)
+
+	_, err = f.pool.Exec(t.Context(), `UPDATE document SET wopi_lock='abandoned',wopi_lock_expires_at=now()-interval '1 minute',
+ wopi_lock_acquired_at=now()-interval '2 hours' WHERE id=$1`, f.office)
+	require.NoError(t, err)
+	require.Empty(t, lock("UNLOCK", "abandoned", http.StatusConflict), "an expired lock is no lock")
+	lock("LOCK", "editor-d", http.StatusOK)
+	id, expires, acquired = held()
+	require.Equal(t, "editor-d", id)
+	require.WithinDuration(t, time.Now().Add(window), expires, time.Minute)
+	require.WithinDuration(t, time.Now(), acquired, time.Minute, "acquired afresh, not inherited from the expired lock")
+}
+
 func replacementFileRoutes(t *testing.T, f *documentFixture, root string) (http.Handler, http.Handler, *app.FileIngestService) {
 	t.Helper()
 	deployment := config.DefaultCorePolicy()

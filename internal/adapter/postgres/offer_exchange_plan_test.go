@@ -172,5 +172,5 @@ func TestOfferAndPickerStatementsReadDeclarationsByKey(t *testing.T) {
 		require.Contains(t, cond, "entity_id =", "the guest gate reads each ancestor's fact by key")
 	}
 	require.Empty(t, scans(sqlc.DirectCandidates, "credential_allowed_role"), "the role name is cast, not looked up among every declaration")
-	require.Len(t, scans(sqlc.DirectCandidates, "entity_type_config"), 2, "the resource's type and each actor's type, once each")
+	require.Len(t, scans(sqlc.DirectCandidates, "entity_type_config"), 1, "the resource's type, once: the actor kinds are the registry's")
 }
