@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+
+	"github.com/alkem-io/server-go/internal/config"
 )
 
 // dispatching starts a dispatcher on a service and returns the channel renderers read and the dispatcher's stop.
@@ -89,4 +91,24 @@ func TestPreviewQueueKeepsEveryRefreshWhileRenderingIsBlocked(t *testing.T) {
 	stop()
 	<-service.stopped
 	service.SchedulePreview(uuid.New(), uuid.Nil)
+}
+
+// Start returns while Collabora accepts the discovery request and never answers: priming the cache does not hold the
+// file service's startup, which binds its listeners only after Start returns.
+func TestStartDoesNotWaitForASilentCollabora(t *testing.T) {
+	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(silent.Close)
+	service := New(Deps{Config: config.WOPI{CollaboraURL: silent.URL, ContributionWindow: time.Minute}, Logger: zap.NewNop()})
+	ctx, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	started := make(chan struct{})
+	go func() {
+		service.Start(ctx)
+		close(started)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start waited for a Collabora that never answers")
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -28,8 +29,10 @@ func TestDiscoveryClient_FetchDiscovery_Success(t *testing.T) {
 			t.Errorf("path = %q, want /hosting/discovery", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/xml")
-		// A 2 MiB comment: a document above the removed 1 MiB read cap is read whole.
-		_, _ = w.Write([]byte(testDiscoveryXML + "<!--" + string(bytes.Repeat([]byte("A"), 2<<20)) + "-->"))
+		// A 2 MiB comment before the actions: a document above the removed 1 MiB read cap is read whole, and a reader that
+		// stopped at 1 MiB would cut the XML before its actions and its proof key.
+		padded := strings.Replace(testDiscoveryXML, "<wopi-discovery>", "<wopi-discovery><!--"+string(bytes.Repeat([]byte("A"), 2<<20))+"-->", 1)
+		_, _ = w.Write([]byte(padded))
 	}))
 	defer srv.Close()
 

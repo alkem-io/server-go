@@ -61,8 +61,9 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 	if err != nil {
 		return err
 	}
-	// ctx is the pool's connection constructor context, which no request cancels: it ends with the pool or pgxpool's own
-	// connection-creation bound, and it bounds this rollback as it bounds the statements before it.
+	// ctx is the pool's connection constructor context: no request cancels it and it ends with the pool, and the statements
+	// below share it. The server ends this transaction at its own transaction_timeout, as it ends every transaction
+	// (DB_TRANSACTION_TIMEOUT, asserted at start); a rollback that fails makes pgx close the connection.
 	defer func(ctx context.Context) { _ = tx.Rollback(ctx) }(ctx)
 	// Planning and priming use the seeded visitor only within this transaction.
 	ctx = app.WithActor(ctx, app.ActorContext{Anonymous: true})

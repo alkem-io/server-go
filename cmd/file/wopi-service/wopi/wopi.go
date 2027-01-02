@@ -52,7 +52,8 @@ type Service struct {
 	collabora      *collabora.ThumbnailClient
 }
 
-// Start runs the imported cleanup and contribution loops and primes the discovery cache, as cmd/server did.
+// Start runs the imported cleanup and contribution loops and starts priming the discovery cache, as cmd/server did; it
+// returns without waiting for Collabora.
 func (s *Service) Start(ctx context.Context) { s.start(ctx) }
 
 func New(d Deps) *Service {
@@ -107,9 +108,13 @@ func New(d Deps) *Service {
 				go renderPreviews(ctx, work, svc.refreshPreview, logger)
 			}
 		}
-		if _, err := discovery.GetDiscovery(ctx); err != nil {
-			logger.Warn("failed to prime the WOPI discovery cache", zap.Error(err))
-		}
+		// Primed beside startup, not before it: a Collabora that accepts the request and never answers holds this fetch until
+		// the context ends, and the listeners must not wait for it. A request that finds the cache cold fetches on its own.
+		go func() {
+			if _, err := discovery.GetDiscovery(ctx); err != nil {
+				logger.Warn("failed to prime the WOPI discovery cache", zap.Error(err))
+			}
+		}()
 	}
 	return svc
 }

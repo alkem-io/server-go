@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 )
 
 // TestSlowConsumerShedDoesNotBlockRunLoop is the regression for PR #10 finding
@@ -76,5 +78,28 @@ func TestCloseDoesNotBlockOnStalledPeer(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("close() did not return within 3s on a stalled peer (finding (a) regressed)")
+	}
+}
+
+// A connection's context ends with its socket, by a failed or shed write as by a session end, so a frame its reader
+// forwarded into a full room queue stops waiting instead of holding the closed connection until the room makes progress.
+func TestConnectionContextEndsWhenTheSocketCloses(t *testing.T) {
+	for name, closeIt := range map[string]func(*wsConn){
+		"shed or failed write": func(c *wsConn) { c.close() },
+		"session end":          func(c *wsConn) { c.closeWith(model.SessionEnd{Code: model.CodeServerShutdown}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, _ := dialPair(t)
+			wc := newWSConn(context.Background(), server, 1, zap.NewNop())
+			if err := wc.ctx.Err(); err != nil {
+				t.Fatalf("a live connection's context has ended: %v", err)
+			}
+			closeIt(wc)
+			select {
+			case <-wc.ctx.Done():
+			case <-time.After(3 * time.Second):
+				t.Fatal("the connection's context did not end when its socket closed")
+			}
+		})
 	}
 }

@@ -251,6 +251,36 @@ func TestConsumerHeartbeatKeepsALongHandlerToOneDelivery(t *testing.T) {
 	require.EqualValues(t, 2, attempts.Load(), "one run per delivery: the long run, then its explicit retry")
 }
 
+// A coalesced run ends with the deliveries' acknowledgement deadline, the part of AckWait the window leaves: after it the
+// broker delivers the facts again, and a run that is still writing would lay older content over what the next run wrote.
+func TestCoalescedRunEndsWithTheDeliveriesAckDeadline(t *testing.T) {
+	t.Parallel()
+	options := aggregateWindow(nil)
+	left := make(chan time.Duration, 1)
+	options.Coalescing.Reconcile = func(ctx context.Context, _ []app.ReconcileTarget) (map[uuid.UUID]error, error) {
+		deadline, bounded := ctx.Deadline()
+		if !bounded {
+			left <- -1
+		} else {
+			left <- time.Until(deadline)
+		}
+		return nil, nil
+	}
+	ctx, consumer, durable, _ := coalescingFixture(t, 1, 1, nil, options)
+	info, err := durable.Info(ctx)
+	require.NoError(t, err)
+	require.Equal(t, options.Coalescing.Window+30*time.Second, info.Config.AckWait)
+	runConsumer(t, context.WithoutCancel(ctx), consumer) // no deadline of its own: the bound under test is the only one
+	select {
+	case remaining := <-left:
+		require.Positive(t, remaining, "the run's context has a deadline")
+		require.Greater(t, remaining, 29*time.Second)
+		require.LessOrEqual(t, remaining, 30*time.Second, "the window's share of AckWait is spent")
+	case <-ctx.Done():
+		t.Fatal("no run")
+	}
+}
+
 func aggregateWindow(project func(context.Context, uuid.UUID) error) adapter.ConsumerOptions {
 	return adapter.ConsumerOptions{Coalescing: &adapter.Coalescing{
 		Window: 250 * time.Millisecond,

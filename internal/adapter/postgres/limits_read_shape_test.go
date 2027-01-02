@@ -3,7 +3,6 @@ package postgres_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -36,8 +35,7 @@ func TestSpaceChildrenReadTheirFirstUnderThePlanAudit(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
-	bounded, cancel := context.WithTimeout(app.WithActor(ctx, app.ActorContext{Requester: admin, Effective: admin}), 30*time.Second)
-	defer cancel()
+	bounded := app.WithActor(ctx, app.ActorContext{Requester: admin, Effective: admin})
 	for _, first := range []int{25, 0} {
 		withFirst := app.WithBootFields(bounded, app.BootFields{SubspacePaths: [][]app.BootSpaceStep{{{First: first}}, {{Parent: true}, {First: 3}}}})
 		page, err := store.ReadSubtreePage(withFirst, app.SubtreeQuery{Root: root, IncludeRoot: true, RequireRoot: true,

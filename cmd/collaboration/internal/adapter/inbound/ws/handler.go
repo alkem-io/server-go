@@ -158,6 +158,8 @@ func (h *Handler) serve(ctx context.Context, conn *websocket.Conn, id model.Docu
 	// immediately even with a one-slot send buffer.
 	wc.startWriter()
 
+	// From here the connection's own context, which also ends when its socket closes, drives the join and the read loop.
+	connCtx = wc.ctx
 	session, initial, err := h.Manager.Join(connCtx, service.JoinRequest{
 		ID: id, Content: content, Identity: identity, Conn: wc,
 	})

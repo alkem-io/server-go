@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/mail"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -215,7 +217,7 @@ func (s *EmailChangeService) invalidateAndRecord(ctx context.Context, command *e
 		SubjectID:     command.entry.SubjectID,
 		InitiatorRole: command.entry.InitiatorRole, CorrelationID: command.entry.CorrelationID,
 		Outcome: audit.OutcomeCompleted, Payload: json.RawMessage(`{"reason_detail":"sessions_invalidated"}`)}
-	if err := s.Identities.InvalidateSessions(ctx, command.identityID); err != nil { // one attempt: the provider declares no transient failure
+	if err := s.invalidateSessions(ctx, command.identityID); err != nil {
 		session.Outcome = audit.OutcomeFailed
 		session.Payload = json.RawMessage(`{"reason_detail":"session_invalidation_failed"}`)
 	}
@@ -303,4 +305,29 @@ func (s *EmailChangeService) settle(ctx context.Context, id uuid.UUID, expected,
 		return nil, fmt.Errorf("identity changed during command: %w", domain.ErrConflict)
 	}
 	return nil, errEmailPending
+}
+
+// invalidateSessions asks the provider to end the identity's sessions and asks again after a failure, so one dropped
+// connection or a 503 does not leave the sessions of the old address alive: three attempts, half a second and then a second
+// and a half apart, jittered (legacy user.email.change.retry.util.ts:36-38). The last failure is returned, and the caller's
+// context ends the waiting.
+func (s *EmailChangeService) invalidateSessions(ctx context.Context, id uuid.UUID) error {
+	var err error
+	for attempt := range 3 {
+		if err = s.Identities.InvalidateSessions(ctx, id); err == nil {
+			return nil
+		}
+		if attempt == 2 {
+			break
+		}
+		delay := []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}[attempt]
+		timer := time.NewTimer(time.Duration(float64(delay) * (0.8 + rand.Float64()*0.4))) //nolint:gosec // retry jitter is not a security token
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
 }

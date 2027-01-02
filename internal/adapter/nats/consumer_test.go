@@ -350,3 +350,54 @@ func TestKindConsumerRetriesAFailingFactMoreSlowlyEachTime(t *testing.T) {
 	require.GreaterOrEqual(t, seen[1].Sub(seen[0]), time.Second)
 	require.GreaterOrEqual(t, seen[2].Sub(seen[1]), 2*time.Second, "the second retry waits longer than the first")
 }
+
+// A handler that asks a service that never answers is ended at the consumer's acknowledgement deadline, not held until the
+// service stops: the fact is then delivered again and handled, and the facts behind it are not stuck (live access checks
+// ask Core, which may accept a batch and stay silent).
+func TestKindConsumerEndsAHandlerAtItsAcknowledgementDeadline(t *testing.T) {
+	ctx, _, client, js := infrastructure(t)
+	durable := "silent-core-" + uuid.NewString()
+	eventKind := "test." + durable + ".v1"
+	stop, err := client.ConsumeKind(ctx, eventKind, durable, func(context.Context, adapter.Envelope) error { return nil })
+	require.NoError(t, err)
+	stop()
+	t.Cleanup(func() { require.NoError(t, js.DeleteConsumer(context.Background(), adapter.StreamName, durable)) })
+	consumer, err := js.Consumer(ctx, adapter.StreamName, durable)
+	require.NoError(t, err)
+	config := consumer.CachedInfo().Config
+	config.AckWait = time.Second
+	_, err = js.UpdateConsumer(ctx, adapter.StreamName, config)
+	require.NoError(t, err)
+
+	var deliveries atomic.Int32
+	ended, again := make(chan time.Duration, 1), make(chan struct{}, 1)
+	aggregate := uuid.New()
+	stop, err = client.ConsumeKind(ctx, eventKind, durable, func(ctx context.Context, event adapter.Envelope) error {
+		if event.AggregateID != aggregate {
+			return nil
+		}
+		if deliveries.Add(1) > 1 {
+			again <- struct{}{}
+			return nil
+		}
+		started := time.Now()
+		<-ctx.Done() // the silent service
+		ended <- time.Since(started)
+		return ctx.Err()
+	})
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: eventKind,
+		AggregateID: aggregate, Payload: []byte(`{}`), CreatedAt: time.Now()}))
+	select {
+	case held := <-ended:
+		require.LessOrEqual(t, held, 2*time.Second, "the silent handler ended at the consumer's 1 s acknowledgement deadline")
+	case <-ctx.Done():
+		t.Fatal("the handler was held until the service stopped")
+	}
+	select {
+	case <-again:
+	case <-ctx.Done():
+		t.Fatal("the fact was not delivered again after its handler was ended")
+	}
+}

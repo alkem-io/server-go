@@ -30,7 +30,10 @@ const handshakeSendTimeout = 10 * time.Second
 // cannot stall the room's single run loop — and makes all writes serialized
 // through one goroutine (coder/websocket forbids concurrent writes).
 type wsConn struct {
+	// ctx lasts through the write pump and ends when the connection closes, so whatever the connection is waiting on, a
+	// frame waiting for room in the queue included, ends with its socket.
 	ctx    context.Context //nolint:containedctx // The connection context lasts through its write pump.
+	cancel context.CancelFunc
 	conn   *websocket.Conn
 	logger *zap.Logger
 
@@ -97,8 +100,10 @@ func newWSConn(ctx context.Context, conn *websocket.Conn, buffer int, logger *za
 	if buffer <= 0 {
 		buffer = 64
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	return &wsConn{
 		ctx:    ctx,
+		cancel: cancel,
 		conn:   conn,
 		logger: logger,
 		send:   make(chan outgoing, buffer),
@@ -346,6 +351,7 @@ func (c *wsConn) finish() {
 func (c *wsConn) close() {
 	c.closeOnce.Do(func() {
 		close(c.closed)
+		c.cancel()
 		go func() { _ = c.conn.CloseNow() }()
 	})
 }
@@ -372,7 +378,10 @@ func (c *wsConn) CloseAfterDrain(end model.SessionEnd) {
 func (c *wsConn) closeWith(end model.SessionEnd) {
 	status, reason := closeStatusFor(end)
 	_ = c.conn.Close(status, reason)
-	c.closeOnce.Do(func() { close(c.closed) })
+	c.closeOnce.Do(func() {
+		close(c.closed)
+		c.cancel()
+	})
 }
 
 // closeStatusFor maps a session end to the WebSocket status and reason that

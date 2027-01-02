@@ -12,32 +12,48 @@ import (
 )
 
 const ReadSpaceChildren = `-- name: ReadSpaceChildren :many
-SELECT p.parent::uuid AS parent,c.child FROM unnest($1::uuid[]) p(parent)
-CROSS JOIN LATERAL (
- SELECT e.id AS child,row_number() OVER (ORDER BY COALESCE(s.pinned,false) DESC,s.sort_order,lower(pr.display_name),e.id) AS n
- FROM entity e JOIN space s ON s.id=e.id LEFT JOIN profile pr ON pr.entity_id=e.id
- WHERE e.entity_type='space' AND e.parent_id=p.parent AND e.id<>e.parent_id
- ORDER BY n LIMIT $2::bigint
-) c
-ORDER BY p.parent,c.n
+WITH requested AS MATERIALIZED (
+ SELECT p.parent,COALESCE(($1::bigint[])[p.ord],0) AS after_n
+ FROM unnest($2::uuid[]) WITH ORDINALITY p(parent,ord)
+), window_ AS MATERIALIZED (
+ SELECT r.parent,c.child,c.n FROM requested r
+ CROSS JOIN LATERAL (
+  SELECT ranked.child,ranked.n FROM (
+   SELECT e.id AS child,row_number() OVER (ORDER BY COALESCE(s.pinned,false) DESC,s.sort_order,lower(pr.display_name),e.id) AS n
+   FROM entity e JOIN space s ON s.id=e.id LEFT JOIN profile pr ON pr.entity_id=e.id
+   WHERE e.entity_type='space' AND e.parent_id=r.parent AND e.id<>e.parent_id) ranked
+  WHERE ranked.n>r.after_n ORDER BY ranked.n LIMIT $3::bigint
+ ) c
+), shown AS MATERIALIZED (
+ SELECT v.target FROM public.authz_evaluate(ARRAY(
+  SELECT ROW(w.child,'READ')::public.authz_demand FROM window_ w
+  UNION SELECT ROW(w.child,'READ_META')::public.authz_demand FROM window_ w
+ ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+)
+SELECT w.parent::uuid AS parent,w.child,w.n,EXISTS(SELECT FROM shown v WHERE v.target=w.child)::boolean AS visible
+FROM window_ w ORDER BY w.parent,w.n
 `
 
 type ReadSpaceChildrenParams struct {
-	Parents   []uuid.UUID
-	PerParent int64
+	Afters  []int64
+	Parents []uuid.UUID
+	Span    int64
 }
 
 type ReadSpaceChildrenRow struct {
-	Parent uuid.UUID
-	Child  uuid.UUID
+	Parent  uuid.UUID
+	Child   uuid.UUID
+	N       int64
+	Visible bool
 }
 
-// The direct child spaces of the selected spaces, in legacy's order (subspace.ordering.ts:19-36 at 29f3090c8): pinned
-// first, then sort order, then display name ignoring case. Each child's own face read decides whether it is shown.
-// Each parent returns its first per_parent children, whose faces are then read: Space.subspaces shows at most its first
-// (alkem-io/server-go#237).
+// One round of the direct child spaces of the selected spaces, in legacy's order (subspace.ordering.ts:19-36 at 29f3090c8):
+// pinned first, then sort order, then display name ignoring case. Each parent reads its next span children after the
+// position it stands at (afters, aligned with parents; 0 at the first round), and each child is visible when the reader holds
+// READ or READ_META on it, the face predicate of Space.subspaces. The caller follows app.CollectPages: a hidden child never
+// takes a slot, so it reads another, larger span for a parent that has not found its visible children (alkem-io/server-go#237).
 func (q *Queries) ReadSpaceChildren(ctx context.Context, arg ReadSpaceChildrenParams) ([]ReadSpaceChildrenRow, error) {
-	rows, err := q.db.Query(ctx, ReadSpaceChildren, arg.Parents, arg.PerParent)
+	rows, err := q.db.Query(ctx, ReadSpaceChildren, arg.Afters, arg.Parents, arg.Span)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +61,12 @@ func (q *Queries) ReadSpaceChildren(ctx context.Context, arg ReadSpaceChildrenPa
 	var items []ReadSpaceChildrenRow
 	for rows.Next() {
 		var i ReadSpaceChildrenRow
-		if err := rows.Scan(&i.Parent, &i.Child); err != nil {
+		if err := rows.Scan(
+			&i.Parent,
+			&i.Child,
+			&i.N,
+			&i.Visible,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

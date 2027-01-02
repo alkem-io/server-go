@@ -394,7 +394,7 @@ Each admin list and administration-console section has its own privilege on the 
 | Innovation packs, hubs | `library` with the platform as scope | `PLATFORM_LIST_INNOVATION_PACKS`, `PLATFORM_LIST_INNOVATION_HUBS` | `PLATFORM_CONTENT_FULL_ACCESS`, `PLATFORM_SUPPORT_LISTS_READ` |
 | Spaces (exact total of the top-level list) | `spaces` | `PLATFORM_LIST_SPACES` | `PLATFORM_CONTENT_FULL_ACCESS`, `PLATFORM_LICENSING_LISTS_READ` |
 
-The console sections are `PLATFORM_SECTION_SPACES`, `PLATFORM_SECTION_USERS`, `PLATFORM_SECTION_ORGANIZATIONS`, `PLATFORM_SECTION_AUTHORIZATION`, `PLATFORM_SECTION_AUTHORIZATION_POLICIES` and `PLATFORM_SECTION_TRANSFER`. Each is implied by the privileges of the roles that work there, except `PLATFORM_SECTION_TRANSFER`, which `resource-admin` is granted directly (`db/seed/rules/grant_rule.tsv`). The users list returns an email only where the caller holds `READ_USER_PII` on that user, and an email filter needs it on every user the other filters cover.
+The console sections are `PLATFORM_SECTION_SPACES`, `PLATFORM_SECTION_USERS`, `PLATFORM_SECTION_ORGANIZATIONS`, `PLATFORM_SECTION_AUTHORIZATION`, `PLATFORM_SECTION_AUTHORIZATION_POLICIES` and `PLATFORM_SECTION_TRANSFER`. Each is implied by the privileges of the roles that work there, except `PLATFORM_SECTION_TRANSFER`, which `resource-admin` is granted directly (`db/seed/rules/grant_rule.tsv`). The users list returns an email only where the caller holds `READ_USER_PII` on that user, and an email filter keeps a user matched only by address only where the caller holds it on that user (the admin listing row below).
 
 Administrative operations and the privilege each one checks:
 

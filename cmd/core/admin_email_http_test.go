@@ -40,6 +40,19 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
+// droppedFirstInvalidation is the provider with a connection that drops the first request to end an identity's sessions.
+type droppedFirstInvalidation struct {
+	*kratos.Client
+	calls atomic.Int32
+}
+
+func (d *droppedFirstInvalidation) InvalidateSessions(ctx context.Context, id uuid.UUID) error {
+	if d.calls.Add(1) == 1 {
+		return io.ErrUnexpectedEOF
+	}
+	return d.Client.InvalidateSessions(ctx, id)
+}
+
 func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
@@ -80,7 +93,8 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 	}), false, false)
 
 	require.Equal(t, []string{"UNAVAILABLE"}, f.call(t, f.admin, mutation, variables, &result))
-	svc.EmailChange = &app.EmailChangeService{Repository: store, Identities: provider, Audit: store.Audit()}
+	dropped := &droppedFirstInvalidation{Client: provider}
+	svc.EmailChange = &app.EmailChangeService{Repository: store, Identities: dropped, Audit: store.Audit()}
 	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.member, mutation, variables, &result))
 	var notifyCount int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind='identity.email_changed.v1' AND aggregate_id=$1`, f.outsider).Scan(&notifyCount))
@@ -108,6 +122,7 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM audit_entry
  WHERE correlation_id=$1 AND category='email_change' AND action='session_invalidation' AND outcome='completed'`, correlation).Scan(&invalidations))
 	require.Equal(t, 1, invalidations)
+	require.EqualValues(t, 2, dropped.calls.Load(), "the provider dropped the first request to end the sessions, and the second was made")
 	var fact struct {
 		Refs struct {
 			Actors, Subjects []uuid.UUID
