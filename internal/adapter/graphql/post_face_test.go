@@ -730,7 +730,7 @@ type pollDemandPlan struct {
 func (p pollDemandPlan) demands() float64 {
 	var count float64
 	switch p.Function {
-	case "authz_evaluate", "authz_evaluate_bound", "authz_native_check":
+	case "authz_evaluate", "authz_native_check":
 		count = (p.Rows + p.Filtered) * p.Loops
 	}
 	for _, child := range p.Children {
