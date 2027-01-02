@@ -26,7 +26,7 @@ func TestBlockedPreviewAndQueuedPreviewsDoNotDelayAnotherBoardDurability(t *test
 	draw := make(chan struct{})
 	rendered := make(chan error, 1)
 	measureRenderer := os.Getenv("COLLAB_MEASURE_PREVIEWS") == "1"
-	worker := newPreviewWorker(context.Background(), func(ctx context.Context, c previewCandidate) {
+	worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, c previewCandidate) {
 		if c.id == "held-preview" {
 			close(started)
 			if measureRenderer {
