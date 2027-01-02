@@ -85,7 +85,7 @@ func (q *Queries) NotificationChatSource(ctx context.Context, arg NotificationCh
 
 const NotificationDigestRooms = `-- name: NotificationDigestRooms :many
 WITH settings AS MATERIALIZED (
-    SELECT viewer.first_name, purpose.options, preference.email, preference.push
+    SELECT viewer.first_name, purpose.options, preference.email
     FROM "user" viewer
     CROSS JOIN attribute_type purpose
     LEFT JOIN notification_preference preference ON preference.user_id=viewer.id AND preference.purpose_id=purpose.id
@@ -117,7 +117,7 @@ WITH settings AS MATERIALIZED (
     WHERE p.entity_id=ANY(ARRAY(SELECT id FROM readable UNION SELECT peer_id FROM readable WHERE peer_id IS NOT NULL))
 )
 SELECT r.id,COALESCE(peer.display_name,profile.display_name,'')::text AS name,settings.options,
-       settings.email,settings.push,COALESCE(settings.first_name,'')::text AS first_name
+       settings.email,COALESCE(settings.first_name,'')::text AS first_name
 FROM readable r CROSS JOIN settings
 LEFT JOIN faces profile ON profile.entity_id=r.id
 LEFT JOIN faces peer ON peer.entity_id=r.peer_id
@@ -136,7 +136,6 @@ type NotificationDigestRoomsRow struct {
 	Name      string
 	Options   []byte
 	Email     *bool
-	Push      *bool
 	FirstName string
 }
 
@@ -160,7 +159,6 @@ func (q *Queries) NotificationDigestRooms(ctx context.Context, arg NotificationD
 			&i.Name,
 			&i.Options,
 			&i.Email,
-			&i.Push,
 			&i.FirstName,
 		); err != nil {
 			return nil, err

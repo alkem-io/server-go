@@ -187,8 +187,8 @@ func TestNotificationPushAppsRingsAndDeviceRegistrations(t *testing.T) {
 	require.False(t, stale.Live)
 	_, err = pool.Exec(ctx, `UPDATE push_subscription SET device_id=NULL WHERE endpoint='rebound-token'`) // a web session's subscribePush
 	require.NoError(t, err)
-	require.NoError(t, store.RecordNotificationPush(ctx, recipient, []app.NotificationPushFeedback{
-		{ID: stale.ID, TransportID: stale.TransportID, Gone: true, Device: stale.Device}}))
+	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{
+		ID: stale.ID, TransportID: stale.TransportID, Gone: true, Device: stale.Device}))
 	var rebound int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM push_subscription WHERE endpoint='rebound-token'`).Scan(&rebound))
 	assert.Equal(t, 1, rebound, "the re-registered row survives the stale retirement")

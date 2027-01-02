@@ -43,7 +43,7 @@ func newNotificationHTTPFixture(t *testing.T) notificationHTTPFixture {
 	store.SetRegistry(registry)
 	reader := &app.SubtreeService{Repository: store, Faces: store, Accounts: store}
 	services := &app.Services{
-		Notifications: &app.NotificationService{Repo: store.Notifications(), PushApps: map[string]string{"messenger.ios": "apns"}},
+		Notifications: &app.NotificationService{Repo: store.Notifications(), PushApp: func(id string) string { return map[string]string{"messenger.ios": "apns"}[id] }},
 		Settings:      &app.SettingsService{Tx: store},
 		Viewer:        &app.ViewerService{Reader: store, Accounts: store},
 		Boot:          &app.BootService{Reader: reader, Repository: store},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -48,7 +49,6 @@ func (s *Store) UpdateMatrixPushSettings(ctx context.Context, change func(*kind.
 type pushReader struct {
 	rules     kind.PushRules
 	room      kind.PushRoom
-	keywords  bool // an enabled keyword rule, which reads every body
 	oneToOne  bool
 	messaging bool // a direct or group room
 }
@@ -68,7 +68,7 @@ func (s *BoundStore) pushReaders(ctx context.Context, actors, rooms []uuid.UUID)
 			if row.Rules != nil && json.Unmarshal(row.Rules, &settings) != nil {
 				return nil, fmt.Errorf("matrix push rules of %s: invalid", row.ActorID)
 			}
-			reader = newPushReader(settings, row.ActorID, row.DisplayName)
+			reader = pushReader{rules: kind.NewPushRules(settings, row.ActorID, row.DisplayName)}
 			compiled[row.ActorID] = reader
 		}
 		if row.Tags != nil {
@@ -82,12 +82,6 @@ func (s *BoundStore) pushReaders(ctx context.Context, actors, rooms []uuid.UUID)
 		readers[[2]uuid.UUID{row.ActorID, row.RoomID}] = reader
 	}
 	return readers, nil
-}
-
-// newPushReader is a reader's rules compiled once, for every room they read.
-func newPushReader(settings kind.PushSettings, actor uuid.UUID, displayName string) pushReader {
-	return pushReader{rules: kind.NewPushRules(settings, actor, displayName),
-		keywords: slices.ContainsFunc(settings.Content, func(rule kind.PushRule) bool { return rule.Enabled })}
 }
 
 // unreadCount is a room or thread lane's unread events counted under the reader's rules, with its rings.
@@ -177,13 +171,11 @@ func (s *BoundStore) notifiersOf(ctx context.Context, pairs map[[2]uuid.UUID]boo
 	if len(pairs) == 0 {
 		return nil, nil
 	}
-	var rooms []NativeRosterRoom
+	rooms := make(map[uuid.UUID]NativeRosterRoom)
 	for pair := range pairs {
-		if !slices.ContainsFunc(rooms, func(r NativeRosterRoom) bool { return r.Room == pair[0] }) {
-			rooms = append(rooms, NativeRosterRoom{Room: pair[0], Messaging: messaging[pair[0]]})
-		}
+		rooms[pair[0]] = NativeRosterRoom{Room: pair[0], Messaging: messaging[pair[0]]}
 	}
-	holders, err := ReadNativeRosterHolders(ctx, s, rooms)
+	holders, err := ReadNativeRosterHolders(ctx, s, slices.Collect(maps.Values(rooms)))
 	if err != nil {
 		return nil, err
 	}

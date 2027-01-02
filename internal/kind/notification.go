@@ -44,7 +44,7 @@ type NotificationReads struct {
 
 	Faces   NotificationFaces
 	Chat    func(context.Context, ChatNotificationFact) (ChatNotificationSource, error)
-	Unread  func(context.Context, uuid.UUID, string, string, string) ([]NotificationUnreadRoom, string, error)
+	Unread  func(context.Context, uuid.UUID, string, string) ([]NotificationUnreadRoom, string, error) // a chat digest's e-mail
 	Contact func(context.Context, ContactNotificationFact) (ContactNotificationSource, error)
 
 	Membership  func(context.Context, uuid.UUID, *uuid.UUID, uuid.UUID) (MembershipNotificationSource, error)

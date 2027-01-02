@@ -74,8 +74,6 @@ WITH RECURSIVE whole AS MATERIALIZED (
   ) receipt
 )
 SELECT r.scope_id AS room_id,p.lane::uuid AS thread_root,r.name::text AS kind,
-  -- the message an edit changes, else the event itself: what a mention of it names
-  COALESCE(CASE WHEN r.relation_kind='replace' THEN r.relation_id END,r.id)::uuid AS message_id,
   COALESCE(r.sender_id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS sender_id,r.payload
 FROM recent r JOIN placement p ON p.event=r.id
 LEFT JOIN lane_receipts l ON l.scope_id=r.scope_id AND l.lane=p.lane
@@ -92,7 +90,6 @@ type NativeSyncUnreadRow struct {
 	RoomID     uuid.UUID
 	ThreadRoot uuid.UUID
 	Kind       string
-	MessageID  uuid.UUID
 	SenderID   uuid.UUID
 	Payload    []byte
 }
@@ -118,7 +115,6 @@ func (q *Queries) NativeSyncUnread(ctx context.Context, arg NativeSyncUnreadPara
 			&i.RoomID,
 			&i.ThreadRoot,
 			&i.Kind,
-			&i.MessageID,
 			&i.SenderID,
 			&i.Payload,
 		); err != nil {

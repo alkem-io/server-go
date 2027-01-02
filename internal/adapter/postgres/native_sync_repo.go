@@ -403,7 +403,7 @@ func readConversationUnread(ctx context.Context, bound *BoundStore, rooms []app.
 			continue
 		}
 		if len(ids) == 0 {
-			compiled = newPushReader(settings, viewer, room.ViewerName)
+			compiled = pushReader{rules: kind.NewPushRules(settings, viewer, room.ViewerName)}
 		}
 		index[room.ID] = i
 		ids = append(ids, room.ID)

@@ -302,7 +302,7 @@ func chatCopy(route string, spec chatNotice) chatRenderer {
 
 func chatDigest(roomKind, purpose string) NotificationDue {
 	return func(ctx context.Context, input NotificationRenderInput, origin string, reads NotificationReads) (json.RawMessage, error) {
-		rooms, firstName, err := reads.Unread(ctx, *input.Recipient, roomKind, purpose, input.Channel)
+		rooms, firstName, err := reads.Unread(ctx, *input.Recipient, roomKind, purpose)
 		if err != nil || len(rooms) == 0 {
 			return nil, err
 		}

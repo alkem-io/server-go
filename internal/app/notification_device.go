@@ -107,7 +107,7 @@ func (s *NotificationService) SubscribePush(ctx context.Context, input PushRegis
 		if err := validatePushRegistration(transport, input); err != nil {
 			return err
 		}
-		if input.App != nil && s.PushApps[*input.App] != input.Transport {
+		if input.App != nil && (s.PushApp == nil || s.PushApp(*input.App) != input.Transport) {
 			return domain.ErrInvalid
 		}
 		if err := bindDevice(ctx, tx, actor, &input); err != nil {

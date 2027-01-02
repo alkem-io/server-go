@@ -51,7 +51,7 @@ func (s FCM) Send(ctx context.Context, device, _ string, _ json.RawMessage, mess
 	// Android replaces the tray entry that carries the same tag; an untagged push stacks. A collapsing push's tag is its
 	// collapse key too, so FCM keeps only the latest of them for a device that is offline.
 	android := map[string]any{}
-	if message.Tag != "" {
+	if message.Tag != "" && !s.App {
 		android["notification"] = map[string]string{"tag": message.Tag}
 	}
 	if message.Collapse {
@@ -61,10 +61,8 @@ func (s FCM) Send(ctx context.Context, device, _ string, _ json.RawMessage, mess
 		fcmMessage["android"] = android
 	}
 	if s.App { // data-only, so the app's messaging service always runs and fetches what it shows
-		data, android := structured(s.Matrix, message), map[string]any{"priority": "normal"}
-		if message.Collapse {
-			android["collapse_key"] = message.Tag
-		}
+		data := structured(s.Matrix, message)
+		android["priority"] = "normal"
 		if message.Badge != nil {
 			data["unread_count"] = strconv.FormatInt(*message.Badge, 10)
 		}

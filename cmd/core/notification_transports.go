@@ -236,10 +236,8 @@ const (
 	pushCalls   = 4
 )
 
-// endpointResult is one registration's send and where its calls ended.
-type endpointResult struct {
-	target   app.NotificationPushTarget
-	send     pushSender
+// settlement is where one registration's calls ended.
+type settlement struct {
 	progress app.PushEndpointProgress
 	err      error // the last call's failure while the endpoint has calls left
 }
@@ -263,7 +261,7 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	}
 	var stored map[uuid.UUID]app.PushEndpointProgress
 	_ = json.Unmarshal(row.Destination, &stored)
-	results := make(chan endpointResult, len(sends))
+	results := make(chan settlement, len(sends))
 	for _, send := range sends {
 		previous, found := stored[send.target.ID]
 		go s.sendTarget(ctx, row, send, previous, found, message, results)
@@ -294,8 +292,8 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 }
 
 // sendTarget makes the registration's remaining calls. A logged-out device's registration is retired unsent.
-func (s notificationTransports) sendTarget(ctx context.Context, row app.NotificationDelivery, send endpointResult, previous app.PushEndpointProgress, found bool,
-	message app.PushMessage, results chan<- endpointResult) {
+func (s notificationTransports) sendTarget(ctx context.Context, row app.NotificationDelivery, send pushRoute, previous app.PushEndpointProgress, found bool,
+	message app.PushMessage, results chan<- settlement) {
 	progress := previous
 	progress.Unknown = progress.Unknown || progress.Answered < progress.Calls // a reserved call never answered
 	progress.Answered = progress.Calls
@@ -311,18 +309,18 @@ func (s notificationTransports) sendTarget(ctx context.Context, row app.Notifica
 		previous, found = next, true
 		return err
 	}
+	var err error
 	switch {
 	case progress.Outcome != "" || progress.Calls >= pushCalls: // ended on an earlier claim
 	case !send.target.Live:
 		progress.Outcome = "retired"
 		s.recordFeedback(ctx, *row.Recipient, send.target, progress.Outcome)
 	case send.send.over == nil: // kept: a configuration gap is no dead token
-		send.err = fmt.Errorf("push %s %v: %w", send.target.Adapter, send.target.App, domain.ErrUnavailable)
+		err = fmt.Errorf("push %s %v: %w", send.target.Adapter, send.target.App, domain.ErrUnavailable)
 	default:
-		progress, send.err = s.callTarget(ctx, row, send, progress, message, write)
+		progress, err = s.callTarget(ctx, row, send, progress, message, write)
 	}
-	send.progress = progress
-	results <- send
+	results <- settlement{progress, err}
 }
 
 // callTarget makes the calls, each reserved in the row before it is made and its answer kept after, each with its own
@@ -330,7 +328,7 @@ func (s notificationTransports) sendTarget(ctx context.Context, row app.Notifica
 // "it might be not push service, but network connection, temporary whatever"). An unknown outcome is sent again while
 // a call is left; another failure leaves the rest to a later claim. A ring that has stopped is not sent again: its
 // sender checks the end before each call.
-func (s notificationTransports) callTarget(ctx context.Context, row app.NotificationDelivery, send endpointResult, progress app.PushEndpointProgress,
+func (s notificationTransports) callTarget(ctx context.Context, row app.NotificationDelivery, send pushRoute, progress app.PushEndpointProgress,
 	message app.PushMessage, write func(app.PushEndpointProgress) error) (app.PushEndpointProgress, error) {
 	client := send.send.client
 	for progress.Calls < pushCalls {
@@ -383,14 +381,14 @@ func (s notificationTransports) callTarget(ctx context.Context, row app.Notifica
 // activity that no live registration on its platform takes by its list: then it falls back to the platform's other
 // apps, so signing out of one app hands its pushes to the other (messaging-app, 2026-12-29, #455). A call never falls
 // back. A logged-out device's registration is chosen whatever the push, to be retired unsent.
-func (s notificationTransports) choose(targets []app.NotificationPushTarget, purpose, pushType string) ([]endpointResult, bool, bool) {
+func (s notificationTransports) choose(targets []app.NotificationPushTarget, purpose, pushType string) ([]pushRoute, bool, bool) {
 	routes := make([]pushRoute, len(targets))
 	covered := map[string]bool{}
 	for i, target := range targets {
 		routes[i] = s.route(target, purpose, pushType)
 		covered[target.Adapter] = covered[target.Adapter] || routes[i].covers
 	}
-	var sends []endpointResult
+	var sends []pushRoute
 	badge, counts := false, false
 	for _, route := range routes {
 		target := route.target
@@ -398,7 +396,7 @@ func (s notificationTransports) choose(targets []app.NotificationPushTarget, pur
 		if !takes && target.Live {
 			continue
 		}
-		sends = append(sends, endpointResult{target: target, send: route.send})
+		sends = append(sends, route)
 		badge, counts = badge || route.badge(), counts || target.Live && target.Class == "pusher"
 	}
 	return sends, badge, counts
@@ -450,8 +448,8 @@ func (s notificationTransports) recordFeedback(ctx context.Context, recipient uu
 	if !gone && (!browser || outcome != "accepted") {
 		return
 	}
-	feedback := []app.NotificationPushFeedback{{ID: target.ID, TransportID: target.TransportID, Browser: browser, Gone: gone,
-		Device: target.Device, App: target.App, Keys: target.Keys}}
+	feedback := app.NotificationPushFeedback{ID: target.ID, TransportID: target.TransportID, Browser: browser, Gone: gone,
+		Device: target.Device, App: target.App, Keys: target.Keys}
 	if err := s.store.RecordNotificationPush(ctx, recipient, feedback); err != nil {
 		app.RequestLogger(ctx).Warn("push device update failed", zap.Stringer("recipientID", recipient), zap.Error(err))
 	}

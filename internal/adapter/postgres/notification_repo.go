@@ -647,10 +647,10 @@ func (s *Store) NotificationPushTargets(ctx context.Context, recipient uuid.UUID
 	})
 }
 
-func (s *Store) RecordNotificationPush(ctx context.Context, recipient uuid.UUID, feedback []app.NotificationPushFeedback) error {
-	raw, _ := json.Marshal(feedback)
+func (s *Store) RecordNotificationPush(ctx context.Context, recipient uuid.UUID, f app.NotificationPushFeedback) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		return bound.q.RecordNotificationPush(ctx, sqlc.RecordNotificationPushParams{Actor: recipient, Feedback: raw})
+		return bound.q.RecordNotificationPush(ctx, sqlc.RecordNotificationPushParams{ID: f.ID, Actor: recipient, TransportID: f.TransportID,
+			DeviceID: f.Device, App: f.App, Keys: f.Keys, Browser: f.Browser, Gone: f.Gone})
 	})
 }
 
@@ -706,7 +706,7 @@ func (s *Store) MaterializeDueNotification(ctx context.Context, origin string) (
 			return false, err
 		}
 		parts := strings.Split(row.StateKey, "/")
-		if parts[1] == "email" && (row.Email == nil || *row.Email == "") {
+		if parts[1] != "email" || row.Email == nil || *row.Email == "" { // a digest is a chat's e-mail, its push window obsolete (#450)
 			return true, nil
 		}
 		handler, err := kind.Notification(parts[0])
@@ -734,7 +734,7 @@ func (s *Store) MaterializeDueNotification(ctx context.Context, origin string) (
 	})
 }
 
-func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid.UUID, roomKind, purpose, channel string) ([]kind.NotificationUnreadRoom, string, error) {
+func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid.UUID, roomKind, purpose string) ([]kind.NotificationUnreadRoom, string, error) {
 	rooms, err := s.q.NotificationDigestRooms(ctx, sqlc.NotificationDigestRoomsParams{Recipient: recipient, RoomKinds: []string{roomKind}, Purpose: purpose,
 		Privilege: digestPrivilege})
 	if err != nil || len(rooms) == 0 {
@@ -744,11 +744,7 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	if err := json.Unmarshal(rooms[0].Options, &settings); err != nil {
 		return nil, "", err
 	}
-	override := rooms[0].Push
-	if channel == "email" {
-		override = rooms[0].Email
-	}
-	if !settings.ChannelEnabled(channel, override) {
+	if !settings.ChannelEnabled("email", rooms[0].Email) {
 		return nil, "", nil
 	}
 	ids := make([]uuid.UUID, len(rooms))

@@ -123,7 +123,7 @@ type NotificationService struct {
 	Reader           *SubtreeService // faces the actor, space and post refs of a page, when the read selects them
 	Origin           string
 	PreviewCursorKey secretbox.Key
-	PushApps         map[string]string // each configured push app and its transport (push_apps, #264)
+	PushApp          func(id string) string // a configured push app's transport, "" for none (push_apps, #264)
 }
 
 type notifCursor struct {

@@ -339,34 +339,44 @@ func (q *Queries) OwnedPushSubscription(ctx context.Context, arg OwnedPushSubscr
 }
 
 const RecordNotificationPush = `-- name: RecordNotificationPush :exec
-WITH feedback AS (
-    SELECT (v->>'id')::uuid AS id, (v->>'transport_id')::uuid AS transport_id,
-           (v->>'browser')::boolean AS browser, (v->>'gone')::boolean AS gone, v->>'device_id' AS device_id,
-           v->>'app' AS app, v->'keys' AS keys
-    FROM jsonb_array_elements($1::jsonb) v
-), observed AS (
-    SELECT f.id, f.transport_id, f.browser, f.gone, f.device_id, f.app, f.keys FROM feedback f JOIN push_subscription d ON d.id=f.id
-    WHERE d.user_id=$2::uuid AND d.transport_id=f.transport_id AND d.device_id IS NOT DISTINCT FROM f.device_id
-      AND d.app IS NOT DISTINCT FROM f.app AND COALESCE(d.keys,'null'::jsonb)=f.keys
+WITH observed AS (
+    SELECT d.id FROM push_subscription d
+    WHERE d.id=$3::uuid AND d.user_id=$4::uuid AND d.transport_id=$5::uuid
+      AND d.device_id IS NOT DISTINCT FROM $6::text AND d.app IS NOT DISTINCT FROM $7::text
+      AND COALESCE(d.keys,'null'::jsonb)=COALESCE($8::jsonb,'null'::jsonb)
 ), retired AS (
-    DELETE FROM push_subscription d USING observed f WHERE d.id=f.id AND NOT f.browser
+    DELETE FROM push_subscription d USING observed o WHERE d.id=o.id AND NOT $2::boolean
 )
 UPDATE push_subscription d
-SET status=CASE WHEN f.gone THEN 'expired' ELSE d.status END,
-    last_active_at=CASE WHEN f.gone THEN d.last_active_at ELSE statement_timestamp() END
-FROM observed f
-WHERE d.id=f.id AND f.browser AND d.status='active'
+SET status=CASE WHEN $1::boolean THEN 'expired' ELSE d.status END,
+    last_active_at=CASE WHEN $1::boolean THEN d.last_active_at ELSE statement_timestamp() END
+FROM observed o WHERE d.id=o.id AND $2::boolean AND d.status='active'
 `
 
 type RecordNotificationPushParams struct {
-	Feedback []byte
-	Actor    uuid.UUID
+	Gone        bool
+	Browser     bool
+	ID          uuid.UUID
+	Actor       uuid.UUID
+	TransportID uuid.UUID
+	DeviceID    *string
+	App         *string
+	Keys        []byte
 }
 
 // Feedback applies to the registration as the send read it, its binding, app and keys: one registered again meanwhile
 // (on another device, for another app, or with new keys) stays as it is.
 func (q *Queries) RecordNotificationPush(ctx context.Context, arg RecordNotificationPushParams) error {
-	_, err := q.db.Exec(ctx, RecordNotificationPush, arg.Feedback, arg.Actor)
+	_, err := q.db.Exec(ctx, RecordNotificationPush,
+		arg.Gone,
+		arg.Browser,
+		arg.ID,
+		arg.Actor,
+		arg.TransportID,
+		arg.DeviceID,
+		arg.App,
+		arg.Keys,
+	)
 	return err
 }
 

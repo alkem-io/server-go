@@ -528,7 +528,7 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	rebound, err := notifications.SubscribePush(recipientCtx, app.PushRegistration{Transport: "apns", Endpoint: old.Endpoint})
 	require.NoError(t, err)
 	require.Equal(t, old.ID, rebound.ID)
-	require.NoError(t, store.RecordNotificationPush(ctx, recipient, []app.NotificationPushFeedback{{ID: old.ID, TransportID: old.TransportID, Gone: true}}))
+	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{ID: old.ID, TransportID: old.TransportID, Gone: true}))
 	targets, err = store.NotificationPushTargets(ctx, recipient)
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
@@ -537,12 +537,12 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	renewed := targets[0]
 	_, err = pool.Exec(ctx, `UPDATE push_subscription SET app='renewed-app' WHERE id=$1`, renewed.ID)
 	require.NoError(t, err)
-	require.NoError(t, store.RecordNotificationPush(ctx, recipient, []app.NotificationPushFeedback{{ID: renewed.ID, TransportID: renewed.TransportID, Gone: true}}))
+	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{ID: renewed.ID, TransportID: renewed.TransportID, Gone: true}))
 	targets, err = store.NotificationPushTargets(ctx, recipient)
 	require.NoError(t, err)
 	require.Len(t, targets, 1, "a stale answer leaves the renewed registration")
-	require.NoError(t, store.RecordNotificationPush(ctx, recipient, []app.NotificationPushFeedback{{ID: renewed.ID, TransportID: renewed.TransportID,
-		Gone: true, App: targets[0].App}}))
+	require.NoError(t, store.RecordNotificationPush(ctx, recipient, app.NotificationPushFeedback{ID: renewed.ID, TransportID: renewed.TransportID,
+		Gone: true, App: targets[0].App}))
 	targets, err = store.NotificationPushTargets(ctx, recipient)
 	require.NoError(t, err)
 	require.Empty(t, targets, "its own answer retires it")

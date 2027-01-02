@@ -46,8 +46,10 @@ ALTER TABLE public.notification_delivery DROP CONSTRAINT notification_delivery_c
 -- are e-mail only, and their old push toggles govern nothing (public server-go #450).
 UPDATE public.attribute_type SET options=jsonb_set(options #- '{debounce,push}' #- '{defaults,push}','{channels}','["email"]')
 WHERE namespace='core' AND kind='notification' AND name IN ('user_conversation_message_direct','user_conversation_message_group');
--- A group chat's mention is no push of its own either, the message's one push carrying it: one still queued at the
--- upgrade ends unsent, superseded. A comment's mention and every e-mail stay queued (public server-go #450).
+-- A group chat's mention is no push of its own either, the message's one push carrying it: such a push, or a chat
+-- digest's, still queued or to be retried at the upgrade ends unsent, superseded. A comment's mention and every e-mail
+-- stay queued (public server-go #450).
 UPDATE public.notification_delivery d SET state='suppressed',outcome='superseded',destination=NULL,payload=NULL,updated_at=now()
-FROM public.outbox o JOIN public.room r ON r.id=o.aggregate_id
-WHERE o.id=d.outbox_id AND r.kind='group' AND d.purpose='mention' AND d.channel='push' AND d.state='sending';
+WHERE d.channel='push' AND d.state IN ('sending','sent_unknown')
+  AND (d.purpose IN ('user_conversation_message_direct','user_conversation_message_group') OR d.purpose='mention' AND EXISTS (
+    SELECT FROM public.outbox o JOIN public.room r ON r.id=o.aggregate_id WHERE o.id=d.outbox_id AND r.kind='group'));

@@ -126,15 +126,6 @@ func (app *PushApp) admit(id string) error {
 	return nil
 }
 
-// AppTransports is each configured push app's transport, the one a registration naming the app must use.
-func (p NotificationProviders) AppTransports() map[string]string {
-	transports := make(map[string]string, len(p.Apps))
-	for id, app := range p.Apps {
-		transports[id] = app.Transport
-	}
-	return transports
-}
-
 // loadPushApps reads push_apps, or PUSH_APPS (one JSON object of the same apps) in its place, and refuses an app it
 // cannot send for.
 func (p *NotificationProviders) loadPushApps(inputs *Inputs) error {

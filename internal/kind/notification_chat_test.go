@@ -131,7 +131,7 @@ func TestChatDigestNamesTheRoom(t *testing.T) {
 			purpose := "user_conversation_message_" + test.roomKind
 			handler, err := Notification(purpose)
 			require.NoError(t, err)
-			reads := NotificationReads{Unread: func(context.Context, uuid.UUID, string, string, string) ([]NotificationUnreadRoom, string, error) {
+			reads := NotificationReads{Unread: func(context.Context, uuid.UUID, string, string) ([]NotificationUnreadRoom, string, error) {
 				return []NotificationUnreadRoom{{ID: uuid.New(), Name: test.name, Count: 1}}, "Recipient", nil
 			}}
 			raw, err := handler.Due(t.Context(), NotificationRenderInput{Recipient: &recipient, Channel: "email"}, "https://platform.test", reads)

@@ -97,23 +97,18 @@ WHERE d.user_id=$1::uuid AND d.status='active';
 -- name: RecordNotificationPush :exec
 -- Feedback applies to the registration as the send read it, its binding, app and keys: one registered again meanwhile
 -- (on another device, for another app, or with new keys) stays as it is.
-WITH feedback AS (
-    SELECT (v->>'id')::uuid AS id, (v->>'transport_id')::uuid AS transport_id,
-           (v->>'browser')::boolean AS browser, (v->>'gone')::boolean AS gone, v->>'device_id' AS device_id,
-           v->>'app' AS app, v->'keys' AS keys
-    FROM jsonb_array_elements(sqlc.arg(feedback)::jsonb) v
-), observed AS (
-    SELECT f.* FROM feedback f JOIN push_subscription d ON d.id=f.id
-    WHERE d.user_id=sqlc.arg(actor)::uuid AND d.transport_id=f.transport_id AND d.device_id IS NOT DISTINCT FROM f.device_id
-      AND d.app IS NOT DISTINCT FROM f.app AND COALESCE(d.keys,'null'::jsonb)=f.keys
+WITH observed AS (
+    SELECT d.id FROM push_subscription d
+    WHERE d.id=sqlc.arg(id)::uuid AND d.user_id=sqlc.arg(actor)::uuid AND d.transport_id=sqlc.arg(transport_id)::uuid
+      AND d.device_id IS NOT DISTINCT FROM sqlc.narg(device_id)::text AND d.app IS NOT DISTINCT FROM sqlc.narg(app)::text
+      AND COALESCE(d.keys,'null'::jsonb)=COALESCE(sqlc.narg(keys)::jsonb,'null'::jsonb)
 ), retired AS (
-    DELETE FROM push_subscription d USING observed f WHERE d.id=f.id AND NOT f.browser
+    DELETE FROM push_subscription d USING observed o WHERE d.id=o.id AND NOT sqlc.arg(browser)::boolean
 )
 UPDATE push_subscription d
-SET status=CASE WHEN f.gone THEN 'expired' ELSE d.status END,
-    last_active_at=CASE WHEN f.gone THEN d.last_active_at ELSE statement_timestamp() END
-FROM observed f
-WHERE d.id=f.id AND f.browser AND d.status='active';
+SET status=CASE WHEN sqlc.arg(gone)::boolean THEN 'expired' ELSE d.status END,
+    last_active_at=CASE WHEN sqlc.arg(gone)::boolean THEN d.last_active_at ELSE statement_timestamp() END
+FROM observed o WHERE d.id=o.id AND sqlc.arg(browser)::boolean AND d.status='active';
 
 -- name: ListMatrixPushers :many
 -- The caller's Matrix pushers on its live devices (GET /pushers); the caller's live devices are read once.

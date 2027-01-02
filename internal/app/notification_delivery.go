@@ -53,14 +53,9 @@ type NotificationDeliveryWorker struct {
 	Poll time.Duration
 }
 
-type settledPush struct {
-	delivery NotificationDelivery
-	err      error
-}
-
 // drain is one Drain's running pushes and failures, which only its loop touches.
 type drain struct {
-	settled  chan settledPush
+	settled  chan error // a push's finish
 	running  int
 	failures []error
 }
@@ -69,7 +64,7 @@ type drain struct {
 // goes in turn; each push delivery is started on its own and sends and finishes itself, so a hung endpoint or a slow
 // e-mail holds only its own delivery (the user, 2026-12-30: "(B) Send each push independently.").
 func (w NotificationDeliveryWorker) Drain(ctx context.Context) error {
-	d := &drain{settled: make(chan settledPush)}
+	d := &drain{settled: make(chan error)}
 	var due, more bool
 	for i := 0; ctx.Err() == nil; i++ {
 		if i%100 == 0 {
@@ -127,8 +122,8 @@ func (w NotificationDeliveryWorker) step(ctx context.Context, d *drain, due, mor
 }
 
 // sendPush sends and finishes one push on its own, so a slow e-mail or another push never holds its result.
-func (w NotificationDeliveryWorker) sendPush(ctx context.Context, delivery NotificationDelivery, settled chan<- settledPush) {
-	settled <- settledPush{delivery, w.finish(ctx, delivery, w.send(ctx, delivery))}
+func (w NotificationDeliveryWorker) sendPush(ctx context.Context, delivery NotificationDelivery, settled chan<- error) {
+	settled <- w.finish(ctx, delivery, w.send(ctx, delivery))
 }
 
 // await waits for a push to settle, for the poll interval when it is set, or for ctx to end.
@@ -145,10 +140,10 @@ func (w NotificationDeliveryWorker) await(ctx context.Context, d *drain) {
 	}
 }
 
-func (w NotificationDeliveryWorker) settle(d *drain, done settledPush) {
+func (w NotificationDeliveryWorker) settle(d *drain, err error) {
 	d.running--
-	if done.err != nil {
-		d.failures = append(d.failures, done.err)
+	if err != nil {
+		d.failures = append(d.failures, err)
 	}
 }
 
@@ -290,11 +285,9 @@ type NotificationPushTarget struct {
 }
 
 type NotificationPushFeedback struct {
-	ID          uuid.UUID       `json:"id"`
-	TransportID uuid.UUID       `json:"transport_id"`
-	Browser     bool            `json:"browser"`
-	Gone        bool            `json:"gone"`
-	Device      *string         `json:"device_id"` // the registration the send read: a row registered again since is kept
-	App         *string         `json:"app"`
-	Keys        json.RawMessage `json:"keys"`
+	ID, TransportID uuid.UUID
+	Browser, Gone   bool
+	Device          *string // the registration the send read: a row registered again since is kept
+	App             *string
+	Keys            json.RawMessage
 }
