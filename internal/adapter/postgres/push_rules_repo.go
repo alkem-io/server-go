@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 
-	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/kind"
@@ -41,7 +40,7 @@ func (s *Store) UpdateMatrixPushSettings(ctx context.Context, change func(*kind.
 		if err != nil {
 			return err
 		}
-		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{RoomID: reader, WakeChannel: pgscope.NativeStreamChannel})
+		return bound.wakeOwnSyncs(ctx)
 	})
 }
 
