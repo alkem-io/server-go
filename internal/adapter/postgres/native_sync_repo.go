@@ -180,7 +180,8 @@ func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSy
 			return domain.ErrInvalid
 		}
 		var err error
-		page.Rooms, page.Reread, err = readPageRooms(ctx, bound, req, previous)
+		var changed map[uuid.UUID]bool // listed by a KeepDelivered read, nil otherwise
+		page.Rooms, page.Reread, changed, err = readPageRooms(ctx, bound, req, previous)
 		if err != nil {
 			return err
 		}
@@ -189,9 +190,9 @@ func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSy
 			return err
 		}
 		if req.SelectRooms != nil {
-			return readSlidingRooms(ctx, bound, req, &page, previous)
+			return readSlidingRooms(ctx, bound, req, &page, previous, changed)
 		}
-		return readClassicRoomData(ctx, bound, req, &page, previous, limit)
+		return readClassicRoomData(ctx, bound, req, &page, previous, limit, changed)
 	})
 	return page, err
 }
@@ -209,7 +210,9 @@ func readConversationAccountData(ctx context.Context, bound *BoundStore, req app
 	return nil
 }
 
-func readClassicRoomData(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage, since *string, limit int) error {
+func readClassicRoomData(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage, since *string, limit int,
+	changed map[uuid.UUID]bool,
+) error {
 	if err := readConversationAccountData(ctx, bound, req, page); err != nil {
 		return err
 	}
@@ -223,7 +226,7 @@ func readClassicRoomData(ctx context.Context, bound *BoundStore, req app.Convers
 	if page.Reread != nil {
 		rooms, kept = page.Rooms[:len(page.Reread)], page.Rooms[len(page.Reread):]
 	}
-	changed, err := readChangedRooms(ctx, bound, rooms, since)
+	changed, err := readChangedRooms(ctx, bound, rooms, since, changed)
 	if err != nil {
 		return err
 	}
@@ -288,7 +291,9 @@ func readSyncTimelines(ctx context.Context, bound *BoundStore, req app.Conversat
 // readSlidingRooms reads only the windows chosen from this snapshot. A room
 // appearing or expanding into a window needs history even before the last pos.
 // Of the rooms a KeepDelivered read kept, it reads those a window selects without Keep; the others stay kept (#22).
-func readSlidingRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage, since *string) error {
+func readSlidingRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage, since *string,
+	changed map[uuid.UUID]bool,
+) error {
 	if err := readConversationAccountData(ctx, bound, req, page); err != nil {
 		return err
 	}
@@ -321,7 +326,7 @@ func readSlidingRooms(ctx context.Context, bound *BoundStore, req app.Conversati
 	selected = append(selected, rooms...)
 	page.Rooms = slices.Concat(selected, kept)
 	read := page.Rooms[:len(selected)]
-	changed, err := readChangedRooms(ctx, bound, read, since)
+	changed, err = readChangedRooms(ctx, bound, read, since, changed)
 	if err != nil {
 		return err
 	}
@@ -433,10 +438,11 @@ func readSyncRoomMarkers(ctx context.Context, bound *BoundStore, rooms []app.Con
 
 // readChangedRooms lists the rooms with a row the client's position does not show (C1). Timelines and markers are
 // read after that position, so the other rooms have none and their reads are skipped. Without a position (nil), every
-// room is read.
-func readChangedRooms(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom, since *string) (map[uuid.UUID]bool, error) {
-	if since == nil {
-		return nil, nil
+// room is read. A KeepDelivered read has listed them already (listed), in the one changed-room read (#22).
+func readChangedRooms(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom, since *string, listed map[uuid.UUID]bool,
+) (map[uuid.UUID]bool, error) {
+	if since == nil || listed != nil {
+		return listed, nil
 	}
 	ids := make([]uuid.UUID, 0, len(rooms))
 	for _, room := range rooms {
@@ -534,18 +540,18 @@ func syncRosterQuery(viewer uuid.UUID, rooms []app.ConversationSyncRoom, lazy bo
 }
 
 // readPageRooms reads the page's rooms, which the waiter then watches: for a KeepDelivered read only the changed ones
-// (Reread), otherwise every room the request scopes.
+// (Reread), with the rooms that have a row after the position (changed), otherwise every room the request scopes.
 func readPageRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, previous *string,
-) (rooms []app.ConversationSyncRoom, reread map[uuid.UUID]bool, err error) {
+) (rooms []app.ConversationSyncRoom, reread, changed map[uuid.UUID]bool, err error) {
 	if req.KeepDelivered && previous != nil && req.Room == nil && req.ConversationRooms != nil {
-		rooms, reread, err = readDeltaRooms(ctx, bound, req, *previous)
+		rooms, reread, changed, err = readDeltaRooms(ctx, bound, req, *previous)
 	} else {
 		rooms, err = readConversationSyncRooms(ctx, bound, req)
 	}
 	if err == nil && req.WatchRooms != nil {
 		req.WatchRooms(rooms)
 	}
-	return rooms, reread, err
+	return rooms, reread, changed, err
 }
 
 // readDeltaRooms reads the state of the reader's direct and group rooms that a row or a change mark after its position
@@ -554,18 +560,19 @@ func readPageRooms(ctx context.Context, bound *BoundStore, req app.ConversationS
 // one leaves a row or marks it (MarkRoomChanges, #325). A sliding read names the rooms its connection holds, so it
 // keeps those too, with the activity they were delivered with; it reads a room delivered without one (#22).
 func readDeltaRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, since string,
-) ([]app.ConversationSyncRoom, map[uuid.UUID]bool, error) {
+) ([]app.ConversationSyncRoom, map[uuid.UUID]bool, map[uuid.UUID]bool, error) {
 	scope, err := bound.q.NativeSyncConversationScope(ctx, since)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read conversation scope: %w", err)
+		return nil, nil, nil, fmt.Errorf("read conversation scope: %w", err)
 	}
-	ids := make([]uuid.UUID, 0, len(scope))
+	ids := make([]uuid.UUID, 0, len(scope)+len(req.ConversationRooms))
 	for _, room := range scope {
 		ids = append(ids, room.RoomID)
 	}
-	changed, err := changedRoomIDs(ctx, bound, ids, since)
+	// With the named rooms, whose timelines are read too, this is the read's one changed-room read.
+	changed, err := changedRoomIDs(ctx, bound, append(ids, req.ConversationRooms...), since)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	viewer := app.VerdictActor(ctx)
 	read, kept := splitDeltaRooms(req, scope, changed, viewer)
@@ -573,7 +580,7 @@ func readDeltaRooms(ctx context.Context, bound *BoundStore, req app.Conversation
 	if len(read) > 0 {
 		fresh, err := readSyncRooms(ctx, bound, app.ProjectionQuery{ActorID: viewer, IDs: read}, req.SelectRooms != nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		rooms = append(rooms, fresh...)
 	}
@@ -581,7 +588,7 @@ func readDeltaRooms(ctx context.Context, bound *BoundStore, req app.Conversation
 	for _, room := range rooms {
 		reread[room.ID] = true
 	}
-	return append(rooms, kept...), reread, nil
+	return append(rooms, kept...), reread, changed, nil
 }
 
 // splitDeltaRooms lists, for readDeltaRooms, the rooms it reads again and the direct and group rooms it keeps.

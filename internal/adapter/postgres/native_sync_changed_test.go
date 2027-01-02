@@ -286,6 +286,7 @@ func TestSlidingSyncKeepsDeliveredRooms(t *testing.T) {
 	require.Equal(t, delivered[busy]+1000, listed[busy], "the room read is listed by its new activity")
 	require.Equal(t, delivered[quiet], listed[quiet])
 	require.Equal(t, 1, counts["NativeSyncConversationRooms"])
+	require.Equal(t, 1, counts["NativeSyncChangedRooms"], "the read lists its changed rooms once")
 	require.Len(t, changed.Rooms[0].Timeline, 1, "the changed room delivers its new row")
 	require.NotNil(t, changed.Rooms[0].Unread)
 
