@@ -42,6 +42,7 @@ type RegistryData struct {
 	adminActorKinds  map[app.AuthorizationEntityType]app.AuthorizationPrivilege
 	fieldPolicy      map[app.AuthorizationEntityType]app.NodeDetails
 	matrixSpaceTypes []sqlc.AuthzEntityType
+	licensingTypes   []sqlc.AuthzEntityType // the types whose options declare an entitlement map: account_licensing_configs' keys
 	matrixFieldTypes []sqlc.AuthzEntityType
 	matrixFields     []string
 	matrixPrivileges []string
@@ -218,11 +219,21 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 			return fmt.Errorf("registry: %s options: %w", row.EntityType, err)
 		}
 		r.typeOptions[entityType] = options
-		if raw := options["reference_sources"]; len(raw) != 0 {
-			if err := r.loadReferenceSources(string(row.EntityType), raw); err != nil {
-				return err
-			}
+		if err := r.indexTypeOptions(row.EntityType, options); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// indexTypeOptions records what other reads key by a type's options: its reference sources and, with an entitlement
+// map, its place among the licensing types.
+func (r *RegistryData) indexTypeOptions(entityType sqlc.AuthzEntityType, options map[string]json.RawMessage) error {
+	if _, ok := options["entitlement"]; ok {
+		r.licensingTypes = append(r.licensingTypes, entityType)
+	}
+	if raw := options["reference_sources"]; len(raw) != 0 {
+		return r.loadReferenceSources(string(entityType), raw)
 	}
 	return nil
 }

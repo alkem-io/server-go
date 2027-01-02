@@ -57,14 +57,31 @@ func TestSubspaceWalksReadSpacesOnly(t *testing.T) {
 	actor := app.WithActor(ctx, app.ActorContext{Requester: user.UserID, Effective: user.UserID})
 	bounded, cancel := context.WithTimeout(actor, 10*time.Second)
 	defer cancel()
-	// Every walk ends from the self-parented platform and from the deepest space.
-	scopes, err := store.ListMCPReadableActivityScopes(bounded, []uuid.UUID{root, sub, deep, platform})
+	// Every walk ends at the deepest space; the communities named are the creator's own credentials.
+	communities, scopes, err := store.ListMCPCommunityScopes(bounded, []uuid.UUID{root, sub, deep, platform})
 	require.NoError(t, err)
+	require.Len(t, communities, 3, "the platform holds no space credential")
+	require.ElementsMatch(t, []uuid.UUID{root, sub, deep}, []uuid.UUID{communities[0].ID, communities[1].ID, communities[2].ID})
 	pair := func(root, scope uuid.UUID) app.MCPActivityScope {
 		return app.MCPActivityScope{RootID: root, ScopeID: scope}
 	}
 	require.ElementsMatch(t, []app.MCPActivityScope{pair(root, root), pair(root, sub), pair(root, deep), pair(sub, sub),
 		pair(sub, deep), pair(deep, deep)}, scopes)
+	// Each community answers its newest rows across its scopes, every scope pair read once (the plan guard audits it).
+	_, err = pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+	 SELECT 'seen',$1,x.s,x.s,$2,now()-x.n*interval '1 day' FROM unnest(ARRAY[$2,$3,$4,$4,$3,$4]::uuid[]) WITH ORDINALITY x(s,n)`,
+		user.UserID, root, sub, deep)
+	require.NoError(t, err)
+	for _, excerpts := range []bool{false, true} {
+		newest, err := store.ListMCPCommunityActivity(bounded, app.MCPCommunityActivityQuery{Roots: []uuid.UUID{root, sub, deep},
+			Scopes: scopes, Since: time.Now().AddDate(-1, 0, 0), PerRoot: 2, WithExcerpts: excerpts})
+		require.NoError(t, err)
+		days := map[uuid.UUID][]int{}
+		for _, row := range newest {
+			days[row.RootID] = append(days[row.RootID], int(time.Since(row.CreatedAt).Hours()/24))
+		}
+		require.Equal(t, map[uuid.UUID][]int{root: {1, 2}, sub: {2, 3}, deep: {3, 4}}, days, "excerpts: %t", excerpts)
+	}
 	credentials := func(holders []app.SpaceMoveRoleHolder) []uuid.UUID {
 		held := make([]uuid.UUID, len(holders))
 		for i, holder := range holders {

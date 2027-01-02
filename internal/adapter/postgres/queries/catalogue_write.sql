@@ -5,8 +5,9 @@
 WITH licensing_subjects AS MATERIALIZED (
  SELECT a.id,NULL::public.authz_privilege[] AS privileges FROM account a WHERE a.id=sqlc.arg(account)::uuid
 ), licensing_configs AS MATERIALIZED (
+ -- by key: the registry's types whose options declare an entitlement map
  SELECT c.options->'entitlement' AS map,c.creation_rules
- FROM entity_type_config c WHERE (c.options ? 'entitlement')=(SELECT true WHERE EXISTS(SELECT FROM licensing_subjects))
+ FROM entity_type_config c WHERE c.entity_type=ANY(CASE WHEN EXISTS(SELECT FROM licensing_subjects) THEN sqlc.arg(licensing_types)::public.authz_entity_type[] END)
 
 ), licensing_grants AS MATERIALIZED (
   -- compute one set of creation and entitlement rows from the requested accounts and their evaluated grants.
