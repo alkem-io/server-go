@@ -21,7 +21,7 @@ func TestPublicUploadStoresTheOfficeRTFMediaType(t *testing.T) {
 	pool := testkitPool(t)
 	owner := uploadingUser(t, pool)
 	signer := fileEnv(t)
-	base := startFileContainer(t, pool, t.TempDir())
+	base, _ := startFileContainer(t, pool, t.TempDir())
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
 	uploads := &app.UploadService{Repository: postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), Signer: signer, MaxFileSize: 1 << 20}
 	content := []byte(`{\rtf1\ansi An Office upload.}`)
@@ -42,7 +42,7 @@ func TestUploadCompletesOfficeReplacementUnderTheExistingFileID(t *testing.T) {
 	actor := uploadingUser(t, pool)
 	requester := uploadingUser(t, pool)
 	signer := fileEnv(t)
-	base := startFileContainer(t, pool, t.TempDir())
+	base, _ := startFileContainer(t, pool, t.TempDir())
 	ctx := t.Context()
 	const mime = "application/rtf"
 	var doc uuid.UUID

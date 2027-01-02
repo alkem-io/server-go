@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -99,16 +99,16 @@ func TestCoreRemainsUnreadyUntilLateNATSRegisters(t *testing.T) {
 	if config.IntegrationNATSURL() == "" {
 		t.Skip("NATS_URL required for JetStream integration")
 	}
-	port := runtimeStartupPort(t)
-	url := fmt.Sprintf("nats://127.0.0.1:%d", port)
-	public, internal := unusedCoreAddress(t), unusedCoreAddress(t)
-	logCore, logs := observer.New(zap.WarnLevel)
+	// Core starts before NATS does, so its URL names a forwarder, which refuses connections until NATS is up (#440).
+	late := testkit.Forward(t)
+	url := "nats://" + late.Address
+	logCore, logs := observer.New(zap.InfoLevel)
 	logger := zap.New(logCore)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	const capability = "late-start"
 	go func() {
-		done <- serveCoreStartup(ctx, public, internal, logger, func(ctx context.Context, serve coreServe) error {
+		done <- serveCoreStartup(ctx, "127.0.0.1:0", "127.0.0.1:0", logger, func(ctx context.Context, serve coreServe) error {
 			broker, closeBroker, err := connectBroker(ctx, url, logger)
 			if err != nil {
 				return err
@@ -138,6 +138,7 @@ func TestCoreRemainsUnreadyUntilLateNATSRegisters(t *testing.T) {
 		}
 	}()
 
+	public, internal := boundCoreAddress(t, logs, "http server listening"), boundCoreAddress(t, logs, "internal h2c server listening")
 	client := &http.Client{Timeout: time.Second}
 	defer client.CloseIdleConnections()
 	status := func(path string) int {
@@ -155,7 +156,7 @@ func TestCoreRemainsUnreadyUntilLateNATSRegisters(t *testing.T) {
 			logs.FilterMessage("NATS startup failed, retrying").Len() > 0
 	}, 5*time.Second, 20*time.Millisecond)
 
-	runtimeStartupNATSOnPort(t, port)
+	late.To(strings.TrimPrefix(runtimeStartupNATS(t), "nats://"))
 	require.Eventually(t, func() bool {
 		return status(public+"/healthz") == http.StatusOK && status(internal+"/internal/probe") == http.StatusOK
 	}, 15*time.Second, 20*time.Millisecond)

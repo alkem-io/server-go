@@ -34,8 +34,10 @@ WITH RECURSIVE route AS MATERIALIZED (
  SELECT u.*,count(*) FILTER (WHERE u.space) OVER (ORDER BY u.step DESC)::integer AS spaces
  FROM up u
 ), face_declaration AS MATERIALIZED (
+ -- Seek each chain type once: an equality scan can otherwise re-read the tiny registry for every type. The types come
+ -- from entity rows, whose entity_type references entity_type_config, so each seek lands on the type itself.
  SELECT c.* FROM (SELECT DISTINCT u.entity_type FROM up u WHERE u.id<>u.link) k
- CROSS JOIN LATERAL (SELECT c.* FROM entity_type_config c WHERE c.entity_type=k.entity_type OFFSET 0) c
+ CROSS JOIN LATERAL (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.entity_type ORDER BY c.entity_type LIMIT 1) c
 ), seeds AS MATERIALIZED (
  SELECT u.id,u.link,u.entity_type,u.handle,u.created_at,
   CASE WHEN u.id<>r.id THEN 'parent' WHEN c.read_meta_fields IS NOT NULL THEN 'page'
@@ -73,7 +75,7 @@ WITH RECURSIVE route AS MATERIALIZED (
 ), node AS MATERIALIZED (
  SELECT s.*,s.link AS parent,COALESCE(h.privileges,'{}') AS privileges
  FROM seeds s LEFT JOIN held h ON h.target=s.id
-{{template "tiers.sql.tmpl" "node"}}{{template "routes.sql.tmpl"}}), root_status AS MATERIALIZED (
+{{template "tiers.sql.tmpl" "node"}}{{template "routes.sql.tmpl"}}{{template "first_phase.sql.tmpl" ""}}), root_status AS MATERIALIZED (
  SELECT r.root,(f.value).string_value AS status
  FROM (SELECT DISTINCT n.root FROM node n WHERE n.entity_type='space') r
  CROSS JOIN LATERAL (SELECT f.value FROM entity_fact f WHERE f.entity_id=r.root AND f.fact_id='visibility' OFFSET 0) f
@@ -112,13 +114,10 @@ LEFT JOIN fact_of f ON f.id=n.id AND 'settings'=ANY(t.allowed_fields)
 LEFT JOIN LATERAL (SELECT CASE WHEN 'settings'=ANY(t.allowed_fields) THEN s.settings END AS settings,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN s.sort_order END AS sort_order
  FROM space s WHERE s.id=n.id AND n.entity_type='space' AND t.allowed_fields&&'{settings,sortOrder}' OFFSET 0) s ON true
--- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does (set in Go)
-LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
- WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
-  JOIN attribute_type sa ON sa.id=cs.attribute_type_id AND sa.namespace='core' AND sa.name='stage'
-  WHERE cs.owner_entity_id=n.id AND cs.name='default' AND s.settings IS NOT NULL AND n.parent<>public.platform_id()
-   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))
- ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
+-- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does (set in Go); the
+-- first phases are mapped once for the statement (a phase without a sidebar maps to JSON null)
+CROSS JOIN LATERAL (SELECT p ? n.id::text AS found,p->n.id::text AS sidebar FROM (SELECT CASE WHEN s.settings IS NOT NULL
+ THEN (SELECT jsonb_object_agg(f.id,f.sidebar) FROM first_phase f) END) x(p)) fp
 LEFT JOIN LATERAL (SELECT CASE WHEN 'contentKind'=ANY(t.allowed_fields) THEN po.content_kind END AS content_kind,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN po.sort_order END AS sort_order
  FROM post po WHERE po.id=n.id AND n.entity_type='post' AND t.allowed_fields&&'{contentKind,sortOrder}' OFFSET 0) po ON true

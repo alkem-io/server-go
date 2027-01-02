@@ -93,8 +93,10 @@ WITH actors AS MATERIALIZED (
  CROSS JOIN LATERAL (SELECT at.authz_fact_name FROM attribute_type at
   WHERE at.namespace='core' AND at.kind='setting'
    AND at.name=b.path[cardinality(b.path)]::text OFFSET 0) at
- CROSS JOIN LATERAL (SELECT ft.fact_id,ft.value_kind,ft.default_value FROM fact_type ft
-  WHERE ft.entity_type=c.entity_type AND ft.fact_id=at.authz_fact_name OFFSET 0) ft
+ -- Seek each fact type once: an equality scan can otherwise re-read the tiny registry for every binding.
+ CROSS JOIN LATERAL (SELECT ft.fact_id,ft.value_kind,ft.default_value FROM (SELECT ft.* FROM fact_type ft
+  WHERE (ft.fact_id,ft.entity_type)>=(at.authz_fact_name,c.entity_type) ORDER BY ft.fact_id,ft.entity_type LIMIT 1) ft
+  WHERE ft.entity_type=c.entity_type AND ft.fact_id=at.authz_fact_name) ft
  ORDER BY c.entity_type
 ), requested AS MATERIALIZED (
  SELECT e.id,b.path,b.fact_id,b.value_kind,b.default_value
@@ -130,7 +132,8 @@ SELECT p.actor,'{}'::text[],'string'::public.authz_value_kind,'',false,'','','',
 FROM platform p;
 
 -- name: NotificationPreferencePurposes :many
-SELECT id,name,options FROM attribute_type WHERE namespace='core' AND kind='notification';
+-- The purposes a patch names, by their key.
+SELECT id,name,options FROM attribute_type WHERE namespace='core' AND name=ANY(sqlc.arg(names)::text[]) AND kind='notification';
 
 -- name: UpsertNotificationPreferences :exec
 -- A first choice inherits the purpose's defaults. Conflicting writes change only the supplied channels.
