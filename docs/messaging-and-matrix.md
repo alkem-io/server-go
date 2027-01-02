@@ -116,7 +116,7 @@ A room's name, topic and avatar are its entity profile: `profile.display_name`, 
 - A direct conversation has no profile fields. Clients name it after the other party, which sync supplies as room heroes and in the `m.direct` account data.
 - A room's profile may have no `display_name`, so a conversation can be nameless; every other entity's profile has one.
 
-An avatar is an uploaded media item. Setting it re-points the upload's `link` row to the room with the role `mxc_avatar`, and superseded avatar links are removed in the same write.
+An avatar is an uploaded media item. Setting it re-points the upload's `link` row to the room with the role `mxc_avatar`, and superseded avatar links are removed in the same write. An `mxc_avatar` link is never pointed at another file: deleting the avatar's file removes it with the profile slot (#481).
 
 ## Messages
 
@@ -241,15 +241,27 @@ The sync position is a PostgreSQL snapshot, not a counter. Each response's `next
 
 An incremental read first lists, with one query on the `(scope_id, tx)` index of `message` and the `(room_id, tx)` index of `read_marker`, the rooms that have a row the client's snapshot does not show. Timelines and read markers are read only for those rooms: no other room can have anything new. Unread counts are read for every room the read reads, starting at the reader's room-wide receipt.
 
-A classic sync that continues from its delivery record (below) builds the state of only the rooms that changed after its position, on its first read and on every woken one (#325). It lists the reader's direct and group rooms from the same live credentials the projection starts from. It reads again those with a row its position does not show, those with a change mark after it, and those its position was not served. The rooms the client names are always read. It keeps each other room as delivered and sends nothing for it but its typists. The joined members a kept room had when it was last read, which the delivery record holds, still count as the reader's presence peers, and its direct peer still counts in `m.direct`. A room recorded without those members, as records written before #325 are, is read again. A write that changes what a sync shows of a direct or group room without a message row marks the room in its own transaction: it sets `room.change_tx` to its transaction ID, which the read tests against the position's snapshot. These writes are:
+A classic sync that continues from its delivery record (below) builds the state of only the rooms that changed after its position, on its first read and on every woken one (#325). It lists the reader's direct and group rooms from the same live credentials the projection starts from. It reads again those with a row its position does not show, those with a change mark after it, and those its position was not served. The rooms the client names are always read. It keeps each other room as delivered and sends nothing for it but its typists. The joined members a kept room had when it was last read, which the delivery record holds, still count as the reader's presence peers, and its direct peer still counts in `m.direct`. A room recorded without those members, as records written before #325 are, is read again. A write that changes what a sync shows of a direct or group room without a message row marks the room in its own transaction: it sets `room.change_tx` to its transaction ID, which the read tests against the position's snapshot. `MarkRoomChanges` sets it, for the rooms it is given and for the rooms that show a given actor: where the actor holds a role, and where its ban names it, since a ban outlives the role and the room still shows the banned member. A profile patch, the avatar slot writer and parking mark the same rooms in their own statement. These writes are:
 
 - a group's new name, avatar, member or power level;
-- an actor's new display name, or a new or removed avatar, which marks every room where the actor holds a role;
-- an actor's parking, which marks, in the statement that drops its roles, the rooms where it held them;
+- an actor's new display name, or a new, removed or deleted avatar, which marks every room that shows the actor;
+- an actor's parking, which marks, in the statement that drops its roles, the rooms where it held them and the rooms its bans name, and its restore, which marks the rooms where its bans show it again;
+- an actor's erasure, which marks every room whose messages from it it blanks, also rooms it left, since a blanked message counts as unread no more;
 - a guest's upgrade to a user, which marks the rooms where the user then holds a role;
 - the reader's own tags and `m.marked_unread` flag on a room.
 
-A membership change needs no mark, since it writes a member event. A mark wakes no sync. A full read runs for an initial sync, `full_state=true`, a reconnect, a position whose delivery record does not match, and every sliding sync.
+A `message` row never changes its `tx` (`trg_message_identity`), so a change to a stored message reaches a client that holds it only through a new row, such as an edit or a redaction. An actor's erasure adds none: as with Synapse's erasure, which sends nothing, a client that already holds the actor's messages keeps its copy, and every later read gets the blanked bodies. Its mark brings the rooms' new unread counts. A migration that changes what the rules grant in these rooms marks the rooms it affects in its own transaction.
+
+A membership change needs no mark, since it writes a member event. A mark wakes no sync. A full read runs for an initial sync, a classic `full_state=true`, a reconnect and a position whose delivery record does not match.
+
+A sliding sync that continues from its delivery record keeps rooms in the same way (#22), so an idle poll reads no room state, roster or unread counts. It differs from classic in four ways:
+
+- It keeps the direct and group rooms its connection already holds. Its request names them only so that a dropped subscription is not taken for lost access.
+- It may keep any of the reader's direct and group rooms, also one the connection was never sent, and lists each kept room by its activity (`bump_stamp`). The read that finds the reader's rooms returns that activity too, so the delivery record holds none, and a poll that delivers a message leaves the record as it was.
+- It reads a kept room again when a window selects it and the connection does not hold it as that window renders it: a window that newly shows the room, a deeper timeline, other required state, or a change in whether the account data or typing extension covers it. The record keeps a digest of each room's timeline limit, required state and those two extensions for this.
+- A room outside every window keeps only its state keys in the record, not its depth or peers. It is kept while it stays out and read when a window shows it.
+
+A direct or group room it reads again is always sent, with its unread counts and summary, since those can change without a new event: an erasure, the reader's own receipt, or a member's new name. The delivery record holds no copy of them. A named room outside those, such as a subscribed forum, is read on every poll and sent only when its state or timeline changed.
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 
@@ -394,7 +406,7 @@ The platform web client needs none of this. The GraphQL field `viewer.matrix` gi
 
 ### Live sync stream (decided, not built yet)
 
-[Issue #22](https://github.com/alkem-io/server-go/issues/22) decides how the platform's own clients will stop polling once they have caught up. None of it is built yet: the two stream routes below do not exist on develop, and `/versions` does not advertise the capability.
+[Issue #22](https://github.com/alkem-io/server-go/issues/22) decides how the platform's own clients will stop polling once they have caught up. The stream is not built yet: the two stream routes below do not exist on develop, and `/versions` does not advertise the capability.
 
 - **Transport:** server-sent events, one long-lived `text/event-stream` response from server to client. Sending, receipts, typing and presence stay ordinary requests.
 - **Format:** each event is one sliding-sync response batch, `event: sync` with `id: <pos>`, in exactly the shape a POST sliding sync answers.
@@ -402,7 +414,8 @@ The platform web client needs none of this. The GraphQL field `viewer.matrix` gi
 - **Capability:** `/_matrix/client/versions`, which exists today, will list `io.alkemio.sync_stream` in `unstable_features`. A client that does not see it keeps polling; stock clients keep classic and POST sliding sync unchanged, and those stay the catch-up and fallback path.
 - **Resume:** a reconnect sends `Last-Event-ID` (or `pos`). An unknown or expired position answers `400 M_UNKNOWN_POS` before the stream starts, or `event: reset` once it is open; the client then catches up afresh. The stream ends with `event: token_expired` when its access token expires and `event: signed_out` on sign-out, a revoked device or a parked actor, and sends a `: ping` comment every 20 to 25 seconds.
 - **Clients reconnect forever:** on any loss of the stream they reconnect from their last `pos` with an exponential, jittered delay capped at 10 seconds, and never stop trying; while it is down they keep catching up with ordinary sliding-sync requests. Only `signed_out` stops them.
-- **First server change:** a continuing sliding sync reads only the rooms that changed, as a continuing classic sync does, before the web client moves to sliding sync.
+- **One sync path (user, 2027-01-02):** the wake, the position, the changed-room read and the batch building exist once. Long-poll and the stream differ only in how each connection is delivered. Both protocols already wait in one loop, and a sliding read takes its position and wait as parameters rather than from the HTTP query, so the stream adds only a delivery adapter that calls the same read in a loop. One test scenario will run over both transports and expect identical batches.
+- **First server change (built):** a continuing sliding sync reads only the rooms that changed, as a continuing classic sync does ([Sync](#sync)), before the web client moves to sliding sync.
 
 ## Outside the Matrix API
 

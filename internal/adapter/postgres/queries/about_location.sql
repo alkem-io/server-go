@@ -1,6 +1,6 @@
 -- name: PatchProfile :one
--- A sync shows an actor's display name in the direct and group rooms where it holds a role, so a new one marks them
--- (#325).
+-- A sync shows an actor's display name in the direct and group rooms where it holds a role or where its ban names it,
+-- so a new one marks them (#325, #22), in this statement as MarkRoomChanges would.
 WITH patched AS (
 UPDATE profile SET
   display_name=COALESCE(sqlc.narg(display_name)::text,display_name),
@@ -20,9 +20,15 @@ WHERE entity_id=sqlc.arg(id)::uuid
 RETURNING entity_id, old.location IS DISTINCT FROM new.location AS location_changed,
   old.display_name IS DISTINCT FROM new.display_name AS name_changed
 ), marked AS (
-UPDATE room r SET change_tx=pg_current_xact_id() FROM patched p, credential c
-WHERE p.name_changed AND c.actor_id=p.entity_id AND c.resource_type='room' AND c.role::text IN ('member','admin')
-  AND r.id=c.resource_id AND r.kind IN ('direct','group')
+UPDATE room r SET change_tx=pg_current_xact_id() FROM patched p, (
+  SELECT c.resource_id AS id FROM credential c
+  WHERE c.actor_id=sqlc.arg(id)::uuid AND c.resource_type='room' AND c.role::text IN ('member','admin')
+  UNION
+  SELECT m.scope_id FROM message m
+  WHERE m.state_key=sqlc.arg(id)::uuid::text AND m.owner_actor_id IS NULL AND m.payload->>'membership'='ban'
+    AND m.kind_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='member'))
+) shown
+WHERE p.name_changed AND r.id=shown.id AND r.kind IN ('direct','group')
 )
 SELECT location_changed FROM patched;
 

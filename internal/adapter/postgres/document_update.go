@@ -88,7 +88,7 @@ func (r documentWrites) DeleteDocuments(ctx context.Context, ids []uuid.UUID, mo
 			owned = append(owned, file.ID)
 		}
 	}
-	if err := r.q.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{Ids: owned, RuntimeOnlyIds: previews}); err != nil {
+	if _, err := r.q.DetachFileReferences(ctx, sqlc.DetachFileReferencesParams{Ids: owned, RuntimeOnlyIds: previews}); err != nil {
 		return nil, mapErr(err)
 	}
 	if err := r.q.DeleteDocumentFiles(ctx, sqlc.DeleteDocumentFilesParams{Ids: ids, Files: append(owned, previews...)}); err != nil {

@@ -106,26 +106,42 @@ WHERE EXISTS (
 
 -- name: NativeSyncConversationScope :many
 -- The reader's direct and group rooms, from the live credentials the projection's conversation scope starts from, each
--- with a direct room's pair key and whether a change mark (MarkRoomChanges) is after the client's snapshot.
+-- with a direct room's pair key and whether a change mark (MarkRoomChanges) is after the client's snapshot. A sliding
+-- read also gets each room's activity, its list place, as NativeSyncConversationRooms computes it, so a kept room needs
+-- no recorded one (#22); a classic read probes neither the messages nor, through the null key, the room's entity.
 SELECT DISTINCT r.id::uuid AS room_id, COALESCE(CASE WHEN r.kind = 'direct' THEN r.pair_key END, '')::text AS pair_key,
-       COALESCE(NOT pg_visible_in_snapshot(r.change_tx, sqlc.arg(previous_snapshot)::text::pg_snapshot), false)::boolean AS marked
+       COALESCE(NOT pg_visible_in_snapshot(r.change_tx, sqlc.arg(previous_snapshot)::text::pg_snapshot), false)::boolean AS marked,
+       COALESCE(latest.origin_server_ts, floor(extract(epoch FROM e.created_at)*1000)::bigint, 0)::bigint AS activity
 FROM credential c
 CROSS JOIN LATERAL (
   SELECT r.id, r.kind, r.pair_key, r.change_tx FROM room r WHERE r.id = c.resource_id AND r.kind IN ('direct', 'group') OFFSET 0
 ) r
+LEFT JOIN LATERAL (
+  SELECT m.origin_server_ts FROM message m
+  WHERE sqlc.arg(sliding)::boolean AND m.scope_id=r.id AND m.owner_actor_id IS NULL
+    AND m.kind_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.namespace='native' AND t.options->>'channel'='timeline'))
+  ORDER BY m.origin_server_ts DESC LIMIT 1
+) latest ON true
+LEFT JOIN entity e ON e.id = CASE WHEN sqlc.arg(sliding)::boolean AND latest.origin_server_ts IS NULL THEN r.id END
 WHERE c.actor_id = bound_actor() AND c.resource_type = 'room' AND c.role::text IN ('member', 'admin')
   AND (c.expires_at IS NULL OR c.expires_at > now());
 
 -- name: MarkRoomChanges :exec
 -- A write that changes what a sync shows of a direct or group room without a message row marks the room in its own
--- transaction: each named entity that is such a room, and each such room where a named actor holds a role. A classic
--- sync reads again only the rooms with a row or a mark its position does not show (#325). The mark wakes no sync.
+-- transaction: each named entity that is such a room, and each such room that shows a named actor, where it holds a
+-- role or where its ban, which outlives the role, names it (NativeRosterCandidates). A continuing sync reads again only
+-- the rooms with a row or a mark its position does not show (#325, #22). The mark wakes no sync. A profile patch, the
+-- avatar slot writer and parking mark the same rooms in their own statement, so they cost no statement more.
 UPDATE room r SET change_tx = pg_current_xact_id()
 FROM (
   SELECT unnest(sqlc.arg(entities)::uuid[]) AS id
   UNION
   SELECT c.resource_id FROM credential c
   WHERE c.actor_id = ANY(sqlc.arg(entities)::uuid[]) AND c.resource_type = 'room' AND c.role::text IN ('member', 'admin')
+  UNION
+  SELECT m.scope_id FROM message m
+  WHERE m.state_key = ANY(sqlc.arg(entities)::uuid[]::text[]) AND m.owner_actor_id IS NULL AND m.payload->>'membership' = 'ban'
+    AND m.kind_id = ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.namespace = 'native' AND t.kind = 'message' AND t.name = 'member'))
 ) marked
 WHERE r.id = marked.id AND r.kind IN ('direct', 'group');
 

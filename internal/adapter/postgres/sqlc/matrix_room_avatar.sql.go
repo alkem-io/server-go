@@ -128,6 +128,10 @@ WITH old_locator AS (
   UNION
   SELECT c.resource_id FROM credential c
   WHERE c.actor_id=$1::uuid AND c.resource_type='room' AND c.role::text IN ('member','admin')
+  UNION
+  SELECT m.scope_id FROM message m
+  WHERE m.state_key=$1::uuid::text AND m.owner_actor_id IS NULL AND m.payload->>'membership'='ban'
+    AND m.kind_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='member'))
  ) shown
  WHERE r.id=shown.id AND r.kind IN ('direct','group')
 )
@@ -144,7 +148,8 @@ type SetProfileMatrixAvatarLocatorParams struct {
 }
 
 // The ordinary slot writer calls this only for an owner projected in Matrix. A sync shows the owner's avatar, so the
-// owner, if a direct or group room, and the direct and group rooms where it holds a role are marked (#325).
+// owner, if a direct or group room, and the direct and group rooms where it holds a role or where its ban names it are
+// marked (#325, #22), in this statement as MarkRoomChanges would.
 func (q *Queries) SetProfileMatrixAvatarLocator(ctx context.Context, arg SetProfileMatrixAvatarLocatorParams) error {
 	_, err := q.db.Exec(ctx, SetProfileMatrixAvatarLocator, arg.Owner, arg.File, arg.Previous)
 	return err

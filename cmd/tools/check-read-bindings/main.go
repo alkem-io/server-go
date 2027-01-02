@@ -288,7 +288,7 @@ func declaredScopeAPI(sig *types.Signature, name string) bool {
 	case scopePackage + ".Unbound":
 		return true // Every exposed operation is checked against the reasoned caller inventory.
 	case scopePackage + ".TrustedFileDeletionQueries":
-		return slices.Contains([]string{"TrustedDeletableFile", "DetachFileReferences", "DeleteFileRows"}, name)
+		return slices.Contains([]string{"TrustedDeletableFile", "DetachFileReferences", "MarkRoomChanges", "DeleteFileRows"}, name)
 	default:
 		return true // Unexported result implementations expose only their declared pgx interface.
 	}

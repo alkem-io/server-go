@@ -293,40 +293,21 @@ func (c *conversationRoutes) classicDelivery(ctx context.Context, sess Session, 
 func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncRead, sess Session,
 	wait time.Duration, delivery *syncDelivery, prior conversationCursor,
 ) (app.ConversationSyncPage, error) {
-	if req.Since == nil || wait <= 0 {
-		page, _, err := c.readClassicPage(ctx, req, app.ConversationSyncPage{}, true)
-		return page, err
-	}
-	ready, watch, unsubscribe := c.wakes.SubscribeActor(sess.ActorID)
-	req.WatchRooms = watch
-	defer unsubscribe()
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-
 	var page app.ConversationSyncPage
-	reread := true
-	for {
-		var err error
+	err := c.pollSync(ctx, sess.ActorID, &req, wait, func(ctx context.Context, reread, final bool) (bool, time.Time, error) {
 		var typistsUntil time.Time
+		var err error
 		page, typistsUntil, err = c.readClassicPage(ctx, req, page, reread)
-		if err != nil || wait == 0 || !page.Next.SameCluster(req.Since) || len(page.Left) != 0 || slices.ContainsFunc(page.Rooms, hasConversationEvents) {
-			return page, err
+		if err != nil || final || !page.Next.SameCluster(req.Since) || len(page.Left) != 0 || slices.ContainsFunc(page.Rooms, hasConversationEvents) {
+			return true, typistsUntil, err
 		}
 		if changed, err := c.globalChanged(sess, page, prior); err != nil || changed {
-			return page, err
+			return true, typistsUntil, err
 		}
 		changed, err := c.hasClassicChanges(sess.ActorID, page, delivery)
-		if err != nil || changed {
-			return page, err
-		}
-		var timedOut bool
-		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
-			return app.ConversationSyncPage{}, err
-		}
-		if timerAnswers(timedOut, reread, &wait) { // its position is the next start
-			return page, nil
-		}
-	}
+		return changed, typistsUntil, err
+	})
+	return page, err
 }
 
 // globalChanged reports whether a visible actor's presence or the global account data differs from what the position
