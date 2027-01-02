@@ -509,6 +509,17 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 	deliver("unknown_beside_failures")
 	require.Equal(t, 12, calls["stuck-token"])
 	assertNotificationDeliveryState(t, ctx, pool, "unknown_beside_failures", "dead_letter", "outcome_unknown", 5)
+	// A push a registration removed since had accepted is delivered, though no registration is left to send to.
+	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE user_id=$1`, recipient)
+	require.NoError(t, err)
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`,
+		recipient).Scan(&outboxID))
+	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload,state,attempts,destination)
+	 VALUES($1,'accepted_before_removal',$2,'actor','push','{"title":"Update","body":"One push","url":"/"}','sent_unknown',1,
+	 jsonb_build_object($3::text,'{"calls":1,"answered":1,"outcome":"accepted"}'::jsonb))`, outboxID, recipient, uuid.New())
+	require.NoError(t, err)
+	require.NoError(t, worker.Drain(ctx))
+	assertNotificationDeliveryState(t, ctx, pool, "accepted_before_removal", "sent", "", 2)
 }
 
 // A read receipt's counts-only push to a Matrix pusher is sent as such (outcome counts_only), so no app badge counts it;

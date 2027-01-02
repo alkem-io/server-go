@@ -246,29 +246,30 @@ type settlement struct {
 // send (the user: "(B) Send each push independently."). Each endpoint's calls are kept in the claimed row as they are
 // made, so a later claim resumes them. Any registration taking it is a sent push; an endpoint with calls left after a
 // failure is tried again on a later claim; otherwise the push is given up, as unknown when a call's answer was never
-// known.
+// known. What earlier claims saved counts too, a registration removed since and a failed read included.
 func (s notificationTransports) sendPush(ctx context.Context, row app.NotificationDelivery) error {
+	var stored map[uuid.UUID]app.PushEndpointProgress
+	_ = json.Unmarshal(row.Destination, &stored)
+	settled := make([]settlement, 0, len(stored)+1)
+	for _, previous := range stored { // a call reserved but never answered is unknown
+		previous.Unknown = previous.Unknown || previous.Answered < previous.Calls
+		settled = append(settled, settlement{progress: previous})
+	}
 	targets, err := s.store.NotificationPushTargets(ctx, *row.Recipient)
 	if err != nil {
-		return err
+		return pushOutcome(append(settled, settlement{err: err}))
 	}
 	var message app.PushMessage
 	_ = json.Unmarshal(row.Payload, &message)
 	message.Purpose = cmp.Or(message.Purpose, row.Purpose) // a chat event a mention rule decided is labelled a mention
 	sends, badge, counts := s.choose(targets, row.Purpose, message.Type())
 	if err := s.completeMessage(ctx, &message, *row.Recipient, badge, counts); err != nil {
-		return err
+		return pushOutcome(append(settled, settlement{err: err}))
 	}
-	var stored map[uuid.UUID]app.PushEndpointProgress
-	_ = json.Unmarshal(row.Destination, &stored)
 	results := make(chan settlement, len(sends))
 	for _, send := range sends {
 		previous, found := stored[send.target.ID]
 		go s.sendTarget(ctx, row, send, previous, found, message, results)
-	}
-	settled := make([]settlement, 0, len(stored)+len(sends))
-	for _, previous := range stored { // a registration gone since may have shown the call it never answered
-		settled = append(settled, settlement{progress: app.PushEndpointProgress{Unknown: previous.Unknown || previous.Answered < previous.Calls}})
 	}
 	for range sends {
 		settled = append(settled, <-results)

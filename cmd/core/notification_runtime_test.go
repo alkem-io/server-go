@@ -583,6 +583,13 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	require.NotEmpty(t, failures)
 	require.NotErrorIs(t, failures[0], app.ErrNotificationEndpointGone, "a failed device read is no gone device")
 	assertNotificationDeliveryState(t, ctx, pool, "device_lookup_failed", "dead_letter", "exhausted", fixtureDeliveryPolicy.Attempts)
+	// A failed device read keeps what earlier claims saved: a call never answered still ends the push as unknown.
+	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload,destination)
+ VALUES($1,'lookup_failed_after_unknown',$2,'actor','push',$3,jsonb_build_object($4::text,'{"calls":1,"answered":0}'::jsonb))`,
+		outboxID, recipient, content, uuid.New())
+	require.NoError(t, err)
+	require.NoError(t, worker.Drain(ctx))
+	assertNotificationDeliveryState(t, ctx, pool, "lookup_failed_after_unknown", "dead_letter", "outcome_unknown", fixtureDeliveryPolicy.Attempts)
 }
 
 func TestNotificationProviderStartupRequiresDeclaredAdapters(t *testing.T) {
