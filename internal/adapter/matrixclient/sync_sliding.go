@@ -3,6 +3,7 @@ package matrixclient
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ const (
 type slidingRoomConfig struct {
 	TimelineLimit int        `json:"timeline_limit"`
 	RequiredState [][]string `json:"required_state"`
+	digest        string     // what the delivery record keeps of a selected room's rendering (choose, #22)
 }
 
 type slidingList struct {
@@ -92,7 +94,12 @@ func (s *slidingRoutes) sync(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	page, err := s.read(r.Context(), r, sess, body, mode)
+	wait, err := s.syncWait(r.URL.Query())
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	page, err := s.read(r.Context(), sess, body, mode, r.URL.Query().Get("pos"), wait)
 	if err != nil {
 		if r.Context().Err() == nil {
 			s.fail(w, "sliding sync", err)
@@ -169,7 +176,7 @@ type slidingSelection struct {
 	windows               map[string]app.SyncListWindow
 }
 
-func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *syncDelivery) map[uuid.UUID]app.ConversationSyncWindow {
+func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *syncDelivery, ids MatrixIDs) map[uuid.UUID]app.ConversationSyncWindow {
 	s.eligible = make(map[uuid.UUID]bool, len(rooms))
 	s.eligibleConversations = rooms
 	list := make([]app.SyncListRoom, 0, len(rooms))
@@ -195,13 +202,29 @@ func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *sy
 			s.add(room, cfg)
 		}
 	}
+	account, typing := s.request.Extensions["account_data"], s.request.Extensions["typing"]
 	out := make(map[uuid.UUID]app.ConversationSyncWindow, len(s.selected))
 	for room, cfg := range s.selected {
-		_, delivered := delivery.old[room]
+		prior, delivered := delivery.rooms[room]
 		limit := app.SlidingTimelineLimit(cfg.TimelineLimit)
-		out[room] = app.ConversationSyncWindow{Limit: limit, Fresh: !delivered || limit > delivery.depth[room], FullRoster: cfg.fullRoster()}
+		cfg.digest = cfg.digestOf(limit, account.Enabled && s.includes(account, room, ids), typing.Enabled && s.includes(typing, room, ids))
+		s.selected[room] = cfg
+		out[room] = app.ConversationSyncWindow{Limit: limit, Fresh: !delivered || limit > prior.TimelineDepth, FullRoster: cfg.fullRoster(),
+			Keep: delivered && prior.Config == cfg.digest}
 	}
 	return out
+}
+
+// digestOf names what a room's rendering takes from its config besides the room's data: the timeline limit, the state
+// it selects and whether the account data and typing extensions include it. A kept room stays kept while it is the
+// digest the room was delivered with (#22); equal digests also mean an equal limit, so a window that keeps a room is
+// never Fresh.
+func (c slidingRoomConfig) digestOf(limit int, account, typing bool) string {
+	state := slices.Clone(c.RequiredState)
+	slices.SortFunc(state, slices.Compare[[]string])
+	raw, _ := json.Marshal([]any{limit, slices.CompactFunc(state, slices.Equal[[]string]), account, typing}) // plain values always encode
+	sum := sha256.Sum256(raw)
+	return b64.EncodeToString(sum[:12])
 }
 
 func (s *slidingSelection) add(id uuid.UUID, cfg slidingRoomConfig) {
@@ -221,20 +244,17 @@ func (c slidingRoomConfig) fullRoster() bool {
 		!slices.ContainsFunc(c.RequiredState, func(pair []string) bool { return pair[0] == "m.room.member" && pair[1] == "$LAZY" })
 }
 
-func (s *slidingRoutes) read(ctx context.Context, r *http.Request, sess Session, selection *slidingSelection, mode string) (map[string]any, error) {
-	query := r.URL.Query()
+// read answers one sliding batch after the position token, waiting up to wait for news. It knows no transport: a POST
+// passes its query's pos and timeout, and it is the same read whatever delivers the batch (#22).
+func (s *slidingRoutes) read(ctx context.Context, sess Session, selection *slidingSelection, mode, token string, wait time.Duration,
+) (map[string]any, error) {
 	var cursor conversationCursor
-	token := query.Get("pos")
 	if token != "" && (s.Tokens.open(token, slidingPosition, &cursor) != nil || cursor.Snapshot == "" || cursor.Delivery == uuid.Nil) {
 		return nil, unknownSlidingPosition()
 	}
 	if cursor.RoomScope != selection.roomScope {
 		// A changed room set restarts the connection, as classic does. The client keeps the presence it was sent.
 		cursor, token = conversationCursor{PresenceAcks: cursor.PresenceAcks}, ""
-	}
-	wait, err := s.syncWait(query)
-	if err != nil {
-		return nil, err
 	}
 	delivery, err := startSyncDelivery(ctx, s.Deliveries, cursor, sess.DeviceID, slidingPosition, selection.request.ConnID)
 	if err != nil {
@@ -250,8 +270,10 @@ func (s *slidingRoutes) read(ctx context.Context, r *http.Request, sess Session,
 		Preferences: selection.request.Extensions["account_data"].Enabled, DeliveredMembers: delivery.deliveredMembers(s.IDs),
 		ConversationRooms: rooms,
 		SelectRooms: func(rooms []app.ConversationSyncRoom) map[uuid.UUID]app.ConversationSyncWindow {
-			return selection.choose(rooms, delivery)
+			return selection.choose(rooms, delivery, s.IDs)
 		},
+		// A continuing read keeps the direct and group rooms unchanged since its position, as classic does (#22).
+		KeepDelivered: true, DeliveredPeers: delivery.peers,
 	}
 	req.SnapshotOnly = len(selection.lists) == 0 && len(selection.subscriptions) == 0 && len(delivery.old) == 0 && !req.Preferences
 	if token != "" {
@@ -270,45 +292,25 @@ func unknownSlidingPosition() *Error {
 func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.ConversationSyncRead,
 	selection *slidingSelection, delivery *syncDelivery, wait time.Duration, prior conversationCursor,
 ) (map[string]any, error) {
-	var ready <-chan bool
-	if req.Since != nil && wait > 0 {
-		wake, watch, cancel := s.wakes.SubscribeActor(sess.ActorID)
-		ready, req.WatchRooms = wake, watch
-		if req.SnapshotOnly {
-			watch(nil)
-		}
-		defer cancel()
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	var page app.ConversationSyncPage
-	reread := true
-	for {
+	var rooms, extensions map[string]any
+	err := s.pollSync(ctx, sess.ActorID, &req, wait, func(ctx context.Context, reread, _ bool) (changed bool, typistsUntil time.Time, err error) {
 		if reread { // a typing-only wake renders the snapshot already read with the current typists
-			var err error
 			if page, err = s.reader.ReadConversationSync(ctx, req); err != nil {
-				return nil, err
+				return false, typistsUntil, err
 			}
 			if req.Since != nil && !page.Next.SameCluster(req.Since) {
-				return nil, unknownSlidingPosition()
+				return false, typistsUntil, unknownSlidingPosition()
 			}
 		}
 		delivery.next.Rooms = delivery.next.Rooms[:0]
-		rooms, extensions, typistsUntil, changed, err := s.render(ctx, sess, page, selection, delivery, prior.AccountAcks)
-		if err != nil {
-			return nil, err
-		}
-		if wait == 0 || req.Since == nil || changed {
-			return s.respond(ctx, sess, page, selection, delivery, prior, rooms, extensions)
-		}
-		var timedOut bool
-		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
-			return nil, err
-		}
-		if timerAnswers(timedOut, reread, &wait) { // its position is the next start
-			return s.respond(ctx, sess, page, selection, delivery, prior, rooms, extensions)
-		}
+		rooms, extensions, typistsUntil, changed, err = s.render(ctx, sess, page, selection, delivery, prior.AccountAcks)
+		return changed, typistsUntil, err
+	})
+	if err != nil {
+		return nil, err
 	}
+	return s.respond(ctx, sess, page, selection, delivery, prior, rooms, extensions)
 }
 
 // render also names the earliest expiry among the typists it shows, when the wait ends to drop that typist.
@@ -326,10 +328,19 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 	aux := slidingAuxiliary{typing: make(map[string]any), account: make(map[string][]any)}
 	rooms = make(map[string]any, len(page.Rooms))
 	for _, room := range page.Rooms {
+		if page.Reread != nil && !page.Reread[room.ID] { // kept as delivered: only its typists can have changed (#22)
+			if typing := delivery.carry(room.ID, typists[room.ID]); typing != nil {
+				aux.take(s.IDs.Room(room.ID), app.SyncStateEvent{Type: typingEventType, Content: typing})
+			}
+			continue
+		}
 		if account := selection.request.Extensions["account_data"]; !account.Enabled || !selection.includes(account, room.ID, s.IDs) {
 			room.TagData, room.MarkedUnread = nil, nil
 		}
-		roomView, err := s.room(sess, room, page.RoomFacts, selection.selected[room.ID], delivery, typists[room.ID], aux)
+		// A continuing read reads a conversation again only for a row or a mark after the position. A named room outside that
+		// scope, such as a subscribed forum, is read on every poll, so it is sent only when it changed.
+		reread := page.Reread != nil && room.IsConversation
+		roomView, err := s.room(sess, room, page.RoomFacts, selection.selected[room.ID], delivery, typists[room.ID], aux, reread)
 		if err != nil {
 			return nil, nil, typistsUntil, false, err
 		}
@@ -396,7 +407,7 @@ func (s *slidingRoutes) wireLists(windows map[string]app.SyncListWindow) map[str
 }
 
 func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts *app.SyncRoomFacts,
-	cfg slidingRoomConfig, delivery *syncDelivery, typing json.RawMessage, aux slidingAuxiliary,
+	cfg slidingRoomConfig, delivery *syncDelivery, typing json.RawMessage, aux slidingAuxiliary, reread bool,
 ) (map[string]any, error) {
 	state, err := s.joinedState(sess.ActorID, room, facts)
 	if err != nil {
@@ -410,12 +421,20 @@ func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts 
 	}
 	state = append(state, roomAccountEvents(room)...)
 	changed := delivery.selectedChanges(room.ID, state, !seen, limit, cfg.stateSelector(s.IDs.User(sess.ActorID)))
+	recorded := &delivery.next.Rooms[len(delivery.next.Rooms)-1] // what a later read keeps of the room (#22)
+	recorded.Config = cfg.digest
+	if facts != nil {
+		recorded.Peers = facts.Joined[room.ID]
+	}
 	changed = slices.DeleteFunc(changed, func(event app.SyncStateEvent) bool { return aux.take(s.IDs.Room(room.ID), event) })
 	timeline, err := s.events(room, true)
 	if err != nil {
 		return nil, err
 	}
-	if seen && len(changed) == 0 && len(timeline) == 0 && len(room.Markers) == 0 {
+	// A conversation read again had a row or a mark after the position. Its unread counts or summary may have changed
+	// without a new event (an erasure, the reader's own receipt, a hero's new name), so it is sent with them; the record
+	// holds none.
+	if seen && !reread && len(changed)+len(timeline)+len(room.Markers) == 0 {
 		return nil, nil
 	}
 	out := map[string]any{

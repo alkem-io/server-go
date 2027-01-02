@@ -42,6 +42,8 @@ type deliveredRoom struct {
 	TimelineDepth int            `json:"timeline_depth,omitempty"`
 	// Peers are a direct or group room's joined members when it was read: its presence peers while it is kept (#325).
 	Peers []uuid.UUID `json:"peers,omitempty"`
+	// Config is the digest of the config a sliding room was rendered with: whether a window may keep it (#22).
+	Config string `json:"config,omitempty"`
 }
 
 // syncConnection is the client's opaque Sliding Sync connection label.
@@ -68,7 +70,7 @@ type syncDelivery struct {
 	previous  []byte
 	value     []byte
 	old       map[uuid.UUID][]deliveredKey
-	depth     map[uuid.UUID]int
+	rooms     map[uuid.UUID]deliveredRoom
 	peers     map[uuid.UUID][]uuid.UUID
 	next      deliveredConnection
 	oldHash   string
@@ -114,12 +116,10 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 						d.baselineRooms, d.previousRooms = &old.Rooms, old.PreviousRooms
 					}
 					d.old = make(map[uuid.UUID][]deliveredKey, len(old.Rooms))
-					d.depth = make(map[uuid.UUID]int, len(old.Rooms))
+					d.rooms = make(map[uuid.UUID]deliveredRoom, len(old.Rooms))
 					d.peers = make(map[uuid.UUID][]uuid.UUID, len(old.Rooms))
 					for _, room := range old.Rooms {
-						d.old[room.ID] = room.Keys
-						d.depth[room.ID] = room.TimelineDepth
-						d.peers[room.ID] = room.Peers
+						d.old[room.ID], d.rooms[room.ID], d.peers[room.ID] = room.Keys, room, room.Peers
 					}
 					return d, nil
 				}
@@ -223,7 +223,9 @@ func (d *syncDelivery) carry(room uuid.UUID, typing json.RawMessage) json.RawMes
 			return cmp.Or(strings.Compare(a.Type, b.Type), strings.Compare(a.StateKey, b.StateKey))
 		})
 	}
-	d.next.Rooms = append(d.next.Rooms, deliveredRoom{ID: room, Keys: keys, TimelineDepth: d.depth[room], Peers: d.peers[room]})
+	kept := d.rooms[room]
+	kept.ID, kept.Keys = room, keys
+	d.next.Rooms = append(d.next.Rooms, kept)
 	return typing
 }
 
@@ -273,6 +275,9 @@ func (d *syncDelivery) hasRoomChange(rooms []app.ConversationSyncRoom) bool {
 func (d *syncDelivery) seal(ctx context.Context, tokens *SyncTokens, typ string, position conversationCursor) (string, error) {
 	if d != nil {
 		slices.SortFunc(d.next.Rooms, func(a, b deliveredRoom) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+		for _, room := range d.next.Rooms { // a roster lists its peers in map order; one state must hash one way (#22)
+			slices.SortFunc(room.Peers, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		}
 		raw, err := json.Marshal(d.next)
 		if err != nil {
 			return "", err

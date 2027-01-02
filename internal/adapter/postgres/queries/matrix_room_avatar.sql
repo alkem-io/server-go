@@ -31,7 +31,8 @@ RETURNING l.file_id::uuid AS file;
 
 -- name: SetProfileMatrixAvatarLocator :exec
 -- The ordinary slot writer calls this only for an owner projected in Matrix. A sync shows the owner's avatar, so the
--- owner, if a direct or group room, and the direct and group rooms where it holds a role are marked (#325).
+-- owner, if a direct or group room, and the direct and group rooms where it holds a role or where its ban names it are
+-- marked (#325, #22), in this statement as MarkRoomChanges would.
 WITH old_locator AS (
  DELETE FROM link l WHERE l.owner_entity_id=sqlc.arg(owner)::uuid
  AND l.role=public.link_protocol_role('mxc_avatar') AND l.file_id=sqlc.arg(previous)::uuid
@@ -44,6 +45,10 @@ WITH old_locator AS (
   UNION
   SELECT c.resource_id FROM credential c
   WHERE c.actor_id=sqlc.arg(owner)::uuid AND c.resource_type='room' AND c.role::text IN ('member','admin')
+  UNION
+  SELECT m.scope_id FROM message m
+  WHERE m.state_key=sqlc.arg(owner)::uuid::text AND m.owner_actor_id IS NULL AND m.payload->>'membership'='ban'
+    AND m.kind_id=ANY(ARRAY(SELECT t.id FROM attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='member'))
  ) shown
  WHERE r.id=shown.id AND r.kind IN ('direct','group')
 )
