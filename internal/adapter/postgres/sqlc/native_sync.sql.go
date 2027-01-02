@@ -837,7 +837,7 @@ func (q *Queries) NativeSyncThreadRoots(ctx context.Context, arg NativeSyncThrea
 }
 
 const NativeSyncUnread = `-- name: NativeSyncUnread :many
-WITH whole AS MATERIALIZED (
+WITH RECURSIVE whole AS MATERIALIZED (
   -- Each requested room once, with the reader's room-wide receipt.
   SELECT requested.id,COALESCE(receipt.ts,0) AS ts
   FROM (SELECT DISTINCT unnest($4::uuid[]) AS id) requested
@@ -862,14 +862,19 @@ WITH whole AS MATERIALIZED (
     AND (kind.name='call_notify' AND m.payload->>'type'=ANY($5::text[])
       OR kind.name IN ('text','media','replace') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
       OR kind.name IN ('member','reaction'))
-), related AS MATERIALIZED (
-  -- An edit or a reaction is in the thread of the message it relates to, so a thread root's own stay in the main lane:
-  -- the Matrix spec's threaded receipts, as Synapse counts (bulk_push_rule_evaluator). The targets are read once by id.
-  SELECT t.id,t.reply_root_id FROM message t
-  WHERE t.id=ANY(ARRAY(SELECT r.relation_id FROM recent r WHERE r.name IN ('replace','reaction')))
+), chain AS (
+  -- An edit or a reaction is in the thread of the event it ultimately relates to (the Matrix spec's threaded read
+  -- receipts). Its edit and reaction parents are followed by id, each hop one keyed read, for at most three parents as
+  -- the spec recommends, to the first thread root met; a parent older than the receipt or sent by the reader counts as
+  -- any other. A reply link is not followed, so a thread root's own edits and reactions stay in the main lane.
+  SELECT r.id,r.relation_id AS target,NULL::uuid AS root,0 AS hops FROM recent r WHERE r.name IN ('replace','reaction')
+  UNION ALL
+  SELECT c.id,CASE WHEN t.relation_kind IN ('replace','reaction') THEN t.relation_id END,t.reply_root_id,c.hops+1
+  FROM chain c JOIN message t ON t.id=c.target
+  WHERE c.root IS NULL AND c.hops<3
 ), activity AS (
-  SELECT r.id, r.scope_id, r.sender_id, r.relation_id, r.reply_root_id, r.payload, r.origin_server_ts, r.name, r.whole,COALESCE(r.reply_root_id,t.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid) AS lane
-  FROM recent r LEFT JOIN related t ON t.id=r.relation_id AND r.name IN ('replace','reaction')
+  SELECT r.id, r.scope_id, r.sender_id, r.relation_id, r.reply_root_id, r.payload, r.origin_server_ts, r.name, r.whole,COALESCE(r.reply_root_id,c.root,'00000000-0000-0000-0000-000000000000'::uuid) AS lane
+  FROM recent r LEFT JOIN chain c ON c.id=r.id AND c.root IS NOT NULL
 ), lane_receipts AS MATERIALIZED (
   -- The reader's receipt of each main or thread lane that has a row after the room-wide receipt.
   SELECT lanes.scope_id,lanes.lane,receipt.ts

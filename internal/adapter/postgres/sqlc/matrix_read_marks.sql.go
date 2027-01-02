@@ -198,24 +198,43 @@ func (q *Queries) ReadMatrixRoomMarkersSince(ctx context.Context, arg ReadMatrix
 }
 
 const WriteMatrixReadMarker = `-- name: WriteMatrixReadMarker :one
-WITH readable AS MATERIALIZED (
+WITH RECURSIVE readable AS MATERIALIZED (
  SELECT r.id
  FROM room r CROSS JOIN LATERAL public.authz_evaluate(
   ARRAY[ROW(r.id,'READ'::public.authz_privilege)::public.authz_demand],false) verdict
  WHERE r.id = $1::uuid AND verdict.allowed
-), target AS MATERIALIZED (
- SELECT m.id, m.origin_server_ts
+), event AS MATERIALIZED (
+ SELECT m.id, m.origin_server_ts, m.reply_root_id, m.relation_id, m.relation_kind
  FROM readable r JOIN message m ON m.scope_id = r.id
  JOIN attribute_type t ON t.id = m.kind_id
  WHERE m.id = $2::uuid AND m.owner_actor_id IS NULL
   AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
-  AND CASE
-   WHEN $3::text = 'unthreaded' THEN true
-   WHEN $3::text = 'main' THEN m.reply_root_id IS NULL
-   ELSE (m.id = $4::uuid OR m.reply_root_id = $4::uuid)
+), chain AS (
+ -- The event's thread by NativeSyncUnread's parent rule: an edit or a reaction follows its parents, at most three, to the
+ -- first thread root met. A receipt for a thread may also name its root or the root's own edits and reactions, where
+ -- the walk ends, though those count in the main timeline.
+ SELECT e.id AS reached, CASE WHEN e.relation_kind IN ('replace','reaction') THEN e.relation_id END AS target,
+        e.reply_root_id AS root, 0 AS hops
+ FROM event e
+ UNION ALL
+ SELECT m.id, CASE WHEN m.relation_kind IN ('replace','reaction') THEN m.relation_id END, m.reply_root_id, c.hops + 1
+ FROM chain c JOIN message m ON m.id = c.target -- in the event's room: a relation's target shares its scope (FK)
+ WHERE c.root IS NULL AND c.hops < 3
+), target AS MATERIALIZED (
+ SELECT e.id, e.origin_server_ts
+ FROM event e
+ CROSS JOIN LATERAL (
+  SELECT bool_or(c.root IS NOT NULL) AS threaded,
+         bool_or(c.root = $3::uuid OR c.reached = $3::uuid AND c.target IS NULL) AS in_root
+  FROM chain c
+ ) thread
+ WHERE CASE
+   WHEN $4::text = 'unthreaded' THEN true
+   WHEN $4::text = 'main' THEN NOT thread.threaded
+   ELSE thread.in_root
     AND EXISTS (
      SELECT FROM message root JOIN attribute_type rt ON rt.id = root.kind_id
-     WHERE root.id = $4::uuid AND root.scope_id = r.id
+     WHERE root.id = $3::uuid AND root.scope_id = $1::uuid
       AND root.owner_actor_id IS NULL AND root.reply_root_id IS NULL
       AND COALESCE(root.relation_kind,'reply') = 'reply'
       AND rt.namespace = 'native' AND rt.name IN ('text','media')
@@ -223,7 +242,7 @@ WITH readable AS MATERIALIZED (
   END
 ), written AS (
  INSERT INTO read_marker AS mark(room_id,reader_id,kind,category,target_id,target_ts)
- SELECT $1::uuid, bound_actor(), $5::text, $3::text, target.id,
+ SELECT $1::uuid, bound_actor(), $5::text, $4::text, target.id,
         target.origin_server_ts
  FROM target
  ON CONFLICT (room_id,reader_id,kind,category) DO UPDATE
@@ -241,8 +260,8 @@ SELECT EXISTS(SELECT FROM readable)::boolean AS allowed, EXISTS(SELECT FROM targ
 type WriteMatrixReadMarkerParams struct {
 	Room        uuid.UUID
 	Event       uuid.UUID
-	Category    string
 	Root        *uuid.UUID
+	Category    string
 	Kind        string
 	WakeChannel string
 }
@@ -261,8 +280,8 @@ func (q *Queries) WriteMatrixReadMarker(ctx context.Context, arg WriteMatrixRead
 	row := q.db.QueryRow(ctx, WriteMatrixReadMarker,
 		arg.Room,
 		arg.Event,
-		arg.Category,
 		arg.Root,
+		arg.Category,
 		arg.Kind,
 		arg.WakeChannel,
 	)

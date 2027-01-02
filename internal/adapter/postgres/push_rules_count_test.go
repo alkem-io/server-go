@@ -3,11 +3,19 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
@@ -150,39 +158,74 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 		require.Equal(t, [2]int64{4, 0}, count(room))
 		settings(func(*kind.PushSettings) {})
 	})
-	t.Run("an edit or reaction of a thread reply is in its thread, of a thread root in the main lane", func(t *testing.T) {
+	t.Run("an edit or reaction is in its target's thread for counts and receipts, a root's own in the main lane", func(t *testing.T) {
 		room := create(viewer, member)
-		event := func(name string, root, relation *uuid.UUID, payload string) uuid.UUID {
+		sent := func(sender uuid.UUID, name string, root, relation *uuid.UUID, payload string) uuid.UUID {
 			t.Helper()
 			at++
 			var id uuid.UUID
 			require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,reply_root_id,relation_id,relation_kind,payload)
  SELECT $1,$2,id,$3,$4,$5,CASE WHEN $5::uuid IS NOT NULL THEN name END,$6::jsonb || '{"refs":{"actors":[],"subjects":[]}}' FROM attribute_type
- WHERE namespace='native' AND kind='message' AND name=$7 RETURNING id`, room, at, admin, root, relation, payload, name).Scan(&id))
+ WHERE namespace='native' AND kind='message' AND name=$7 RETURNING id`, room, at, sender, root, relation, payload, name).Scan(&id))
 			return id
 		}
-		root := event("text", nil, nil, `{"body":"root"}`)
-		_, err := pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts) VALUES ($1,$2,'receipt','unthreaded',$3,$4)`,
-			room, viewer, root, at)
+		event := func(name string, root, relation *uuid.UUID, payload string) uuid.UUID {
+			t.Helper()
+			return sent(admin, name, root, relation, payload)
+		}
+		// Receipts go through the Matrix receipt route and its marker writer.
+		controls, kinds, err := store.MatrixReadMarks(viewerCtx)
 		require.NoError(t, err)
+		ids := matrixclient.MatrixIDs{Server: "test.invalid"}
+		handler := &matrixclient.StateHandler{Messages: &app.NativeMessageService{Controls: controls}, ReceiptKinds: kinds,
+			IDs: ids, Logger: zap.NewNop(), MaxRequestBytes: 1024}
+		router := chi.NewRouter()
+		matrixclient.Mount(router, matrixclient.RouteGroup{Authenticate: func(next http.Handler) http.Handler { return next },
+			Routes: handler.ReadMarkerRoutes})
+		receipt := func(target uuid.UUID, thread string) int {
+			t.Helper()
+			identity := app.MessageIdentity{DeviceID: "rules-device", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession}
+			requestCtx := matrixclient.WithSession(app.WithMessageIdentity(viewerCtx, identity),
+				matrixclient.Session{ActorID: viewer, DeviceID: identity.DeviceID, Authority: identity.Authority})
+			path := "/_matrix/client/v3/rooms/" + url.PathEscape(ids.Room(room)) + "/receipt/m.read/" + url.PathEscape(matrixclient.Event(target))
+			out := httptest.NewRecorder()
+			router.ServeHTTP(out, httptest.NewRequestWithContext(requestCtx, http.MethodPost, path, strings.NewReader(thread)))
+			return out.Code
+		}
+		root := event("text", nil, nil, `{"body":"root"}`)
+		require.Equal(t, http.StatusOK, receipt(root, `{}`))
 		reply := event("text", &root, nil, `{"body":"reply"}`)
-		event("replace", nil, &reply, `{"body":"reply, edited"}`)
-		reaction := event("reaction", nil, &reply, `{"key":"+1"}`)
-		event("reaction", nil, &root, `{"key":"+1"}`)
+		edit := event("replace", nil, &reply, `{"body":"reply, edited"}`)
+		event("reaction", nil, &reply, `{"key":"+1"}`)
+		last := event("reaction", nil, &edit, `{"key":"+1"}`) // two hops from the reply
+		own := event("reaction", nil, &root, `{"key":"+1"}`)
 		settings(func(s *kind.PushSettings) {
 			s.Enabled = map[string]bool{"override/.m.rule.suppress_edits": false}
 			s.Actions = map[string]json.RawMessage{"override/.m.rule.reaction": notify}
 		})
-		require.Equal(t, [2]int64{4, 0}, count(room))
-		threads, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[[2]uuid.UUID]unreadCount, error) {
-			return bound.readUnread(ctx, viewer, []uuid.UUID{room}, sqlc.NativeSyncUnreadParams{ByThread: true, CallTypes: app.MatrixCallTypes})
-		})
-		require.NoError(t, err)
-		require.Equal(t, int64(3), threads[[2]uuid.UUID{room, root}].Notifications, "the reply, its edit and its reaction")
-		_, err = pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts) VALUES ($1,$2,'receipt',$3,$4,$5)`,
-			room, viewer, "root:"+root.String(), reaction, at-1)
-		require.NoError(t, err)
+		require.Equal(t, [2]int64{5, 0}, count(room))
+		inRoot := func() int64 {
+			t.Helper()
+			threads, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[[2]uuid.UUID]unreadCount, error) {
+				return bound.readUnread(ctx, viewer, []uuid.UUID{room}, sqlc.NativeSyncUnreadParams{ByThread: true, CallTypes: app.MatrixCallTypes})
+			})
+			require.NoError(t, err)
+			return threads[[2]uuid.UUID{room, root}].Notifications
+		}
+		require.Equal(t, int64(4), inRoot(), "the reply, its edit and both reactions")
+		inThread := fmt.Sprintf(`{"thread_id":%q}`, matrixclient.Event(root))
+		require.Equal(t, http.StatusBadRequest, receipt(last, `{"thread_id":"main"}`), "an event of the thread is no main-timeline event")
+		require.Equal(t, http.StatusOK, receipt(last, inThread))
 		require.Equal(t, [2]int64{1, 0}, count(room), "the thread receipt clears the thread; the root's reaction stays unread")
+		require.Equal(t, http.StatusOK, receipt(own, inThread), "a receipt for the thread may name the root's own reaction")
+		require.Equal(t, http.StatusOK, receipt(own, `{"thread_id":"main"}`))
+		require.Equal(t, [2]int64{0, 0}, count(room))
+		mine := sent(viewer, "text", &root, nil, `{"body":"mine"}`)
+		require.Equal(t, http.StatusOK, receipt(mine, `{}`))
+		reaction := event("reaction", nil, &mine, `{"key":"+1"}`)
+		require.Equal(t, int64(1), inRoot(), "a parent the reader sent, before the room receipt, still places its reaction")
+		require.Equal(t, http.StatusOK, receipt(reaction, inThread))
+		require.Equal(t, [2]int64{0, 0}, count(room))
 		settings(func(*kind.PushSettings) {})
 	})
 	t.Run("a group of two matches the one-to-one rule", func(t *testing.T) {

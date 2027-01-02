@@ -8,24 +8,43 @@ WHERE namespace = 'native' AND kind = 'message' AND options->>'retry' = 'monoton
 -- it in place and sets tx again, so a sync position sees the move (S21); a write on the same or an older target leaves
 -- it. A concurrent write on the same key waits for the first, then moves the row only to a newer target. A written
 -- marker wakes its room's syncs, or its reader's for a private marker, as a new message row wakes them.
-WITH readable AS MATERIALIZED (
+WITH RECURSIVE readable AS MATERIALIZED (
  SELECT r.id
  FROM room r CROSS JOIN LATERAL public.authz_evaluate(
   ARRAY[ROW(r.id,'READ'::public.authz_privilege)::public.authz_demand],false) verdict
  WHERE r.id = sqlc.arg(room)::uuid AND verdict.allowed
-), target AS MATERIALIZED (
- SELECT m.id, m.origin_server_ts
+), event AS MATERIALIZED (
+ SELECT m.id, m.origin_server_ts, m.reply_root_id, m.relation_id, m.relation_kind
  FROM readable r JOIN message m ON m.scope_id = r.id
  JOIN attribute_type t ON t.id = m.kind_id
  WHERE m.id = sqlc.arg(event)::uuid AND m.owner_actor_id IS NULL
   AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
-  AND CASE
+), chain AS (
+ -- The event's thread by NativeSyncUnread's parent rule: an edit or a reaction follows its parents, at most three, to the
+ -- first thread root met. A receipt for a thread may also name its root or the root's own edits and reactions, where
+ -- the walk ends, though those count in the main timeline.
+ SELECT e.id AS reached, CASE WHEN e.relation_kind IN ('replace','reaction') THEN e.relation_id END AS target,
+        e.reply_root_id AS root, 0 AS hops
+ FROM event e
+ UNION ALL
+ SELECT m.id, CASE WHEN m.relation_kind IN ('replace','reaction') THEN m.relation_id END, m.reply_root_id, c.hops + 1
+ FROM chain c JOIN message m ON m.id = c.target -- in the event's room: a relation's target shares its scope (FK)
+ WHERE c.root IS NULL AND c.hops < 3
+), target AS MATERIALIZED (
+ SELECT e.id, e.origin_server_ts
+ FROM event e
+ CROSS JOIN LATERAL (
+  SELECT bool_or(c.root IS NOT NULL) AS threaded,
+         bool_or(c.root = sqlc.narg(root)::uuid OR c.reached = sqlc.narg(root)::uuid AND c.target IS NULL) AS in_root
+  FROM chain c
+ ) thread
+ WHERE CASE
    WHEN sqlc.arg(category)::text = 'unthreaded' THEN true
-   WHEN sqlc.arg(category)::text = 'main' THEN m.reply_root_id IS NULL
-   ELSE (m.id = sqlc.narg(root)::uuid OR m.reply_root_id = sqlc.narg(root)::uuid)
+   WHEN sqlc.arg(category)::text = 'main' THEN NOT thread.threaded
+   ELSE thread.in_root
     AND EXISTS (
      SELECT FROM message root JOIN attribute_type rt ON rt.id = root.kind_id
-     WHERE root.id = sqlc.narg(root)::uuid AND root.scope_id = r.id
+     WHERE root.id = sqlc.narg(root)::uuid AND root.scope_id = sqlc.arg(room)::uuid
       AND root.owner_actor_id IS NULL AND root.reply_root_id IS NULL
       AND COALESCE(root.relation_kind,'reply') = 'reply'
       AND rt.namespace = 'native' AND rt.name IN ('text','media')
