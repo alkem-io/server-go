@@ -243,6 +243,34 @@ func TestCoreCrossSpacePostTransferOverHTTP(t *testing.T) {
 	formRequest := f.graphql(t, ctx, f.admin, transferPost, map[string]any{"id": form, "space": destination})
 	require.Contains(t, formRequest.Body.String(), "FORM_TRANSFER_NOT_ALLOWED")
 	assertParent(t, form, f.space)
+	t.Run("form board cannot transfer with or without answers", func(t *testing.T) {
+		question := uuid.New()
+		board, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Private board", map[string]any{
+			"board_framing": "form",
+			"response_defaults": map[string]any{"questions": []any{map[string]any{
+				"id": question, "prompt": "Synthetic question", "type": "short_text", "required": true,
+			}}},
+			"response_policy": map[string]any{"read": "admins", "who": "members", "accept_new": true},
+		}, nil))
+		require.Empty(t, codes)
+		refuseBoard := func() {
+			t.Helper()
+			result := f.graphql(t, ctx, f.admin, transferPost, map[string]any{"id": board, "space": destination})
+			require.Contains(t, result.Body.String(), "FORM_TRANSFER_NOT_ALLOWED")
+			assertParent(t, board, f.space)
+		}
+		refuseBoard()
+
+		answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "admins"}, nil)
+		node := answer["nodes"].([]any)[0].(map[string]any)
+		delete(node, "profile")
+		node["attributes"] = []any{map[string]any{"type": "core.form_answers",
+			"value": []any{map[string]any{"questionID": question, "text": "Synthetic answer"}}}}
+		response, codes := postControlsCreate(t, f, f.member, board, answer)
+		require.Empty(t, codes)
+		refuseBoard()
+		assertParent(t, response, board)
+	})
 	refuse(t, f.officePost, f.space, "OFFICE_DOCUMENTS_NOT_ALLOWED")
 	officeResponses := seedDocumentPost(t, f, f.space, `{"allowed_document_types":["office_text"]}`)
 	refuse(t, officeResponses, f.space, "OFFICE_DOCUMENTS_NOT_ALLOWED")

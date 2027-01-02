@@ -325,9 +325,6 @@ func (c *spaceSelectionCollector) collectFields(fields *[]string, facets *app.Fa
 		}
 		*fields = appendSelectionField(*fields, field.Name)
 		selection.ReferencePaths = referencePaths(operation, selection.ReferencePaths, field)
-		if c.collectActorField(fields, facets, field) {
-			continue
-		}
 		switch field.Name {
 		case "about":
 			*facets = append(*facets, aboutFacetFilters(operation, field.Selections)...)
@@ -356,6 +353,8 @@ func (c *spaceSelectionCollector) collectFields(fields *[]string, facets *app.Fa
 		case "body", "scope", "parentPost", "space", "stages", "currentStage", "stage", "defaultTemplate":
 			c.noteClassificationBody(field)
 			c.collect(fields, facets, nestedNodeReads[field.Name], field.Selections)
+		default:
+			c.collectActorField(fields, facets, field)
 		}
 	}
 }
@@ -394,13 +393,12 @@ func (c *spaceSelectionCollector) noteClassificationBody(field graphql.Collected
 // collectCan puts a row's can capabilities in the page's can list; an actor face's (a lead's, a host's) go to the
 // face's own fields, which answer its can rules by name (subtree.sql type_rule, Actor context).
 
-func (c *spaceSelectionCollector) collectActorField(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) bool {
+func (c *spaceSelectionCollector) collectActorField(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) {
 	if (field.Definition == nil || field.Definition.Type.Name() != "Actor") && !slices.Contains(actorCarriers, field.Name) {
-		return false
+		return
 	}
 	c.collect(&c.selection.ActorFields, &c.selection.ActorFacets, actorTypes, c.actorReferences(fields, facets, field)...)
 	selectOwnerAccount(c.operation, field.Name, c.selection, field.Selections)
-	return true
 }
 
 func (c *spaceSelectionCollector) collectCurated(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) {

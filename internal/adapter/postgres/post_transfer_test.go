@@ -39,7 +39,7 @@ func TestPostTransferStatementsReadByKey(t *testing.T) {
 	require.Len(t, state, 1)
 	require.NoError(t, view.Commit(actor))
 	q := sqlc.New(pool)
-	gate, err := q.PostTransferChecks(ctx, sqlc.PostTransferChecksParams{Post: post, Destination: scope})
+	gate, err := q.PostTransferChecks(ctx, sqlc.PostTransferChecksParams{Post: post, Destination: scope, Kind: sqlc.AuthzEntityKindText})
 	require.NoError(t, err)
 	require.True(t, gate.Eligible)
 	require.False(t, gate.Entitled)

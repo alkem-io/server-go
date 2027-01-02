@@ -230,7 +230,7 @@ Post status is `draft`, `published` or `archived`, moved by `setPostStatus(id, e
 | Mutation | Effect |
 |---|---|
 | `updatePost` | Profile, tags, settings, content, response policy and defaults, comments switch |
-| `movePost(id, parent, stage)` | Move to another stage or parent inside the post's own container. A top-level post moved to another space is a transfer: it needs `TRANSFER_RESOURCE_OFFER` and `TRANSFER_RESOURCE_ACCEPT` on the platform and `READ` on both spaces, and a form cannot be transferred (`internal/app/post_write.go`) |
+| `movePost(id, parent, stage)` | Move to another stage or parent inside the post's own container. A top-level post moved to another space is a transfer: it needs `TRANSFER_RESOURCE_OFFER` and `TRANSFER_RESOURCE_ACCEPT` on the platform and `READ` on both spaces, and forms, including form-framed boards, cannot be transferred (`internal/app/post_write.go`) |
 | `reorderPosts` | Manual order within a parent |
 | `deletePost` | Retire the post and everything under it (see Deletion) |
 | `setEvent` | Edit an event's schedule |
@@ -460,4 +460,5 @@ List fields use Relay-style connections: `edges { node, cursor }`, `pageInfo { h
   | `Post.responses` | 3 | 100 |
 - A cursor is opaque. A `subtree`, `walk` or `spaces` cursor is bound to the whole request and to the requesting and effective actors; a post-list cursor to its filter. A cursor reused with different arguments, or for `subtree`, `walk` and `spaces` by another actor, is invalid.
 - Pages are never short for authorization reasons: rows the caller may not see are skipped before the page is cut. If a `subtree`, `walk` or `spaces` read would end before it can fill a page within its visit budget, the read is refused as unavailable rather than returning a partial page.
-- `Post.responses` is itself a connection, with filters for stage, lane and the caller's own responses and an `order` of `MANUAL`, `NEWEST`, `OLDEST` or `MOST_ACTIVE`.
+- `Post.responses` is a connection with filters for stage, lane and the caller's own responses and an `order` of `MANUAL`, `NEWEST`, `OLDEST` or `MOST_ACTIVE`. Omit `first` or pass null to receive up to three responses. Both response channels reject `first: 0` because a page with no edge cannot supply a continuation cursor.
+- Ordinary replies and private submissions have separate placement orders. Adding a private answer does not change the order assigned to an ordinary reply or a reply moved into the form.

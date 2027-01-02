@@ -13,7 +13,6 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/domain/entity"
-	"github.com/alkem-io/server-go/internal/kind"
 )
 
 type PostPlacementRow struct {
@@ -352,11 +351,12 @@ func admitPostTransfer(ctx context.Context, tx Transaction, state *PostWriteStat
 	if state.Authoring || state.ParentType == "post" || target.AuthoringScope != nil {
 		return nil, ErrPostTransferIneligible
 	}
-	eligible, entitled, err := tx.Posts().TransferChecks(ctx, state.ID, destination)
+	transferKind := postCreationGate(state.Kind, state.BoardFraming)
+	eligible, entitled, err := tx.Posts().TransferChecks(ctx, state.ID, destination, transferKind)
 	switch {
 	case err != nil:
 		return nil, err
-	case !eligible && kind.PostContentProjection(state.Kind) == kind.ContentForm:
+	case !eligible && transferKind == "form":
 		return nil, ErrPostFormTransfer
 	case !eligible:
 		return nil, ErrPostTransferIneligible

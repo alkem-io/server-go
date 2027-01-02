@@ -215,8 +215,8 @@ func (r *postWriteRepository) Move(ctx context.Context, id, parent uuid.UUID, st
 	return app.EntitySubtreesChanged(ctx, r.t, id)
 }
 
-func (r *postWriteRepository) TransferChecks(ctx context.Context, post, destination uuid.UUID) (bool, bool, error) {
-	row, err := r.t.q.PostTransferChecks(ctx, sqlc.PostTransferChecksParams{Post: post, Destination: destination})
+func (r *postWriteRepository) TransferChecks(ctx context.Context, post, destination uuid.UUID, kind app.AuthorizationEntityKind) (bool, bool, error) {
+	row, err := r.t.q.PostTransferChecks(ctx, sqlc.PostTransferChecksParams{Post: post, Destination: destination, Kind: sqlc.AuthzEntityKind(kind)})
 	return row.Eligible, row.Entitled, mapErr(err)
 }
 

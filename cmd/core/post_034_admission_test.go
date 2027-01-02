@@ -98,6 +98,23 @@ func TestPost034FormAndOrdinaryCapacityOverHTTP(t *testing.T) {
 				postControlsBlueprint("text", "Another ordinary reply", map[string]any{}, nil))
 			require.Equal(t, []string{"FORBIDDEN"}, codes)
 
+			const ordinaryOrder = `query($id:UUID!){post(id:$id){responses(channel:ORDINARY){edges{node{id sortOrder}}}}}`
+			var visible struct {
+				Post struct {
+					Responses struct {
+						Edges []struct {
+							Node struct {
+								ID        uuid.UUID
+								SortOrder int
+							}
+						}
+					}
+				}
+			}
+			require.Empty(t, f.call(t, f.member, ordinaryOrder, map[string]any{"id": form}, &visible))
+			require.Len(t, visible.Post.Responses.Edges, 1)
+			firstReply := visible.Post.Responses.Edges[0].Node
+			require.Equal(t, -1, firstReply.SortOrder)
 			var ordinary, answers, stagedAnswers int
 			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT
  count(*) FILTER (WHERE p.content_kind='text'),
@@ -113,6 +130,21 @@ func TestPost034FormAndOrdinaryCapacityOverHTTP(t *testing.T) {
  WHERE e.parent_id=$1 AND p.content_kind='text' AND pr.display_name='Ordinary reply' AND pr.description='Revised reply introduction'
  ) AND (SELECT response_defaults->>'description'='Private form introduction' FROM post WHERE id=$1)`, form).Scan(&separateDefaults))
 			require.True(t, separateDefaults)
+			if tc.kind == "form" && !tc.replyFirst {
+				target, codes := postControlsCreate(t, f, f.admin, f.space,
+					postControlsBlueprint("form", "Move target with a private answer", data, nil))
+				require.Empty(t, codes)
+				answer, codes := postControlsCreate(t, f, f.member, target, submission)
+				require.Empty(t, codes)
+				_, err := f.pool.Exec(t.Context(), `UPDATE post SET sort_order=17 WHERE id=$1`, answer)
+				require.NoError(t, err)
+				var moved json.RawMessage
+				require.Empty(t, f.call(t, f.admin, transferPost, map[string]any{"id": firstReply.ID, "space": target}, &moved))
+				require.Empty(t, f.call(t, f.member, ordinaryOrder, map[string]any{"id": target}, &visible))
+				require.Len(t, visible.Post.Responses.Edges, 1)
+				require.Equal(t, firstReply.ID, visible.Post.Responses.Edges[0].Node.ID)
+				require.Zero(t, visible.Post.Responses.Edges[0].Node.SortOrder)
+			}
 		})
 	}
 }

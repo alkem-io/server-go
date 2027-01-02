@@ -59,7 +59,7 @@ type PostWriteRepository interface {
 	PostChildren(ctx context.Context, parent uuid.UUID) ([]PostPlacementRow, error)
 	SetPostOrder(ctx context.Context, ids []uuid.UUID) error
 	Move(ctx context.Context, id, parent uuid.UUID, stage, transferRoot *uuid.UUID, reparent bool) error
-	TransferChecks(ctx context.Context, post, destination uuid.UUID) (eligible, entitled bool, err error)
+	TransferChecks(ctx context.Context, post, destination uuid.UUID, kind AuthorizationEntityKind) (eligible, entitled bool, err error)
 	RetirementTree(ctx context.Context, ids ...uuid.UUID) ([]PostRetirementNode, error)
 	Tombstone(ctx context.Context, nodes []PostRetirementNode) error
 	Update(context.Context, uuid.UUID, UpdatePostInput) error

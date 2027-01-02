@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -278,14 +279,14 @@ func postSelections(ctx context.Context, fields []graphql.CollectedField) ([]app
 }
 
 func postSelectionArguments(args map[string]any) (app.PostSelection, error) {
-	selection := app.PostSelection{First: 3, Filter: app.PostFilter{Order: "MANUAL"}}
-	if value := args["first"]; value != nil {
-		parsed, err := graphql.UnmarshalInt(value)
-		if err != nil {
-			return selection, fmt.Errorf("responses first: %w: %w", domain.ErrInvalid, err)
-		}
-		selection.First = parsed
+	first, err := graphql.UnmarshalInt(cmp.Or(args["first"], 3))
+	if err != nil {
+		return app.PostSelection{}, fmt.Errorf("responses first: %w: %w", domain.ErrInvalid, err)
 	}
+	if first <= 0 {
+		return app.PostSelection{}, domain.ErrInvalid
+	}
+	selection := app.PostSelection{First: first, Filter: app.PostFilter{Order: "MANUAL"}}
 	if value := args["after"]; value != nil {
 		parsed, err := graphql.UnmarshalString(value)
 		if err != nil {

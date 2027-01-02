@@ -85,8 +85,8 @@ func (r *postCreationRepository) Plan(ctx context.Context, parent uuid.UUID, mod
 	return plan, mapErr(err)
 }
 
-func (r *postCreationRepository) FirstOrder(ctx context.Context, parent uuid.UUID, stage *uuid.UUID) (int32, error) {
-	order, err := r.t.q.LatestPostOrder(ctx, sqlc.LatestPostOrderParams{Parent: parent, Stage: stage})
+func (r *postCreationRepository) FirstOrder(ctx context.Context, parent uuid.UUID, stage *uuid.UUID, submission bool) (int32, error) {
+	order, err := r.t.q.LatestPostOrder(ctx, sqlc.LatestPostOrderParams{Parent: parent, Stage: stage, Submission: submission})
 	return order, mapErr(err)
 }
 

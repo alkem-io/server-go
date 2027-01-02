@@ -87,7 +87,6 @@ func TestCorePost34SeparatesBoardCardsAndSubmissions(t *testing.T) {
 	}{
 		{map[string]any{"id": board}, 3},
 		{map[string]any{"id": board, "first": nil}, 3},
-		{map[string]any{"id": board, "first": 0}, 0},
 		{map[string]any{"id": board, "first": 4}, 4},
 		{map[string]any{"id": board, "first": 6}, 6},
 	} {
@@ -111,6 +110,11 @@ func TestCorePost34SeparatesBoardCardsAndSubmissions(t *testing.T) {
 		require.Equal(t, 1, got.Answers.TotalCount)
 		require.Len(t, got.Answers.Edges, 1)
 		require.Equal(t, submitted, got.Answers.Edges[0].Node.ID)
+	}
+	for _, channel := range []string{"ORDINARY", "SUBMISSIONS"} {
+		var rejected json.RawMessage
+		document := `query($id:UUID!){post(id:$id){responses(first:0,channel:` + channel + `){totalCount}}}`
+		require.Equal(t, []string{"VALIDATION"}, f.call(t, f.member, document, map[string]any{"id": board}, &rejected), channel)
 	}
 	first := read(query, f.member, map[string]any{"id": board})
 	vars := map[string]any{"id": board, "after": first.Responses.PageInfo.EndCursor}

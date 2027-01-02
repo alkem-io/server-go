@@ -132,7 +132,7 @@ type PostCreationRepository interface {
 	Plan(ctx context.Context, parent uuid.UUID, mode CopyMode, gate VerifiedOperation, blueprint json.RawMessage) (CopyPlan, error)
 	CountActorResponses(context.Context, uuid.UUID, uuid.UUID, bool) (int64, error)
 	Kind(context.Context, AuthorizationEntityKind) (PostCreationKind, error)
-	FirstOrder(ctx context.Context, parent uuid.UUID, stage *uuid.UUID) (int32, error)
+	FirstOrder(ctx context.Context, parent uuid.UUID, stage *uuid.UUID, submission bool) (int32, error)
 	ReaderAudience(ctx context.Context, id uuid.UUID, audience string) error
 	Link(ctx context.Context, owner uuid.UUID, link PostBlueprintLink, file *uuid.UUID) error
 	LinkRole(context.Context, string) (uuid.UUID, error)
@@ -356,7 +356,7 @@ func placeCreatedPost(ctx context.Context, tx Transaction, in CreatePostInput, p
 	if embedded != nil {
 		return stage, embedded.Author, embedded.Body.SortOrder, nil
 	}
-	first, err := tx.PostCreation().FirstOrder(ctx, in.Parent, stage)
+	first, err := tx.PostCreation().FirstOrder(ctx, in.Parent, stage, postKind == "form_response")
 	return stage, VerdictActor(ctx), first - 1, err
 }
 

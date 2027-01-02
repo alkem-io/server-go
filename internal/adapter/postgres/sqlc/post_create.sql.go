@@ -130,15 +130,17 @@ const LatestPostOrder = `-- name: LatestPostOrder :one
 SELECT COALESCE(min(p.sort_order),0)::integer AS minimum
 FROM post p JOIN entity e ON e.id=p.id
 WHERE e.parent_id=$1::uuid AND p.stage_id IS NOT DISTINCT FROM $2::uuid
+ AND (p.content_kind='form_response')=$3::boolean
 `
 
 type LatestPostOrderParams struct {
-	Parent uuid.UUID
-	Stage  *uuid.UUID
+	Parent     uuid.UUID
+	Stage      *uuid.UUID
+	Submission bool
 }
 
 func (q *Queries) LatestPostOrder(ctx context.Context, arg LatestPostOrderParams) (int32, error) {
-	row := q.db.QueryRow(ctx, LatestPostOrder, arg.Parent, arg.Stage)
+	row := q.db.QueryRow(ctx, LatestPostOrder, arg.Parent, arg.Stage, arg.Submission)
 	var minimum int32
 	err := row.Scan(&minimum)
 	return minimum, err

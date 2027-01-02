@@ -104,14 +104,15 @@ WHERE id=sqlc.arg(id)::uuid AND parent_id<>sqlc.arg(parent)::uuid;
 -- name: MovePostPlacement :exec
 UPDATE post SET stage_id=sqlc.narg(stage)::uuid,
  sort_order=COALESCE((SELECT max(p.sort_order)+1 FROM post p JOIN entity e ON e.id=p.id
-   WHERE e.parent_id=sqlc.arg(parent)::uuid AND p.stage_id IS NOT DISTINCT FROM sqlc.narg(stage)::uuid),0),
+   WHERE e.parent_id=sqlc.arg(parent)::uuid AND p.stage_id IS NOT DISTINCT FROM sqlc.narg(stage)::uuid
+     AND p.content_kind<>'form_response'),0),
  updated_at=now() WHERE id=sqlc.arg(id)::uuid;
 
 -- name: PostTransferChecks :one
 -- A transfer between spaces uses the declared post kind and every document type the subtree can introduce.
 WITH eligibility AS MATERIALIZED (
  SELECT COALESCE((k.options->>'cross_space_transfer')::boolean,false) AS eligible,p.response_policy,p.allowed_response_types
- FROM post p CROSS JOIN LATERAL (SELECT options FROM post_kind WHERE kind=p.content_kind OFFSET 0) k
+ FROM post p CROSS JOIN LATERAL (SELECT options FROM post_kind WHERE kind=sqlc.arg(kind)::authz_entity_kind OFFSET 0) k
  WHERE p.id=sqlc.arg(post)::uuid
 ), subtree AS MATERIALIZED (
  SELECT array_agg(t.id) FILTER (WHERE t.entity_type='document') AS documents,

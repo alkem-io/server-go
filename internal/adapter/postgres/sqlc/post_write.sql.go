@@ -187,7 +187,8 @@ func (q *Queries) MovePostParent(ctx context.Context, arg MovePostParentParams) 
 const MovePostPlacement = `-- name: MovePostPlacement :exec
 UPDATE post SET stage_id=$1::uuid,
  sort_order=COALESCE((SELECT max(p.sort_order)+1 FROM post p JOIN entity e ON e.id=p.id
-   WHERE e.parent_id=$2::uuid AND p.stage_id IS NOT DISTINCT FROM $1::uuid),0),
+   WHERE e.parent_id=$2::uuid AND p.stage_id IS NOT DISTINCT FROM $1::uuid
+     AND p.content_kind<>'form_response'),0),
  updated_at=now() WHERE id=$3::uuid
 `
 
@@ -370,12 +371,12 @@ func (q *Queries) PostStatusTransition(ctx context.Context, arg PostStatusTransi
 const PostTransferChecks = `-- name: PostTransferChecks :one
 WITH eligibility AS MATERIALIZED (
  SELECT COALESCE((k.options->>'cross_space_transfer')::boolean,false) AS eligible,p.response_policy,p.allowed_response_types
- FROM post p CROSS JOIN LATERAL (SELECT options FROM post_kind WHERE kind=p.content_kind OFFSET 0) k
- WHERE p.id=$2::uuid
+ FROM post p CROSS JOIN LATERAL (SELECT options FROM post_kind WHERE kind=$2::authz_entity_kind OFFSET 0) k
+ WHERE p.id=$3::uuid
 ), subtree AS MATERIALIZED (
  SELECT array_agg(t.id) FILTER (WHERE t.entity_type='document') AS documents,
         array_agg(t.id) FILTER (WHERE t.entity_type='post' AND t.depth>0) AS posts
- FROM entity_subtree($2::uuid) t(id,entity_type,depth)
+ FROM entity_subtree($3::uuid) t(id,entity_type,depth)
  WHERE (SELECT eligible FROM eligibility)
 ), policy AS MATERIALIZED (
  SELECT COALESCE(response_policy->'ordinary',response_policy) AS options,allowed_response_types FROM eligibility WHERE eligible
@@ -413,6 +414,7 @@ FROM eligibility CROSS JOIN requirements
 
 type PostTransferChecksParams struct {
 	Destination uuid.UUID
+	Kind        AuthzEntityKind
 	Post        uuid.UUID
 }
 
@@ -423,7 +425,7 @@ type PostTransferChecksRow struct {
 
 // A transfer between spaces uses the declared post kind and every document type the subtree can introduce.
 func (q *Queries) PostTransferChecks(ctx context.Context, arg PostTransferChecksParams) (PostTransferChecksRow, error) {
-	row := q.db.QueryRow(ctx, PostTransferChecks, arg.Destination, arg.Post)
+	row := q.db.QueryRow(ctx, PostTransferChecks, arg.Destination, arg.Kind, arg.Post)
 	var i PostTransferChecksRow
 	err := row.Scan(&i.Eligible, &i.Entitled)
 	return i, err

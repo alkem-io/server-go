@@ -64,8 +64,12 @@ func TestABoardTaskReachedAsChildAndParentAnswersOneFace(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),NULL,'Overlap',
  '{"parent_rights_policy":"closed","visibility":"active"}',(SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),$1)`,
 		owner).Scan(&space))
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind) VALUES(
- create_entity_with_profile('post',$1,NULL,'Overlap board',p_created_by=>$2),'task_board','task') RETURNING id`, space, owner).Scan(&board))
+	require.NoError(t, f.pool.QueryRow(ctx, `WITH board AS (
+ INSERT INTO post(id,content_kind,allowed_response_types) VALUES(
+  create_entity_with_profile('post',$1,NULL,'Overlap board',p_created_by=>$2),'task_board',ARRAY['task']) RETURNING id
+ )
+ INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ SELECT id,'post','board_framing',ROW('string',NULL,NULL,'text')::authz_scalar FROM board RETURNING entity_id`, space, owner).Scan(&board))
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) VALUES(
  create_entity_with_profile('post',$1,NULL,'Overlap task',p_created_by=>$2),'task') RETURNING id`, board, owner).Scan(&task))
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role) SELECT

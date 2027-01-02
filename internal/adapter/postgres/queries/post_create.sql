@@ -46,7 +46,8 @@ WHERE kind=sqlc.arg(kind)::authz_entity_kind;
 -- name: LatestPostOrder :one
 SELECT COALESCE(min(p.sort_order),0)::integer AS minimum
 FROM post p JOIN entity e ON e.id=p.id
-WHERE e.parent_id=sqlc.arg(parent)::uuid AND p.stage_id IS NOT DISTINCT FROM sqlc.narg(stage)::uuid;
+WHERE e.parent_id=sqlc.arg(parent)::uuid AND p.stage_id IS NOT DISTINCT FROM sqlc.narg(stage)::uuid
+ AND (p.content_kind='form_response')=sqlc.arg(submission)::boolean;
 
 -- name: PostResponseReaderFact :exec
 INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
