@@ -245,6 +245,57 @@ func TestNotificationInboxReadsEachPurposeOnce(t *testing.T) {
 	}
 }
 
+// A page round ends its rows at the listed row the page still needs: the candidates after it are not sent, and a round
+// that finds fewer listed rows than it needs sends its whole span, so the caller's scan position still moves past
+// every candidate it read.
+func TestNotificationInboxSendsRowsOnlyUpToTheNeededListedRow(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	viewer := createTestUser(t, ctx, pool, "inbox-cut", "inbox-cut@example.test")
+	other := createTestUser(t, ctx, pool, "inbox-cut-other", "inbox-cut-other@example.test")
+	var readable, hidden uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'inbox-cut','Inbox cut',$1,$2,$3)`,
+		activityFacts, viewer.AccountID, viewer.UserID).Scan(&readable))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'inbox-cut-other','Inbox cut other',$1,$2,$3)`,
+		activityFacts, other.AccountID, other.UserID).Scan(&hidden))
+	// row n=1 is the newest; rows 2 and 3 name a space the viewer may not read
+	_, err := pool.Exec(ctx, `INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,created_at)
+	SELECT uuidv7(),$1::uuid,n,t.id,jsonb_build_object('refs',jsonb_build_object('spaces',ARRAY[CASE WHEN n IN (2,3) THEN $3::uuid ELSE $2::uuid END])),
+	 now()-n*interval '1 minute'
+	FROM generate_series(1,60) n JOIN attribute_type t ON t.namespace='core' AND t.kind='notification' AND t.name='mention'`,
+		viewer.UserID, readable, hidden)
+	require.NoError(t, err)
+	tx := activityViewerTx(t, pool, viewer.UserID, "auto")
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := sqlc.New(tx)
+	read := func(span, need *int32) []sqlc.NotificationInboxRow {
+		rows, err := q.NotificationInbox(ctx, sqlc.NotificationInboxParams{
+			Recipient: viewer.UserID, InboxDays: 90, InboxCap: 100, ContactSource: "contact.message.v1", Privilege: "READ", Span: span, PageLimit: need})
+		require.NoError(t, err)
+		return rows
+	}
+	listed := func(rows []sqlc.NotificationInboxRow) (n int) {
+		for _, row := range rows {
+			if row.Listed {
+				n++
+			}
+		}
+		return n
+	}
+	// the fifth listed row is row 7 (rows 2 and 3 are not listed): rows 1 to 7 are sent of a span of 42
+	rows := read(new(int32(42)), new(int32(5)))
+	require.Len(t, rows, 7)
+	require.Equal(t, 5, listed(rows))
+	require.True(t, rows[len(rows)-1].Listed, "the last row sent is the last listed row the page needs")
+	// fewer listed rows than needed: the whole span, so the caller's scan position passes every candidate it read
+	rows = read(new(int32(42)), new(int32(100)))
+	require.Len(t, rows, 42)
+	require.Equal(t, 40, listed(rows))
+	// an unpaged read is every kept row
+	require.Len(t, read(nil, nil), 60)
+}
+
 type cardMessagePlan struct {
 	pgx.Tx
 	plan planNode

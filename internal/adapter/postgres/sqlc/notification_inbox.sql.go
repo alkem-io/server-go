@@ -143,6 +143,9 @@ LEFT JOIN LATERAL (
       AND m.owner_actor_id IS NULL AND m.payload ? 'body' AND NOT message_redacted(m.id)
     OFFSET 0
 ) msg ON true
+WHERE $2::int IS NULL OR (n.created_at,n.id)>=COALESCE(
+    (SELECT (last_listed.created_at,last_listed.id) FROM page last_listed WHERE last_listed.listed AND last_listed.position=$2::int),
+    (n.created_at,n.id))
 ORDER BY n.created_at DESC,n.id DESC
 `
 
@@ -184,6 +187,7 @@ type NotificationInboxRow struct {
 // One span of the inbox: the first span rows the retention cap keeps after the cursor and the named filters keep, each
 // listed when the reader may read its sources. Only the span's rows are source-checked; the caller reads the next span
 // after its last row until the page is full. A NULL span is every kept row (unpaged reads).
+// a page stops at the row that holds its last needed listed row: rows after it are not sent
 func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxParams) ([]NotificationInboxRow, error) {
 	rows, err := q.db.Query(ctx, NotificationInbox,
 		arg.WithPayload,

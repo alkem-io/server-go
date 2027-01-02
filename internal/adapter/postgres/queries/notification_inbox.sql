@@ -104,6 +104,10 @@ LEFT JOIN LATERAL (
       AND m.owner_actor_id IS NULL AND m.payload ? 'body' AND NOT message_redacted(m.id)
     OFFSET 0
 ) msg ON true
+-- a page stops at the row that holds its last needed listed row: rows after it are not sent
+WHERE sqlc.narg(page_limit)::int IS NULL OR (n.created_at,n.id)>=COALESCE(
+    (SELECT (last_listed.created_at,last_listed.id) FROM page last_listed WHERE last_listed.listed AND last_listed.position=sqlc.narg(page_limit)::int),
+    (n.created_at,n.id))
 ORDER BY n.created_at DESC,n.id DESC;
 
 -- name: MarkNotificationInbox :execrows
