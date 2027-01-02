@@ -93,9 +93,10 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 		}
 	}
 	// Prime enum-to-text conversions even for labels the visitor won't receive.
+	// Start ICU for the contributor name order: otherwise each backend's first post-face request pays ~24 ms for it.
 	if _, err := tx.Exec(ctx, `SELECT enum_range(NULL::public.authz_privilege)::text[],
- enum_range(NULL::public.authz_relation)::text[]`); err != nil {
-		return fmt.Errorf("prime authorization labels: %w", err)
+ enum_range(NULL::public.authz_relation)::text[],'a'<'b' COLLATE public.alkemio_name_primary`); err != nil {
+		return fmt.Errorf("prime authorization labels and name collation: %w", err)
 	}
 	// Plan the nested authorization SQL and initialize the native rule program
 	// once per connection. No account or actor settings projection is requested.

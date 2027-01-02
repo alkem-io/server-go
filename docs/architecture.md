@@ -176,7 +176,10 @@ where a kind behaves differently, a Go handler registered under its name in
 Connections are configured in `internal/config/config.go`: JIT is off, plans are generic
 (`plan_cache_mode=force_generic_plan`), and `DB_TRANSACTION_TIMEOUT` is a required setting
 that PostgreSQL enforces on every transaction (`transaction_timeout`). Core refuses to start
-when the server does not apply these settings (`cmd/core/boot.go`).
+when the server does not apply these settings (`cmd/core/boot.go`). Each new connection is
+prepared before it serves requests: Core plans the hot read statements and starts ICU for the
+collation that orders post contributors by name, so no request pays those first uses
+(`internal/adapter/postgres/scope/authorization.go`).
 
 In the Alkemio database Core uses `LISTEN`/`NOTIFY` on one declared channel, `native_stream`
 (`internal/adapter/postgres/scope/listen.go`). A notification names a room or an actor, and

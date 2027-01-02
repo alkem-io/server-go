@@ -323,3 +323,45 @@ func TestPrepareConnectionPlansHotStatementsWithoutExecuting(t *testing.T) {
 	require.Equal(t, int32(1), pages.runs.Load(), "the request ran the page statement")
 	require.Equal(t, [2]int64{before["ReadSubtreePage"][0] + 1, 0}, after["ReadSubtreePage"], "on the prepared statement and its generic plan")
 }
+
+// A post face orders contributors by name under the ICU collation public.alkemio_name_primary. A backend starts ICU on
+// its first use of it, so Core's connection starts it before serving: a prepared connection's first contributor sort
+// touches no ICU library page, where an unprepared backend's does.
+func TestPrepareAuthorizationPoolStartsTheNameCollation(t *testing.T) {
+	base := testkit.RegistryDatabase(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const contributors = `SELECT array_agg(n ORDER BY p) FROM (SELECT n,row_number() OVER(PARTITION BY g ORDER BY l DESC,
+ n COLLATE public.alkemio_name_primary,i) AS p FROM (VALUES (1,false,'Zoe',1),(1,true,'bram',2),(1,false,'Anna',3)) v(g,l,n,i)) s`
+	icuPages := func(conn *pgx.Conn) int64 { // resident ICU library memory of the backend, from its own memory map
+		var kb int64
+		require.NoError(t, conn.QueryRow(ctx, `SELECT coalesce(sum(substring(m FROM 'Rss:\s+(\d+)')::bigint),0)
+ FROM regexp_split_to_table(pg_read_file('/proc/self/smaps'),E'\n(?=[0-9a-f]+-[0-9a-f]+ )') m
+ WHERE split_part(m,E'\n',1) ~ '/libicu'`).Scan(&kb))
+		return kb
+	}
+	unprepared, err := pgx.ConnectConfig(ctx, base.Config().ConnConfig.Copy())
+	require.NoError(t, err)
+	defer func() { _ = unprepared.Close(ctx) }()
+	before := icuPages(unprepared)
+	_, err = unprepared.Exec(ctx, contributors)
+	require.NoError(t, err)
+	require.Greater(t, icuPages(unprepared), before, "an unprepared backend starts ICU on its first contributor sort")
+	configuration := base.Config().Copy()
+	configuration.MinConns, configuration.MaxConns = 1, 1
+	types, err := base.Acquire(ctx)
+	require.NoError(t, err)
+	err = scope.PrepareAuthorizationPool(ctx, types.Conn(), configuration)
+	types.Release()
+	require.NoError(t, err)
+	pool, err := pgxpool.NewWithConfig(ctx, configuration)
+	require.NoError(t, err)
+	defer pool.Close()
+	conn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer conn.Release()
+	before = icuPages(conn.Conn())
+	_, err = conn.Exec(ctx, contributors)
+	require.NoError(t, err)
+	require.LessOrEqual(t, icuPages(conn.Conn()), before, "the prepared connection started ICU before its first request")
+}
