@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"context"
 	"testing"
 
 	"github.com/google/uuid"
@@ -9,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
-	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
@@ -17,8 +15,7 @@ import (
 // The list round statements this change rewrote run here once each, through the store methods that run them, against a
 // space with a subspace, three members, three open requests and six files, so the package-wide plan guard audits their
 // actual and their forced generic plans: the HTTP list tests that reach them run in another package, where the guard
-// does not. DirectCandidates runs through its sqlc statement, not DirectScan: the store method also reads
-// RoleGrantPrivileges, a develop statement this change does not touch, which the guard flags on its own. Not run: NotificationRecipientDecisions (the notification preview round). Each of its three candidate streams
+// does not. Not run: NotificationRecipientDecisions (the notification preview round). Each of its three candidate streams
 // (the named recipients, probed in id order; the holders of each role on each resource, one actor kind at a time through
 // credential_holders_typed; an audience's actors, one kind at a time through idx_entity_type_id) reads from the cursor
 // and stops after the span's eligible ids, and its verdicts are one hashed set. The guard still rejects three lines of
@@ -90,11 +87,8 @@ func TestListRoundStatementsRunUnderThePlanAudit(t *testing.T) {
 			return err
 		},
 		"DirectCandidates": func() error {
-			return store.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
-				_, err := bound.q.DirectCandidates(ctx, sqlc.DirectCandidatesParams{Resource: space, Role: role,
-					Allowed: []string{"GRANT"}, ActorKinds: store.registry.actorKinds, PageLimit: 501})
-				return err
-			})
+			_, _, err := store.DirectScan(app.MembershipListInput{Resource: space, Role: &role})(ctx, 501)
+			return err
 		},
 	} {
 		require.NoError(t, read(), name)

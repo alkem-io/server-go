@@ -149,11 +149,16 @@ ORDER BY o.unpromoted,o.display_name COLLATE "C",o.id;
 
 -- name: RoleGrantPrivileges :many
 -- The picker's gate: the grant privileges the role's declarations on the resource name, read even for an empty picker.
+-- The role name is matched against the enum's labels, so an unknown one finds none, and the declarations for the resource's
+-- type are read by key: the type-wide ones (no resource) and the ones naming the resource.
 SELECT DISTINCT d.grant_privilege::text AS grant_privilege
-FROM entity r CROSS JOIN LATERAL (SELECT d.grant_privilege FROM credential_allowed_role d
- WHERE d.resource_type=r.entity_type AND (d.resource_id IS NULL OR d.resource_id=r.id)
-  AND d.role::public.authz_relation=CASE WHEN pg_input_is_valid(sqlc.arg(role)::text,'public.authz_relation')
-   THEN sqlc.arg(role)::text::public.authz_relation END OFFSET 0) d
+FROM entity r CROSS JOIN LATERAL (
+ SELECT d.grant_privilege FROM credential_allowed_role d WHERE d.resource_type=r.entity_type AND d.resource_id IS NULL
+  AND d.role::public.authz_relation=(SELECT l FROM unnest(enum_range(NULL::public.authz_relation)) l WHERE l::text=sqlc.arg(role)::text)
+ UNION ALL
+ SELECT d.grant_privilege FROM credential_allowed_role d WHERE d.resource_type=r.entity_type AND d.resource_id=r.id
+  AND d.role::public.authz_relation=(SELECT l FROM unnest(enum_range(NULL::public.authz_relation)) l WHERE l::text=sqlc.arg(role)::text)
+ OFFSET 0) d
 WHERE r.id=sqlc.arg(resource)::uuid;
 
 -- name: DropUnreadableOrganizationNotices :exec
