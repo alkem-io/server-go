@@ -126,7 +126,7 @@ A post is the one recursive content node. A top-level post (called a callout in 
 | Column | Meaning |
 |---|---|
 | `content_kind` | What the post itself is |
-| `response_kind` | What kind of responses it accepts; null for none |
+| `allowed_response_types` | Ordered ordinary contribution choices. An empty list closes ordinary admission. |
 | `response_policy` | `who` (`members` or `admins`), `accept_new`, `comments_on_responses`, `max_per_contributor`, `allowed_document_types` |
 | `response_defaults` | Inline starting content for new responses |
 | `stage_id`, `sort_order` | Placement |
@@ -151,14 +151,43 @@ Kinds are rows of `post_kind` (`db/seed/types/post_kind.tsv`). `role` says wheth
 | `event` | content | Schedule columns | Calendar event; takes no stage |
 | `contributors` | content | Computed at read time | Blueprint holds display settings only |
 | `spaces` | content | Computed at read time | Blueprint holds display settings only |
-| `form` | content | Question set | Fixed response kind `form_response`; default of one response per contributor |
+| `form` | content | Question set | Private `form_response` submissions default to one per contributor. Ordinary contributions can be configured independently. |
 | `form_response` | response | `core.form_answers` section | Not templatable; has no comments room |
-| `task_board` | content | Its own stage set (columns) | Fixed response kind `task` |
+| `task_board` | content | Its own stage set (columns) and the authored framing | Native boards default to `task`. Portable board definitions can select `post` for text cards. |
 | `task` | response | Columns `due_at`, assignee labels | Only under a task board; always in a column |
 
 Kind-specific behaviour lives only in `internal/kind/`: each kind registers a `PostHandler` (`Validate`, `BeforeCreate`, `SideEffects`, `Export`, `Upgrade`, `Resolve`), and kinds without one use the default handler. The app layer looks the handler up by kind; a few creation rules (event placement, forms in knowledge bases, task columns, form submissions) still test the kind in `internal/app/content_create.go`. Kind metadata is also served to clients through `Config.postKinds`, including each kind's blueprint and settings schemas.
 
 A readable post's reaction totals are available separately from the reactor identities, which require platform `READ_USERS`. A poll names its voters under the same privilege, and only where its results show them: `results_detail` is `full` and `results_visibility` lets the reader see results.
+
+### Reading posts and contributions
+
+`Post.allowedResponseTypes` returns the ordered choices. `Post.responseKind` remains the
+legacy family projection. It returns `form_response` for a standalone form, the card family
+for a board, and null for a mixed family or an empty ordinary list. `spacePosts(responseKinds: ...)`
+matches any admitted family, including `form_response` for a form or form-framed board.
+Other filters intersect with this match.
+
+`Post.responses` and `Post.responseCount` accept an optional `channel` of `ORDINARY` or
+`SUBMISSIONS`. Omit it or pass null to select submissions for a standalone form and ordinary
+contributions for other posts, including form-framed boards. Each channel has its own authorized
+count and cursor. The default channel accepts its existing cursors. The connection defaults to
+three results when `first` is omitted or null. Use explicit page sizes for larger previews and
+continue with `pageInfo.endCursor`.
+
+Select `TaskBoardContent.tasks` to read every authorized card in ascending `sortOrder`, then ID.
+The card's `stage.id` identifies its column. Select `framingKind` and `framing` for the board's
+introductory content through the existing typed union. Text has a null payload. A document needs
+its own READ before its payload is returned. The board's form submissions are available through
+the submissions channel. `myTasks` continues to list assigned open native tasks by due date.
+
+With **Follow space visibility**, a reader with READ on a Contributors post in a public
+space can see each contributor whose actor profile admits READ_META. Counts include those
+same actors. With **Members only**, a signed-out visitor, guest or signed-in nonmember
+sees zero member users and no member-user cards. Organizations and virtual contributors
+remain visible and contribute to their respective counts when their actor profile admits
+READ_META. Members can also see admitted member users and their count. Poll voter and
+reaction identities require `READ_USERS` under their existing rules.
 
 ### Creating a post
 
@@ -173,7 +202,20 @@ Which privilege is needed on the parent is declared per child kind in the post t
 | any kind | post (a response) | `CONTRIBUTE` |
 | any kind | forum category, template | `CREATE` |
 
-A parent the caller cannot read answers as not found; a readable parent without the privilege answers as forbidden. A response is also checked against its parent: the kind must equal the parent's `response_kind`, `accept_new` must not be false, `who: admins` additionally needs `UPDATE` on the parent, and the contributor's count must be below `max_per_contributor` (or the kind's default).
+A parent the caller cannot read answers as not found. A readable parent without the privilege
+answers as forbidden. An ordinary response must match a type and any document subtype restrictions
+admitted by the parent's policy. Creation also checks `accept_new`, `who: admins` (requires the
+parent's UPDATE), and the contributor's current count against `max_per_contributor` or the kind's
+default. A private form submission uses its own admission policy and count.
+
+Create a board with `data.content_kind: "task_board"` and the selected `data.board_framing` in the
+blueprint. A form-framed board uses the same CREATE gate and eligible space placement as a form.
+Set `data.allowed_response_types` to the ordered choices. Old singleton blueprint inputs still
+decode. On a reusable definition, `updatePost` accepts `content.board_framing` and
+`responsePolicy.allowed_response_types` when the corresponding field is supplied. Omitted
+fields retain their stored values. Live posts retain their selected framing and contribution types
+when editing the body or closing a channel. On a form, ordinary settings and inline defaults live
+in `response_policy.ordinary` and `response_defaults.ordinary`. The form fields retain their existing paths.
 
 Response creation checks the count and inserts in one statement. Concurrent statements can still both see unfilled capacity before either commits.
 
@@ -188,7 +230,7 @@ Post status is `draft`, `published` or `archived`, moved by `setPostStatus(id, e
 | Mutation | Effect |
 |---|---|
 | `updatePost` | Profile, tags, settings, content, response policy and defaults, comments switch |
-| `movePost(id, parent, stage)` | Move to another stage or parent inside the post's own container. A top-level post moved to another space is a transfer: it needs `TRANSFER_RESOURCE_OFFER` and `TRANSFER_RESOURCE_ACCEPT` on the platform and `READ` on both spaces, and a form cannot be transferred (`internal/app/post_write.go`) |
+| `movePost(id, parent, stage)` | Move to another stage or parent inside the post's own container. A top-level post moved to another space is a transfer: it needs `TRANSFER_RESOURCE_OFFER` and `TRANSFER_RESOURCE_ACCEPT` on the platform and `READ` on both spaces, and forms, including form-framed boards, cannot be transferred (`internal/app/post_write.go`) |
 | `reorderPosts` | Manual order within a parent |
 | `deletePost` | Retire the post and everything under it (see Deletion) |
 | `setEvent` | Edit an event's schedule |
@@ -267,7 +309,7 @@ Capture (`internal/app/template_capture.go`) reads the source in one `REPEATABLE
 
 Every use makes an independent copy; nothing links an instance back to its template except the `origin_template_id` and `origin_captured_at` history columns.
 
-Polls and Forms in a captured template or a Space made from it start open. Copies carry the definitions, mint fresh Form question IDs, and start with no votes or answers. The copy includes a starting whiteboard when the destination post admits whiteboard responses. An incompatible default stays on the source post.
+Copied polls start open. A copied standalone form or form-framed board opens private submissions. The ordinary admission list, enabled state, policy and defaults carry through from the definition. Template definitions refuse additions. Copies mint fresh form question IDs and start with no votes, cards or answers. The copy includes a starting whiteboard when the destination admits whiteboard responses. An incompatible default stays on the source post.
 
 | Use | Entry point | Requirements |
 |---|---|---|
@@ -418,4 +460,5 @@ List fields use Relay-style connections: `edges { node, cursor }`, `pageInfo { h
   | `Post.responses` | 3 | 100 |
 - A cursor is opaque. A `subtree`, `walk` or `spaces` cursor is bound to the whole request and to the requesting and effective actors; a post-list cursor to its filter. A cursor reused with different arguments, or for `subtree`, `walk` and `spaces` by another actor, is invalid.
 - Pages are never short for authorization reasons: rows the caller may not see are skipped before the page is cut. If a `subtree`, `walk` or `spaces` read would end before it can fill a page within its visit budget, the read is refused as unavailable rather than returning a partial page.
-- `Post.responses` is itself a connection, with filters for stage, lane and the caller's own responses and an `order` of `MANUAL`, `NEWEST`, `OLDEST` or `MOST_ACTIVE`.
+- `Post.responses` is a connection with filters for stage, lane and the caller's own responses and an `order` of `MANUAL`, `NEWEST`, `OLDEST` or `MOST_ACTIVE`. Omit `first` or pass null to receive up to three responses. Both response channels reject `first: 0` because a page with no edge cannot supply a continuation cursor.
+- Ordinary replies and private submissions have separate placement orders. Adding a private answer does not change the order assigned to an ordinary reply or a reply moved into the form.

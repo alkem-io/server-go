@@ -243,6 +243,34 @@ func TestCoreCrossSpacePostTransferOverHTTP(t *testing.T) {
 	formRequest := f.graphql(t, ctx, f.admin, transferPost, map[string]any{"id": form, "space": destination})
 	require.Contains(t, formRequest.Body.String(), "FORM_TRANSFER_NOT_ALLOWED")
 	assertParent(t, form, f.space)
+	t.Run("form board cannot transfer with or without answers", func(t *testing.T) {
+		question := uuid.New()
+		board, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Private board", map[string]any{
+			"board_framing": "form",
+			"response_defaults": map[string]any{"questions": []any{map[string]any{
+				"id": question, "prompt": "Synthetic question", "type": "short_text", "required": true,
+			}}},
+			"response_policy": map[string]any{"read": "admins", "who": "members", "accept_new": true},
+		}, nil))
+		require.Empty(t, codes)
+		refuseBoard := func() {
+			t.Helper()
+			result := f.graphql(t, ctx, f.admin, transferPost, map[string]any{"id": board, "space": destination})
+			require.Contains(t, result.Body.String(), "FORM_TRANSFER_NOT_ALLOWED")
+			assertParent(t, board, f.space)
+		}
+		refuseBoard()
+
+		answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "admins"}, nil)
+		node := answer["nodes"].([]any)[0].(map[string]any)
+		delete(node, "profile")
+		node["attributes"] = []any{map[string]any{"type": "core.form_answers",
+			"value": []any{map[string]any{"questionID": question, "text": "Synthetic answer"}}}}
+		response, codes := postControlsCreate(t, f, f.member, board, answer)
+		require.Empty(t, codes)
+		refuseBoard()
+		assertParent(t, response, board)
+	})
 	refuse(t, f.officePost, f.space, "OFFICE_DOCUMENTS_NOT_ALLOWED")
 	officeResponses := seedDocumentPost(t, f, f.space, `{"allowed_document_types":["office_text"]}`)
 	refuse(t, officeResponses, f.space, "OFFICE_DOCUMENTS_NOT_ALLOWED")
@@ -444,6 +472,43 @@ func TestCoreCrossSpaceTransferKeepsTheSameNamedPhaseOverHTTP(t *testing.T) {
 	dest := *f
 	dest.space = destination
 	first := postControlsStage(t, &dest)
+	t.Run("prospective whiteboard uses the declared Yjs entitlement", func(t *testing.T) {
+		id, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("text", "Future whiteboard", map[string]any{
+			"allowed_response_types": []string{"whiteboard"},
+		}, nil))
+		require.Empty(t, codes)
+		var hasDocument, hasSubtypePolicy bool
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT
+ EXISTS(SELECT FROM entity e JOIN document d USING(id) WHERE e.parent_id=p.id),
+ p.response_policy ? 'allowed_document_types'
+ FROM post p WHERE p.id=$1`, id).Scan(&hasDocument, &hasSubtypePolicy))
+		require.False(t, hasDocument)
+		require.False(t, hasSubtypePolicy)
+
+		// The production registry currently sets this entitlement only for WOPI.
+		var original json.RawMessage
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT options FROM entity_type_config WHERE entity_type='document'`).Scan(&original))
+		restore := func() {
+			_, err := f.pool.Exec(ctx, `UPDATE entity_type_config SET options=$1 WHERE entity_type='document'`, original)
+			require.NoError(t, err)
+		}
+		t.Cleanup(restore)
+		_, err := f.pool.Exec(ctx, `UPDATE entity_type_config SET options=jsonb_set(options,
+ '{introduction_entitlement_by_engine,yjs}',to_jsonb('space-flag-office-documents'::text))
+ WHERE entity_type='document'`)
+		require.NoError(t, err)
+		var result map[string]any
+		args := map[string]any{"id": id, "space": destination}
+		require.Equal(t, []string{"OFFICE_DOCUMENTS_NOT_ALLOWED"}, f.call(t, f.admin, transferPost, args, &result))
+		parent, _ := postParentAndRoom(t, f, id)
+		require.Equal(t, f.space, parent)
+
+		restore()
+		require.Empty(t, f.call(t, f.admin, transferPost, args, &result))
+		parent, _ = postParentAndRoom(t, f, id)
+		require.Equal(t, destination, parent)
+	})
+
 	phase := func(space uuid.UUID, name string) (id uuid.UUID) {
 		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice(choice_set_id,value,sort_order,created_by)
 SELECT cs.id,$2,5,$3 FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id

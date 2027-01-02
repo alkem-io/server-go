@@ -101,17 +101,18 @@ func TestCoreTemplatePostEditsAreAtomicOverHTTP(t *testing.T) {
 		require.Equal(t, []string{"VALIDATION"}, edit(body, form, nil), "a new form requires its definition")
 		require.Empty(t, edit(body, form, definition), "the template has no answers to preserve")
 		inspect(body, "Edited title", "form")
-		const readForm = `SELECT p.response_kind,p.response_defaults->'questions'->0->>'prompt',(f.value).string_value,p.response_defaults::text
+		const readForm = `SELECT p.allowed_response_types,p.response_defaults->'questions'->0->>'prompt',(f.value).string_value,p.response_defaults::text
  FROM post p JOIN entity_fact f ON f.entity_id=p.id AND f.fact_id='response_readers' WHERE p.id=$1`
-		var responseKind, prompt, readers, savedDefaults string
-		require.NoError(t, f.pool.QueryRow(ctx, readForm, body).Scan(&responseKind, &prompt, &readers, &savedDefaults))
-		require.Equal(t, "form_response", responseKind)
+		var allowedResponseTypes []string
+		var prompt, readers, savedDefaults string
+		require.NoError(t, f.pool.QueryRow(ctx, readForm, body).Scan(&allowedResponseTypes, &prompt, &readers, &savedDefaults))
+		require.Empty(t, allowedResponseTypes)
 		require.Equal(t, "What changed?", prompt)
 		require.Equal(t, "admin", readers)
 		form["responses"] = map[string]any{"kind": "form_response", "policy": map[string]any{"read": "all", "accept_new": true}}
 		require.Empty(t, edit(body, form, nil), "a policy-only edit keeps the form definition")
 		var after string
-		require.NoError(t, f.pool.QueryRow(ctx, readForm, body).Scan(&responseKind, &prompt, &readers, &after))
+		require.NoError(t, f.pool.QueryRow(ctx, readForm, body).Scan(&allowedResponseTypes, &prompt, &readers, &after))
 		require.Equal(t, savedDefaults, after)
 		require.Equal(t, "member", readers)
 	})
@@ -188,11 +189,17 @@ func TestTemplateContentTakesNoContributionOverHTTP(t *testing.T) {
  INSERT INTO template(id,kind) SELECT id,'post' FROM e RETURNING id`, f.space, f.admin).Scan(&postTemplate))
 	post := func(parent uuid.UUID, kind, response string) uuid.UUID {
 		var id uuid.UUID
-		require.NoError(t, f.pool.QueryRow(ctx, `WITH e AS (SELECT create_entity_with_profile('post',$1,NULL,$2,p_created_by=>$4) AS id)
- INSERT INTO post(id,content_kind,response_kind,response_policy,published_at,published_by,starts_on)
- SELECT id,$2::authz_entity_kind,NULLIF($3,'')::authz_entity_kind,
+		require.NoError(t, f.pool.QueryRow(ctx, `WITH p AS (
+ INSERT INTO post(id,content_kind,allowed_response_types,response_policy,published_at,published_by,starts_on)
+ SELECT create_entity_with_profile('post',$1,NULL,$2,p_created_by=>$4),$2::authz_entity_kind,
+  CASE $3 WHEN 'text' THEN ARRAY['post'] WHEN 'document' THEN ARRAY['whiteboard']
+   WHEN 'task' THEN ARRAY['task'] WHEN 'link' THEN ARRAY['link'] ELSE '{}'::text[] END,
   CASE WHEN $3='document' THEN '{"allowed_document_types":["excalidraw"]}' ELSE '{}' END::jsonb,
-  now(),$4,CASE WHEN $2='event' THEN current_date END FROM e RETURNING id`, parent, kind, response, f.admin).Scan(&id), kind)
+  now(),$4,CASE WHEN $2='event' THEN current_date END RETURNING id,content_kind
+ ), framing AS (
+ INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ SELECT id,'post','board_framing',ROW('string',NULL,NULL,'text')::authz_scalar FROM p WHERE content_kind='task_board'
+ ) SELECT id FROM p`, parent, kind, response, f.admin).Scan(&id), kind)
 		return id
 	}
 	privileges := func(actor, node uuid.UUID) []string {

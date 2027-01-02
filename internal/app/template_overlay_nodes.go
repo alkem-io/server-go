@@ -60,15 +60,26 @@ func templateOverlayTree(envelope map[string]json.RawMessage) ([]map[string]json
 
 func validateTemplateOverlayNode(source, supplied *templateOverlayNode, path string, root bool) error {
 	for key, value := range supplied.value {
-		if key == "key" || key == "parent" || root && key == "profile" {
-			continue
-		}
 		field := path + "/" + key
-		if key == "data" {
-			if err := validateTemplateOverlayObject(field, source.value[key], value); err != nil {
-				return err
+		var err error
+		switch key {
+		case "key", "parent":
+			continue
+		case "data":
+			if root && rawString(source.value["type"]) == "post" {
+				source.value[key], err = overlayPostDefinition(source.value[key], value)
+			} else {
+				err = validateTemplateOverlayObject(field, source.value[key], value)
 			}
-		} else if err := validateTemplateOverlayField(field, source.value[key], value); err != nil {
+		case "profile":
+			if root {
+				continue
+			}
+			fallthrough
+		default:
+			err = validateTemplateOverlayField(field, source.value[key], value)
+		}
+		if err != nil {
 			return err
 		}
 	}

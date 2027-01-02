@@ -185,7 +185,9 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1257: the page's boards read the request's read privilege once instead of joining the input per page row (-1).
 // 1262: each label owner's labels are read once by its key and matched to the faces that allow them, instead of once per
 // face (+5).
-const sharedStatementPlanNodes = 1262
+// 1261: read the collection child's sort order in the existing keyed filter that excludes form answers,
+// so a child reference needs no second post lookup (-3 from the 1264-node plan with the exclusion).
+const sharedStatementPlanNodes = 1261
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.

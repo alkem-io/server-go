@@ -130,15 +130,17 @@ const LatestPostOrder = `-- name: LatestPostOrder :one
 SELECT COALESCE(min(p.sort_order),0)::integer AS minimum
 FROM post p JOIN entity e ON e.id=p.id
 WHERE e.parent_id=$1::uuid AND p.stage_id IS NOT DISTINCT FROM $2::uuid
+ AND (p.content_kind='form_response')=$3::boolean
 `
 
 type LatestPostOrderParams struct {
-	Parent uuid.UUID
-	Stage  *uuid.UUID
+	Parent     uuid.UUID
+	Stage      *uuid.UUID
+	Submission bool
 }
 
 func (q *Queries) LatestPostOrder(ctx context.Context, arg LatestPostOrderParams) (int32, error) {
-	row := q.db.QueryRow(ctx, LatestPostOrder, arg.Parent, arg.Stage)
+	row := q.db.QueryRow(ctx, LatestPostOrder, arg.Parent, arg.Stage, arg.Submission)
 	var minimum int32
 	err := row.Scan(&minimum)
 	return minimum, err
@@ -193,15 +195,17 @@ func (q *Queries) PostCreationKind(ctx context.Context, kind AuthzEntityKind) (P
 const PostCreationResponseCount = `-- name: PostCreationResponseCount :one
 SELECT count(*)::bigint FROM entity e JOIN post p ON p.id=e.id
 WHERE e.parent_id=$1::uuid AND e.created_by=$2::uuid
+ AND (p.content_kind='form_response')=$3::boolean
 `
 
 type PostCreationResponseCountParams struct {
-	Parent uuid.UUID
-	Actor  uuid.UUID
+	Parent     uuid.UUID
+	Actor      uuid.UUID
+	Submission bool
 }
 
 func (q *Queries) PostCreationResponseCount(ctx context.Context, arg PostCreationResponseCountParams) (int64, error) {
-	row := q.db.QueryRow(ctx, PostCreationResponseCount, arg.Parent, arg.Actor)
+	row := q.db.QueryRow(ctx, PostCreationResponseCount, arg.Parent, arg.Actor, arg.Submission)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -210,7 +214,8 @@ func (q *Queries) PostCreationResponseCount(ctx context.Context, arg PostCreatio
 const PostCreationState = `-- name: PostCreationState :one
 WITH target AS MATERIALIZED (
  SELECT e.id,ARRAY(SELECT a.id FROM entity_ancestors(e.id) a ORDER BY a.depth)::uuid[] AS ancestors,e.entity_type,e.authoring_scope_id,root.id AS root_space,containing.id AS space_id,p.response_policy,
-   p.content_kind,p.response_kind,p.response_defaults,k.options AS kind_options,rule.privilege,
+   p.content_kind,p.allowed_response_types,p.response_defaults,k.options AS kind_options,rule.privilege,
+   COALESCE((framing.value).string_value,'')::text AS board_framing,form.options AS form_options,
    COALESCE((status.value).string_value,'')::text AS parent_status,
    COALESCE((audience.value).string_value,'')::text AS audience
  FROM entity e CROSS JOIN entity_type_config cfg
@@ -222,6 +227,8 @@ WITH target AS MATERIALIZED (
    ORDER BY r.kind IS NULL LIMIT 1
  ) rule ON true
  LEFT JOIN post p ON p.id=e.id LEFT JOIN post_kind k ON k.kind=p.content_kind
+ LEFT JOIN entity_fact framing ON framing.entity_id=p.id AND framing.fact_id='board_framing'
+ LEFT JOIN post_kind form ON form.kind='form' AND (p.content_kind='form' OR (framing.value).string_value='form')
  LEFT JOIN entity_fact status ON status.entity_id=e.id AND status.fact_id='draft_filter'
  LEFT JOIN entity_fact audience ON audience.entity_id=e.id AND audience.fact_id='response_readers'
  LEFT JOIN entity containing ON containing.id=entity_space(e.id)
@@ -237,7 +244,7 @@ WITH target AS MATERIALIZED (
 SELECT e.ancestors,e.entity_type,e.authoring_scope_id,e.root_space,e.space_id,COALESCE(e.privilege::text,'')::text AS privilege,
  EXISTS(SELECT FROM answers a WHERE a.target=e.id AND a.privilege='READ'::authz_privilege AND a.allowed)::boolean AS readable,
  EXISTS(SELECT FROM answers a WHERE a.target=e.id AND a.privilege=e.privilege AND a.allowed)::boolean AS writable,
- e.response_policy,e.content_kind,e.response_kind,e.response_defaults,e.kind_options,e.parent_status,e.audience
+ e.response_policy,e.content_kind,e.allowed_response_types,e.response_defaults,e.kind_options,e.form_options,e.board_framing,e.parent_status,e.audience
 FROM target e
 `
 
@@ -248,21 +255,23 @@ type PostCreationStateParams struct {
 }
 
 type PostCreationStateRow struct {
-	Ancestors        []uuid.UUID
-	EntityType       AuthzEntityType
-	AuthoringScopeID *uuid.UUID
-	RootSpace        *uuid.UUID
-	SpaceID          *uuid.UUID
-	Privilege        string
-	Readable         bool
-	Writable         bool
-	ResponsePolicy   []byte
-	ContentKind      NullAuthzEntityKind
-	ResponseKind     NullAuthzEntityKind
-	ResponseDefaults []byte
-	KindOptions      []byte
-	ParentStatus     string
-	Audience         string
+	Ancestors            []uuid.UUID
+	EntityType           AuthzEntityType
+	AuthoringScopeID     *uuid.UUID
+	RootSpace            *uuid.UUID
+	SpaceID              *uuid.UUID
+	Privilege            string
+	Readable             bool
+	Writable             bool
+	ResponsePolicy       []byte
+	ContentKind          NullAuthzEntityKind
+	AllowedResponseTypes []string
+	ResponseDefaults     []byte
+	KindOptions          []byte
+	FormOptions          []byte
+	BoardFraming         string
+	ParentStatus         string
+	Audience             string
 }
 
 func (q *Queries) PostCreationState(ctx context.Context, arg PostCreationStateParams) (PostCreationStateRow, error) {
@@ -279,9 +288,11 @@ func (q *Queries) PostCreationState(ctx context.Context, arg PostCreationStatePa
 		&i.Writable,
 		&i.ResponsePolicy,
 		&i.ContentKind,
-		&i.ResponseKind,
+		&i.AllowedResponseTypes,
 		&i.ResponseDefaults,
 		&i.KindOptions,
+		&i.FormOptions,
+		&i.BoardFraming,
 		&i.ParentStatus,
 		&i.Audience,
 	)
@@ -315,7 +326,8 @@ WITH source AS MATERIALIZED (
   AND e.authoring_scope_id IS NOT DISTINCT FROM (SELECT t.id FROM source t)
   AND ((SELECT EXISTS(SELECT 1 FROM source)) OR $1::uuid IS NULL)
 )
-SELECT e.id,p.content_kind,p.response_kind,p.settings,p.response_policy,p.response_defaults,p.due_at,
+SELECT e.id,p.content_kind,p.allowed_response_types,
+ COALESCE((framing.value).string_value,'')::text AS board_framing,p.settings,p.response_policy,p.response_defaults,p.due_at,
  p.starts_at,p.ends_at,COALESCE(to_char(p.starts_on,'YYYY-MM-DD'),'')::text AS starts_on,
  COALESCE(to_char(p.ends_on,'YYYY-MM-DD'),'')::text AS ends_on,p.timezone,p.roll_up,
  pr.display_name::text AS display_name,pr.tagline,pr.description,pr.location,t.captured_at,
@@ -323,11 +335,12 @@ SELECT e.id,p.content_kind,p.response_kind,p.settings,p.response_policy,p.respon
  COALESCE((audience.value).string_value,'')::text AS audience,
  EXISTS(SELECT FROM entity de WHERE de.parent_id=e.id AND de.entity_type='document')::boolean AS has_documents
 FROM body e
-CROSS JOIN LATERAL (SELECT p.id, p.stage_id, p.content_kind, p.response_kind, p.response_policy, p.response_defaults, p.sort_order, p.published_at, p.published_by, p.starts_at, p.ends_at, p.starts_on, p.ends_on, p.timezone, p.due_at, p.location, p.roll_up, p.origin_template_id, p.origin_captured_at, p.settings, p.updated_at, p.entity_type FROM post p WHERE p.id=e.id OFFSET 0) p
+CROSS JOIN LATERAL (SELECT p.id, p.stage_id, p.content_kind, p.response_policy, p.response_defaults, p.sort_order, p.published_at, p.published_by, p.starts_at, p.ends_at, p.starts_on, p.ends_on, p.timezone, p.due_at, p.location, p.roll_up, p.origin_template_id, p.origin_captured_at, p.settings, p.updated_at, p.entity_type, p.allowed_response_types FROM post p WHERE p.id=e.id OFFSET 0) p
 CROSS JOIN LATERAL (SELECT pr.entity_id, pr.display_name, pr.tagline, pr.description, pr.location, pr.updated_at, pr.avatar_file_id, pr.avatar_alt, pr.banner_file_id, pr.banner_alt, pr.banner_wide_file_id, pr.banner_wide_alt, pr.card_file_id, pr.card_alt, pr.entity_type FROM profile pr WHERE pr.entity_id=e.id OFFSET 0) pr
 LEFT JOIN source t ON true
 LEFT JOIN entity_fact comments ON comments.entity_id=e.id AND comments.fact_id='comments_enabled'
 LEFT JOIN entity_fact audience ON audience.entity_id=e.id AND audience.fact_id='response_readers'
+LEFT JOIN entity_fact framing ON framing.entity_id=e.id AND framing.fact_id='board_framing'
 `
 
 type ReadPostTemplateBodyParams struct {
@@ -336,27 +349,28 @@ type ReadPostTemplateBodyParams struct {
 }
 
 type ReadPostTemplateBodyRow struct {
-	ID               uuid.UUID
-	ContentKind      AuthzEntityKind
-	ResponseKind     NullAuthzEntityKind
-	Settings         []byte
-	ResponsePolicy   []byte
-	ResponseDefaults []byte
-	DueAt            *time.Time
-	StartsAt         *time.Time
-	EndsAt           *time.Time
-	StartsOn         string
-	EndsOn           string
-	Timezone         *string
-	RollUp           bool
-	DisplayName      string
-	Tagline          *string
-	Description      *string
-	Location         []byte
-	CapturedAt       *time.Time
-	CommentsEnabled  bool
-	Audience         string
-	HasDocuments     bool
+	ID                   uuid.UUID
+	ContentKind          AuthzEntityKind
+	AllowedResponseTypes []string
+	BoardFraming         string
+	Settings             []byte
+	ResponsePolicy       []byte
+	ResponseDefaults     []byte
+	DueAt                *time.Time
+	StartsAt             *time.Time
+	EndsAt               *time.Time
+	StartsOn             string
+	EndsOn               string
+	Timezone             *string
+	RollUp               bool
+	DisplayName          string
+	Tagline              *string
+	Description          *string
+	Location             []byte
+	CapturedAt           *time.Time
+	CommentsEnabled      bool
+	Audience             string
+	HasDocuments         bool
 }
 
 // A template's post body, or without a template the live post a capture copies.
@@ -372,7 +386,8 @@ func (q *Queries) ReadPostTemplateBody(ctx context.Context, arg ReadPostTemplate
 		if err := rows.Scan(
 			&i.ID,
 			&i.ContentKind,
-			&i.ResponseKind,
+			&i.AllowedResponseTypes,
+			&i.BoardFraming,
 			&i.Settings,
 			&i.ResponsePolicy,
 			&i.ResponseDefaults,
@@ -568,5 +583,21 @@ type SetCreatedPostLocationParams struct {
 
 func (q *Queries) SetCreatedPostLocation(ctx context.Context, arg SetCreatedPostLocationParams) error {
 	_, err := q.db.Exec(ctx, SetCreatedPostLocation, arg.Location, arg.Owner)
+	return err
+}
+
+const SetPostBoardFraming = `-- name: SetPostBoardFraming :exec
+INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+VALUES($1::uuid,'post','board_framing',ROW('string',NULL,NULL,$2::text)::authz_scalar)
+ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value
+`
+
+type SetPostBoardFramingParams struct {
+	Post    uuid.UUID
+	Framing string
+}
+
+func (q *Queries) SetPostBoardFraming(ctx context.Context, arg SetPostBoardFramingParams) error {
+	_, err := q.db.Exec(ctx, SetPostBoardFraming, arg.Post, arg.Framing)
 	return err
 }

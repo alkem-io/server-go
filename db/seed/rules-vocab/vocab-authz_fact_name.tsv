@@ -20,3 +20,4 @@ promote	boolean	space; innovation_pack; virtual_contributor
 contact	string	user; organization; virtual_contributor	
 email_contact	boolean	user	
 archived	boolean	forum_category	
+board_framing	string	post (task_board)	034 T002

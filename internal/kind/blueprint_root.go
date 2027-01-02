@@ -56,7 +56,15 @@ func rewriteBlueprintRoot(raw Blueprint, expectedKind string, rewrite func(map[s
 func blueprintPostData(node map[string]json.RawMessage, expectedKind string) (map[string]json.RawMessage, error) {
 	var entityType, postKind string
 	var data map[string]json.RawMessage
-	if json.Unmarshal(node["type"], &entityType) != nil || entityType != "post" || json.Unmarshal(node["data"], &data) != nil || data == nil || json.Unmarshal(data["content_kind"], &postKind) != nil || postKind != expectedKind {
+	if json.Unmarshal(node["type"], &entityType) != nil || entityType != "post" || json.Unmarshal(node["data"], &data) != nil || data == nil || json.Unmarshal(data["content_kind"], &postKind) != nil {
+		return nil, domain.ErrInvalid
+	}
+	if postKind == "task_board" {
+		if json.Unmarshal(data["board_framing"], &postKind) != nil {
+			return nil, domain.ErrInvalid
+		}
+	}
+	if postKind != expectedKind {
 		return nil, domain.ErrInvalid
 	}
 	return data, nil

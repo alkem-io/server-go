@@ -58,8 +58,8 @@ func nativeActivityRooms(t *testing.T, f reportingCore) (uuid.UUID, uuid.UUID, [
  '{"parent_rights_policy":"inherit","visibility":"active","allow_callouts":true}',p_created_by=>$2)`, root, f.owner).Scan(&space); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `WITH callout AS (INSERT INTO post(id,content_kind,response_kind)
- VALUES(create_entity_with_profile('post',$1,'callout','Callout',p_created_by=>$2),'text','text') RETURNING id),
+		if err := tx.QueryRow(ctx, `WITH callout AS (INSERT INTO post(id,content_kind,allowed_response_types)
+ VALUES(create_entity_with_profile('post',$1,'callout','Callout',p_created_by=>$2),'text',ARRAY['post']) RETURNING id),
  response AS (INSERT INTO post(id,content_kind) SELECT create_entity_with_profile('post',id,NULL,'Response',p_created_by=>$2),'text' FROM callout RETURNING id)
  SELECT callout.id,response.id FROM callout CROSS JOIN response`, space, f.owner).Scan(&callout, &response); err != nil {
 			return err

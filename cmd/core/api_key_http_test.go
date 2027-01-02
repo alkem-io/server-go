@@ -218,8 +218,8 @@ func TestMCPResourcesThroughPublicHTTP(t *testing.T) {
 	require.Equal(t, float64(1), membersSpace["subspaceCount"])
 	require.Equal(t, "child-1", membersSpace["subspaces"].([]any)[0].(map[string]any)["nameID"])
 	var calloutID uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,settings)
- SELECT create_entity_with_profile('post',$1,'resource-callout','Fixture callout',NULL,NULL,$2),'text','text',$3::jsonb
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types,settings)
+ SELECT create_entity_with_profile('post',$1,'resource-callout','Fixture callout',NULL,NULL,$2),'text',ARRAY['post'],$3::jsonb
  RETURNING id`, f.space, f.admin, `{"framing":{"selection":{"selectedIds":["withheld"]}}}`).Scan(&calloutID))
 	_, err = f.pool.Exec(ctx, `INSERT INTO post(id,content_kind,sort_order)
  SELECT create_entity_with_profile('post',$1,NULL,'Fixture contribution',NULL,NULL,$2),'text',n
@@ -245,8 +245,8 @@ func TestMCPResourcesThroughPublicHTTP(t *testing.T) {
 	require.Contains(t, fmt.Sprint(documentCallout["contributions"]), "alkemio://whiteboards/"+responseBoard.String())
 	var linkCallout uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `WITH framing AS (
- INSERT INTO post(id,content_kind,response_kind)
- SELECT create_entity_with_profile('post',$1,NULL,'Reference callout',NULL,NULL,$2),'cta','link' RETURNING id
+ INSERT INTO post(id,content_kind,allowed_response_types)
+ SELECT create_entity_with_profile('post',$1,NULL,'Reference callout',NULL,NULL,$2),'cta',ARRAY['link'] RETURNING id
 ), reference AS (
  INSERT INTO link(owner_entity_id,role,uri)
  SELECT framing.id,attribute_type.id,'https://example.test/guide' FROM framing CROSS JOIN attribute_type
@@ -969,8 +969,8 @@ func TestMCPAnalyzeContributionsOverHTTP(t *testing.T) {
 		if len(responses) != 0 {
 			responseKind = &responses[0]
 		}
-		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,response_policy)
- SELECT create_entity_with_profile('post',$1,NULL,$3,NULL,$4,$2),$5::authz_entity_kind,$6::authz_entity_kind,
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types,response_policy)
+ SELECT create_entity_with_profile('post',$1,NULL,$3,NULL,$4,$2),$5::authz_entity_kind,CASE $6::text WHEN 'document' THEN ARRAY['whiteboard','memo'] WHEN 'text' THEN ARRAY['post'] WHEN 'link' THEN ARRAY['link'] ELSE '{}'::text[] END,
  CASE WHEN $6='document' THEN '{"allowed_document_types":["excalidraw","richtext"]}'::jsonb ELSE '{}'::jsonb END
  RETURNING id`, parent, creator, title, description, kind, responseKind).Scan(&id))
 		return id

@@ -286,8 +286,8 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 
 	var article, articleComments uuid.UUID
 	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
- VALUES(create_entity_with_profile('post',$1,'q6-article','Q6 article',p_created_by=>$2),'text','text') RETURNING id`,
+		if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types)
+ VALUES(create_entity_with_profile('post',$1,'q6-article','Q6 article',p_created_by=>$2),'text',ARRAY['post']) RETURNING id`,
 			space, sender).Scan(&article); err != nil {
 			return err
 		}

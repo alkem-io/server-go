@@ -146,12 +146,12 @@ func TestResponseDefaultSeedsACalloutDraft(t *testing.T) {
 		sql          string
 		parent, into *uuid.UUID
 	}{
-		{`INSERT INTO post(id,content_kind,response_kind,response_policy) SELECT create_entity_with_profile('post',$1,'board-callout',
- 'Board callout',NULL,NULL,$2),'text','document','{"allowed_document_types":["excalidraw"]}' RETURNING id`, &f.space, &callout},
+		{`INSERT INTO post(id,content_kind,allowed_response_types,response_policy) SELECT create_entity_with_profile('post',$1,'board-callout',
+ 'Board callout',NULL,NULL,$2),'text',ARRAY['whiteboard'],'{"allowed_document_types":["excalidraw"]}' RETURNING id`, &f.space, &callout},
 		{`INSERT INTO document(id,doc_type,role) SELECT create_entity_with_profile('document',$1,NULL,'Default board',NULL,NULL,$2,
  'excalidraw'),'excalidraw','response_default' RETURNING id`, &callout, &board},
-		{`INSERT INTO post(id,content_kind,response_kind,response_policy) SELECT create_entity_with_profile('post',$1,'text-callout',
- 'Text callout',NULL,NULL,$2),'text','document','{"allowed_document_types":["office_text"]}' RETURNING id`, &f.space, &officeCallout},
+		{`INSERT INTO post(id,content_kind,allowed_response_types,response_policy) SELECT create_entity_with_profile('post',$1,'text-callout',
+ 'Text callout',NULL,NULL,$2),'text',ARRAY['collabora_document'],'{"allowed_document_types":["office_text"]}' RETURNING id`, &f.space, &officeCallout},
 	} {
 		require.NoError(t, f.pool.QueryRow(t.Context(), row.sql, *row.parent, f.admin).Scan(row.into))
 	}

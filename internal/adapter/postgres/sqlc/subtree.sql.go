@@ -388,11 +388,12 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  WHERE cardinality($46::text[])>0 AND (h.held IS NULL OR (SELECT i.read_privilege FROM input i)=ANY(h.held))
 ), collection_child AS MATERIALIZED (
  -- Selected board roots are page rows. Their direct child posts have no outer page cursor.
- SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
+ SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by,p.sort_order
  FROM collection_parent o CROSS JOIN LATERAL (
   SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
   FROM entity e WHERE e.entity_type=o.entity_type AND e.parent_id=o.id OFFSET 0
  ) e
+ CROSS JOIN LATERAL (SELECT p.sort_order FROM post p WHERE p.id=e.id AND p.content_kind<>'form_response' OFFSET 0) p
 ), curated_ref AS MATERIALIZED (
  -- a page space's curated references: its entity_reference rows of every role a caller may write,
  -- read once when curated is selected; each target is answered by its own verdict (refs)
@@ -485,9 +486,8 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   UNION ALL
   SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM (
    -- the request's want and the post bindings are read once, and the collection parents are one hashed set
-   SELECT p.id FROM reference_owners p WHERE p.entity_type='post'
+   SELECT DISTINCT p.id FROM reference_owners p WHERE p.entity_type='post'
     AND ((SELECT w.post FROM want w) OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'))
-   UNION SELECT c.id FROM collection_child c
   ) k CROSS JOIN LATERAL (
    SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM post po
    WHERE po.id=k.id OFFSET 0
@@ -532,7 +532,10 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  -- that can rescan the set for each walked post).
  SELECT b.id FROM base b
  JOIN reference_declaration d ON d.entity_type=b.entity_type
- WHERE (b.id IN (SELECT p.id FROM stored_posts p WHERE p.content_kind='poll')) IS TRUE AND 'READ'=ANY(b.held)
+ WHERE (b.id IN (SELECT p.id FROM stored_posts p WHERE p.content_kind='poll'
+  OR (p.content_kind='task_board' AND (SELECT 'framing'=ANY(i.fields) FROM input i)
+   AND EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=p.id AND f.fact_id='board_framing' AND (f.value).string_value='poll')))) IS TRUE
+  AND 'READ'=ANY(b.held)
   AND NOT EXISTS(SELECT FROM unnest(d.read_field_privileges) f
    WHERE f.field='content' AND NOT f.privilege=ANY(b.held))
 ), poll_set AS MATERIALIZED (
@@ -1183,9 +1186,8 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  UNION ALL SELECT l.id,'link_role',l.role::text,l.link_id,l.sort_order,NULL,l.title,l.description,l.uri,f.id,f.mime,f.size,NULL
  FROM meta_link l LEFT JOIN meta_link_file f ON f.id=l.file_id
  UNION ALL SELECT c.id,'curated',c.role,c.target,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM curated_ref c
- UNION ALL SELECT c.owner,'collection_child','',c.id,p.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+ UNION ALL SELECT c.owner,'collection_child','',c.id,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
  FROM collection_child c CROSS JOIN input i
- JOIN stored_posts p ON p.id=c.id
  JOIN node o ON o.id=c.owner AND i.read_privilege=ANY(o.privileges)
  JOIN verdict v ON v.target=c.id AND v.privilege=i.read_privilege
  UNION ALL SELECT r.owner,'selected_reference',r.field,
@@ -2152,11 +2154,12 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  WHERE cardinality($46::text[])>0 AND (h.held IS NULL OR (SELECT i.read_privilege FROM input i)=ANY(h.held))
 ), collection_child AS MATERIALIZED (
  -- Selected board roots are page rows. Their direct child posts have no outer page cursor.
- SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
+ SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by,p.sort_order
  FROM collection_parent o CROSS JOIN LATERAL (
   SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
   FROM entity e WHERE e.entity_type=o.entity_type AND e.parent_id=o.id OFFSET 0
  ) e
+ CROSS JOIN LATERAL (SELECT p.sort_order FROM post p WHERE p.id=e.id AND p.content_kind<>'form_response' OFFSET 0) p
 ), curated_ref AS MATERIALIZED (
  -- a page space's curated references: its entity_reference rows of every role a caller may write,
  -- read once when curated is selected; each target is answered by its own verdict (refs)
@@ -2249,9 +2252,8 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
   UNION ALL
   SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM (
    -- the request's want and the post bindings are read once, and the collection parents are one hashed set
-   SELECT p.id FROM reference_owners p WHERE p.entity_type='post'
+   SELECT DISTINCT p.id FROM reference_owners p WHERE p.entity_type='post'
     AND ((SELECT w.post FROM want w) OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'))
-   UNION SELECT c.id FROM collection_child c
   ) k CROSS JOIN LATERAL (
    SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM post po
    WHERE po.id=k.id OFFSET 0
@@ -2886,9 +2888,8 @@ SELECT c.entity_type, c.is_actor, c.options, c.requires_profile, c.read_meta_fie
  UNION ALL SELECT l.id,'link_role',l.role::text,l.link_id,l.sort_order,NULL,l.title,l.description,l.uri,f.id,f.mime,f.size,NULL
  FROM meta_link l LEFT JOIN meta_link_file f ON f.id=l.file_id
  UNION ALL SELECT c.id,'curated',c.role,c.target,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM curated_ref c
- UNION ALL SELECT c.owner,'collection_child','',c.id,p.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+ UNION ALL SELECT c.owner,'collection_child','',c.id,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
  FROM collection_child c CROSS JOIN input i
- JOIN stored_posts p ON p.id=c.id
  JOIN node o ON o.id=c.owner AND i.read_privilege=ANY(o.privileges)
  JOIN verdict v ON v.target=c.id AND v.privilege=i.read_privilege
  UNION ALL SELECT r.owner,'selected_reference',r.field,

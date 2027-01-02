@@ -105,6 +105,7 @@ WHERE sqlc.narg(response_limit)::bigint IS NULL OR (
  SELECT count(*) FROM (
   SELECT 1 FROM entity e JOIN post p ON p.id=e.id
   WHERE e.entity_type='post' AND e.parent_id=sqlc.arg(parent)::uuid AND e.created_by=sqlc.arg(author)::uuid
+  AND (p.content_kind='form_response')=sqlc.arg(submission)::boolean
   LIMIT sqlc.narg(response_limit)::bigint
  ) existing
 )<sqlc.narg(response_limit)::bigint;

@@ -83,7 +83,7 @@
     "template_slot",
     "user"
   ],
-  "graphql_types": 247,
+  "graphql_types": 248,
   "graphql_type_names": [
     "About",
     "AboutFacet",
@@ -251,6 +251,7 @@
     "PostEdge",
     "PostKindInfo",
     "PostOrder",
+    "PostResponseChannel",
     "PostStatus",
     "PreviewCoordinates",
     "PreviewMode",

@@ -228,6 +228,7 @@ models:
         overrideTags: 'json:"-"'
     fields:
       responses: { resolver: true }
+      responseCount: { resolver: true }
       reactions: { resolver: true }
       content: { resolver: true }
       columns: { resolver: true }

@@ -21,8 +21,8 @@ func TestPostTransferStatementsReadByKey(t *testing.T) {
  '{"allow_subspaces":false,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,
  "parent_rights_policy":"closed","allow_platform_support_as_admin":false,"visibility":"active"}',$1,$2)`,
 		user.AccountID, user.UserID).Scan(&scope))
-	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,response_policy)
- SELECT create_entity_with_profile('post',$1,NULL,'Transfer post',NULL,NULL,$2),'text','document','{"allowed_document_types":["office_text"]}'
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types,response_policy)
+ SELECT create_entity_with_profile('post',$1,NULL,'Transfer post',NULL,NULL,$2),'text',ARRAY['collabora_document'],'{"allowed_document_types":["office_text"]}'
  RETURNING id`, scope, user.UserID).Scan(&post))
 	_, err := pool.Exec(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id)
  SELECT 'callout-post-created',$1,$1,platform_id(),platform_id() FROM generate_series(1,1024)`, user.UserID)
@@ -39,7 +39,7 @@ func TestPostTransferStatementsReadByKey(t *testing.T) {
 	require.Len(t, state, 1)
 	require.NoError(t, view.Commit(actor))
 	q := sqlc.New(pool)
-	gate, err := q.PostTransferChecks(ctx, sqlc.PostTransferChecksParams{Post: post, Destination: scope})
+	gate, err := q.PostTransferChecks(ctx, sqlc.PostTransferChecksParams{Post: post, Destination: scope, Kind: sqlc.AuthzEntityKindText})
 	require.NoError(t, err)
 	require.True(t, gate.Eligible)
 	require.False(t, gate.Entitled)

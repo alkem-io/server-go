@@ -72,31 +72,24 @@ func (b *whiteboardPost) admitParent(parent *PostCreationParent) error {
 	if parent.Type != "post" {
 		return nil
 	}
-	var policy struct {
-		Types []string `json:"allowed_document_types"`
-	}
-	if err := json.Unmarshal(parent.ResponsePolicy, &policy); err != nil {
-		return err
-	}
-	if !slices.Contains(policy.Types, "excalidraw") {
-		return domain.ErrInvalid
-	}
-	return nil
+	return AdmitPostResponseDocument(parent.AllowedResponseTypes, parent.responsePolicy(false), "excalidraw")
 }
 
 type PostCreationParent struct {
 	VerifiedOperation
-	Type               string
-	Ancestors          []uuid.UUID // the parent, then each entity above it, up to the platform
-	AuthoringScope     *uuid.UUID
-	RootSpace, Space   *uuid.UUID
-	Readable, Writable bool
-	Kind, ResponseKind string
-	Status, Audience   string
-	KindOptions        json.RawMessage
-	ResponsePolicy     json.RawMessage
-	ResponseDefaults   json.RawMessage
-	responseLimit      *int64
+	Type                 string
+	Ancestors            []uuid.UUID // the parent, then each entity above it, up to the platform
+	AuthoringScope       *uuid.UUID
+	RootSpace, Space     *uuid.UUID
+	Readable, Writable   bool
+	Kind, BoardFraming   string
+	AllowedResponseTypes []string
+	FormOptions          json.RawMessage
+	Status, Audience     string
+	KindOptions          json.RawMessage
+	ResponsePolicy       json.RawMessage
+	ResponseDefaults     json.RawMessage
+	responseLimit        *int64
 }
 
 type PostCreationKind struct {
@@ -137,9 +130,9 @@ type PostCreationRepository interface {
 	State(ctx context.Context, parent uuid.UUID, childKind AuthorizationEntityKind) (*PostCreationParent, error)
 	PlacementTarget(ctx context.Context, parent uuid.UUID, childKind AuthorizationEntityKind) (*PostCreationParent, error)
 	Plan(ctx context.Context, parent uuid.UUID, mode CopyMode, gate VerifiedOperation, blueprint json.RawMessage) (CopyPlan, error)
-	CountActorResponses(context.Context, uuid.UUID, uuid.UUID) (int64, error)
+	CountActorResponses(context.Context, uuid.UUID, uuid.UUID, bool) (int64, error)
 	Kind(context.Context, AuthorizationEntityKind) (PostCreationKind, error)
-	FirstOrder(ctx context.Context, parent uuid.UUID, stage *uuid.UUID) (int32, error)
+	FirstOrder(ctx context.Context, parent uuid.UUID, stage *uuid.UUID, submission bool) (int32, error)
 	ReaderAudience(ctx context.Context, id uuid.UUID, audience string) error
 	Link(ctx context.Context, owner uuid.UUID, link PostBlueprintLink, file *uuid.UUID) error
 	LinkRole(context.Context, string) (uuid.UUID, error)
@@ -167,20 +160,16 @@ type postBlueprintChoiceSet struct {
 }
 
 type postBlueprint struct {
-	Nodes []struct {
+	responsePolicy postResponseDefinition
+	Nodes          []struct {
 		Profile struct {
 			Name                 *string `json:"display_name"`
 			Tagline, Description *string
 			Location             json.RawMessage
 		}
 		Data struct {
-			SpaceBodyPost
-			Kind                   string          `json:"content_kind"`
-			ResponseKind           *string         `json:"response_kind"`
-			ResponsePolicy         json.RawMessage `json:"response_policy"`
-			ResponseDefaults       json.RawMessage `json:"response_defaults"`
-			CommentsEnabled        *bool           `json:"comments_enabled"`
-			AcknowledgedVisibility string          `json:"acknowledged_visibility"`
+			creationPostData
+			CommentsEnabled *bool `json:"comments_enabled"`
 			EventWrite
 			DueAt *time.Time `json:"due_at"`
 		}
@@ -306,15 +295,15 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err != nil {
 		return nil, err
 	}
-	parent, err := in.admit(ctx, r, data.Kind, acknowledged, embedded != nil)
+	parent, err := in.admit(ctx, r, data, acknowledged, embedded != nil)
 	if err != nil {
 		return nil, err
 	}
-	body, plan, declaration, err := preparePostGraph(ctx, r, in, data.Kind, parent, source, embedded != nil)
+	body, plan, declaration, err := preparePostGraph(ctx, r, in, data, parent, source, embedded != nil)
 	if err != nil {
 		return nil, err
 	}
-	stage, author, order, err := placeCreatedPost(ctx, tx, in, parent.Type, data.Kind, embedded)
+	stage, author, order, err := placeCreatedPost(ctx, tx, in, parent, data.Kind, embedded)
 	if err != nil {
 		return nil, err
 	}
@@ -358,16 +347,16 @@ func preparePostInput(ctx context.Context, r PostCreationRepository, in *CreateP
 	return data, acknowledged, err
 }
 
-func placeCreatedPost(ctx context.Context, tx Transaction, in CreatePostInput, parentType, kind string, embedded *SpaceBodyPostInput) (*uuid.UUID, uuid.UUID, int32, error) {
+func placeCreatedPost(ctx context.Context, tx Transaction, in CreatePostInput, parent *PostCreationParent, postKind string, embedded *SpaceBodyPostInput) (*uuid.UUID, uuid.UUID, int32, error) {
 	// Calendar events sit outside innovation flow stages, as they do on the space calendar.
-	stage, err := stageForPost(ctx, tx, in.Parent, in.Stage, postNeedsStage(parentType, kind), embedded == nil)
+	stage, err := stageForPost(ctx, tx, in.Parent, in.Stage, postNeedsStage(parent.Type, parent.Kind, postKind), embedded == nil)
 	if err != nil {
 		return nil, uuid.Nil, 0, err
 	}
 	if embedded != nil {
 		return stage, embedded.Author, embedded.Body.SortOrder, nil
 	}
-	first, err := tx.PostCreation().FirstOrder(ctx, in.Parent, stage)
+	first, err := tx.PostCreation().FirstOrder(ctx, in.Parent, stage, postKind == "form_response")
 	return stage, VerdictActor(ctx), first - 1, err
 }
 
@@ -381,7 +370,7 @@ func spaceBodyPostBlueprint(post SpaceBodyPost) (json.RawMessage, error) {
 		return nil, err
 	}
 	fields := map[string]any{
-		"content_kind": post.Kind, "settings": post.Settings, "response_policy": post.ResponsePolicy, "response_kind": post.ResponseKind,
+		"content_kind": post.Kind, "settings": post.Settings, "response_policy": post.ResponsePolicy, "allowed_response_types": post.AllowedResponseTypes,
 		"response_defaults": post.ResponseDefaults, "comments_enabled": post.CommentsEnabled, "due_at": post.DueAt,
 	}
 	for name, value := range fields {
@@ -390,6 +379,9 @@ func spaceBodyPostBlueprint(post SpaceBodyPost) (json.RawMessage, error) {
 			return nil, err
 		}
 		data[name] = raw
+	}
+	if post.BoardFraming != "" {
+		data["board_framing"], _ = json.Marshal(post.BoardFraming)
 	}
 	for name, raw := range data {
 		if string(raw) == "null" {
@@ -412,12 +404,18 @@ func postCreationInput(in *CreatePostInput) (creationPostData, string, error) {
 	if json.Unmarshal(nodes[index]["data"], &data) != nil || data.Kind == "" {
 		return data, "", domain.ErrInvalid
 	}
+	if data.Kind == "task_board" || data.BoardFraming != "" {
+		data.BoardFraming, err = postBlueprintFraming(data, nodes, index)
+		if err != nil {
+			return data, "", err
+		}
+	}
 	if data.Kind != "form_response" {
 		return data, "", nil
 	}
 	var acknowledged string
 	var fields map[string]json.RawMessage
-	if _, supplied := nodes[index]["profile"]; supplied {
+	if _, supplied := nodes[index]["profile"]; supplied || in.Stage != nil {
 		return data, "", domain.ErrInvalid
 	}
 	if json.Unmarshal(nodes[index]["data"], &fields) != nil ||
@@ -438,23 +436,32 @@ func postCreationInput(in *CreatePostInput) (creationPostData, string, error) {
 	return data, acknowledged, err
 }
 
-func (in CreatePostInput) admit(ctx context.Context, r PostCreationRepository, child, acknowledged string, embedded bool) (*PostCreationParent, error) {
-	parent, err := authorizePostCreation(ctx, r, in.Parent, child, acknowledged, embedded)
+func (in CreatePostInput) admit(ctx context.Context, r PostCreationRepository, data creationPostData, acknowledged string, embedded bool) (*PostCreationParent, error) {
+	parent, err := authorizePostCreation(ctx, r, in.Parent, data, acknowledged, embedded)
 	if err != nil {
 		return nil, err
 	}
 	return parent, in.board.admitParent(parent)
 }
 
-func authorizePostCreation(ctx context.Context, r PostCreationRepository, id uuid.UUID, child, acknowledged string, embedded bool) (*PostCreationParent, error) {
+func postCreationGate(kind, boardFraming string) AuthorizationEntityKind {
+	if boardFraming == "form" {
+		return "form"
+	}
+	return AuthorizationEntityKind(kind)
+}
+
+func authorizePostCreation(ctx context.Context, r PostCreationRepository, id uuid.UUID, data creationPostData, acknowledged string, embedded bool) (*PostCreationParent, error) {
+	child := data.Kind
+	gate := postCreationGate(child, data.BoardFraming)
 	if embedded {
-		target, err := r.PlacementTarget(ctx, id, AuthorizationEntityKind(child))
+		target, err := r.PlacementTarget(ctx, id, gate)
 		if err == nil && target.Type != "space" && target.Type != "template" { // a template: a captured post body
 			err = domain.ErrInvalid
 		}
 		return target, err
 	}
-	parent, err := r.State(ctx, id, AuthorizationEntityKind(child))
+	parent, err := r.State(ctx, id, gate)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +471,7 @@ func authorizePostCreation(ctx context.Context, r PostCreationRepository, id uui
 	if !parent.Writable {
 		return nil, domain.ErrForbidden
 	}
-	if child == "form" && parent.Type == "knowledge_base" {
+	if gate == "form" && parent.Type == "knowledge_base" {
 		return nil, domain.ErrInvalid
 	}
 	if parent.Type == "post" {
@@ -475,24 +482,24 @@ func authorizePostCreation(ctx context.Context, r PostCreationRepository, id uui
 	return parent, nil
 }
 
-func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePostInput, name string, parent *PostCreationParent, source *PostTemplateSource, embedded bool) (postBlueprint, CopyPlan, PostCreationKind, error) {
+func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePostInput, data creationPostData, parent *PostCreationParent, source *PostTemplateSource, embedded bool) (postBlueprint, CopyPlan, PostCreationKind, error) {
 	var body postBlueprint
 	var plan CopyPlan
-	decl, err := r.Kind(ctx, AuthorizationEntityKind(name))
+	decl, err := r.Kind(ctx, AuthorizationEntityKind(cmp.Or(data.BoardFraming, data.Kind)))
 	if err != nil {
 		return body, plan, decl, err
 	}
 	if parent.Type == "post" && decl.Role == "content" || parent.Type != "post" && decl.Role == "response" {
 		return body, plan, decl, domain.ErrInvalid
 	}
-	normalized, err := kind.Post(name).Validate(ctx, kind.ValidateInput{
+	normalized, err := kind.Post(cmp.Or(data.BoardFraming, data.Kind)).Validate(ctx, kind.ValidateInput{
 		Operation: kind.OperationCreate, Blueprint: in.Blueprint, Options: decl.Options, Copy: source != nil,
-		Parent: &kind.Node{ID: in.Parent, EntityType: parent.Type, Kind: parent.Kind, Data: parent.ResponseDefaults},
+		Parent: &kind.Node{ID: in.Parent, EntityType: parent.Type, Kind: cmp.Or(parent.BoardFraming, parent.Kind), Data: parent.ResponseDefaults},
 	})
 	if err != nil {
 		return body, plan, decl, err
 	}
-	if err := validateBlueprintCarriers(ctx, r.Schemas(), normalized.Blueprint, false, source != nil); err != nil {
+	if err := validateBlueprintCarriers(ctx, r.Schemas(), normalized.Blueprint, false, source != nil, &body.responsePolicy); err != nil {
 		return body, plan, decl, err
 	}
 	if source == nil && !embedded {
@@ -514,7 +521,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 		return body, plan, decl, domain.ErrInvalid
 	}
 	if source == nil {
-		err = validatePostBlueprintBody(ctx, r, decl.Options, body, plan.templateWire)
+		err = validatePostBlueprintBody(ctx, r, decl.Options, body, plan.templateWire, data.BoardFraming)
 	} else {
 		plan.Mode = CopyModeCopy
 	}
@@ -524,33 +531,26 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 func newPost(schemas *kind.Schemas, publish *bool, parent *PostCreationParent, body postBlueprint, data creationPostData, order int32, copied bool) (SpaceBodyPost, *string, error) {
 	node := body.Nodes[0]
 	post := SpaceBodyPost{
-		Kind: data.Kind, SortOrder: order, Settings: node.Data.Settings, ResponseKind: node.Data.ResponseKind,
-		ResponsePolicy: node.Data.ResponsePolicy, ResponseDefaults: node.Data.ResponseDefaults,
-		Schedule: node.Data.EventWrite, OccurredAt: time.Now().UTC(), DueAt: node.Data.DueAt,
+		Kind: data.Kind, SortOrder: order, Settings: node.Data.Settings, BoardFraming: data.BoardFraming,
+		ResponseDefaults: node.Data.ResponseDefaults,
+		Schedule:         node.Data.EventWrite, OccurredAt: time.Now().UTC(), DueAt: node.Data.DueAt,
 		Draft: publish != nil && !*publish && parent.AuthoringScope == nil, CommentsEnabled: node.Data.CommentsEnabled,
-	}
-	if response := kind.PostFixedResponse(post.Kind); response != "" {
-		if post.ResponseKind != nil && *post.ResponseKind != response {
-			return post, nil, logging.Diagnostic("response kind does not match the fixed kind for the post framing").Wrap(domain.ErrInvalid)
-		}
-		post.ResponseKind = &response
 	}
 	if err := normalizeNewPost(schemas, &post); err != nil {
 		return post, nil, err
 	}
-	audience, policy, err := splitResponseAudience(post.Kind, post.ResponsePolicy, copied && post.Kind == "form")
+	framing := cmp.Or(post.BoardFraming, post.Kind)
+	policy, audience, err := body.responsePolicy.store(framing, true, copied)
 	if err != nil {
 		return post, nil, err
 	}
-	if post.Kind == "form" && audience == nil {
-		return post, nil, invalidCarrier("form reader audience", domain.ErrInvalid)
-	}
+	post.AllowedResponseTypes = body.responsePolicy.allowed
 	post.ResponsePolicy = policy
 	if post.CommentsEnabled == nil && parent.Type == "post" {
 		var settings struct {
 			Comments *bool `json:"comments_on_responses"`
 		}
-		if err := json.Unmarshal(parent.ResponsePolicy, &settings); err != nil {
+		if err := json.Unmarshal(parent.responsePolicy(post.Kind == "form_response"), &settings); err != nil {
 			return post, nil, err
 		}
 		post.CommentsEnabled = settings.Comments
@@ -610,10 +610,10 @@ func writePostRoot(ctx context.Context, tx CreationTx, entity NewEntity, stage *
 	return nil
 }
 
-// postNeedsStage says whether a post of kind under a parent of parentType takes a flow state when none is selected: a
-// task always does (its board column), a space's post does, unless it is a calendar event.
-func postNeedsStage(parentType, kind string) bool {
-	return kind == "task" || parentType == "space" && kind != "event"
+// postNeedsStage places space posts except calendar events, and ordinary board cards.
+func postNeedsStage(parentType, parentKind, postKind string) bool {
+	return postKind == "task" || parentType == "space" && postKind != "event" ||
+		kind.PostOwnsColumns(parentKind) && postKind != "form_response"
 }
 
 func stageForPost(ctx context.Context, tx PostFactoryTx, parent uuid.UUID, selected *uuid.UUID, needsStage, creating bool) (*uuid.UUID, error) {
@@ -658,15 +658,28 @@ func postStageChoice(stages []ChoiceWriteValue, selected *uuid.UUID) *ChoiceWrit
 
 func admitResponse(ctx context.Context, r PostCreationRepository, parentID uuid.UUID, parent *PostCreationParent,
 	child, acknowledged string, author uuid.UUID, moving bool) error {
-	if parent.ResponseKind != child || child == "task" && !kind.PostOwnsColumns(parent.Kind) {
+	if parent.AuthoringScope != nil {
 		return domain.ErrInvalid
+	}
+	submission := child == "form_response"
+	if submission {
+		if cmp.Or(parent.BoardFraming, parent.Kind) != "form" || moving {
+			return errPostResponseKind
+		}
+	} else {
+		if len(parent.AllowedResponseTypes) == 0 {
+			return errPostNoResponses
+		}
+		if !slices.ContainsFunc(parent.AllowedResponseTypes, func(t string) bool { return PostResponseFamily(t) == child }) {
+			return errPostResponseKind
+		}
 	}
 	var policy struct {
 		Who       string
 		AcceptNew *bool           `json:"accept_new"`
 		Max       json.RawMessage `json:"max_per_contributor"`
 	}
-	if err := json.Unmarshal(parent.ResponsePolicy, &policy); err != nil {
+	if err := json.Unmarshal(parent.responsePolicy(submission), &policy); err != nil {
 		return err
 	}
 	if policy.AcceptNew != nil && !*policy.AcceptNew {
@@ -677,16 +690,16 @@ func admitResponse(ctx context.Context, r PostCreationRepository, parentID uuid.
 			return err
 		}
 	}
-	if child == "form_response" {
+	if submission {
 		if err := admitFormVisibility(parent, acknowledged); err != nil {
 			return err
 		}
 	}
-	return responseCapacity(ctx, r, parentID, author, policy.Max, parent, moving)
+	return responseCapacity(ctx, r, parentID, author, policy.Max, parent, moving, submission)
 }
 
 func admitFormVisibility(parent *PostCreationParent, acknowledged string) error {
-	if parent.Status != "published" {
+	if parent.Status != "published" || parent.AuthoringScope != nil {
 		return domain.ErrForbidden
 	}
 	if acknowledged != "members" && acknowledged != "admins" || parent.Audience == "member" && acknowledged != "members" {
@@ -696,15 +709,21 @@ func admitFormVisibility(parent *PostCreationParent, acknowledged string) error 
 }
 
 func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, author uuid.UUID, maximum json.RawMessage,
-	parent *PostCreationParent, moving bool) error {
-	if maximum == nil {
-		var defaults struct {
+	parent *PostCreationParent, moving, submission bool) error {
+	defaults := parent.KindOptions
+	if submission {
+		defaults = parent.FormOptions
+	} else if parent.Kind == "form" {
+		defaults = nil
+	}
+	if maximum == nil && len(defaults) != 0 {
+		var options struct {
 			Max json.RawMessage `json:"max_per_contributor_default"`
 		}
-		if err := json.Unmarshal(parent.KindOptions, &defaults); err != nil {
+		if err := json.Unmarshal(defaults, &options); err != nil {
 			return err
 		}
-		maximum = defaults.Max
+		maximum = options.Max
 	}
 	var limit *int64
 	if len(maximum) > 0 {
@@ -719,7 +738,7 @@ func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, a
 		parent.responseLimit = limit
 		return nil
 	}
-	count, err := r.CountActorResponses(ctx, parentID, author)
+	count, err := r.CountActorResponses(ctx, parentID, author, submission)
 	if err != nil {
 		return err
 	}
@@ -729,32 +748,24 @@ func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, a
 	return nil
 }
 
-func splitResponseAudience(postKind string, raw json.RawMessage, openForm bool) (*string, json.RawMessage, error) {
-	var policy map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &policy); err != nil {
-		return nil, nil, err
-	}
+func splitResponseAudience(framing string, policy map[string]any, requireFormAudience, openCopiedForm bool) (*string, error) {
 	read, present := policy["read"]
 	if !present {
-		return nil, raw, nil
+		if requireFormAudience && framing == "form" {
+			return nil, invalidCarrier("form reader audience", domain.ErrInvalid)
+		}
+		return nil, nil
 	}
-	if postKind != "form" {
-		return nil, nil, domain.ErrInvalid
-	}
-	var value string
-	if err := json.Unmarshal(read, &value); err != nil {
-		return nil, nil, err
-	}
+	value, _ := read.(string)
 	audience, ok := map[string]string{"all": "member", "admins": "admin", "own": ""}[value]
-	if !ok {
-		return nil, nil, domain.ErrInvalid
+	if framing != "form" || !ok {
+		return nil, domain.ErrInvalid
 	}
 	delete(policy, "read")
-	if openForm {
-		policy["accept_new"] = json.RawMessage("true")
+	if openCopiedForm {
+		policy["accept_new"] = true
 	}
-	stored, err := json.Marshal(policy)
-	return &audience, stored, err
+	return &audience, nil
 }
 
 func normalizeNewPost(schemas *kind.Schemas, p *SpaceBodyPost) error {
@@ -762,14 +773,8 @@ func normalizeNewPost(schemas *kind.Schemas, p *SpaceBodyPost) error {
 	if len(p.Settings) == 0 {
 		p.Settings = json.RawMessage("{}")
 	}
-	if len(p.ResponsePolicy) == 0 {
-		p.ResponsePolicy = json.RawMessage("{}")
-	}
-	if p.Settings, err = schemas.Normalize("post_kind", p.Kind, p.Settings); err != nil {
+	if p.Settings, err = schemas.Normalize("post_kind", cmp.Or(p.BoardFraming, p.Kind), p.Settings); err != nil {
 		return invalidCarrier("post settings", err)
-	}
-	if p.ResponsePolicy, err = schemas.Normalize("entity_type", "post.response_policy", p.ResponsePolicy); err != nil {
-		return invalidCarrier("response policy", err)
 	}
 	if p.Kind == "event" {
 		return p.Schedule.validate()
@@ -897,7 +902,7 @@ func enqueueCreatedPost(ctx context.Context, tx PostFactoryTx, id uuid.UUID, in 
 		if in.Notify != nil {
 			notify = *in.Notify
 		}
-		event, err := PostSubjectFact(fact, VerdictActor(ctx), id, in.Parent, parent.RootSpace, p.Kind,
+		event, err := PostSubjectFact(fact, VerdictActor(ctx), id, in.Parent, parent.RootSpace, p.Kind, p.BoardFraming,
 			kind.PostResponseVisibility(p.Kind, parent.Audience), p.OccurredAt, notify)
 		if err != nil {
 			return err
@@ -967,12 +972,12 @@ func postCreationProfile(parent *PostCreationParent, body postBlueprint, postKin
 		return CreationProfile{Name: "Response"}, nil
 	}
 	p := body.Nodes[0].Profile
-	if parent.Type == "post" && len(parent.ResponseDefaults) != 0 && parent.Kind != "form" {
+	if parent.Type == "post" && len(parent.ResponseDefaults) != 0 {
 		var defaults struct {
 			Name        *string `json:"display_name"`
 			Description *string
 		}
-		if err := json.Unmarshal(parent.ResponseDefaults, &defaults); err != nil {
+		if err := json.Unmarshal(PostOrdinarySettings(cmp.Or(parent.BoardFraming, parent.Kind), parent.ResponseDefaults), &defaults); err != nil {
 			return CreationProfile{}, err
 		}
 		if p.Name == nil {
@@ -988,7 +993,7 @@ func postCreationProfile(parent *PostCreationParent, body postBlueprint, postKin
 	return CreationProfile{Name: *p.Name, Tagline: p.Tagline, Description: p.Description}, nil
 }
 
-func validatePostBlueprintBody(ctx context.Context, r PostCreationRepository, config json.RawMessage, body postBlueprint, templateWire bool) error {
+func validatePostBlueprintBody(ctx context.Context, r PostCreationRepository, config json.RawMessage, body postBlueprint, templateWire bool, framing string) error {
 	var spec struct {
 		Content struct {
 			Role      string
@@ -998,28 +1003,39 @@ func validatePostBlueprintBody(ctx context.Context, r PostCreationRepository, co
 	if err := json.Unmarshal(config, &spec); err != nil {
 		return err
 	}
-	if spec.Content.Role != "" {
-		if err := validateBlueprintLink(ctx, r, spec.Content.Role, body.Links); err != nil {
-			return err
+	if framing != "" {
+		carriers := [...]struct {
+			framing string
+			present bool
+		}{
+			{"gallery", slices.ContainsFunc(body.Files, func(file PostBlueprintFile) bool { return file.Role == "gallery" })},
+			{"poll", slices.ContainsFunc(body.ChoiceSets, func(set postBlueprintChoiceSet) bool { return set.Type == "core.poll_option" })},
 		}
-	}
-	if spec.Content.ChoiceSet == "" {
-		return body.rebindTemplateText(templateWire)
-	}
-	matches := 0
-	for _, set := range body.ChoiceSets {
-		if set.Type != spec.Content.ChoiceSet {
-			continue
-		}
-		matches++
-		if spec.Content.ChoiceSet == "core.poll_option" {
-			if err := validatePollBlueprint(r.Schemas(), set); err != nil {
-				return err
+		for _, carrier := range carriers {
+			if carrier.present && carrier.framing != framing {
+				return domain.ErrInvalid
 			}
 		}
 	}
-	if matches != 1 {
-		return domain.ErrInvalid
+	role, count := spec.Content.Role, 1
+	if framing != "" && role == "" && len(body.Links) != 0 {
+		role, count = "cta", 0
+	}
+	if err := validateBlueprintLink(ctx, r, role, count, body.Links); err != nil {
+		return err
+	}
+	choiceType := spec.Content.ChoiceSet
+	if choiceType != "" {
+		match := func(set postBlueprintChoiceSet) bool { return set.Type == choiceType }
+		index := slices.IndexFunc(body.ChoiceSets, match)
+		if index < 0 || slices.ContainsFunc(body.ChoiceSets[index+1:], match) {
+			return domain.ErrInvalid
+		}
+		if choiceType == "core.poll_option" {
+			if err := validatePollBlueprint(r.Schemas(), body.ChoiceSets[index]); err != nil {
+				return err
+			}
+		}
 	}
 	return body.rebindTemplateText(templateWire)
 }
@@ -1067,7 +1083,10 @@ func resolveBlueprintLinkRoles(ctx context.Context, r PostCreationRepository, ra
 	return json.Marshal(body)
 }
 
-func validateBlueprintLink(ctx context.Context, r PostCreationRepository, role string, links []PostBlueprintLink) error {
+func validateBlueprintLink(ctx context.Context, r PostCreationRepository, role string, count int, links []PostBlueprintLink) error {
+	if role == "" {
+		return nil
+	}
 	expected, err := r.LinkRole(ctx, role)
 	if err != nil {
 		return err
@@ -1078,7 +1097,7 @@ func validateBlueprintLink(ctx context.Context, r PostCreationRepository, role s
 			matches++
 		}
 	}
-	if matches != 1 {
+	if matches != count {
 		return domain.ErrInvalid
 	}
 	return nil
@@ -1128,20 +1147,17 @@ func writePostDocuments(ctx context.Context, tx Transaction, service *DocumentSe
 		}
 		return []domain.ReceiptDocument{{ID: id, Engine: engineYjs, DocType: input.DocType}}, nil
 	}
-	needsContent := kind.PostContentProjection(body.Kind) == kind.ContentDocument
+	framing := cmp.Or(body.BoardFraming, body.Kind)
+	needsContent := kind.PostContentProjection(framing) == kind.ContentDocument
 	if source != nil && source.HasDocuments {
-		policy := PostDocumentPolicy{}
-		if body.ResponseKind != nil {
-			policy.ResponseKind = *body.ResponseKind
-		}
-		if err := json.Unmarshal(body.ResponsePolicy, &policy); err != nil {
-			return nil, err
-		}
 		slots, err := tx.Documents().PostDocumentSlots(ctx, source.ID, PostDocumentContent, PostDocumentResponseDefault)
 		if err != nil {
 			return nil, err
 		}
-		return nil, copyPostDocumentSlots(ctx, tx, service, source, post, slots, policy, needsContent)
+		if needsContent && !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool { return slot.Role == PostDocumentContent }) {
+			return nil, ErrTemplateNotReady
+		}
+		return nil, copyPostDocumentSlots(ctx, tx, service, source, post, slots, body.AllowedResponseTypes, PostOrdinarySettings(framing, body.ResponsePolicy))
 	}
 	if len(plan.Nodes) > 1 {
 		return nil, writePostBlueprintDocuments(ctx, tx, service, post, plan, needsContent)
@@ -1164,19 +1180,22 @@ func writePostBlueprintDocuments(ctx context.Context, tx Transaction, service *D
 	roles := map[PostDocumentRole]bool{}
 	for i, planned := range plan.Nodes[1:] {
 		node := graph.Nodes[i+1]
-		var slot struct{ Role PostDocumentRole }
-		if planned.Mode == CopyNodeAdopt {
-			if err := json.Unmarshal(node["role"], &slot.Role); err != nil {
+		adopt := planned.Mode == CopyNodeAdopt
+		role, err := postBlueprintDocumentRole(node, adopt)
+		if err != nil {
+			if adopt {
 				return ErrInvalidDraftAdoption
 			}
-			slot.Role = PostDocumentRole(strings.ToLower(string(slot.Role)))
-			if err := AdoptDraft(ctx, tx, planned.ID, post, slot.Role); err != nil {
+			return err
+		}
+		if roles[role] || role == PostDocumentContent && !needsContent {
+			return domain.ErrInvalid
+		}
+		if adopt {
+			if err := AdoptDraft(ctx, tx, planned.ID, post, role); err != nil {
 				return err
 			}
 		} else {
-			if err := json.Unmarshal(node["data"], &slot); err != nil {
-				return err
-			}
 			if service == nil {
 				return domain.ErrUnavailable
 			}
@@ -1184,15 +1203,12 @@ func writePostBlueprintDocuments(ctx context.Context, tx Transaction, service *D
 			if err != nil {
 				return err
 			}
-			if _, err := service.CreateInTx(ctx, tx, CreateDocumentInput{Parent: post, DocType: string(planned.Kind), Role: string(slot.Role), Blueprint: child,
+			if _, err := service.CreateInTx(ctx, tx, CreateDocumentInput{Parent: post, DocType: string(planned.Kind), Role: string(role), Blueprint: child,
 				plannedID: &planned.ID, parentCreatedInTx: true, postSnapshot: plan.staged[planned.Key]}); err != nil {
 				return err
 			}
 		}
-		if roles[slot.Role] {
-			return domain.ErrInvalid
-		}
-		roles[slot.Role] = true
+		roles[role] = true
 	}
 	if needsContent && !roles[PostDocumentContent] {
 		return invalidCarrier("document post requires a content document", domain.ErrInvalid)
@@ -1200,14 +1216,23 @@ func writePostBlueprintDocuments(ctx context.Context, tx Transaction, service *D
 	return nil
 }
 
-func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *DocumentService, source *PostTemplateSource, post uuid.UUID, slots []PostDocumentSlot, policy PostDocumentPolicy, needsContent bool) error {
-	if needsContent && !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool {
-		return slot.Role == PostDocumentContent
-	}) {
-		return ErrTemplateNotReady
+func postBlueprintDocumentRole(node map[string]json.RawMessage, adopt bool) (PostDocumentRole, error) {
+	if adopt {
+		var role string
+		err := json.Unmarshal(node["role"], &role)
+		return PostDocumentRole(strings.ToLower(role)), err
 	}
+	var slot struct{ Role PostDocumentRole }
+	err := json.Unmarshal(node["data"], &slot)
+	return slot.Role, err
+}
+
+func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *DocumentService, source *PostTemplateSource, post uuid.UUID, slots []PostDocumentSlot, allowed []string, policy json.RawMessage) error {
 	for _, slot := range slots {
-		if slot.Role == PostDocumentResponseDefault && !policy.AdmitsResponseDefault(slot.DocType) {
+		prepared := source.documentCopies[slot.ID]
+		// Send a type change on an observed slot through the document writer's source recheck.
+		unchanged := prepared == nil || prepared.docType == slot.DocType
+		if slot.Role == PostDocumentResponseDefault && unchanged && AdmitPostResponseDocument(allowed, policy, slot.DocType) != nil {
 			logging.Logger(ctx).Info("Template response default skipped: the copied post does not accept its type",
 				zap.String("post", post.String()), zap.String("docType", slot.DocType))
 			continue
@@ -1216,20 +1241,18 @@ func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *Documen
 			return domain.ErrUnavailable
 		}
 		title, observed := source.blankOffice[slot.ID]
-		if _, office := officeBlank[slot.DocType]; observed && office && slot.Role == PostDocumentContent {
-			if _, err := service.CreateInTx(ctx, tx, CreateDocumentInput{Parent: post, Role: string(slot.Role),
-				DocType: slot.DocType, DisplayName: title, parentCreatedInTx: true}); err != nil {
-				return err
-			}
-			continue
-		}
-		prepared := source.documentCopies[slot.ID]
-		// A path that prepared (a capture, createSpace) copies no unprepared collaborative content; one that
-		// prepared nothing is refused by the document writer (ErrYjsCopyUnavailable).
-		if prepared == nil && slot.Staged && source.documentCopies != nil {
+		_, office := officeBlank[slot.DocType]
+		var err error
+		switch {
+		case observed && office && slot.Role == PostDocumentContent:
+			_, err = service.CreateInTx(ctx, tx, CreateDocumentInput{Parent: post, Role: string(slot.Role),
+				DocType: slot.DocType, DisplayName: title, parentCreatedInTx: true})
+		case prepared == nil && slot.Staged && source.documentCopies != nil:
 			return fmt.Errorf("document %s was not prepared: %w", slot.ID, domain.ErrNotFound)
+		default:
+			_, err = service.copyPostDocument(ctx, tx, slot.ID, post, slot.Role, prepared)
 		}
-		if _, err := service.copyPostDocument(ctx, tx, slot.ID, post, slot.Role, prepared); err != nil {
+		if err != nil {
 			return err
 		}
 	}

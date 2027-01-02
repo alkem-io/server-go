@@ -1061,37 +1061,38 @@ type ComplexityRoot struct {
 	}
 
 	Post struct {
-		About            func(childComplexity int) int
-		Author           func(childComplexity int) int
-		AvailableEvents  func(childComplexity int) int
-		Can              func(childComplexity int) int
-		ColumnPolicy     func(childComplexity int) int
-		Columns          func(childComplexity int) int
-		CommentsEnabled  func(childComplexity int) int
-		Content          func(childComplexity int) int
-		ContentKind      func(childComplexity int) int
-		CreatedAt        func(childComplexity int) int
-		EntityType       func(childComplexity int) int
-		Handle           func(childComplexity int) int
-		ID               func(childComplexity int) int
-		Links            func(childComplexity int) int
-		ParentPost       func(childComplexity int) int
-		PublishedAt      func(childComplexity int) int
-		PublishedBy      func(childComplexity int) int
-		Reactions        func(childComplexity int) int
-		ResponseCount    func(childComplexity int) int
-		ResponseDefaults func(childComplexity int) int
-		ResponseKind     func(childComplexity int) int
-		ResponsePolicy   func(childComplexity int) int
-		Responses        func(childComplexity int, first *int, after *string, stage *uuid.UUID, lane *uuid.UUID, mine *bool, order *model.PostOrder) int
-		Room             func(childComplexity int) int
-		SortOrder        func(childComplexity int) int
-		Space            func(childComplexity int) int
-		Stage            func(childComplexity int) int
-		Status           func(childComplexity int) int
-		Tags             func(childComplexity int) int
-		URL              func(childComplexity int) int
-		UpdatedAt        func(childComplexity int) int
+		About                func(childComplexity int) int
+		AllowedResponseTypes func(childComplexity int) int
+		Author               func(childComplexity int) int
+		AvailableEvents      func(childComplexity int) int
+		Can                  func(childComplexity int) int
+		ColumnPolicy         func(childComplexity int) int
+		Columns              func(childComplexity int) int
+		CommentsEnabled      func(childComplexity int) int
+		Content              func(childComplexity int) int
+		ContentKind          func(childComplexity int) int
+		CreatedAt            func(childComplexity int) int
+		EntityType           func(childComplexity int) int
+		Handle               func(childComplexity int) int
+		ID                   func(childComplexity int) int
+		Links                func(childComplexity int) int
+		ParentPost           func(childComplexity int) int
+		PublishedAt          func(childComplexity int) int
+		PublishedBy          func(childComplexity int) int
+		Reactions            func(childComplexity int) int
+		ResponseCount        func(childComplexity int, channel *model.PostResponseChannel) int
+		ResponseDefaults     func(childComplexity int) int
+		ResponseKind         func(childComplexity int) int
+		ResponsePolicy       func(childComplexity int) int
+		Responses            func(childComplexity int, first *int, after *string, stage *uuid.UUID, lane *uuid.UUID, mine *bool, order *model.PostOrder, channel *model.PostResponseChannel) int
+		Room                 func(childComplexity int) int
+		SortOrder            func(childComplexity int) int
+		Space                func(childComplexity int) int
+		Stage                func(childComplexity int) int
+		Status               func(childComplexity int) int
+		Tags                 func(childComplexity int) int
+		URL                  func(childComplexity int) int
+		UpdatedAt            func(childComplexity int) int
 	}
 
 	PostCan struct {
@@ -1456,8 +1457,10 @@ type ComplexityRoot struct {
 	}
 
 	TaskBoardContent struct {
-		Columns func(childComplexity int) int
-		Tasks   func(childComplexity int) int
+		Columns     func(childComplexity int) int
+		Framing     func(childComplexity int) int
+		FramingKind func(childComplexity int) int
+		Tasks       func(childComplexity int) int
 	}
 
 	Template struct {
@@ -1760,7 +1763,8 @@ type PostResolver interface {
 	ColumnPolicy(ctx context.Context, obj *model.Post) (*model.StagePolicy, error)
 	Columns(ctx context.Context, obj *model.Post) ([]model.Stage, error)
 
-	Responses(ctx context.Context, obj *model.Post, first *int, after *string, stage *uuid.UUID, lane *uuid.UUID, mine *bool, order *model.PostOrder) (*model.PostConnection, error)
+	Responses(ctx context.Context, obj *model.Post, first *int, after *string, stage *uuid.UUID, lane *uuid.UUID, mine *bool, order *model.PostOrder, channel *model.PostResponseChannel) (*model.PostConnection, error)
+	ResponseCount(ctx context.Context, obj *model.Post, channel *model.PostResponseChannel) (int, error)
 
 	Reactions(ctx context.Context, obj *model.Post) (*model.ReactionSummary, error)
 	Content(ctx context.Context, obj *model.Post) (model.PostContent, error)
@@ -6434,6 +6438,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Post.About(childComplexity), true
+	case "Post.allowedResponseTypes":
+		if e.ComplexityRoot.Post.AllowedResponseTypes == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Post.AllowedResponseTypes(childComplexity), true
 	case "Post.author":
 		if e.ComplexityRoot.Post.Author == nil {
 			break
@@ -6541,7 +6551,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			break
 		}
 
-		return e.ComplexityRoot.Post.ResponseCount(childComplexity), true
+		args, err := ec.field_Post_responseCount_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Post.ResponseCount(childComplexity, args["channel"].(*model.PostResponseChannel)), true
 	case "Post.responseDefaults":
 		if e.ComplexityRoot.Post.ResponseDefaults == nil {
 			break
@@ -6570,7 +6585,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Post.Responses(childComplexity, args["first"].(*int), args["after"].(*string), args["stage"].(*uuid.UUID), args["lane"].(*uuid.UUID), args["mine"].(*bool), args["order"].(*model.PostOrder)), true
+		return e.ComplexityRoot.Post.Responses(childComplexity, args["first"].(*int), args["after"].(*string), args["stage"].(*uuid.UUID), args["lane"].(*uuid.UUID), args["mine"].(*bool), args["order"].(*model.PostOrder), args["channel"].(*model.PostResponseChannel)), true
 	case "Post.room":
 		if e.ComplexityRoot.Post.Room == nil {
 			break
@@ -8288,6 +8303,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.TaskBoardContent.Columns(childComplexity), true
+	case "TaskBoardContent.framing":
+		if e.ComplexityRoot.TaskBoardContent.Framing == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TaskBoardContent.Framing(childComplexity), true
+	case "TaskBoardContent.framingKind":
+		if e.ComplexityRoot.TaskBoardContent.FramingKind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TaskBoardContent.FramingKind(childComplexity), true
 	case "TaskBoardContent.tasks":
 		if e.ComplexityRoot.TaskBoardContent.Tasks == nil {
 			break
@@ -9987,6 +10014,7 @@ input PlanAssignInput {
 `, BuiltIn: false},
 	{Name: "../schema/posts.graphql", Input: `enum PostStatus { DRAFT, PUBLISHED, ARCHIVED }
 enum PostOrder { MANUAL, NEWEST, OLDEST, MOST_ACTIVE }
+enum PostResponseChannel { ORDINARY SUBMISSIONS }
 
 type Post implements Node {
  id: UUID!
@@ -10009,10 +10037,14 @@ type Post implements Node {
  updatedAt: DateTime!
  contentKind: String!
  responseKind: String
+ "Ordered ordinary contribution choices. Form submissions use their own admission."
+ allowedResponseTypes: [String!]!
  responsePolicy: JSON
  responseDefaults: JSON
- responses(first: Int = 3, after: String, stage: UUID, lane: UUID, mine: Boolean = false, order: PostOrder = MANUAL): PostConnection!
- responseCount: Int!
+ "Omitted/null first retains the default page of three. Omitted/null channel selects submissions for a form-kind parent, ordinary contributions otherwise."
+ responses(first: Int = 3, after: String, stage: UUID, lane: UUID, mine: Boolean = false, order: PostOrder = MANUAL, channel: PostResponseChannel): PostConnection!
+ "Visible rows in the selected channel, using the same parent-dependent default as responses."
+ responseCount(channel: PostResponseChannel): Int!
  commentsEnabled: Boolean!
  reactions: ReactionSummary!
  content: PostContent
@@ -10093,7 +10125,15 @@ type TypeCount { type: String!, count: Int! }
 type SpacesContent { settings: JSON, selectedIds: [UUID!], spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
 type FormResponseContent { answers: JSON! } # immutable core.form_answers submission snapshot; missing section is an error
 type FormContent { questions: JSON!, responseCount: Int!, myResponseCount: Int! }
-type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]! } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection
+type TaskBoardContent {
+ columns: [Stage!]!
+ "Every readable board card in sort order, then by ID."
+ tasks: [Post!]!
+ "Authored introduction, independent of the viewer's access to its payload."
+ framingKind: String!
+ "The existing body projection. Text and an inaccessible optional document have no payload."
+ framing: PostContent
+}
 `, BuiltIn: false},
 	{Name: "../schema/public.graphql", Input: `extend type Query { config: Config! }
 
@@ -11968,6 +12008,8 @@ func (ec *executionContext) childFields_Post(ctx context.Context, field graphql.
 		return ec.fieldContext_Post_contentKind(ctx, field)
 	case "responseKind":
 		return ec.fieldContext_Post_responseKind(ctx, field)
+	case "allowedResponseTypes":
+		return ec.fieldContext_Post_allowedResponseTypes(ctx, field)
 	case "responsePolicy":
 		return ec.fieldContext_Post_responsePolicy(ctx, field)
 	case "responseDefaults":
@@ -15442,6 +15484,20 @@ func (ec *executionContext) field_NotificationKindInfo_debounce_args(ctx context
 	return args, nil
 }
 
+func (ec *executionContext) field_Post_responseCount_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "channel",
+		func(ctx context.Context, v any) (*model.PostResponseChannel, error) {
+			return ec.unmarshalOPostResponseChannel2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPostResponseChannel(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["channel"] = arg0
+	return args, nil
+}
+
 func (ec *executionContext) field_Post_responses_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
@@ -15493,6 +15549,14 @@ func (ec *executionContext) field_Post_responses_args(ctx context.Context, rawAr
 		return nil, err
 	}
 	args["order"] = arg5
+	arg6, err := graphql.ProcessArgField(ctx, rawArgs, "channel",
+		func(ctx context.Context, v any) (*model.PostResponseChannel, error) {
+			return ec.unmarshalOPostResponseChannel2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPostResponseChannel(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["channel"] = arg6
 	return args, nil
 }
 
@@ -38381,6 +38445,29 @@ func (ec *executionContext) fieldContext_Post_responseKind(_ context.Context, fi
 	return graphql.NewScalarFieldContext("Post", field, false, false, "String")
 }
 
+func (ec *executionContext) _Post_allowedResponseTypes(ctx context.Context, field graphql.CollectedField, obj *model.Post) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Post_allowedResponseTypes(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.AllowedResponseTypes, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
+			return ec.marshalNString2ᚕstringᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Post_allowedResponseTypes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Post", field, false, false, "String")
+}
+
 func (ec *executionContext) _Post_responsePolicy(ctx context.Context, field graphql.CollectedField, obj *model.Post) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -38437,7 +38524,7 @@ func (ec *executionContext) _Post_responses(ctx context.Context, field graphql.C
 		},
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Post().Responses(ctx, obj, fc.Args["first"].(*int), fc.Args["after"].(*string), fc.Args["stage"].(*uuid.UUID), fc.Args["lane"].(*uuid.UUID), fc.Args["mine"].(*bool), fc.Args["order"].(*model.PostOrder))
+			return ec.Resolvers.Post().Responses(ctx, obj, fc.Args["first"].(*int), fc.Args["after"].(*string), fc.Args["stage"].(*uuid.UUID), fc.Args["lane"].(*uuid.UUID), fc.Args["mine"].(*bool), fc.Args["order"].(*model.PostOrder), fc.Args["channel"].(*model.PostResponseChannel))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.PostConnection) graphql.Marshaler {
@@ -38472,13 +38559,6 @@ func (ec *executionContext) fieldContext_Post_responses(ctx context.Context, fie
 }
 
 func (ec *executionContext) _Post_responseCount(ctx context.Context, field graphql.CollectedField, obj *model.Post) (ret graphql.Marshaler) {
-	if ec.plainScalars && obj != nil {
-		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
-		scalar := ec.marshalNInt2int(nil, field.Selections, obj.ResponseCount)
-		if scalar != nil && scalar != graphql.Null {
-			return scalar
-		}
-	}
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
@@ -38487,7 +38567,8 @@ func (ec *executionContext) _Post_responseCount(ctx context.Context, field graph
 			return ec.fieldContext_Post_responseCount(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return obj.ResponseCount, nil
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Post().ResponseCount(ctx, obj, fc.Args["channel"].(*model.PostResponseChannel))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v int) graphql.Marshaler {
@@ -38497,8 +38578,28 @@ func (ec *executionContext) _Post_responseCount(ctx context.Context, field graph
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_Post_responseCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("Post", field, false, false, "Int")
+func (ec *executionContext) fieldContext_Post_responseCount(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Post",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Post_responseCount_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
 }
 
 func (ec *executionContext) _Post_commentsEnabled(ctx context.Context, field graphql.CollectedField, obj *model.Post) (ret graphql.Marshaler) {
@@ -47067,6 +47168,59 @@ func (ec *executionContext) fieldContext_TaskBoardContent_tasks(_ context.Contex
 		},
 	}
 	return fc, nil
+}
+
+func (ec *executionContext) _TaskBoardContent_framingKind(ctx context.Context, field graphql.CollectedField, obj *model.TaskBoardContent) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalNString2string(nil, field.Selections, obj.FramingKind)
+		if scalar != nil && scalar != graphql.Null {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TaskBoardContent_framingKind(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.FramingKind, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TaskBoardContent_framingKind(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TaskBoardContent", field, false, false, "String")
+}
+
+func (ec *executionContext) _TaskBoardContent_framing(ctx context.Context, field graphql.CollectedField, obj *model.TaskBoardContent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TaskBoardContent_framing(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Framing, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v model.PostContent) graphql.Marshaler {
+			return ec.marshalOPostContent2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPostContent(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_TaskBoardContent_framing(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TaskBoardContent", field, false, false, "PostContent")
 }
 
 func (ec *executionContext) _Template_handle(ctx context.Context, field graphql.CollectedField, obj *model.Template) (ret graphql.Marshaler) {
@@ -60387,6 +60541,11 @@ func (ec *executionContext) _Post(ctx context.Context, sel ast.SelectionSet, obj
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
+		case "allowedResponseTypes":
+			out.Values[i] = ec._Post_allowedResponseTypes(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
 		case "responsePolicy":
 			out.Values[i] = ec._Post_responsePolicy(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
@@ -60404,10 +60563,11 @@ func (ec *executionContext) _Post(ctx context.Context, sel ast.SelectionSet, obj
 					return ec._Post_responses(ctx, field, obj)
 				})
 		case "responseCount":
-			out.Values[i] = ec._Post_responseCount(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
+			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
+				true, true,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Post_responseCount(ctx, field, obj)
+				})
 		case "commentsEnabled":
 			out.Values[i] = ec._Post_commentsEnabled(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -62839,6 +62999,16 @@ func (ec *executionContext) _TaskBoardContent(ctx context.Context, sel ast.Selec
 		case "tasks":
 			out.Values[i] = ec._TaskBoardContent_tasks(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "framingKind":
+			out.Values[i] = ec._TaskBoardContent_framingKind(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "framing":
+			out.Values[i] = ec._TaskBoardContent_framing(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
 		default:
@@ -67863,6 +68033,22 @@ func (ec *executionContext) unmarshalOPostOrder2ᚖgithubᚗcomᚋalkemᚑioᚋs
 }
 
 func (ec *executionContext) marshalOPostOrder2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPostOrder(ctx context.Context, sel ast.SelectionSet, v *model.PostOrder) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return v
+}
+
+func (ec *executionContext) unmarshalOPostResponseChannel2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPostResponseChannel(ctx context.Context, v any) (*model.PostResponseChannel, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var res = new(model.PostResponseChannel)
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalOPostResponseChannel2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPostResponseChannel(ctx context.Context, sel ast.SelectionSet, v *model.PostResponseChannel) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}

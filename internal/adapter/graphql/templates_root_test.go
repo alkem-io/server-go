@@ -449,8 +449,8 @@ func TestPostTemplateContentPreviewOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newTemplatesFixture(t)
 	var body, responseDefault uuid.UUID
-	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,response_kind,response_policy,response_defaults)
- SELECT create_entity_with_profile('post',$1,NULL,'Captured post',NULL,'Preview text',$2),'text','text',
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,allowed_response_types,response_policy,response_defaults)
+ SELECT create_entity_with_profile('post',$1,NULL,'Captured post',NULL,'Preview text',$2),'text',ARRAY['post'],
  '{"who":"members","accept_new":true}','{"body":"starter"}' RETURNING id`, f.postTemplate, f.owner.Effective).Scan(&body))
 	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO document(id,doc_type,role)
  SELECT create_entity_with_profile('document',$1,NULL,'Response default',NULL,NULL,$2,'excalidraw'),

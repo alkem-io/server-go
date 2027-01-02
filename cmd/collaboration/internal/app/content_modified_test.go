@@ -198,8 +198,8 @@ func seedBoards(t *testing.T, pool *pgxpool.Pool) (f boardFixture) {
 			return err
 		}
 		post := func(parent uuid.UUID, responses string, into *uuid.UUID) error {
-			if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,response_policy)
- VALUES(create_entity_with_profile('post',$1,NULL,'Board callout',p_created_by=>$2),'document',NULLIF($3::text,'')::authz_entity_kind,
+			if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types,response_policy)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Board callout',p_created_by=>$2),'document',CASE $3::text WHEN 'document' THEN ARRAY['whiteboard'] ELSE '{}'::text[] END,
  CASE WHEN $3::text='document' THEN '{"allowed_document_types":["excalidraw"]}'::jsonb ELSE '{}' END) RETURNING id`,
 				parent, f.editorA, responses).Scan(into); err != nil {
 				return err

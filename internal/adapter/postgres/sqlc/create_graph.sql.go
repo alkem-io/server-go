@@ -473,6 +473,7 @@ WHERE $9::bigint IS NULL OR (
  SELECT count(*) FROM (
   SELECT 1 FROM entity e JOIN post p ON p.id=e.id
   WHERE e.entity_type='post' AND e.parent_id=$1::uuid AND e.created_by=$6::uuid
+  AND (p.content_kind='form_response')=$10::boolean
   LIMIT $9::bigint
  ) existing
 )<$9::bigint
@@ -488,6 +489,7 @@ type InsertGraphBodyPostParams struct {
 	ID            uuid.UUID
 	Detail        []byte
 	ResponseLimit *int64
+	Submission    bool
 }
 
 func (q *Queries) InsertGraphBodyPost(ctx context.Context, arg InsertGraphBodyPostParams) (int64, error) {
@@ -501,6 +503,7 @@ func (q *Queries) InsertGraphBodyPost(ctx context.Context, arg InsertGraphBodyPo
 		arg.ID,
 		arg.Detail,
 		arg.ResponseLimit,
+		arg.Submission,
 	)
 	if err != nil {
 		return 0, err

@@ -38,8 +38,8 @@ func newVerdictFixture(t *testing.T) *verdictFixture {
 	}
 	f.public, f.private = space("inherit"), space("closed")
 	post := func(parent uuid.UUID, state string, responses bool) (id uuid.UUID) {
-		require.NoError(t, f.pool.QueryRow(f.ctx, `INSERT INTO post(id,content_kind,response_kind)
- VALUES(create_entity_with_profile('post',$1,NULL,'Verdict post',NULL,NULL,$2),'text',CASE WHEN $3 THEN 'text'::authz_entity_kind END) RETURNING id`,
+		require.NoError(t, f.pool.QueryRow(f.ctx, `INSERT INTO post(id,content_kind,allowed_response_types)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Verdict post',NULL,NULL,$2),'text',CASE WHEN $3 THEN ARRAY['post'] ELSE '{}'::text[] END) RETURNING id`,
 			parent, f.member, responses).Scan(&id))
 		_, err := f.pool.Exec(f.ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2::text)::authz_scalar WHERE entity_id=$1 AND fact_id='draft_filter'`, id, state)
 		require.NoError(t, err)

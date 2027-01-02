@@ -127,7 +127,7 @@ INSERT INTO choice (id, choice_set_id, value, sort_order) VALUES ('00000000-0000
 UPDATE space SET current_stage_id='00000000-0000-0000-0000-000000000031' WHERE id='00000000-0000-0000-0000-000000000020';
 -- post with poll content and post responses
 INSERT INTO entity (id, entity_type, parent_id, created_by) VALUES ('00000000-0000-0000-0000-000000000040','post','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-00000000000b');
-INSERT INTO post (id, stage_id, content_kind, response_kind) VALUES ('00000000-0000-0000-0000-000000000040','00000000-0000-0000-0000-000000000031','poll','text');
+INSERT INTO post (id, stage_id, content_kind, allowed_response_types) VALUES ('00000000-0000-0000-0000-000000000040','00000000-0000-0000-0000-000000000031','poll',ARRAY['post']);
 INSERT INTO label (entity_id, value_id) VALUES ('00000000-0000-0000-0000-000000000040','00000000-0000-0000-0000-000000000031');
 -- poll options per-actor; vote without actor rejected; vote ok
 INSERT INTO choice_set (id, attribute_type_id, owner_entity_id, settings) SELECT '00000000-0000-0000-0000-000000000050', id, '00000000-0000-0000-0000-000000000040', '{"cardinality":{"max":1}}' FROM attribute_type WHERE namespace='core' AND name='poll_option';
@@ -140,12 +140,8 @@ DO $$ BEGIN
   RAISE EXCEPTION 'guard failed';
 EXCEPTION WHEN SQLSTATE 'AKC01' THEN RAISE NOTICE 'ok AKC01'; END $$;
 INSERT INTO label (entity_id, value_id, actor_id) VALUES ('00000000-0000-0000-0000-000000000040','00000000-0000-0000-0000-000000000051','00000000-0000-0000-0000-000000000010');
--- response post: kind must match parent's response_kind; responses cannot have responses
+-- Response fixtures still exercise poll-option ownership and response depth.
 INSERT INTO entity (id, entity_type, parent_id, created_by) VALUES ('00000000-0000-0000-0000-000000000041','post','00000000-0000-0000-0000-000000000040','00000000-0000-0000-0000-00000000000b');
-DO $$ BEGIN
-  INSERT INTO post (id, content_kind) VALUES ('00000000-0000-0000-0000-000000000041','document');
-  RAISE EXCEPTION 'guard failed';
-EXCEPTION WHEN SQLSTATE 'AKP02' THEN RAISE NOTICE 'ok AKP02'; END $$;
 INSERT INTO post (id, content_kind) VALUES ('00000000-0000-0000-0000-000000000041','text');
 DO $$ BEGIN
   INSERT INTO choice_set (attribute_type_id, owner_entity_id)
@@ -193,7 +189,7 @@ DO $$ BEGIN
 EXCEPTION WHEN invalid_text_representation THEN RAISE NOTICE 'ok unknown_credential_relation_decode_refused'; END $$;
 -- stage must belong to the post's container (task column of another post rejected)
 INSERT INTO entity (id, entity_type, parent_id, created_by) VALUES ('00000000-0000-0000-0000-000000000045','post','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-00000000000b');
-INSERT INTO post (id, content_kind, response_kind) VALUES ('00000000-0000-0000-0000-000000000045','text','task');
+INSERT INTO post (id, content_kind, allowed_response_types) VALUES ('00000000-0000-0000-0000-000000000045','text',ARRAY['task']);
 INSERT INTO choice_set (id, attribute_type_id, owner_entity_id) SELECT '00000000-0000-0000-0000-000000000080', id, '00000000-0000-0000-0000-000000000045' FROM attribute_type WHERE name='stage';
 INSERT INTO choice (id, choice_set_id, value) VALUES ('00000000-0000-0000-0000-000000000081','00000000-0000-0000-0000-000000000080','To do');
 DO $$ BEGIN
@@ -437,13 +433,6 @@ DO $$ BEGIN
   RAISE EXCEPTION 'non-actor label accepted actor';
 EXCEPTION WHEN SQLSTATE 'AKC02' THEN RAISE NOTICE 'ok AKC02'; END $$;
 
-DO $$ DECLARE p uuid; child uuid; BEGIN
-  INSERT INTO entity(entity_type,parent_id,created_by) VALUES('post','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-00000000000b') RETURNING id INTO p; -- required creator
-  INSERT INTO post(id,content_kind) VALUES(p,'text');
-  INSERT INTO entity(entity_type,parent_id,created_by) VALUES('post',p,'00000000-0000-0000-0000-00000000000b') RETURNING id INTO child; -- required creator
-  INSERT INTO post(id,content_kind) VALUES(child,'text');
-  RAISE EXCEPTION 'response accepted by a post without responses';
-EXCEPTION WHEN SQLSTATE 'AKP01' THEN RAISE NOTICE 'ok AKP01'; END $$;
 DO $$ BEGIN
   DELETE FROM choice WHERE id='00000000-0000-0000-0000-000000000032';
   DELETE FROM choice WHERE id='00000000-0000-0000-0000-000000000031';
@@ -480,7 +469,7 @@ DO $$ BEGIN
   RAISE EXCEPTION 'guard failed';
 EXCEPTION WHEN SQLSTATE 'AKV02' THEN RAISE NOTICE 'ok AKV02 (reparent with foreign stage)'; END $$;
 INSERT INTO entity (id, entity_type, parent_id,created_by) VALUES ('00000000-0000-0000-0000-000000000048','post','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-00000000000b'),('00000000-0000-0000-0000-000000000050','post','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-00000000000b'); -- required creator
-INSERT INTO post (id, content_kind, response_kind) VALUES ('00000000-0000-0000-0000-000000000048','text','text'),('00000000-0000-0000-0000-000000000050','text','text');
+INSERT INTO post (id, content_kind, allowed_response_types) VALUES ('00000000-0000-0000-0000-000000000048','text',ARRAY['post']),('00000000-0000-0000-0000-000000000050','text',ARRAY['post']);
 INSERT INTO entity (id, entity_type, parent_id,created_by) VALUES ('00000000-0000-0000-0000-000000000049','post','00000000-0000-0000-0000-000000000048','00000000-0000-0000-0000-00000000000b'); -- required creator
 INSERT INTO post (id, content_kind) VALUES ('00000000-0000-0000-0000-000000000049','text');
 DO $$ BEGIN
@@ -1133,63 +1122,17 @@ END $$;
 -- Document type keys match the CHECK declaration; engine lookup has one owner.
 
 DO $$
-DECLARE g jsonb; u uuid; a uuid; s uuid; p uuid; response uuid; d uuid; catalog uuid; templ_space uuid;
- bad jsonb; plan_ uuid; other_ uuid;
+DECLARE g jsonb; u uuid; a uuid; s uuid; d uuid; plan_ uuid; other_ uuid;
 BEGIN
  g:=create_user_graph('transfer-r2','transfer-r2@x','R2','Owner','R2 Owner');
  u:=(g->>'user_id')::uuid; a:=(g->>'account_id')::uuid;
  s:=create_space_graph(platform_id(),'transfer-r2-space','R2 space','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed","visibility":"active"}',a,u); -- switches and parent rights policy are space facts
- p:=create_entity_with_profile('post',s,NULL,'Text responses',p_created_by=>'00000000-0000-0000-0000-00000000000b'); -- required creator
- INSERT INTO post(id,content_kind,response_kind) VALUES(p,'text','text');
- BEGIN UPDATE post SET response_kind='task' WHERE id=p;
-   RAISE EXCEPTION 'response kind alone changed';
- EXCEPTION WHEN SQLSTATE 'AKP04' THEN RAISE NOTICE 'ok response_kind_only_immutable'; END;
-
- p:=create_entity_with_profile('post',s,NULL,'Allowed document responses',p_created_by=>'00000000-0000-0000-0000-00000000000b'); -- required creator
- FOREACH bad IN ARRAY ARRAY['{}','{"allowed_document_types":[]}','{"allowed_document_types":null}',
-  '{"allowed_document_types":["unknown"]}','{"allowed_document_types":["richtext","richtext"]}',
-  '{"allowed_document_types":[1]}']::jsonb[] LOOP
-  BEGIN INSERT INTO post(id,content_kind,response_kind,response_policy) VALUES(p,'text','document',bad);
-    RAISE EXCEPTION 'accepted invalid document response policy %',bad;
-  EXCEPTION WHEN SQLSTATE 'AKP03' THEN NULL; END;
- END LOOP;
- RAISE NOTICE 'ok document_response_policy_requires_declared_unique_types';
- BEGIN INSERT INTO post(id,content_kind,response_kind,response_policy)
-   VALUES(p,'text','text','{"allowed_document_types":["richtext"]}');
-   RAISE EXCEPTION 'allowed types on non-document policy accepted';
- EXCEPTION WHEN SQLSTATE 'AKP03' THEN RAISE NOTICE 'ok document_types_forbidden_on_other_responses'; END;
- INSERT INTO post(id,content_kind,response_kind,response_policy)
-   VALUES(p,'text','document','{"allowed_document_types":["office_text"]}');
- BEGIN UPDATE post SET response_policy='{"allowed_document_types":["richtext"]}' WHERE id=p;
-   RAISE EXCEPTION 'allowed types changed';
- EXCEPTION WHEN SQLSTATE 'AKP04' THEN RAISE NOTICE 'ok document_types_immutable'; END;
- BEGIN UPDATE post SET response_kind='text',response_policy='{}' WHERE id=p;
-   RAISE EXCEPTION 'response kind changed';
- EXCEPTION WHEN SQLSTATE 'AKP04' THEN RAISE NOTICE 'ok response_kind_immutable'; END;
  d:=create_entity_with_profile('document',s,NULL,'Declared engine',NULL,NULL,'00000000-0000-0000-0000-00000000000b','richtext'); -- required creator
  BEGIN PERFORM document_engine('unknown'); RAISE EXCEPTION 'unknown document type accepted';
  EXCEPTION WHEN invalid_text_representation THEN RAISE NOTICE 'ok document_kind_unknown_enum_rejected'; END;
  BEGIN PERFORM document_engine('space'::public.authz_entity_kind); RAISE EXCEPTION 'undeclared document type accepted'; -- no organization kind label
  EXCEPTION WHEN SQLSTATE 'AKP03' THEN RAISE NOTICE 'ok document_engine_undeclared_rejected'; END;
  INSERT INTO document(id,doc_type) VALUES(d,'richtext');
- d:=create_entity_with_profile('post',p,NULL,'Office response',p_created_by=>'00000000-0000-0000-0000-00000000000b'); -- required creator
- INSERT INTO post(id,content_kind) VALUES(d,'document');
-
- response:=create_entity_with_profile('document',d,NULL,'Office content',NULL,NULL,'00000000-0000-0000-0000-00000000000b','office_text'); -- required creator
- INSERT INTO document(id,doc_type) VALUES(response,'office_text');
- other_:=create_entity_with_profile('post',s,NULL,'Move destination memo only',p_created_by=>'00000000-0000-0000-0000-00000000000b'); -- required creator
- INSERT INTO post(id,content_kind,response_kind,response_policy)
-   VALUES(other_,'text','document','{"allowed_document_types":["richtext"]}');
- catalog:=create_entity_with_profile('post',other_,NULL,'Memo response receiving direct document',p_created_by=>'00000000-0000-0000-0000-00000000000b'); -- required creator
- INSERT INTO post(id,content_kind) VALUES(catalog,'document');
-
- other_:=create_entity_with_profile('post',s,NULL,'Move destination office',p_created_by=>'00000000-0000-0000-0000-00000000000b'); -- required creator
- INSERT INTO post(id,content_kind,response_kind,response_policy)
-   VALUES(other_,'text','document','{"allowed_document_types":["office_text"]}');
- UPDATE entity SET parent_id=other_ WHERE id=d;
- IF ((SELECT parent_id=other_ FROM entity WHERE id=d)) IS NOT TRUE THEN
-   RAISE EXCEPTION 'assertion failed: response_reparent_allowed_document_type'; END IF;
- RAISE NOTICE 'ok response_reparent_allowed_document_type';
  other_:=create_space_graph(platform_id(),'transfer-r2-other','Other hosted root','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed","visibility":"active"}',a,u); -- switches and parent rights policy are space facts
  INSERT INTO license_plan(name,scope) VALUES('R2 second root','space') RETURNING id INTO plan_;
  INSERT INTO plan_entitlement VALUES(plan_,'space-flag-office-documents',NULL);
@@ -1852,7 +1795,7 @@ BEGIN
   sub:=create_space_graph(s,NULL,n||' subspace','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed"}',NULL,platform_id()); INSERT INTO ha_target VALUES(n||'-subspace',sub); -- switches and parent rights policy are space facts
   p:=create_entity_with_profile('post',sub,NULL,n||' post',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO post(id,content_kind) VALUES(p,'text'); INSERT INTO ha_target VALUES(n||'-post',p); -- required creator
   d:=create_entity_with_profile('document',p,NULL,n||' document',NULL,NULL,'00000000-0000-0000-0000-00000000000b','richtext'); INSERT INTO document(id,doc_type) VALUES(d,'richtext'); INSERT INTO ha_target VALUES(n||'-document',d); -- required creator
-  p:=create_entity_with_profile('post',sub,NULL,n||' board',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO post(id,content_kind,response_kind) VALUES(p,'text','task'); INSERT INTO ha_target VALUES(n||'-board',p); -- required creator
+  p:=create_entity_with_profile('post',sub,NULL,n||' board',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO post(id,content_kind,allowed_response_types) VALUES(p,'text',ARRAY['task']); INSERT INTO ha_target VALUES(n||'-board',p); -- required creator
   t:=create_entity_with_profile('room',sub,NULL,n||' room',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO room(id,kind) VALUES(t,'comments'); INSERT INTO ha_target VALUES(n||'-room',t); -- required creator
   -- packs, hubs and knowledge bases are entity types; packs and hubs are parented on the account
   s:=create_entity_with_profile('innovation_pack',acc,NULL,n||' pack',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO innovation_pack(id) VALUES(s); INSERT INTO ha_target VALUES(n||'-pack',s);
@@ -3565,7 +3508,7 @@ BEGIN
  g:=create_user_graph('activity-owner','activity-owner@test.invalid','Activity','Owner','Activity owner'); owner_:=(g->>'user_id')::uuid;
  root_:=create_space_graph(platform_id(),'activity-root','Activity root','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed","visibility":"active"}',(g->>'account_id')::uuid,owner_); -- switches and parent rights policy are space facts
  other_:=create_space_graph(platform_id(),'activity-other','Activity other','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed","visibility":"active"}',(g->>'account_id')::uuid,owner_); -- switches and parent rights policy are space facts
- callout_:=create_entity_with_profile('post',root_,NULL,'Activity callout',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO post(id,content_kind,response_kind) VALUES(callout_,'text','text'); -- required creator
+ callout_:=create_entity_with_profile('post',root_,NULL,'Activity callout',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO post(id,content_kind,allowed_response_types) VALUES(callout_,'text',ARRAY['post']); -- required creator
  response_:=create_entity_with_profile('post',callout_,NULL,'Activity response',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO post(id,content_kind) VALUES(response_,'text'); -- required creator
  fact_:=outbox_event_facts('post.response.created.v1',response_,jsonb_build_object('post_id',response_,'parent_id',callout_,
   'root_space_id',other_,'kind','text','notify',false,'occurred_at',transaction_timestamp(),
@@ -3607,7 +3550,7 @@ BEGIN
  IF NOT activity_selected('member.joined.v1',later_) OR (SELECT subject_id FROM activity_projection('member.joined.v1',later_,44))<>owner_ THEN
   RAISE EXCEPTION 'member subject is not admitted member'; END IF;
  RAISE NOTICE 'ok activity_membership_domain_and_subject_mapping';
- callout_:=create_entity_with_profile('post',root_,NULL,'Document callout',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO post(id,content_kind,response_kind,response_policy) VALUES(callout_,'text','document','{"allowed_document_types":["excalidraw","richtext"]}'); -- required creator
+ callout_:=create_entity_with_profile('post',root_,NULL,'Document callout',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO post(id,content_kind,allowed_response_types,response_policy) VALUES(callout_,'text',ARRAY['whiteboard','memo'],'{"allowed_document_types":["excalidraw","richtext"]}'); -- required creator
  response_:=create_entity_with_profile('post',callout_,NULL,'Board contribution',p_created_by=>'00000000-0000-0000-0000-00000000000b'); INSERT INTO post(id,content_kind) VALUES(response_,'document'); -- required creator
  doc_:=create_entity_with_profile('document',response_,NULL,'Activity board',NULL,NULL,owner_,'excalidraw');
  INSERT INTO document(id,doc_type,role) VALUES(doc_,'excalidraw','content');

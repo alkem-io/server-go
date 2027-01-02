@@ -38,8 +38,9 @@ func (q *Queries) AgentKnowledgeConversion(ctx context.Context, agent uuid.UUID)
 }
 
 const KnowledgeConversionPosts = `-- name: KnowledgeConversionPosts :many
-SELECT p.id, p.content_kind::text AS kind FROM entity e JOIN post p ON p.id=e.id
+SELECT p.id, COALESCE((framing.value).string_value,p.content_kind::text)::text AS kind FROM entity e JOIN post p ON p.id=e.id
 JOIN post_kind k ON k.kind=p.content_kind AND k.role IN ('content','both')
+LEFT JOIN entity_fact framing ON framing.entity_id=p.id AND framing.fact_id='board_framing'
 WHERE e.parent_id=$1::uuid AND p.content_kind<>'event'
 ORDER BY p.sort_order,p.id
 `

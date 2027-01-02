@@ -36,7 +36,8 @@ func (r *postWriteRepository) State(ctx context.Context, _, id uuid.UUID, privil
 	state := &app.PostWriteState{
 		ID: post.ID, Parent: post.ParentID, Kind: string(post.ContentKind),
 		Author: post.CreatedBy, ParentType: string(post.ParentType), Stage: post.StageID, ResponsePolicy: post.ResponsePolicy,
-		Status: post.Status, ResponseKind: string(post.ResponseKind.AuthzEntityKind), Authoring: post.AuthoringScopeID != nil, OccurredAt: post.OccurredAt,
+		Status: post.Status, BoardFraming: post.BoardFraming, AllowedResponseTypes: post.AllowedResponseTypes,
+		ResponseDocumentType: post.ResponseDocumentType, ResponseDefaults: post.ResponseDefaults, Authoring: post.AuthoringScopeID != nil, OccurredAt: post.OccurredAt,
 	}
 	if post.RootSpace != uuid.Nil {
 		state.RootSpace = &post.RootSpace
@@ -65,18 +66,14 @@ func (r *postWriteRepository) StatusTransition(ctx context.Context, status, even
 
 //nolint:gocyclo // one linear write transaction updates the post, its profile, and its file references and labels in order.
 func (r *postWriteRepository) Update(ctx context.Context, id uuid.UUID, input app.UpdatePostInput) error {
-	var settings, policy []byte
+	var settings []byte
 	var err error
 	if input.Settings != nil {
 		if settings, err = json.Marshal(input.Settings); err != nil {
 			return err
 		}
 	}
-	if input.ResponsePolicy != nil {
-		if policy, err = json.Marshal(input.ResponsePolicy); err != nil {
-			return err
-		}
-	}
+	policy := input.StoredResponsePolicy
 	prepared, err := ownTexts(ctx, r.t.BoundStore, id, settings, []byte(input.StoredDefaults))
 	if err != nil {
 		return err
@@ -88,19 +85,22 @@ func (r *postWriteRepository) Update(ctx context.Context, id uuid.UUID, input ap
 	if input.StoredDefaults == nil {
 		defaults = nil
 	}
-	if input.ContentKind != "" || input.CommentsEnabled != nil {
+	if input.ContentKind != "" || input.CommentsEnabled != nil || input.BoardFraming != "" {
 		r.t.recordAccessChange(accessSubtree, id)
 	}
-	// PostgreSQL fires column-specific triggers based on the SET list, even when the value stays the same.
-	if input.ContentKind != "" || input.ChangeResponseKind {
-		if err := r.t.q.SetTemplatePostKinds(ctx, sqlc.SetTemplatePostKindsParams{ID: id, ChangeResponseKind: input.ChangeResponseKind,
-			ContentKind:    sqlc.NullAuthzEntityKind{AuthzEntityKind: sqlc.AuthzEntityKind(input.ContentKind), Valid: input.ContentKind != ""},
-			ResponseKind:   sqlc.NullAuthzEntityKind{AuthzEntityKind: sqlc.AuthzEntityKind(input.ResponseKind), Valid: input.ResponseKind != ""},
-			ResponsePolicy: policy,
+	if input.ContentKind != "" || input.AllowedResponseTypes != nil {
+		if err := r.t.q.SetTemplatePostKinds(ctx, sqlc.SetTemplatePostKindsParams{ID: id,
+			ContentKind:          sqlc.NullAuthzEntityKind{AuthzEntityKind: sqlc.AuthzEntityKind(input.ContentKind), Valid: input.ContentKind != ""},
+			AllowedResponseTypes: input.AllowedResponseTypes, ResponsePolicy: policy,
 		}); err != nil {
 			return mapErr(err)
 		}
 		policy = nil
+	}
+	if input.BoardFraming != "" {
+		if err := r.t.q.SetPostBoardFraming(ctx, sqlc.SetPostBoardFramingParams{Post: id, Framing: input.BoardFraming}); err != nil {
+			return mapErr(err)
+		}
 	}
 	if err := r.t.q.UpdatePostFields(ctx, sqlc.UpdatePostFieldsParams{ID: id, Settings: settings, ResponsePolicy: policy,
 		ResponseDefaults: defaults, CommentsEnabled: input.CommentsEnabled,
@@ -215,8 +215,8 @@ func (r *postWriteRepository) Move(ctx context.Context, id, parent uuid.UUID, st
 	return app.EntitySubtreesChanged(ctx, r.t, id)
 }
 
-func (r *postWriteRepository) TransferChecks(ctx context.Context, post, destination uuid.UUID) (bool, bool, error) {
-	row, err := r.t.q.PostTransferChecks(ctx, sqlc.PostTransferChecksParams{Post: post, Destination: destination})
+func (r *postWriteRepository) TransferChecks(ctx context.Context, post, destination uuid.UUID, kind app.AuthorizationEntityKind) (bool, bool, error) {
+	row, err := r.t.q.PostTransferChecks(ctx, sqlc.PostTransferChecksParams{Post: post, Destination: destination, Kind: sqlc.AuthzEntityKind(kind)})
 	return row.Eligible, row.Entitled, mapErr(err)
 }
 

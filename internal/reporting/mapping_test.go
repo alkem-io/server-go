@@ -82,7 +82,7 @@ func postFact(t *testing.T, name string, post uuid.UUID, postKind string) kind.O
 	if parent == uuid.Nil {
 		parent = sub
 	}
-	event, err := app.PostSubjectFact(name, member, post, parent, &l0, postKind, "", testNow, true)
+	event, err := app.PostSubjectFact(name, member, post, parent, &l0, postKind, "", "", testNow, true)
 	require.NoError(t, err)
 	return event
 }
@@ -221,6 +221,12 @@ func goldenTable(t *testing.T) []golden {
 		{"CALLOUT_CREATED + TASK_BOARD", message(t, 7, postFact(t, "post.published.v1", boardCallout, "task_board"), spaced(nil)), allRows(under(nBoard)...),
 			[]map[string]any{doc("CALLOUT_CREATED", boardCallout, "board-callout", l0, eid(boardCallout, "CALLOUT_CREATED")),
 				doc("TASK_BOARD_CREATED", boardCallout, "board-callout", l0, eid(boardCallout, "TASK_BOARD_CREATED"))}},
+		{"CALLOUT_CREATED + TASK_BOARD + POLL", message(t, 7,
+			postFact(t, "post.published.v1", boardCallout, "task_board"), spaced(map[string]any{"framing_kind": "poll"})),
+			allRows(under(Node{ID: boardCallout, EntityType: "post", Handle: "board-callout", PostKind: "task_board", PollQuestion: "Which one?"})...),
+			[]map[string]any{doc("CALLOUT_CREATED", boardCallout, "board-callout", l0, eid(boardCallout, "CALLOUT_CREATED")),
+				doc("TASK_BOARD_CREATED", boardCallout, "board-callout", l0, eid(boardCallout, "TASK_BOARD_CREATED")),
+				doc("CALLOUT_POLL_CREATED", boardCallout, "Which one?", l0, eid(boardCallout, "CALLOUT_POLL_CREATED"))}},
 		{"CALLOUT_POST_CREATED", message(t, 7, postFact(t, "post.response.created.v1", textResponse, "text"), spaced(nil)), allRows(under(nResponse, nPoll)...),
 			[]map[string]any{doc("CALLOUT_POST_CREATED", textResponse, "Text response", l0, eid(7, "CALLOUT_POST_CREATED"))}},
 		{"TASK_CREATED", message(t, 7, postFact(t, "post.response.created.v1", taskResponse, "task"), spaced(nil)), allRows(under(nTask, nBoard)...),

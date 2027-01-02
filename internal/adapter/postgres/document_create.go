@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -29,12 +28,11 @@ func (r *documentCreationRepository) State(ctx context.Context, _, parent uuid.U
 	if err != nil {
 		return app.DocumentCreationState{}, mapErr(err)
 	}
-	post := app.PostDocumentPolicy{Space: row.PostSpace, ContentKind: string(row.PostContentKind.AuthzEntityKind),
-		ResponseKind: string(row.PostResponseKind.AuthzEntityKind), SlotOccupied: row.PostSlotOccupied}
-	if row.PostResponseDocumentTypes != nil {
-		if err := json.Unmarshal(row.PostResponseDocumentTypes, &post.ResponseDocumentTypes); err != nil {
-			return app.DocumentCreationState{}, fmt.Errorf("post response document types: %w", err)
-		}
+	post := app.PostDocumentPolicy{Space: row.PostSpace, ContentKind: row.PostContentKind,
+		ResponseTypes: row.PostResponseTypes, ResponsePolicy: app.PostOrdinarySettings(row.PostContentKind, row.PostResponsePolicy), SlotOccupied: row.PostSlotOccupied}
+	if row.ResponseParent != nil {
+		post.ResponseParentTypes = row.ResponseParentTypes
+		post.ResponseParentPolicy = app.PostOrdinarySettings(row.ResponseParentKind, row.ResponseParentPolicy)
 	}
 	return app.DocumentCreationState{VerifiedOperation: app.VerifiedOperation{Operation: string(row.Operation), Resource: row.Resource}, ParentType: string(row.EntityType), Engine: row.Engine, Readable: row.Readable, Writable: row.Writable, Entitled: row.Entitled,
 		Bucket: row.Bucket, Post: post}, nil
@@ -60,11 +58,7 @@ func (r *documentCreationRepository) PostCopySnapshots(ctx context.Context, sour
 	}
 	snapshots := make([]app.PostCopySnapshot, 0, len(rows))
 	for _, row := range rows {
-		admitted, err := copyableDocumentSlot(row.Role, row.DocType, row.ResponseKind, row.ResponsePolicy)
-		if err != nil {
-			return nil, err
-		}
-		if !admitted {
+		if !copyableDocumentSlot(row.Role, row.DocType, row.Framing, row.ResponseTypes, row.ResponsePolicy) {
 			continue
 		}
 		snapshots = append(snapshots, app.PostCopySnapshot{Document: row.ID, Bucket: row.Bucket, DocType: row.DocType, Readable: row.Readable,
@@ -82,11 +76,7 @@ func (r *documentCreationRepository) CaptureDocumentSlots(ctx context.Context, p
 	var slots []app.CapturedSlot
 	for _, row := range rows {
 		if len(slots) == 0 || slots[len(slots)-1].Document != row.ID {
-			admitted, err := copyableDocumentSlot(row.Role, row.DocType, row.ResponseKind, row.ResponsePolicy)
-			if err != nil {
-				return nil, err
-			}
-			if !admitted {
+			if !copyableDocumentSlot(row.Role, row.DocType, row.Framing, row.ResponseTypes, row.ResponsePolicy) {
 				continue
 			}
 			slot := app.CapturedSlot{Post: row.Post, Document: row.ID, DocType: row.DocType, ContentVersion: row.ContentVersion, Yjs: row.Yjs, Readable: row.Readable,
@@ -105,15 +95,9 @@ func (r *documentCreationRepository) CaptureDocumentSlots(ctx context.Context, p
 }
 
 // Stage only the slots the copied post can use, before reading or copying their files.
-func copyableDocumentSlot(role, docType, responseKind string, raw json.RawMessage) (bool, error) {
-	if role != string(app.PostDocumentResponseDefault) {
-		return true, nil
-	}
-	policy := app.PostDocumentPolicy{ResponseKind: responseKind}
-	if err := json.Unmarshal(raw, &policy); err != nil {
-		return false, err
-	}
-	return policy.AdmitsResponseDefault(docType), nil
+func copyableDocumentSlot(role, docType, framing string, allowed []string, policy json.RawMessage) bool {
+	return role != string(app.PostDocumentResponseDefault) ||
+		app.AdmitPostResponseDocument(allowed, app.PostOrdinarySettings(framing, policy), docType) == nil
 }
 
 func (r *documentCreationRepository) ContentFile(ctx context.Context, parent, file uuid.UUID) (app.DocumentContentFile, error) {

@@ -1627,8 +1627,8 @@ FROM attribute_type WHERE namespace='core.link_role' AND name='item'`)
 	insert := func(kind string, parent uuid.UUID, responseKind *string) {
 		t.Helper()
 		var id uuid.UUID
-		require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,response_kind,starts_on)
-SELECT create_entity_with_profile('post',$1,'case-'||replace($3,'_','-'),$3,NULL,NULL,$2),$3::authz_entity_kind,$4,
+		require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,allowed_response_types,starts_on)
+SELECT create_entity_with_profile('post',$1,'case-'||replace($3,'_','-'),$3,NULL,NULL,$2),$3::authz_entity_kind,CASE $4::text WHEN 'link' THEN ARRAY['link'] WHEN 'task' THEN ARRAY['task'] ELSE '{}'::text[] END,
  CASE $3 WHEN 'event' THEN '2026-11-27'::date END RETURNING id`, parent, f.admin, kind, responseKind).Scan(&id))
 		posts[kind] = id
 	}
@@ -1646,6 +1646,8 @@ SELECT create_entity_with_profile('post',$1,'case-'||replace($3,'_','-'),$3,NULL
 		query string
 		args  []any
 	}{
+		{`INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ VALUES ($1,'post','board_framing',ROW('string',NULL,NULL,'text')::authz_scalar)`, []any{posts["task_board"]}},
 		{`INSERT INTO link(owner_entity_id,role,uri) SELECT $1,id,'https://example.test'
 FROM attribute_type WHERE namespace='core.link_role' AND name=$2`, []any{posts["cta"], "cta"}},
 		{`INSERT INTO link(owner_entity_id,role,uri) SELECT $1,id,'https://example.test'
@@ -1789,6 +1791,44 @@ func assertContributorCardWebsites(t *testing.T, f *documentFixture, org uuid.UU
 	require.NoError(t, err)
 }
 
+type contributorDirectoryCount struct {
+	Type  string
+	Count int
+}
+
+func assertContributorDirectories(t *testing.T, f *documentFixture, post uuid.UUID, readers []uuid.UUID, want []contributorDirectoryCount, actors ...uuid.UUID) {
+	t.Helper()
+	const query = `query($id:UUID!){post(id:$id){content{... on ContributorsContent{
+		settings contributors{id} contributorDetails{actor{id} roleLabel} counts{type count}
+	}}}}`
+	for _, reader := range readers {
+		var data struct {
+			Post struct {
+				Content struct {
+					Settings           json.RawMessage
+					Contributors       []struct{ ID uuid.UUID }
+					ContributorDetails []struct{ Actor struct{ ID uuid.UUID } }
+					Counts             []contributorDirectoryCount
+				}
+			}
+		}
+		require.Empty(t, f.call(t, reader, query, map[string]any{"id": post}, &data))
+		directory := data.Post.Content
+		require.NotEmpty(t, directory.Settings)
+		require.Equal(t, want, directory.Counts)
+		cards := make([]uuid.UUID, len(directory.Contributors))
+		for i, actor := range directory.Contributors {
+			cards[i] = actor.ID
+		}
+		details := make([]uuid.UUID, len(directory.ContributorDetails))
+		for i, detail := range directory.ContributorDetails {
+			details[i] = detail.Actor.ID
+		}
+		require.ElementsMatch(t, actors, cards)
+		require.ElementsMatch(t, actors, details)
+	}
+}
+
 func TestContributorsContentOverHTTP(t *testing.T) {
 	t.Parallel()
 	unsetDocumentOpen(t)
@@ -1819,10 +1859,6 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 		require.NoError(t, err)
 	}
 
-	type count struct {
-		Type  string
-		Count int
-	}
 	type contributorDetail struct {
 		Actor struct {
 			ID             uuid.UUID
@@ -1844,7 +1880,7 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 		ContributorDetails  []contributorDetail
 		OrganizationDetails []contributorDetail
 		UserDetails         []contributorDetail
-		Counts              []count
+		Counts              []contributorDirectoryCount
 	}
 	const selected = `content{... on ContributorsContent{
  contributors{id about{displayName}} counts{type count}
@@ -1865,7 +1901,7 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 		return data.Data.Post.Content, trace
 	}
 	auto, listTrace := read(f.member, post, selected)
-	require.Equal(t, []count{{"user", 2}, {"organization", 1}, {"virtual_contributor", 1}}, auto.Counts)
+	require.Equal(t, []contributorDirectoryCount{{"user", 2}, {"organization", 1}, {"virtual_contributor", 1}}, auto.Counts)
 	require.Len(t, auto.Contributors, 4)
 	require.Equal(t, org, auto.Contributors[0].ID, "the organization lead is ranked before members")
 	require.Equal(t, "A contributor organization", auto.Contributors[0].About.DisplayName)
@@ -1950,6 +1986,11 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	require.Equal(t, auto.Contributors, public.Contributors)
 	require.Equal(t, auto.Counts, public.Counts)
 	require.Len(t, public.ContributorDetails, len(auto.ContributorDetails))
+	var guest uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_guest_graph('Directory guest',$1,now()+interval '1 hour')`,
+		uuid.NewString()).Scan(&guest))
+	directoryReaders := []uuid.UUID{entity.AnonymousActorID, guest, f.outsider}
+	assertContributorDirectories(t, f, post, directoryReaders, auto.Counts, f.admin, f.member, org, vc)
 	counts, countTrace := read(f.member, post, `content{... on ContributorsContent{counts{type count}}}`)
 	require.Equal(t, auto.Counts, counts.Counts)
 	require.Equal(t, countTrace.statements["ReadSubtreePage"].Calls+1, listTrace.statements["ReadSubtreePage"].Calls)
@@ -1991,7 +2032,7 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	custom, _ := read(f.member, post, selected)
 	require.Len(t, custom.Contributors, 1)
 	require.Equal(t, vc, custom.Contributors[0].ID)
-	require.Equal(t, []count{{"user", 0}, {"organization", 0}, {"virtual_contributor", 1}}, custom.Counts)
+	require.Equal(t, []contributorDirectoryCount{{"user", 0}, {"organization", 0}, {"virtual_contributor", 1}}, custom.Counts)
 	const selection = `content{... on ContributorsContent{selectedIds}}`
 	editor, _ := read(f.admin, post, selection)
 	require.ElementsMatch(t, []uuid.UUID{vc, f.outsider}, editor.SelectedIDs, "the former member remains in the editable selection")
@@ -2007,7 +2048,7 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	deselected, _ := read(f.member, post, selected)
 	require.NotNil(t, deselected.Contributors)
 	require.Empty(t, deselected.Contributors)
-	require.Equal(t, []count{{"user", 0}, {"organization", 0}, {"virtual_contributor", 0}}, deselected.Counts)
+	require.Equal(t, []contributorDirectoryCount{{"user", 0}, {"organization", 0}, {"virtual_contributor", 0}}, deselected.Counts)
 	_, err = f.pool.Exec(t.Context(), `UPDATE space SET settings=settings||'{"user_information_visibility":"members"}' WHERE id=$1`, host)
 	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(), `UPDATE post SET settings='{"types":["user","organization","virtual_contributor"]}' WHERE id=$1`, post)
@@ -2016,10 +2057,11 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	restricted, _ := read(f.outsider, post, selected)
 	require.Equal(t, append(auto.Contributors[:0:0], auto.Contributors[0], auto.Contributors[3]), restricted.Contributors)
 	require.Len(t, restricted.ContributorDetails, 2)
-	require.Equal(t, []count{{"user", 0}, {"organization", 1}, {"virtual_contributor", 1}}, restricted.Counts)
+	require.Equal(t, []contributorDirectoryCount{{"user", 0}, {"organization", 1}, {"virtual_contributor", 1}}, restricted.Counts)
 	hidden, _ := read(entity.AnonymousActorID, post, selected)
 	require.Equal(t, restricted.Contributors, hidden.Contributors)
 	require.Equal(t, restricted.Counts, hidden.Counts)
+	assertContributorDirectories(t, f, post, directoryReaders, []contributorDirectoryCount{{"user", 0}, {"organization", 1}, {"virtual_contributor", 1}}, org, vc)
 	stillMember, _ := read(f.member, post, selected)
 	require.Equal(t, auto, stillMember)
 
@@ -2058,7 +2100,11 @@ SELECT create_entity_with_profile('post',t.id,'hostless-collection','Hostless co
 	withheld, _ := read(f.member, post, selected)
 	require.Len(t, withheld.Contributors, 3)
 	require.Len(t, withheld.ContributorDetails, 3)
-	require.Equal(t, []count{{"user", 2}, {"organization", 1}, {"virtual_contributor", 0}}, withheld.Counts)
+	require.Equal(t, []contributorDirectoryCount{{"user", 2}, {"organization", 1}, {"virtual_contributor", 0}}, withheld.Counts)
+	assertContributorDirectories(t, f, post, directoryReaders, []contributorDirectoryCount{{"user", 0}, {"organization", 1}, {"virtual_contributor", 0}}, org)
+	_, err = f.pool.Exec(t.Context(), `UPDATE space SET settings=settings-'user_information_visibility' WHERE id=$1`, host)
+	require.NoError(t, err)
+	assertContributorDirectories(t, f, post, directoryReaders, withheld.Counts, f.admin, f.member, org)
 }
 
 func TestCorePostFactoryCopiesTheAuthorizedTemplateBody(t *testing.T) {
@@ -2565,9 +2611,9 @@ WHERE e.parent_id=$1 AND d.role::text=$2`, copiedPost, role).Scan(&copied))
 	require.Empty(t, defaults(body), "changing to text retires the document default")
 	require.Empty(t, f.call(t, f.admin, postControlsCreateMutation, input, &result))
 	copiedPost = createdPostID(t, result)
-	var responseKind string
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT response_kind FROM post WHERE id=$1`, copiedPost).Scan(&responseKind))
-	require.Equal(t, "text", responseKind)
+	var allowedResponseTypes []string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT allowed_response_types FROM post WHERE id=$1`, copiedPost).Scan(&allowedResponseTypes))
+	require.Equal(t, []string{"post"}, allowedResponseTypes)
 	require.Empty(t, defaults(copiedPost))
 }
 

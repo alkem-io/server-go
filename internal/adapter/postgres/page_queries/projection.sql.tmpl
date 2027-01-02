@@ -39,11 +39,12 @@ leaves it out, and each column it fills is the value it gives a card read (#451)
  WHERE cardinality(sqlc.narg(child_owner_kinds)::text[])>0 AND (h.held IS NULL OR (SELECT i.read_privilege FROM input i)=ANY(h.held))
 ), collection_child AS MATERIALIZED (
  -- Selected board roots are page rows. Their direct child posts have no outer page cursor.
- SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
+ SELECT o.id AS owner,e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by,p.sort_order
  FROM collection_parent o CROSS JOIN LATERAL (
   SELECT e.id,e.entity_type,e.parent_id,e.handle,e.created_at,e.created_by
   FROM entity e WHERE e.entity_type=o.entity_type AND e.parent_id=o.id OFFSET 0
  ) e
+ CROSS JOIN LATERAL (SELECT p.sort_order FROM post p WHERE p.id=e.id AND p.content_kind<>'form_response' OFFSET 0) p
 ), curated_ref AS MATERIALIZED (
  -- a page space's curated references: its entity_reference rows of every role a caller may write,
  -- read once when curated is selected; each target is answered by its own verdict (refs)
@@ -115,9 +116,8 @@ leaves it out, and each column it fills is the value it gives a card read (#451)
   UNION ALL{{end}}
   SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM (
    -- the request's want and the post bindings are read once, and the collection parents are one hashed set
-   SELECT {{if eq . "cards"}}DISTINCT {{end}}p.id FROM reference_owners p WHERE p.entity_type='post'
-    AND ((SELECT w.post FROM want w){{if ne . "cards"}} OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'){{end}}){{if ne . "cards"}}
-   UNION SELECT c.id FROM collection_child c{{end}}
+   SELECT DISTINCT p.id FROM reference_owners p WHERE p.entity_type='post'
+    AND ((SELECT w.post FROM want w){{if ne . "cards"}} OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'){{end}})
   ) k CROSS JOIN LATERAL (
    SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM post po
    WHERE po.id=k.id OFFSET 0
@@ -405,9 +405,8 @@ leaves it out, and each column it fills is the value it gives a card read (#451)
 {{end}} UNION ALL SELECT l.id,'link_role',l.role::text,l.link_id,l.sort_order,NULL,l.title,l.description,l.uri,f.id,f.mime,f.size,NULL
  FROM meta_link l LEFT JOIN meta_link_file f ON f.id=l.file_id
 {{if ne . "cards"}} UNION ALL SELECT c.id,'curated',c.role,c.target,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM curated_ref c
-{{end}}{{if ne . "cards"}} UNION ALL SELECT c.owner,'collection_child','',c.id,p.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+{{end}}{{if ne . "cards"}} UNION ALL SELECT c.owner,'collection_child','',c.id,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
  FROM collection_child c CROSS JOIN input i
- JOIN stored_posts p ON p.id=c.id
  JOIN node o ON o.id=c.owner AND i.read_privilege=ANY(o.privileges)
  JOIN verdict v ON v.target=c.id AND v.privilege=i.read_privilege
 {{end}} UNION ALL SELECT r.owner,'selected_reference',r.field,

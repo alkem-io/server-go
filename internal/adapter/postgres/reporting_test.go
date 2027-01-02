@@ -53,9 +53,9 @@ func newReportingTree(t *testing.T) reportingTree {
 				parent, "reporting-"+uuid.NewString()[:8], name, account, tree.owner).Scan(into)
 		}
 		post := func(parent uuid.UUID, kind, responses, name string, into *uuid.UUID) error {
-			if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,response_defaults,response_policy)
+			if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types,response_defaults,response_policy)
  VALUES(create_entity_with_profile('post',$1,NULL,$4,p_created_by=>$5),$2::text::authz_entity_kind,
- NULLIF($3::text,'')::authz_entity_kind,CASE WHEN $2::text='form' THEN '{"title":"Form title"}'::jsonb END,
+ CASE $3::text WHEN 'document' THEN ARRAY['whiteboard'] WHEN 'text' THEN ARRAY['post'] ELSE '{}'::text[] END,CASE WHEN $2::text='form' THEN '{"title":"Form title"}'::jsonb END,
  CASE WHEN $3::text='document' THEN '{"allowed_document_types":["excalidraw"]}'::jsonb ELSE '{}' END) RETURNING id`,
 				parent, kind, responses, name, tree.owner).Scan(into); err != nil {
 				return err
@@ -124,7 +124,7 @@ func TestReportingFreezesProducerFacts(t *testing.T) {
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: tree.owner, Effective: tree.org})
 	makePost := func(name string, id, parent uuid.UUID, kind string) kind.OutboxEvent {
 		t.Helper()
-		event, err := app.PostSubjectFact(name, app.VerdictActor(ctx), id, parent, &tree.l0, kind, "", time.Now(), false)
+		event, err := app.PostSubjectFact(name, app.VerdictActor(ctx), id, parent, &tree.l0, kind, "", "", time.Now(), false)
 		require.NoError(t, err)
 		return event
 	}

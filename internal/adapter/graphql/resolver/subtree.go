@@ -221,7 +221,7 @@ func spaceSelectionOf(operation *graphql.OperationContext, collect func(satisfie
 	}
 	selection.SummaryFields = summarySelection(collect([]string{"Room", "Node"}))
 	postFields := collectPostReadFields(operation, collect(nil))
-	for _, field := range postFields.ContributorFields() {
+	for _, field := range postFields.NestedFaceFields() {
 		selection.Fields = appendSelectionField(selection.Fields, field)
 	}
 	selection.PostFields.DocumentCan = postFields.DocumentCan
@@ -325,9 +325,6 @@ func (c *spaceSelectionCollector) collectFields(fields *[]string, facets *app.Fa
 		}
 		*fields = appendSelectionField(*fields, field.Name)
 		selection.ReferencePaths = referencePaths(operation, selection.ReferencePaths, field)
-		if c.collectActorField(fields, facets, field) {
-			continue
-		}
 		switch field.Name {
 		case "about":
 			*facets = append(*facets, aboutFacetFilters(operation, field.Selections)...)
@@ -342,16 +339,22 @@ func (c *spaceSelectionCollector) collectFields(fields *[]string, facets *app.Fa
 			c.collectRelatedSpaces(fields, facets, field)
 		case "membership":
 			c.collectMembership(field)
-		case "content": // a post's content: its document is read by its own verdict; the other arms are the post's own values
-			c.collect(fields, facets, []string{"Document", "Node"}, contentArmSelection(operation, "DocumentContent", "document", field.Selections)...)
+		case "content": // Documents and referenced nodes retain their own read verdicts.
 			c.collect(fields, facets, []string{"Post", "Node"}, contentArmSelection(operation, "TaskBoardContent", "tasks", field.Selections)...)
-			c.collectContributorFaces(c.actorReferences(fields, facets, field)...)
-			c.collect(fields, facets, []string{"Space", "Node"}, contentArmSelection(operation, "SpacesContent", "spaces", field.Selections)...)
+			parts := append([]ast.SelectionSet{field.Selections}, contentArmSelection(operation, "TaskBoardContent", "framing", field.Selections)...)
+			c.collect(fields, facets, []string{"Document", "Node"}, contentArmSelection(operation, "DocumentContent", "document", parts...)...)
+			for _, part := range parts {
+				field.Selections = part
+				c.collectContributorFaces(c.actorReferences(fields, facets, field)...)
+			}
+			c.collect(fields, facets, []string{"Space", "Node"}, contentArmSelection(operation, "SpacesContent", "spaces", parts...)...)
 		case "documents": // only Template declares this node field
 			c.documents = append(c.documents, field.Selections)
 		case "body", "scope", "parentPost", "space", "stages", "currentStage", "stage", "defaultTemplate":
 			c.noteClassificationBody(field)
 			c.collect(fields, facets, nestedNodeReads[field.Name], field.Selections)
+		default:
+			c.collectActorField(fields, facets, field)
 		}
 	}
 }
@@ -390,13 +393,12 @@ func (c *spaceSelectionCollector) noteClassificationBody(field graphql.Collected
 // collectCan puts a row's can capabilities in the page's can list; an actor face's (a lead's, a host's) go to the
 // face's own fields, which answer its can rules by name (subtree.sql type_rule, Actor context).
 
-func (c *spaceSelectionCollector) collectActorField(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) bool {
+func (c *spaceSelectionCollector) collectActorField(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) {
 	if (field.Definition == nil || field.Definition.Type.Name() != "Actor") && !slices.Contains(actorCarriers, field.Name) {
-		return false
+		return
 	}
 	c.collect(&c.selection.ActorFields, &c.selection.ActorFacets, actorTypes, c.actorReferences(fields, facets, field)...)
 	selectOwnerAccount(c.operation, field.Name, c.selection, field.Selections)
-	return true
 }
 
 func (c *spaceSelectionCollector) collectCurated(fields *[]string, facets *app.FacetFilters, field graphql.CollectedField) {

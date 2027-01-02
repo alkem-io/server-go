@@ -54,8 +54,8 @@ func TestPostFaceServesTheClientsPostSelectionsOverHTTP(t *testing.T) {
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	var post, response, link uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,response_policy)
-	 SELECT create_entity_with_profile('post',$1,'face-post','Face post',NULL,'Face description',$2),'text','text','{"who":"members"}' RETURNING id`,
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types,response_policy)
+	 SELECT create_entity_with_profile('post',$1,'face-post','Face post',NULL,'Face description',$2),'text',ARRAY['post'],'{"who":"members"}' RETURNING id`,
 		f.space, f.admin).Scan(&post))
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind)
 	 SELECT create_entity_with_profile('post',$1,'face-response','Face response',NULL,NULL,$2),'text' RETURNING id`, post, f.admin).Scan(&response))
@@ -92,7 +92,7 @@ func TestPostTemplateBodyIsItsPostOverHTTP(t *testing.T) {
 	var template, body uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO template(id,kind) SELECT create_entity_with_profile('template',$1,'post-tpl','Post template',NULL,NULL,$2),'post' RETURNING id`,
 		f.space, f.admin).Scan(&template))
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind) SELECT create_entity_with_profile('post',$1,'post-tpl-body','Body post',NULL,'Body description',$2),'text','text' RETURNING id`,
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types) SELECT create_entity_with_profile('post',$1,'post-tpl-body','Body post',NULL,'Body description',$2),'text',ARRAY['post'] RETURNING id`,
 		template, f.admin).Scan(&body))
 	document := `query SettingsPostTemplateContent($template: UUID!) { node(id: $template) { id ... on Template { kind body { id ... on Post {
 	 about { displayName description } contentKind links { id uri title description sortOrder } responseKind responsePolicy responseDefaults commentsEnabled } } } } }`
@@ -168,7 +168,7 @@ func TestFormContentCountsReadableResponses(t *testing.T) {
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	var form uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,response_defaults) SELECT create_entity_with_profile('post',$1,'form-post','Form',NULL,NULL,$2),'form','form_response',
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types,response_defaults) SELECT create_entity_with_profile('post',$1,'form-post','Form',NULL,NULL,$2),'form','{}'::text[],
 	 '{"questions":[{"question":"Why?"}]}' RETURNING id`, f.space, f.admin).Scan(&form))
 	responses := make([]uuid.UUID, 0, 3)
 	for i, author := range []uuid.UUID{f.admin, f.member, f.subAdmin} {
@@ -215,7 +215,7 @@ func TestPostLifecycleAndAuthorshipOverHTTP(t *testing.T) {
 	declarePostActorReferences(t, f)
 	ctx := t.Context()
 	var post uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,published_at,published_by) SELECT create_entity_with_profile('post',$1,'life-post','Life',NULL,NULL,$2),'text','text',now(),$2 RETURNING id`,
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types,published_at,published_by) SELECT create_entity_with_profile('post',$1,'life-post','Life',NULL,NULL,$2),'text',ARRAY['post'],now(),$2 RETURNING id`,
 		f.space, f.admin).Scan(&post))
 	_, err := f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) SELECT $1,'post','draft_filter',ROW('string',NULL,NULL,'published')::authz_scalar
 	 ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, post)
@@ -351,8 +351,8 @@ func TestPostStatementRunsOncePerReadOnlyWhenSelected(t *testing.T) {
 	declarePostActorReferences(t, f)
 	ctx := t.Context()
 	post := func(parent uuid.UUID, handle string) (id uuid.UUID) {
-		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
-		 SELECT create_entity_with_profile('post',$1,$2,'Counted',NULL,NULL,$3),'text','text' RETURNING id`, parent, handle, f.admin).Scan(&id))
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types)
+		 SELECT create_entity_with_profile('post',$1,$2,'Counted',NULL,NULL,$3),'text',ARRAY['post'] RETURNING id`, parent, handle, f.admin).Scan(&id))
 		return id
 	}
 	template := func(handle string) {
@@ -605,8 +605,8 @@ func assertParentReactionFaceBudget(t *testing.T, f *spaceWritesFixture, trace *
 	t.Helper()
 	ctx := t.Context()
 	var parent, child uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
-	 SELECT create_entity_with_profile('post',$1,'reaction-parent','Reaction parent',NULL,NULL,$2),'text','text' RETURNING id`,
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types)
+	 SELECT create_entity_with_profile('post',$1,'reaction-parent','Reaction parent',NULL,NULL,$2),'text',ARRAY['post'] RETURNING id`,
 		f.space, f.admin).Scan(&parent))
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind)
 	 SELECT create_entity_with_profile('post',$1,'reaction-response','Reaction response',NULL,NULL,$2),'text' RETURNING id`,

@@ -19,11 +19,21 @@ func (s *Schemas) Normalize(namespace, name string, raw []byte) (json.RawMessage
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}
-	s.applyDefaults(s.byRow[key], value)
-	if err := s.byRow[key].Validate(value); err != nil {
+	if err := s.NormalizeValue(namespace, name, value); err != nil {
 		return nil, err
 	}
 	return json.Marshal(value)
+}
+
+// NormalizeValue applies the same defaults and validation to an already decoded JSON value.
+func (s *Schemas) NormalizeValue(namespace, name string, value any) error {
+	key := namespace + "/" + name
+	if s == nil || s.byRow[key] == nil {
+		return fmt.Errorf("no compiled value_schema for %s", key)
+	}
+	schema := s.byRow[key]
+	s.applyDefaults(schema, value)
+	return schema.Validate(value)
 }
 
 // Overrides projects an object onto the settings that differ from their declared defaults.

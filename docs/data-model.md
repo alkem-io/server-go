@@ -183,7 +183,7 @@ commit the label before it can be used.
 | Type | Column | Kinds |
 |---|---|---|
 | `virtual_contributor`, `service_actor` | `agent.kind` | `vc`, `assistant`, `service`, `bot` |
-| `post` | `post.content_kind`, `post.response_kind` | rows of `post_kind` (below) |
+| `post` | `post.content_kind` | rows of `post_kind` (below) |
 | `document` | `document.doc_type` | `excalidraw`, `richtext`, `office_text`, `office_sheet`, `office_slides`, `office_drawing`, `pdf` |
 | `room` | `room.kind` | `comments`, `updates`, `direct`, `group` |
 | `template` | `template.kind` | rows of `template_kind`: `space`, `post`, `document`, `guidelines`, `response_default`, `classification` |
@@ -198,6 +198,17 @@ may be the content of a post (`text`, `document`, `cta`, `gallery`, `poll`, `eve
 which table holds its content, and whether it can be a template, has a room, is edited live, or is computed
 at read time (`contributors`, `spaces`). A post's
 responses are child posts: `post` may parent `post` one level deep.
+
+`post.allowed_response_types` stores the ordered ordinary contribution choices. The choices use the
+wire values `post`, `whiteboard`, `link`, `memo`, `collabora_document` and `task`. The stored
+response policy retains a narrower Office subtype list or an explicit noncanonical full Office order.
+Reads and template export reconstruct the legacy document subtype list from these two values.
+The board keeps `content_kind = 'task_board'`
+and stores its introduction in the `board_framing` fact. The CONTENT document and RESPONSE_DEFAULT
+document occupy separate slots. Private form submissions are child posts of kind `form_response`
+and use the form's response policy. They sit outside the ordinary admission list and the board's columns.
+The ordered-list upgrade preserves board admission, card kinds, and placement from the schema it upgrades.
+Boards and cards already converted to tasks by the earlier board repair retain those kinds.
 
 ## Specialization tables
 

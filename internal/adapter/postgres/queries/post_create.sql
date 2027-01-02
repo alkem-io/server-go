@@ -1,7 +1,8 @@
 -- name: PostCreationState :one
 WITH target AS MATERIALIZED (
  SELECT e.id,ARRAY(SELECT a.id FROM entity_ancestors(e.id) a ORDER BY a.depth)::uuid[] AS ancestors,e.entity_type,e.authoring_scope_id,root.id AS root_space,containing.id AS space_id,p.response_policy,
-   p.content_kind,p.response_kind,p.response_defaults,k.options AS kind_options,rule.privilege,
+   p.content_kind,p.allowed_response_types,p.response_defaults,k.options AS kind_options,rule.privilege,
+   COALESCE((framing.value).string_value,'')::text AS board_framing,form.options AS form_options,
    COALESCE((status.value).string_value,'')::text AS parent_status,
    COALESCE((audience.value).string_value,'')::text AS audience
  FROM entity e CROSS JOIN entity_type_config cfg
@@ -13,6 +14,8 @@ WITH target AS MATERIALIZED (
    ORDER BY r.kind IS NULL LIMIT 1
  ) rule ON true
  LEFT JOIN post p ON p.id=e.id LEFT JOIN post_kind k ON k.kind=p.content_kind
+ LEFT JOIN entity_fact framing ON framing.entity_id=p.id AND framing.fact_id='board_framing'
+ LEFT JOIN post_kind form ON form.kind='form' AND (p.content_kind='form' OR (framing.value).string_value='form')
  LEFT JOIN entity_fact status ON status.entity_id=e.id AND status.fact_id='draft_filter'
  LEFT JOIN entity_fact audience ON audience.entity_id=e.id AND audience.fact_id='response_readers'
  LEFT JOIN entity containing ON containing.id=entity_space(e.id)
@@ -28,12 +31,13 @@ WITH target AS MATERIALIZED (
 SELECT e.ancestors,e.entity_type,e.authoring_scope_id,e.root_space,e.space_id,COALESCE(e.privilege::text,'')::text AS privilege,
  EXISTS(SELECT FROM answers a WHERE a.target=e.id AND a.privilege='READ'::authz_privilege AND a.allowed)::boolean AS readable,
  EXISTS(SELECT FROM answers a WHERE a.target=e.id AND a.privilege=e.privilege AND a.allowed)::boolean AS writable,
- e.response_policy,e.content_kind,e.response_kind,e.response_defaults,e.kind_options,e.parent_status,e.audience
+ e.response_policy,e.content_kind,e.allowed_response_types,e.response_defaults,e.kind_options,e.form_options,e.board_framing,e.parent_status,e.audience
 FROM target e;
 
 -- name: PostCreationResponseCount :one
 SELECT count(*)::bigint FROM entity e JOIN post p ON p.id=e.id
-WHERE e.parent_id=sqlc.arg(parent)::uuid AND e.created_by=sqlc.arg(actor)::uuid;
+WHERE e.parent_id=sqlc.arg(parent)::uuid AND e.created_by=sqlc.arg(actor)::uuid
+ AND (p.content_kind='form_response')=sqlc.arg(submission)::boolean;
 
 -- name: PostCreationKind :one
 SELECT role,has_room,options FROM post_kind
@@ -42,11 +46,17 @@ WHERE kind=sqlc.arg(kind)::authz_entity_kind;
 -- name: LatestPostOrder :one
 SELECT COALESCE(min(p.sort_order),0)::integer AS minimum
 FROM post p JOIN entity e ON e.id=p.id
-WHERE e.parent_id=sqlc.arg(parent)::uuid AND p.stage_id IS NOT DISTINCT FROM sqlc.narg(stage)::uuid;
+WHERE e.parent_id=sqlc.arg(parent)::uuid AND p.stage_id IS NOT DISTINCT FROM sqlc.narg(stage)::uuid
+ AND (p.content_kind='form_response')=sqlc.arg(submission)::boolean;
 
 -- name: PostResponseReaderFact :exec
 INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
 VALUES(sqlc.arg(post)::uuid,'post','response_readers',ROW('string',NULL,NULL,sqlc.arg(audience)::text)::authz_scalar)
+ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value;
+
+-- name: SetPostBoardFraming :exec
+INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+VALUES(sqlc.arg(post)::uuid,'post','board_framing',ROW('string',NULL,NULL,sqlc.arg(framing)::text)::authz_scalar)
 ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value;
 
 -- name: ClearPostResponseReaderFact :exec
@@ -82,7 +92,8 @@ WITH source AS MATERIALIZED (
   AND e.authoring_scope_id IS NOT DISTINCT FROM (SELECT t.id FROM source t)
   AND ((SELECT EXISTS(SELECT 1 FROM source)) OR sqlc.narg(template)::uuid IS NULL)
 )
-SELECT e.id,p.content_kind,p.response_kind,p.settings,p.response_policy,p.response_defaults,p.due_at,
+SELECT e.id,p.content_kind,p.allowed_response_types,
+ COALESCE((framing.value).string_value,'')::text AS board_framing,p.settings,p.response_policy,p.response_defaults,p.due_at,
  p.starts_at,p.ends_at,COALESCE(to_char(p.starts_on,'YYYY-MM-DD'),'')::text AS starts_on,
  COALESCE(to_char(p.ends_on,'YYYY-MM-DD'),'')::text AS ends_on,p.timezone,p.roll_up,
  pr.display_name::text AS display_name,pr.tagline,pr.description,pr.location,t.captured_at,
@@ -94,7 +105,8 @@ CROSS JOIN LATERAL (SELECT p.* FROM post p WHERE p.id=e.id OFFSET 0) p
 CROSS JOIN LATERAL (SELECT pr.* FROM profile pr WHERE pr.entity_id=e.id OFFSET 0) pr
 LEFT JOIN source t ON true
 LEFT JOIN entity_fact comments ON comments.entity_id=e.id AND comments.fact_id='comments_enabled'
-LEFT JOIN entity_fact audience ON audience.entity_id=e.id AND audience.fact_id='response_readers';
+LEFT JOIN entity_fact audience ON audience.entity_id=e.id AND audience.fact_id='response_readers'
+LEFT JOIN entity_fact framing ON framing.entity_id=e.id AND framing.fact_id='board_framing';
 
 -- name: ReadTemplateRows :many
 -- What CopyTemplateRows copies of every owner, in one read and as stored, a row per item: clone attributes, links,

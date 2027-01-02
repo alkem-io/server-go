@@ -52,8 +52,8 @@ func newReportingCore(t *testing.T, ctx context.Context) (reportingCore, context
 		return tx.QueryRow(ctx, `WITH space AS (SELECT create_space_graph(platform_id(),$1,'Reporting space',
  '{"allow_subspaces":true,"allow_callouts":true,"inherit_membership":true,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
  p_account=>$2,p_created_by=>$3) AS id),
- callout AS (INSERT INTO post(id,content_kind,response_kind,response_policy) SELECT create_entity_with_profile('post',space.id,NULL,'Callout',p_created_by=>$3),
- 'text','document','{"allowed_document_types":["office_text"]}' FROM space RETURNING id),
+ callout AS (INSERT INTO post(id,content_kind,allowed_response_types,response_policy) SELECT create_entity_with_profile('post',space.id,NULL,'Callout',p_created_by=>$3),
+ 'text',ARRAY['collabora_document'],'{"allowed_document_types":["office_text"]}' FROM space RETURNING id),
  response AS (INSERT INTO post(id,content_kind) SELECT create_entity_with_profile('post',callout.id,NULL,'Response',p_created_by=>$3),'document' FROM callout RETURNING id)
  INSERT INTO document(id,doc_type) SELECT create_entity_with_profile('document',response.id,NULL,'Notes',p_created_by=>$3,p_doc_type=>'office_text'),'office_text'
  FROM response RETURNING id`, "reporting-"+uuid.NewString()[:8], account, f.owner).Scan(&f.office)

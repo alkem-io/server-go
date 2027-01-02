@@ -63,8 +63,8 @@ func TestSearchBucketsOverHTTP(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice(choice_set_id,value,sort_order) VALUES($1,'Now',0) RETURNING id`, stages).Scan(&now))
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice(choice_set_id,value,sort_order) VALUES($1,'Later',1) RETURNING id`, stages).Scan(&later))
 	post := func(parent uuid.UUID, name, state string, stage *uuid.UUID) (id uuid.UUID) {
-		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,stage_id)
- VALUES(create_entity_with_profile('post',$1,NULL,$2,NULL,NULL,$3),'text','text',$4) RETURNING id`, parent, name, f.admin, stage).Scan(&id))
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types,stage_id)
+ VALUES(create_entity_with_profile('post',$1,NULL,$2,NULL,NULL,$3),'text',ARRAY['post'],$4) RETURNING id`, parent, name, f.admin, stage).Scan(&id))
 		_, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2::text)::authz_scalar WHERE entity_id=$1 AND fact_id='draft_filter'`, id, state)
 		require.NoError(t, err)
 		return id

@@ -43,7 +43,7 @@ auth_source.entity_type in (space) & combined_stop.entity_type in (platform) & s
 auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive) & self.membership_policy in (open)		
 auth_source.entity_type in (space) & combined_stop.entity_type in (platform) & self.membership_policy in (open)		
 auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive)		
-auth_source.entity_type in (space,knowledge_base,template) & platform_child.entity_type in (user,organization,service_actor,guest,parked_actor,space,document,template,membership_request,forum,messaging,ai_server,licensing,anonymous) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,task_board)		
+auth_source.entity_type in (space,knowledge_base,template) & platform_child.entity_type in (user,organization,service_actor,guest,parked_actor,space,document,template,membership_request,forum,messaging,ai_server,licensing,anonymous) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces)		034 authorization.md:11: task_board leaves the creator list; boards return through board_framing
 auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board) & space_terminal.entity_type in (platform,knowledge_base)		
 auth_source.entity_type in (space,knowledge_base,template) & self.draft_filter in (draft) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board) & space_terminal.entity_type in (platform,knowledge_base)		
 auth_source.entity_type in (post) & self.entity_kind in (text,link,document)		
@@ -102,3 +102,8 @@ auth_source.entity_type in (organization) & self.lifecycle_state in (invited)
 auth_source.entity_type in (platform,document)		
 root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive) & space_terminal.entity_type in (platform,knowledge_base)		
 self.entity_kind in (group)		
+auth_source.entity_type in (space,knowledge_base,template) & platform_child.entity_type in (user,organization,service_actor,guest,parked_actor,space,document,template,membership_request,forum,messaging,ai_server,licensing,anonymous) & self.board_framing in (text,document,cta,gallery,poll,contributors,spaces)		034 authorization.md:11 split of #297-#300; legacy 29f3090c8 callout.service.authorization.ts:283-309 (callout creator CREATE/READ/UPDATE/DELETE unless framing is FORM)
+auth_source.board_framing in (form) & auth_source.entity_kind in (task_board) & platform_child.entity_type in (user,organization,service_actor,guest,parked_actor,space,document,template,membership_request,forum,messaging,ai_server,licensing,anonymous)		034 authorization.md:12
+root.visibility in (active,demo,inactive) & self.board_framing in (form) & self.response_readers in (admin,member)		034 authorization.md:12
+root.visibility in (active,demo,inactive) & self.board_framing in (form) & self.response_readers in (member)		034 authorization.md:12
+root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive) & self.board_framing in (form) & self.response_readers in (admin,member)		034 authorization.md:12

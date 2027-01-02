@@ -1145,38 +1145,42 @@ type PollOptionInput struct {
 }
 
 type Post struct {
-	ID               uuid.UUID        `json:"id"`
-	EntityType       string           `json:"entityType"`
-	Handle           string           `json:"handle"`
-	URL              *string          `json:"url,omitempty"`
-	About            *About           `json:"about"`
-	Tags             []string         `json:"tags"`
-	Links            []Link           `json:"links"`
-	Stage            *Stage           `json:"stage,omitempty"`
-	ColumnPolicy     *StagePolicy     `json:"columnPolicy,omitempty"`
-	Columns          []Stage          `json:"columns"`
-	SortOrder        int              `json:"sortOrder"`
-	Status           PostStatus       `json:"status"`
-	AvailableEvents  []string         `json:"availableEvents"`
-	PublishedAt      *time.Time       `json:"publishedAt,omitempty"`
-	PublishedBy      Actor            `json:"publishedBy,omitempty"`
-	Author           Actor            `json:"author,omitempty"`
-	CreatedAt        time.Time        `json:"createdAt"`
-	UpdatedAt        time.Time        `json:"updatedAt"`
-	ContentKind      string           `json:"contentKind"`
-	ResponseKind     *string          `json:"responseKind,omitempty"`
-	ResponsePolicy   any              `json:"responsePolicy,omitempty"`
-	ResponseDefaults any              `json:"responseDefaults,omitempty"`
-	Responses        *PostConnection  `json:"responses"`
-	ResponseCount    int              `json:"responseCount"`
-	CommentsEnabled  bool             `json:"commentsEnabled"`
-	Reactions        *ReactionSummary `json:"reactions"`
-	Content          PostContent      `json:"content,omitempty"`
-	Room             *Room            `json:"room,omitempty"`
-	Can              *PostCan         `json:"can"`
-	ParentPost       *Post            `json:"parentPost,omitempty"`
-	Space            *Space           `json:"space,omitempty"`
-	Document         app.BootDocument `json:"-"`
+	ID              uuid.UUID    `json:"id"`
+	EntityType      string       `json:"entityType"`
+	Handle          string       `json:"handle"`
+	URL             *string      `json:"url,omitempty"`
+	About           *About       `json:"about"`
+	Tags            []string     `json:"tags"`
+	Links           []Link       `json:"links"`
+	Stage           *Stage       `json:"stage,omitempty"`
+	ColumnPolicy    *StagePolicy `json:"columnPolicy,omitempty"`
+	Columns         []Stage      `json:"columns"`
+	SortOrder       int          `json:"sortOrder"`
+	Status          PostStatus   `json:"status"`
+	AvailableEvents []string     `json:"availableEvents"`
+	PublishedAt     *time.Time   `json:"publishedAt,omitempty"`
+	PublishedBy     Actor        `json:"publishedBy,omitempty"`
+	Author          Actor        `json:"author,omitempty"`
+	CreatedAt       time.Time    `json:"createdAt"`
+	UpdatedAt       time.Time    `json:"updatedAt"`
+	ContentKind     string       `json:"contentKind"`
+	ResponseKind    *string      `json:"responseKind,omitempty"`
+	// Ordered ordinary contribution choices. Form submissions use their own admission.
+	AllowedResponseTypes []string `json:"allowedResponseTypes"`
+	ResponsePolicy       any      `json:"responsePolicy,omitempty"`
+	ResponseDefaults     any      `json:"responseDefaults,omitempty"`
+	// Omitted/null first retains the default page of three. Omitted/null channel selects submissions for a form-kind parent, ordinary contributions otherwise.
+	Responses *PostConnection `json:"responses"`
+	// Visible rows in the selected channel, using the same parent-dependent default as responses.
+	ResponseCount   int              `json:"responseCount"`
+	CommentsEnabled bool             `json:"commentsEnabled"`
+	Reactions       *ReactionSummary `json:"reactions"`
+	Content         PostContent      `json:"content,omitempty"`
+	Room            *Room            `json:"room,omitempty"`
+	Can             *PostCan         `json:"can"`
+	ParentPost      *Post            `json:"parentPost,omitempty"`
+	Space           *Space           `json:"space,omitempty"`
+	Document        app.BootDocument `json:"-"`
 }
 
 func (Post) IsNode() {}
@@ -1570,7 +1574,12 @@ type TagCount struct {
 
 type TaskBoardContent struct {
 	Columns []Stage `json:"columns"`
-	Tasks   []Post  `json:"tasks"`
+	// Every readable board card in sort order, then by ID.
+	Tasks []Post `json:"tasks"`
+	// Authored introduction, independent of the viewer's access to its payload.
+	FramingKind string `json:"framingKind"`
+	// The existing body projection. Text and an inaccessible optional document have no payload.
+	Framing PostContent `json:"framing,omitempty"`
 }
 
 func (TaskBoardContent) IsPostContent() {}
@@ -3405,6 +3414,61 @@ func (e *PostOrder) UnmarshalJSON(b []byte) error {
 }
 
 func (e PostOrder) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type PostResponseChannel string
+
+const (
+	PostResponseChannelOrdinary    PostResponseChannel = "ORDINARY"
+	PostResponseChannelSubmissions PostResponseChannel = "SUBMISSIONS"
+)
+
+var AllPostResponseChannel = []PostResponseChannel{
+	PostResponseChannelOrdinary,
+	PostResponseChannelSubmissions,
+}
+
+func (e PostResponseChannel) IsValid() bool {
+	switch e {
+	case PostResponseChannelOrdinary, PostResponseChannelSubmissions:
+		return true
+	}
+	return false
+}
+
+func (e PostResponseChannel) String() string {
+	return string(e)
+}
+
+func (e *PostResponseChannel) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = PostResponseChannel(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid PostResponseChannel", str)
+	}
+	return nil
+}
+
+func (e PostResponseChannel) MarshalGQL(w io.Writer) {
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *PostResponseChannel) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e PostResponseChannel) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

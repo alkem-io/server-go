@@ -26,8 +26,8 @@ func TestDeletedSpaceGrantsNothingBelowIt(t *testing.T) {
 		return id
 	}
 	post := func(parent uuid.UUID, kind string, responses ...string) uuid.UUID {
-		return id(`INSERT INTO post(id,content_kind,response_kind,starts_on) VALUES(create_entity_with_profile('post',$1,NULL,$3,
- p_created_by=>$2),$3::authz_entity_kind,NULLIF($4,'')::authz_entity_kind,CASE $3 WHEN 'event' THEN '2026-11-27'::date END) RETURNING id`,
+		return id(`INSERT INTO post(id,content_kind,allowed_response_types,starts_on) VALUES(create_entity_with_profile('post',$1,NULL,$3,
+ p_created_by=>$2),$3::authz_entity_kind,CASE $4::text WHEN 'text' THEN ARRAY['post'] ELSE '{}'::text[] END,CASE $3 WHEN 'event' THEN '2026-11-27'::date END) RETURNING id`,
 			parent, author, kind, append(responses, "")[0])
 	}
 	// every content shape a creator rule names, and for the platform's closed-subspace rules a closed space below a space

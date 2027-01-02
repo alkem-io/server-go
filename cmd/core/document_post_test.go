@@ -24,9 +24,10 @@ import (
 func seedDocumentPost(t *testing.T, f *documentFixture, parent uuid.UUID, responsePolicy string) uuid.UUID {
 	t.Helper()
 	var post uuid.UUID
-	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,response_kind,response_policy)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,allowed_response_types,response_policy)
  SELECT create_entity_with_profile('post',$1,NULL,'Document slot',NULL,NULL,$2),'document',
-  CASE WHEN $3::jsonb ? 'allowed_document_types' THEN 'document'::authz_entity_kind END,$3::jsonb
+  ARRAY(SELECT CASE subtype WHEN 'excalidraw' THEN 'whiteboard' WHEN 'richtext' THEN 'memo' ELSE 'collabora_document' END
+ FROM jsonb_array_elements_text($3::jsonb->'allowed_document_types') WITH ORDINALITY AS d(subtype,position) ORDER BY position),$3::jsonb
  RETURNING id`, parent, f.admin, responsePolicy).Scan(&post))
 	return post
 }

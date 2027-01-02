@@ -56,7 +56,6 @@ type PostDocument struct {
 	Space            uuid.UUID            `json:"space_id"`
 	ContentKind      string               `json:"content_kind"`
 	ResponseKind     *string              `json:"response_kind"`
-	ResponsePolicy   map[string]any       `json:"response_policy"`
 	ResponseDefaults map[string]any       `json:"response_defaults"`
 	Settings         map[string]any       `json:"settings"`
 	SortOrder        int                  `json:"sort_order"`
@@ -79,6 +78,9 @@ type PostDocument struct {
 	ContentDocument  uuid.UUID            `json:"-"`
 	BoardChild       bool                 `json:"-"`
 	ReferenceOnly    bool                 `json:"-"`
+
+	AllowedResponseTypes []string           `json:"allowed_response_types"`
+	ResponseCounts       PostResponseCounts `json:"-"`
 }
 
 type PostStage struct {
@@ -111,15 +113,44 @@ type PostEmoji struct {
 }
 
 type PostFilter struct {
-	ID            *uuid.UUID  `json:"id,omitempty"`
-	Parent        *uuid.UUID  `json:"parent,omitempty"`
-	Stage         *uuid.UUID  `json:"stage,omitempty"`
-	Kinds         []string    `json:"kinds,omitempty"`
-	ResponseKinds []string    `json:"response_kinds,omitempty"`
-	Tags          []string    `json:"tags,omitempty"`
-	Labels        []uuid.UUID `json:"labels,omitempty"`
-	Mine          bool        `json:"mine"`
-	Order         string      `json:"ordering"`
+	ID            *uuid.UUID          `json:"id,omitempty"`
+	Parent        *uuid.UUID          `json:"parent,omitempty"`
+	Stage         *uuid.UUID          `json:"stage,omitempty"`
+	Kinds         []string            `json:"kinds,omitempty"`
+	ResponseKinds []string            `json:"response_kinds,omitempty"`
+	Tags          []string            `json:"tags,omitempty"`
+	Labels        []uuid.UUID         `json:"labels,omitempty"`
+	Mine          bool                `json:"mine"`
+	Order         string              `json:"ordering"`
+	Channel       PostResponseChannel `json:"channel,omitempty"`
+}
+
+type PostResponseChannel string
+
+const (
+	PostResponsesOrdinary    PostResponseChannel = "ORDINARY"
+	PostResponsesSubmissions PostResponseChannel = "SUBMISSIONS"
+)
+
+func (channel PostResponseChannel) ForPost(postKind string) PostResponseChannel {
+	if channel != "" {
+		return channel
+	}
+	if postKind == "form" {
+		return PostResponsesSubmissions
+	}
+	return PostResponsesOrdinary
+}
+
+type PostResponseCounts struct {
+	Ordinary, Submissions int
+}
+
+func (counts PostResponseCounts) Count(channel PostResponseChannel, postKind string) int {
+	if channel.ForPost(postKind) == PostResponsesSubmissions {
+		return counts.Submissions
+	}
+	return counts.Ordinary
 }
 
 type PostCursor struct {
@@ -156,11 +187,12 @@ func (f PostFilter) cursor(after *string) (PostCursor, string, error) {
 
 type PostReadRequest struct {
 	PostFilter
-	Key         string         `json:"key"`
-	First       int            `json:"first"`
-	After       PostCursor     `json:"after"`
-	Fingerprint string         `json:"-"`
-	Fields      PostReadFields `json:"-"`
+	Key             string              `json:"key"`
+	First           int                 `json:"first"`
+	After           PostCursor          `json:"after"`
+	ResponseChannel PostResponseChannel `json:"-"`
+	Fingerprint     string              `json:"-"`
+	Fields          PostReadFields      `json:"-"`
 }
 
 type PostPage struct {
@@ -202,9 +234,9 @@ type PostReadFields struct {
 
 func (f PostReadFields) NeedsBoard() bool { return f.Columns || f.Tasks }
 
-func (f PostReadFields) ContributorFields() []string {
+func (f PostReadFields) NestedFaceFields() []string {
 	var fields []string
-	for _, field := range []string{"contributors", "counts"} {
+	for _, field := range []string{"contributors", "counts", "framing", "framingKind"} {
 		if slices.Contains(f.Selected, field) || slices.Contains(f.TaskSelected, field) || slices.Contains(f.ParentSelected, field) {
 			fields = append(fields, field)
 		}
@@ -229,10 +261,13 @@ func (f PostReadFields) selectsFaceField(header *NodeHeader, field string, paren
 	if header.Type != "post" {
 		return true
 	}
+	if field == "framingKind" && kind.PostOwnsColumns(faceContentKind(header)) && slices.Contains(f.PostCan, "moderateResponses") {
+		return true
+	}
 	if parent {
 		return slices.Contains(f.ParentSelected, field)
 	}
-	if !slices.Contains([]string{"reactions", "content", "contributors", "counts", "selectedIds"}, field) {
+	if !slices.Contains([]string{"reactions", "content", "contributors", "counts", "selectedIds", "framing", "framingKind", "responsePolicy"}, field) {
 		return true
 	}
 	post := cmp.Or(header.Post, header.PostExtras)
@@ -309,7 +344,7 @@ func (s *PostService) loadCardResponses(ctx context.Context, listing *SubtreeLis
 			continue
 		}
 		var err error
-		requests, err = appendResponseRequests(requests, children, id, selections)
+		requests, err = appendResponseRequests(requests, children, id, faceContentKind(header), selections)
 		if err != nil {
 			return err
 		}
@@ -333,25 +368,24 @@ func (s *PostService) loadCardResponses(ctx context.Context, listing *SubtreeLis
 
 func postFaceSelection(posts map[uuid.UUID]*PostDocument, fields PostReadFields) SpaceSelection {
 	selection := fields.faceSelection()
-	if slices.Contains(fields.ParentSelected, "responsePolicy") {
-		selection.Fields = append(selection.Fields, "responsePolicy")
-	} else if fields.Selects("responsePolicy") {
-		for _, post := range posts {
-			if post.ContentKind == "form" {
-				selection.Fields = append(selection.Fields, "responsePolicy")
-				break
-			}
-		}
-	}
-	if !fields.Content {
-		return selection
-	}
-	parentContent := slices.Contains(fields.ParentSelected, "content")
+	selectedFraming := fields.Selects("framing") || fields.Selects("framingKind")
+	needsModeration := slices.Contains(fields.PostCan, "moderateResponses")
+	content := len(posts) > 0 && slices.Contains(fields.ParentSelected, "content")
 	for _, post := range posts {
-		if parentContent || kind.PostContentProjection(post.ContentKind) != kind.ContentNone {
-			selection.Fields = append(append(selection.Fields, "content"), fields.DocumentFields...)
-			break
+		board := kind.PostOwnsColumns(post.ContentKind)
+		if board && needsModeration {
+			selection.Fields = append(selection.Fields, "framingKind")
+			needsModeration = false
 		}
+		framing := board && selectedFraming
+		content = content || framing || kind.PostContentProjection(post.ContentKind) != kind.ContentNone
+	}
+	if fields.Selects("responsePolicy") || fields.Tasks && fields.SelectsTask("responsePolicy") ||
+		slices.Contains(fields.ParentSelected, "responsePolicy") {
+		selection.Fields = append(selection.Fields, "responsePolicy")
+	}
+	if fields.Content && content {
+		selection.Fields = append(append(selection.Fields, "content"), fields.DocumentFields...)
 	}
 	return selection
 }
@@ -382,7 +416,7 @@ func (r *PostReadResult) collectPages(pages []PostPage, requests []PostReadReque
 		}
 		for _, post := range pages[i].Rows {
 			var err error
-			next, err = appendResponseRequests(next, nextChildren, post.ID, children[requests[i].Key])
+			next, err = appendResponseRequests(next, nextChildren, post.ID, post.ContentKind, children[requests[i].Key])
 			if err != nil {
 				return nil, nil, err
 			}
@@ -391,16 +425,22 @@ func (r *PostReadResult) collectPages(pages []PostPage, requests []PostReadReque
 	return next, nextChildren, nil
 }
 
-func appendResponseRequests(requests []PostReadRequest, children map[string][]PostSelection, parent uuid.UUID, selections []PostSelection) ([]PostReadRequest, error) {
+func appendResponseRequests(requests []PostReadRequest, children map[string][]PostSelection, parent uuid.UUID, postKind string, selections []PostSelection) ([]PostReadRequest, error) {
 	for _, selection := range selections {
 		f := selection.Filter
 		f.Parent = &parent
+		channel := f.Channel.ForPost(postKind)
+		// The effective default retains the pre-034 cursor encoding, even when requested explicitly.
+		if channel == PostResponseChannel("").ForPost(postKind) {
+			f.Channel = ""
+		}
 		key := parent.String() + "/" + selection.Key
 		if _, exists := children[key]; !exists {
 			child, err := newPostReadRequest(key, f, selection.First, selection.After)
 			if err != nil {
 				return nil, err
 			}
+			child.ResponseChannel = channel
 			requests = append(requests, child)
 		}
 		children[key] = append(children[key], selection.Children...)
@@ -486,7 +526,7 @@ func (s *PostService) loadHeaders(ctx context.Context, result *PostReadResult, f
 
 // faceSelection is what the post faces answer beyond the read's own columns; a selected parentPost faces the parent's id.
 func (f PostReadFields) faceSelection() SpaceSelection {
-	selection := SpaceSelection{PostFields: f, Fields: f.ContributorFields()}
+	selection := SpaceSelection{PostFields: f, Fields: f.NestedFaceFields()}
 	if f.Reactions {
 		selection.Fields = append(selection.Fields, "reactions")
 	}

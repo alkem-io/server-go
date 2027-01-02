@@ -1,5 +1,6 @@
 enum PostStatus { DRAFT, PUBLISHED, ARCHIVED }
 enum PostOrder { MANUAL, NEWEST, OLDEST, MOST_ACTIVE }
+enum PostResponseChannel { ORDINARY SUBMISSIONS }
 
 type Post implements Node {
  id: UUID!
@@ -22,10 +23,14 @@ type Post implements Node {
  updatedAt: DateTime!
  contentKind: String!
  responseKind: String
+ "Ordered ordinary contribution choices. Form submissions use their own admission."
+ allowedResponseTypes: [String!]!
  responsePolicy: JSON
  responseDefaults: JSON
- responses(first: Int = 3, after: String, stage: UUID, lane: UUID, mine: Boolean = false, order: PostOrder = MANUAL): PostConnection!
- responseCount: Int!
+ "Omitted/null first retains the default page of three. Omitted/null channel selects submissions for a form-kind parent, ordinary contributions otherwise."
+ responses(first: Int = 3, after: String, stage: UUID, lane: UUID, mine: Boolean = false, order: PostOrder = MANUAL, channel: PostResponseChannel): PostConnection!
+ "Visible rows in the selected channel, using the same parent-dependent default as responses."
+ responseCount(channel: PostResponseChannel): Int!
  commentsEnabled: Boolean!
  reactions: ReactionSummary!
  content: PostContent
@@ -106,4 +111,12 @@ type TypeCount { type: String!, count: Int! }
 type SpacesContent { settings: JSON, selectedIds: [UUID!], spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
 type FormResponseContent { answers: JSON! } # immutable core.form_answers submission snapshot; missing section is an error
 type FormContent { questions: JSON!, responseCount: Int!, myResponseCount: Int! }
-type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]! } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection
+type TaskBoardContent {
+ columns: [Stage!]!
+ "Every readable board card in sort order, then by ID."
+ tasks: [Post!]!
+ "Authored introduction, independent of the viewer's access to its payload."
+ framingKind: String!
+ "The existing body projection. Text and an inaccessible optional document have no payload."
+ framing: PostContent
+}

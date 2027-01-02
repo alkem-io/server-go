@@ -51,7 +51,8 @@ func (r *postCreationRepository) parentState(ctx context.Context, parent uuid.UU
 		Type: string(row.EntityType), Ancestors: row.Ancestors, AuthoringScope: row.AuthoringScopeID,
 		RootSpace: row.RootSpace, Space: row.SpaceID, Readable: row.Readable, Writable: row.Writable,
 		Kind: string(row.ContentKind.AuthzEntityKind), KindOptions: row.KindOptions,
-		ResponseKind: string(row.ResponseKind.AuthzEntityKind), Status: row.ParentStatus, Audience: row.Audience,
+		AllowedResponseTypes: row.AllowedResponseTypes, BoardFraming: row.BoardFraming, FormOptions: row.FormOptions,
+		Status: row.ParentStatus, Audience: row.Audience,
 		ResponsePolicy: row.ResponsePolicy, ResponseDefaults: row.ResponseDefaults,
 	}
 	if row.Privilege != "" {
@@ -60,8 +61,8 @@ func (r *postCreationRepository) parentState(ctx context.Context, parent uuid.UU
 	return state, nil
 }
 
-func (r *postCreationRepository) CountActorResponses(ctx context.Context, parent, actor uuid.UUID) (int64, error) {
-	count, err := r.t.q.PostCreationResponseCount(ctx, sqlc.PostCreationResponseCountParams{Parent: parent, Actor: actor})
+func (r *postCreationRepository) CountActorResponses(ctx context.Context, parent, actor uuid.UUID, submission bool) (int64, error) {
+	count, err := r.t.q.PostCreationResponseCount(ctx, sqlc.PostCreationResponseCountParams{Parent: parent, Actor: actor, Submission: submission})
 	return count, mapErr(err)
 }
 
@@ -84,8 +85,8 @@ func (r *postCreationRepository) Plan(ctx context.Context, parent uuid.UUID, mod
 	return plan, mapErr(err)
 }
 
-func (r *postCreationRepository) FirstOrder(ctx context.Context, parent uuid.UUID, stage *uuid.UUID) (int32, error) {
-	order, err := r.t.q.LatestPostOrder(ctx, sqlc.LatestPostOrderParams{Parent: parent, Stage: stage})
+func (r *postCreationRepository) FirstOrder(ctx context.Context, parent uuid.UUID, stage *uuid.UUID, submission bool) (int32, error) {
+	order, err := r.t.q.LatestPostOrder(ctx, sqlc.LatestPostOrderParams{Parent: parent, Stage: stage, Submission: submission})
 	return order, mapErr(err)
 }
 
@@ -160,22 +161,24 @@ func (r *postCreationRepository) TemplateBody(ctx context.Context, template, pos
 }
 
 func encodePostTemplateBody(row sqlc.ReadPostTemplateBodyRow) (app.PostTemplateSource, error) {
-	fields := kind.Post(string(row.ContentKind)).Export(kind.ExportInput{ResponseReaders: row.Audience, RollUp: row.RollUp})
+	framing := cmp.Or(row.BoardFraming, string(row.ContentKind))
+	fields := kind.Post(framing).Export(kind.ExportInput{ResponseReaders: row.Audience, RollUp: row.RollUp})
 	data := map[string]any{
 		"content_kind": row.ContentKind, "settings": json.RawMessage(row.Settings), "comments_enabled": row.CommentsEnabled,
 	}
-	if row.ResponseKind.Valid {
-		data["response_kind"] = row.ResponseKind.AuthzEntityKind
+	data["allowed_response_types"] = row.AllowedResponseTypes
+	if family := app.PostResponseKind(string(row.ContentKind), row.AllowedResponseTypes); family != "" {
+		data["response_kind"] = family
+	}
+	if row.BoardFraming != "" {
+		data["board_framing"] = row.BoardFraming
 	}
 	if row.ResponseDefaults != nil {
 		data["response_defaults"] = json.RawMessage(row.ResponseDefaults)
 	}
-	var policy map[string]any
-	if err := json.Unmarshal(row.ResponsePolicy, &policy); err != nil {
+	policy, err := app.ProjectPostResponsePolicy(row.ResponsePolicy, framing, row.AllowedResponseTypes, fields.ResponseRead)
+	if err != nil {
 		return app.PostTemplateSource{}, err
-	}
-	if fields.ResponseRead != "" {
-		policy["read"] = fields.ResponseRead
 	}
 	data["response_policy"] = policy
 	if row.StartsAt != nil {

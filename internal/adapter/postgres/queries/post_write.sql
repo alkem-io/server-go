@@ -7,17 +7,25 @@ WITH spaces AS MATERIALIZED (
   COALESCE((spaces.ids[1])::uuid,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS space_id,
   ancestor.entity_type AS parent_type,
   COALESCE((spaces.ids[cardinality(spaces.ids)])::uuid,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS root_space,
-  (SELECT (f.value).string_value FROM entity_fact f WHERE f.entity_id=p.id AND f.fact_id='draft_filter') AS status
+  (SELECT (f.value).string_value FROM entity_fact f WHERE f.entity_id=p.id AND f.fact_id='draft_filter') AS status,
+  COALESCE((frame.value).string_value,'')::text AS board_framing,
+  COALESCE(doc.doc_type::text,'')::text AS response_document_type
  FROM post p CROSS JOIN spaces
  CROSS JOIN LATERAL (SELECT parent_id,authoring_scope_id,created_by FROM entity WHERE id=p.id OFFSET 0) e
  CROSS JOIN LATERAL (SELECT entity_type FROM entity WHERE id=e.parent_id OFFSET 0) ancestor
+ LEFT JOIN entity_fact frame ON frame.entity_id=p.id AND frame.fact_id='board_framing'
+ LEFT JOIN LATERAL (
+  SELECT d.doc_type FROM entity child JOIN document d ON d.id=child.id AND d.role='content'
+  WHERE child.parent_id=p.id AND p.content_kind='document' AND ancestor.entity_type='post'
+  LIMIT 1
+ ) doc ON true
  WHERE p.id=sqlc.arg(id)::uuid
 ), answers AS MATERIALIZED (
  SELECT result.* FROM authz_evaluate(ARRAY(
    SELECT ROW(t.id,question)::authz_demand FROM target t
    CROSS JOIN unnest(COALESCE(sqlc.narg(privileges)::text[]::authz_privilege[],enum_range(NULL::authz_privilege))) q(question)),false) AS result(target,privilege,allowed,proofs)
 )
-SELECT p.id,p.parent_id,p.parent_type,p.root_space,p.space_id,p.created_by,p.stage_id,p.content_kind,p.settings,p.response_kind,p.response_policy,p.authoring_scope_id,
+SELECT p.id,p.parent_id,p.parent_type,p.root_space,p.space_id,p.created_by,p.stage_id,p.content_kind,p.settings,p.allowed_response_types,p.board_framing,p.response_document_type,p.response_policy,p.response_defaults,p.authoring_scope_id,
  COALESCE(p.status,'')::text AS status,CURRENT_TIMESTAMP::timestamptz AS occurred_at,
  COALESCE(a.privilege::text,'')::text AS privilege
 FROM target p LEFT JOIN answers a ON a.target=p.id AND a.allowed;
@@ -42,7 +50,7 @@ UPDATE post SET response_defaults=COALESCE(sqlc.narg(response_defaults)::jsonb,r
 
 -- name: SetTemplatePostKinds :exec
 UPDATE post SET content_kind=COALESCE(sqlc.narg(content_kind)::authz_entity_kind,content_kind),
- response_kind=CASE WHEN sqlc.arg(change_response_kind)::boolean THEN sqlc.narg(response_kind)::authz_entity_kind ELSE response_kind END,
+ allowed_response_types=COALESCE(sqlc.narg(allowed_response_types)::text[],allowed_response_types),
  response_policy=COALESCE(sqlc.narg(response_policy)::jsonb,response_policy),
  updated_at=now() WHERE id=sqlc.arg(id)::uuid;
 
@@ -79,7 +87,7 @@ WHERE id=sqlc.arg(id)::uuid AND content_kind='event';
 
 -- name: WritePostChildren :many
 SELECT e.id,p.stage_id,p.sort_order FROM post p JOIN entity e ON e.id=p.id
-WHERE e.parent_id=sqlc.arg(parent)::uuid;
+WHERE e.parent_id=sqlc.arg(parent)::uuid AND p.content_kind<>'form_response';
 
 -- name: SetPostOrder :exec
 WITH changed AS (
@@ -96,31 +104,45 @@ WHERE id=sqlc.arg(id)::uuid AND parent_id<>sqlc.arg(parent)::uuid;
 -- name: MovePostPlacement :exec
 UPDATE post SET stage_id=sqlc.narg(stage)::uuid,
  sort_order=COALESCE((SELECT max(p.sort_order)+1 FROM post p JOIN entity e ON e.id=p.id
-   WHERE e.parent_id=sqlc.arg(parent)::uuid AND p.stage_id IS NOT DISTINCT FROM sqlc.narg(stage)::uuid),0),
+   WHERE e.parent_id=sqlc.arg(parent)::uuid AND p.stage_id IS NOT DISTINCT FROM sqlc.narg(stage)::uuid
+     AND p.content_kind<>'form_response'),0),
  updated_at=now() WHERE id=sqlc.arg(id)::uuid;
 
 -- name: PostTransferChecks :one
 -- A transfer between spaces uses the declared post kind and every document type the subtree can introduce.
 WITH eligibility AS MATERIALIZED (
- SELECT COALESCE((k.options->>'cross_space_transfer')::boolean,false) AS eligible,p.response_policy
- FROM post p CROSS JOIN LATERAL (SELECT options FROM post_kind WHERE kind=p.content_kind OFFSET 0) k
+ SELECT COALESCE((k.options->>'cross_space_transfer')::boolean,false) AS eligible,p.response_policy,p.allowed_response_types
+ FROM post p CROSS JOIN LATERAL (SELECT options FROM post_kind WHERE kind=sqlc.arg(kind)::authz_entity_kind OFFSET 0) k
  WHERE p.id=sqlc.arg(post)::uuid
 ), subtree AS MATERIALIZED (
  SELECT array_agg(t.id) FILTER (WHERE t.entity_type='document') AS documents,
         array_agg(t.id) FILTER (WHERE t.entity_type='post' AND t.depth>0) AS posts
  FROM entity_subtree(sqlc.arg(post)::uuid) t(id,entity_type,depth)
  WHERE (SELECT eligible FROM eligibility)
+), policy AS MATERIALIZED (
+ SELECT COALESCE(response_policy->'ordinary',response_policy) AS options,allowed_response_types FROM eligibility WHERE eligible
+ UNION ALL
+ SELECT COALESCE(p.response_policy->'ordinary',p.response_policy),p.allowed_response_types
+ FROM post p WHERE p.id=ANY((SELECT posts FROM subtree)::uuid[])
 ), kinds AS MATERIALIZED (
  SELECT d.doc_type::text AS kind FROM document d WHERE d.id=ANY((SELECT documents FROM subtree)::uuid[])
  UNION
- SELECT jsonb_array_elements_text(response_policy->'allowed_document_types') FROM eligibility WHERE eligible
+ SELECT d.kind FROM policy p
+ CROSS JOIN (VALUES ('whiteboard','excalidraw'),('memo','richtext')) d(token,kind)
+ WHERE d.token=ANY(p.allowed_response_types)
  UNION
- SELECT jsonb_array_elements_text(p.response_policy->'allowed_document_types')
- FROM post p WHERE p.id=ANY((SELECT posts FROM subtree)::uuid[])
+ SELECT jsonb_array_elements_text(options->'allowed_document_types') FROM policy
+ WHERE 'collabora_document'=ANY(allowed_response_types)
+), cfg AS MATERIALIZED (
+ SELECT options FROM entity_type_config WHERE entity_type='document'
+), engines AS MATERIALIZED (
+ SELECT cfg.options#>>ARRAY['document_types',k.kind,'engine'] AS engine FROM kinds k CROSS JOIN cfg
+ UNION
+ SELECT 'wopi' WHERE EXISTS (
+  SELECT FROM policy WHERE 'collabora_document'=ANY(allowed_response_types) AND NOT options ? 'allowed_document_types')
 ), requirements AS MATERIALIZED (
- SELECT array_remove(array_agg(DISTINCT cfg.options#>>ARRAY[
-  'introduction_entitlement_by_engine',cfg.options#>>ARRAY['document_types',k.kind,'engine']]),NULL) AS names
- FROM (SELECT options FROM entity_type_config WHERE entity_type='document' OFFSET 0) cfg CROSS JOIN kinds k
+ SELECT array_remove(array_agg(DISTINCT cfg.options#>>ARRAY['introduction_entitlement_by_engine',e.engine]),NULL) AS names
+ FROM engines e CROSS JOIN cfg
 )
 SELECT COALESCE(eligible::boolean,false)::boolean AS eligible,
  COALESCE(CASE WHEN requirements.names IS NULL OR cardinality(requirements.names)=0 THEN true ELSE NOT EXISTS (
@@ -215,7 +237,7 @@ WITH links AS (
  AND a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='poll_option'
  AND (sqlc.arg(framing)::boolean OR sqlc.arg(poll)::boolean)
 ), items AS (DELETE FROM entity_reference WHERE sqlc.arg(framing)::boolean AND owner_entity_id=sqlc.arg(id)::uuid AND role='item'),
- framing AS (UPDATE post SET content_kind='text',settings='{}',
+ framing AS (UPDATE post SET content_kind=CASE WHEN content_kind='task_board' THEN content_kind ELSE 'text' END,settings='{}',
  starts_at=NULL,ends_at=NULL,starts_on=NULL,ends_on=NULL,timezone=NULL,roll_up=false,updated_at=now()
  WHERE sqlc.arg(framing)::boolean AND id=sqlc.arg(id)::uuid)
 SELECT file_id::uuid FROM galleries UNION SELECT file_id::uuid FROM links WHERE file_id IS NOT NULL;

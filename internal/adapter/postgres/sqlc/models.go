@@ -715,6 +715,7 @@ const (
 	AuthzFactNameContact                     AuthzFactName = "contact"
 	AuthzFactNameEmailContact                AuthzFactName = "email_contact"
 	AuthzFactNameArchived                    AuthzFactName = "archived"
+	AuthzFactNameBoardFraming                AuthzFactName = "board_framing"
 )
 
 func (e *AuthzFactName) Scan(src interface{}) error {
@@ -2240,6 +2241,9 @@ const (
 	AuthzReadFieldCorelinkRolewebsite                                    AuthzReadField = "core.link_role.website"
 	AuthzReadFieldCoreclassification                                     AuthzReadField = "core.classification"
 	AuthzReadFieldLastActivityAt                                         AuthzReadField = "lastActivityAt"
+	AuthzReadFieldAllowedResponseTypes                                   AuthzReadField = "allowedResponseTypes"
+	AuthzReadFieldFramingKind                                            AuthzReadField = "framingKind"
+	AuthzReadFieldFraming                                                AuthzReadField = "framing"
 )
 
 func (e *AuthzReadField) Scan(src interface{}) error {
@@ -3583,28 +3587,28 @@ type PlatformActorSeed struct {
 }
 
 type Post struct {
-	ID               uuid.UUID
-	StageID          *uuid.UUID
-	ContentKind      AuthzEntityKind
-	ResponseKind     NullAuthzEntityKind
-	ResponsePolicy   []byte
-	ResponseDefaults []byte
-	SortOrder        int32
-	PublishedAt      *time.Time
-	PublishedBy      *uuid.UUID
-	StartsAt         *time.Time
-	EndsAt           *time.Time
-	StartsOn         pgtype.Date
-	EndsOn           pgtype.Date
-	Timezone         *string
-	DueAt            *time.Time
-	Location         *string
-	RollUp           bool
-	OriginTemplateID *uuid.UUID
-	OriginCapturedAt *time.Time
-	Settings         []byte
-	UpdatedAt        time.Time
-	EntityType       AuthzEntityType
+	ID                   uuid.UUID
+	StageID              *uuid.UUID
+	ContentKind          AuthzEntityKind
+	ResponsePolicy       []byte
+	ResponseDefaults     []byte
+	SortOrder            int32
+	PublishedAt          *time.Time
+	PublishedBy          *uuid.UUID
+	StartsAt             *time.Time
+	EndsAt               *time.Time
+	StartsOn             pgtype.Date
+	EndsOn               pgtype.Date
+	Timezone             *string
+	DueAt                *time.Time
+	Location             *string
+	RollUp               bool
+	OriginTemplateID     *uuid.UUID
+	OriginCapturedAt     *time.Time
+	Settings             []byte
+	UpdatedAt            time.Time
+	EntityType           AuthzEntityType
+	AllowedResponseTypes []string
 }
 
 type PostKind struct {

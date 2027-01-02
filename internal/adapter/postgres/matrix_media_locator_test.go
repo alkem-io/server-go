@@ -222,8 +222,8 @@ func TestMatrixMediaValidatesStagedFilesAndAssociatesConcurrentSends(t *testing.
 		require.NoError(t, pool.QueryRow(ctx, `WITH space AS (SELECT create_space_graph(platform_id(), 'comment-image-fixture', 'Comment images',
  '{"allow_subspaces":false,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
  (SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'), $1) AS id),
- callout AS (INSERT INTO post(id,content_kind,response_kind)
- SELECT create_entity_with_profile('post',space.id,NULL,'Comment image callout',p_created_by=>$1),'text','text' FROM space RETURNING id)
+ callout AS (INSERT INTO post(id,content_kind,allowed_response_types)
+ SELECT create_entity_with_profile('post',space.id,NULL,'Comment image callout',p_created_by=>$1),'text',ARRAY['post'] FROM space RETURNING id)
  INSERT INTO room(id,kind) SELECT create_entity_with_profile('room',callout.id,NULL,'Comment image room',p_created_by=>$1),'comments'
  FROM callout RETURNING id`, uploader).Scan(&comments))
 		send := func(mime, format, mediaType string) error {

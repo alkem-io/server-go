@@ -59,6 +59,20 @@ func TestSpaceVCConversion(t *testing.T) {
 	verifySelection(f.space)
 	_, err = f.pool.Exec(ctx, `DELETE FROM entity WHERE id=$1`, form)
 	require.NoError(t, err)
+	postControlsStage(t, f)
+	board, boardCodes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Conversion board", map[string]any{
+		"board_framing": "form", "response_policy": map[string]any{"read": "admins"},
+		"response_defaults": map[string]any{"questions": []any{
+			map[string]any{"id": uuid.New(), "type": "short_text", "prompt": "Synthetic question", "required": true},
+		}},
+	}, nil))
+	require.Empty(t, boardCodes)
+	reply = f.graphql(t, ctx, f.admin, convert, in)
+	require.NoError(t, json.Unmarshal(reply.Body.Bytes(), &refused))
+	require.Len(t, refused.Errors, 1)
+	require.Equal(t, "FORM_TRANSFER_NOT_ALLOWED", refused.Errors[0].Extensions.Details["code"])
+	verifySelection(f.space)
+	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!){deletePost(id:$id){deletedId}}`, map[string]any{"id": board}, new(any)))
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
 	  SELECT $1,id,'admin' FROM entity WHERE parent_id=$1 AND entity_type='account' ON CONFLICT DO NOTHING`, f.admin)
 	require.NoError(t, err)

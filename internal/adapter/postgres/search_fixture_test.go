@@ -39,8 +39,8 @@ func newSearchFixture(t *testing.T) *searchFixture {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Search space',$2::jsonb,$3,$4)`,
 		handle, searchSpaceFacts, account, f.user).Scan(&f.space))
 	post := func(parent uuid.UUID, name string, responses *string) (id uuid.UUID) {
-		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
- VALUES(create_entity_with_profile('post',$1,NULL,$2,NULL,NULL,$3),'text',$4::text::authz_entity_kind) RETURNING id`,
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,allowed_response_types)
+ VALUES(create_entity_with_profile('post',$1,NULL,$2,NULL,NULL,$3),'text',CASE $4::text WHEN 'text' THEN ARRAY['post'] ELSE '{}'::text[] END) RETURNING id`,
 			parent, name, f.user, responses).Scan(&id))
 		return id
 	}

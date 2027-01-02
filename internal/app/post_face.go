@@ -61,8 +61,8 @@ type DocumentFaceRead struct {
 
 // postFaceFields and documentFaceFields are the selected fields the Post statement answers (posts.graphql Post, Document).
 var (
-	postFaceFields = []string{"responseKind", "responsePolicy", "responseDefaults", "commentsEnabled", "links", "parentPost",
-		"status", "publishedAt", "updatedAt", "availableEvents", "responseCount", "content", "reactions", "contributors", "counts", "selectedIds"}
+	postFaceFields = []string{"allowedResponseTypes", "responseKind", "responsePolicy", "responseDefaults", "commentsEnabled", "links", "parentPost",
+		"status", "publishedAt", "updatedAt", "availableEvents", "responseCount", "content", "framing", "framingKind", "reactions", "contributors", "counts", "selectedIds"}
 	documentFaceFields = []string{"docType", "role", "about", "preview", "contentFile", "engine", "updatePolicy",
 		"updatedAt", "contentVersion", "draftExpiresAt", "versions", "can", "attestations", "createdBy", "previewSettings"} // about: a document serves it only when standalone, a face value
 )
@@ -300,7 +300,11 @@ func (s *SubtreeService) applyFaces(ctx context.Context, headers BootDocument, s
 		for _, row := range posts {
 			value := values[row.ID]
 			readUsers = cmp.Or(readUsers, value.ReadUsers)
-			applyFace(headers[row.ID], value)
+			header := headers[row.ID]
+			applyFace(header, value)
+			if slices.Contains(row.Allowed, "framing") && header.Details.FramingKind == "document" {
+				documents = append(documents, PostFaceRow{ID: row.ID, Allowed: includeDocumentEngine(selection.PostFields.DocumentFields), ContentDocument: true})
+			}
 		}
 	}
 	if len(documents) == 0 {
@@ -361,7 +365,8 @@ func attachDocumentFace(headers BootDocument, id uuid.UUID, face *DocumentFace) 
 		return
 	}
 	parent := headers[*document.ParentID]
-	if parent != nil && parent.CanReadField("content") && postHasDocument(parent) {
+	if parent != nil && (parent.CanReadField("content") && postHasDocument(parent) ||
+		parent.CanReadField("framing") && parent.Details.FramingKind == "document") {
 		parent.Details.Content = PostContentDocument(document.ID)
 	}
 }
@@ -573,7 +578,9 @@ func applyFace(header *NodeHeader, values PostFaceValues) {
 		d.ResponseKind, d.ResponsePolicy, d.ResponseDefaults, d.CommentsEnabled = face.ResponseKind, face.ResponsePolicy, face.ResponseDefaults, face.CommentsEnabled
 		d.ParentPostID, d.PostStatus, d.PublishedAt = face.ParentPostID, face.PostStatus, face.PublishedAt
 		d.UpdatedAt, d.AvailableEvents = face.UpdatedAt, face.AvailableEvents
-		d.ResponseCount = face.ResponseCount
+		d.ResponseCount, d.ResponseCounts = face.ResponseCount, face.ResponseCounts
+		d.AllowedResponseTypes = face.AllowedResponseTypes
+		d.FramingKind = face.FramingKind
 		if face.Links != nil {
 			d.Links = face.Links
 		}

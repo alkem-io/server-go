@@ -97,7 +97,7 @@ func readMCPSpace(ctx context.Context, svc app.MCPResourceService, id uuid.UUID)
 }
 
 func readMCPCallout(ctx context.Context, svc app.MCPResourceService, id uuid.UUID) (any, error) {
-	fields := []string{"id", "handle", "about", "author", "content", "responsePolicy", "responseDefaults", "commentsEnabled", "docType"}
+	fields := []string{"id", "handle", "about", "author", "content", "allowedResponseTypes", "responsePolicy", "responseDefaults", "commentsEnabled", "docType"}
 	selection := app.PostReadFields{Content: true, Selected: fields, DocumentFields: []string{"docType"},
 		HeaderSelection: &app.SpaceSelection{Fields: fields, Parents: true, ReferencePaths: []string{"author"}}}
 	result, err := svc.Posts.Read(ctx, app.PostFilter{ID: &id, Order: "MANUAL"}, 1, nil, nil, selection)
@@ -131,18 +131,12 @@ func readMCPCallout(ctx context.Context, svc app.MCPResourceService, id uuid.UUI
 		cursor = &result.Page.Cursors[len(result.Page.Cursors)-1]
 	}
 	allowed := make([]string, 0)
-	responseKind := *cmp.Or(post.ResponseKind, new(string))
-	if responseKind == "document" {
-		types, _ := post.ResponsePolicy["allowed_document_types"].([]any)
-		for _, value := range types {
-			name, _ := value.(string)
-			kind := cmp.Or(mcpDocumentKinds[name], "collabora_document")
-			if !slices.Contains(allowed, kind) {
-				allowed = append(allowed, kind)
+	if header.CanReadField("allowedResponseTypes") {
+		for _, responseType := range post.AllowedResponseTypes {
+			if responseType != "task" && !slices.Contains(allowed, responseType) {
+				allowed = append(allowed, responseType)
 			}
 		}
-	} else if kind := (map[string]string{"text": "post", "link": "link"})[responseKind]; kind != "" {
-		allowed = append(allowed, kind)
 	}
 	return map[string]any{"id": id, "nameID": header.Handle, "framing": framing,
 		"settings":             map[string]any{"visibility": post.Status, "contribution": map[string]any{"allowedTypes": allowed}, "framing": map[string]any{"commentsEnabled": post.CommentsEnabled}},
