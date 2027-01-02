@@ -1026,6 +1026,45 @@ func (q *Queries) NativeSyncRelationBundles(ctx context.Context, eventIds []uuid
 	return items, nil
 }
 
+const NativeSyncRoomsBelow = `-- name: NativeSyncRoomsBelow :many
+WITH RECURSIVE up(room,id,parent_id) AS (
+  SELECT e.id,e.id,e.parent_id FROM unnest($2::uuid[]) r(id)
+  CROSS JOIN LATERAL (SELECT id,parent_id FROM entity WHERE id=r.id OFFSET 0) e
+  UNION ALL
+  SELECT u.room,e.id,e.parent_id FROM up u
+  CROSS JOIN LATERAL (SELECT id,parent_id FROM entity WHERE id=u.parent_id OFFSET 0) e
+  WHERE u.parent_id<>u.id AND NOT u.id=ANY($1::uuid[])
+)
+SELECT u.room::uuid AS room FROM up u WHERE u.id=ANY($1::uuid[])
+`
+
+type NativeSyncRoomsBelowParams struct {
+	Spaces []uuid.UUID
+	Rooms  []uuid.UUID
+}
+
+// The rooms below one of the spaces: only those can be a space's collapsed child. Each room walks up to the first of the
+// spaces or to the platform (the one entity that is its own parent).
+func (q *Queries) NativeSyncRoomsBelow(ctx context.Context, arg NativeSyncRoomsBelowParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, NativeSyncRoomsBelow, arg.Spaces, arg.Rooms)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var room uuid.UUID
+		if err := rows.Scan(&room); err != nil {
+			return nil, err
+		}
+		items = append(items, room)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const NativeSyncThreadRoots = `-- name: NativeSyncThreadRoots :many
 SELECT reply.reply_root_id::uuid AS id, reply.origin_server_ts AS latest_ts
 FROM message reply

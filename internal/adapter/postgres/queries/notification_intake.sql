@@ -28,24 +28,37 @@ WITH selectors AS MATERIALIZED (
            ARRAY(SELECT value::authz_relation FROM jsonb_array_elements_text(s.value->'roles')) AS roles,
            ARRAY(SELECT value::authz_audience FROM jsonb_array_elements_text(s.value->'audiences')) AS audiences
     FROM jsonb_array_elements(sqlc.arg(selectors)::jsonb) s(value)
+), actor_kinds AS MATERIALIZED (
+    SELECT entity_type,authz_audiences FROM entity_type_config WHERE is_actor
 ), recipients AS (
+    -- Each stream below is read in actor id order after the cursor and stopped at the span (a preview's, none for
+    -- intake), under the filters the candidates apply, so the first span distinct candidates are found in them.
     SELECT s.purpose_id,r.id FROM selectors s CROSS JOIN LATERAL unnest(s.recipients) r(id)
     UNION
-    SELECT s.purpose_id,c.actor_id FROM selectors s
+    -- the holders of each role on each resource, one kind at a time (credential_holders_typed)
+    SELECT s.purpose_id,h.id FROM selectors s
     CROSS JOIN LATERAL unnest(array_append(s.resource_ids,s.resource_id)) resource(id)
-    JOIN credential c ON c.resource_id=resource.id AND c.role::authz_relation=ANY(s.roles)
-    WHERE (s.resource_type IS NULL OR c.resource_type::text=s.resource_type)
-      AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp())
-    UNION
-    -- an audience is every actor of its kinds: each kind is read in id order after the cursor, stopped at the span (a
-    -- preview's, none for intake), under the filters the candidates below apply, so the span below is still found
-    SELECT s.purpose_id,a.id FROM selectors s
-    JOIN entity_type_config et ON et.is_actor AND et.authz_audiences && s.audiences
+    CROSS JOIN LATERAL unnest(s.roles) role(name)
+    JOIN actor_kinds k ON s.actor_type IS NULL OR s.actor_type=k.entity_type::text
     CROSS JOIN LATERAL (
-        SELECT e.id FROM entity e WHERE e.entity_type=et.entity_type
+        SELECT c.actor_id AS id FROM credential c
+        WHERE c.resource_id=resource.id AND c.role::authz_relation=role.name AND c.actor_type=k.entity_type
+          AND c.actor_id>COALESCE(sqlc.narg(after)::uuid,'00000000-0000-0000-0000-000000000000')
+          AND (s.resource_type IS NULL OR c.resource_type::text=s.resource_type)
+          AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp())
+          AND c.actor_id IS DISTINCT FROM s.excluded AND NOT c.actor_id=ANY(s.excluded_others)
+          AND (s.only_actor IS NULL OR s.only_actor=c.actor_id)
+          AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=c.actor_id)
+        ORDER BY c.resource_id,c.role,c.actor_type,c.actor_id LIMIT sqlc.narg(span)::int) h
+    UNION
+    -- an audience is every actor of its kinds, one kind at a time (idx_entity_type_id)
+    SELECT s.purpose_id,a.id FROM selectors s
+    JOIN actor_kinds k ON k.authz_audiences && s.audiences AND (s.actor_type IS NULL OR s.actor_type=k.entity_type::text)
+    CROSS JOIN LATERAL (
+        SELECT e.id FROM entity e WHERE e.entity_type=k.entity_type
           AND e.id>COALESCE(sqlc.narg(after)::uuid,'00000000-0000-0000-0000-000000000000')
           AND e.id IS DISTINCT FROM s.excluded AND NOT e.id=ANY(s.excluded_others)
-          AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text)
+          AND (s.only_actor IS NULL OR s.only_actor=e.id)
           AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
         ORDER BY e.id LIMIT sqlc.narg(span)::int) a
 ), candidates AS MATERIALIZED (
@@ -61,42 +74,35 @@ WITH selectors AS MATERIALIZED (
       AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text) AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
       AND (sqlc.narg(after)::uuid IS NULL OR e.id>sqlc.narg(after)::uuid)
 ), taken AS MATERIALIZED (
-    -- a preview's span is the first span candidates after its cursor, whoever may read the source; intake passes no span
-    SELECT DISTINCT recipient_id FROM candidates ORDER BY recipient_id LIMIT sqlc.narg(span)::int
-), readable AS MATERIALIZED (
-    SELECT a.recipient_id,a.privilege
-    FROM (SELECT DISTINCT recipient_id,privilege FROM candidates WHERE recipient_id=ANY(ARRAY(SELECT w.recipient_id FROM taken w))) a
-    WHERE (SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
-           ARRAY[ROW(sqlc.arg(source_id)::uuid,a.privilege)::authz_demand],false) verdict)
-), readers AS MATERIALIZED (
-    SELECT DISTINCT recipient_id FROM readable
-), push_counts AS MATERIALIZED (
-    SELECT d.recipient_id,count(*)::int AS used
-    FROM notification_delivery d
-    JOIN readers a ON a.recipient_id=d.recipient_id
-    JOIN attribute_type t ON t.kind='notification' AND t.name=d.purpose
-    WHERE d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
-      AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest'
-    GROUP BY d.recipient_id
-), push_limit AS MATERIALIZED (
-    SELECT (options#>>'{notifications,push,max_per_minute}')::int AS maximum
-    FROM entity_type_config WHERE entity_type='platform'
-), push_slots AS (
-    SELECT a.recipient_id,GREATEST(0,p.maximum-COALESCE(c.used,0))::int AS remaining
-    FROM readers a CROSS JOIN push_limit p
-    LEFT JOIN push_counts c ON c.recipient_id=a.recipient_id
+    -- a preview's span is the first span distinct candidates after its cursor, each with all its purposes, whoever may
+    -- read the source; intake passes no span
+    SELECT r.recipient_id,r.entity_type,r.purpose_id,r.privilege FROM (
+        SELECT c.*,dense_rank() OVER (ORDER BY c.recipient_id) AS n FROM candidates c) r
+    WHERE r.n<=COALESCE(sqlc.narg(span)::int,2147483647)
+), verdicts AS MATERIALIZED (
+    SELECT a.recipient_id,a.privilege,COALESCE((SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
+           ARRAY[ROW(sqlc.arg(source_id)::uuid,a.privilege)::authz_demand],false) verdict),false) AS allowed
+    FROM (SELECT DISTINCT recipient_id,privilege FROM taken) a
 )
 -- The span's candidates all return, with whether the source may be read for each, so a preview knows where its span
--- ended even when none of them may read it; intake keeps only the readers.
+-- ended even when none of them may read it; intake keeps only the readers. A reader's push slots left this minute are the
+-- platform's maximum less its recent push deliveries. The verdicts are a hashed set and the deliveries a keyed probe, so no
+-- join of two candidate sets is left for the planner to nest.
 SELECT c.recipient_id,c.entity_type,t.id AS purpose_id,t.name AS purpose,u.email AS address,
-       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,COALESCE(s.remaining,0)::int AS remaining,
-       (r.recipient_id IS NOT NULL)::boolean AS reader
-FROM candidates c LEFT JOIN readable r ON r.recipient_id=c.recipient_id AND r.privilege=c.privilege
-LEFT JOIN push_slots s ON s.recipient_id=c.recipient_id
+       COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,
+       GREATEST(0,(SELECT (options#>>'{notifications,push,max_per_minute}')::int FROM entity_type_config WHERE entity_type='platform')
+        -COALESCE(pushed.n,0))::int AS remaining,
+       ((c.recipient_id,c.privilege) IN (SELECT v.recipient_id,v.privilege FROM verdicts v WHERE v.allowed))::boolean AS reader
+FROM taken c
 JOIN attribute_type t ON t.id=c.purpose_id
 LEFT JOIN notification_preference p ON p.purpose_id=t.id AND p.user_id=c.recipient_id
 LEFT JOIN "user" u ON u.id=c.recipient_id
-WHERE c.recipient_id=ANY(ARRAY(SELECT w.recipient_id FROM taken w)) AND (r.recipient_id IS NOT NULL OR sqlc.narg(span)::int IS NOT NULL)
+LEFT JOIN LATERAL (
+    SELECT count(*)::int AS n FROM notification_delivery d
+    JOIN attribute_type dt ON dt.kind='notification' AND dt.name=d.purpose
+    WHERE d.recipient_id=c.recipient_id AND d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
+      AND dt.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest') pushed ON true
+WHERE sqlc.narg(span)::int IS NOT NULL OR (c.recipient_id,c.privilege) IN (SELECT v.recipient_id,v.privilege FROM verdicts v WHERE v.allowed)
 ORDER BY c.recipient_id,t.name;
 
 -- name: NotificationFaceValues :many

@@ -60,8 +60,9 @@ func TestProjectedDescendantsListsTheSpacesAndRoomsBelowEachRoot(t *testing.T) {
 }
 
 // The hierarchy reads its spaces through the declared types that can hold one and a space's rooms through the declared
-// types that can hold one without a space between. Its upward walk, the anchor's, stops at the root or at the platform:
-// run from the platform and from a deep entity outside the root, it ends there.
+// types that can hold one without a space between. Its two upward walks (the anchor's, and the sliding sync's rooms
+// below the selected spaces) stop at the root, at a selected space or at the platform: run from the platform and from
+// deep entities outside the root, they end there.
 func TestHierarchyReadsWalkTheDeclaredPathsAndStopAtThePlatform(t *testing.T) {
 	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
@@ -122,4 +123,9 @@ func TestHierarchyReadsWalkTheDeclaredPathsAndStopAtThePlatform(t *testing.T) {
 	require.Len(t, rooms, 1)
 	require.Equal(t, deep, rooms[0].ID, "the room below the sub's post, which is the sub's own")
 	require.Equal(t, 1, rooms[0].Owner)
+
+	roomsBelow, err := sqlc.New(f.pool).NativeSyncRoomsBelow(ctx, sqlc.NativeSyncRoomsBelowParams{
+		Rooms: []uuid.UUID{entity.PlatformID, deep, other}, Spaces: []uuid.UUID{root, sub}})
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{deep}, roomsBelow, "the deep room stops at its nearest selected space; the others walk up to the platform")
 }

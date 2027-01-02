@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -29,13 +30,47 @@ import (
 )
 
 // matrixFixture is the shared setup of the Matrix page tests: a database of its own with a viewer, an owner and the
-// service actor, and a store over it with the declared registry and the native roster.
+// service actor, and a store over it with the declared registry and the native roster, whose statements' arguments
+// the trace records.
 type matrixFixture struct {
 	pool                  *pgxpool.Pool
 	store                 *postgres.Store
+	trace                 *matrixArgsTrace
 	ids                   matrixclient.MatrixIDs
 	viewer, owner, system uuid.UUID
 	suffix                string
+}
+
+// matrixArgsTrace records the arguments of each statement the store runs, by statement name.
+type matrixArgsTrace struct {
+	postgres.SQLTracer
+	mu   sync.Mutex
+	args map[string][][]any
+}
+
+func (m *matrixArgsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	m.mu.Lock()
+	m.args[pgscope.StatementName(data.SQL)] = append(m.args[pgscope.StatementName(data.SQL)], data.Args)
+	m.mu.Unlock()
+	return m.SQLTracer.TraceQueryStart(ctx, conn, data)
+}
+
+// ids returns the uuid list argument at position arg of each run of the named statement since the last reset.
+func (m *matrixArgsTrace) ids(name string, arg int) [][]uuid.UUID {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([][]uuid.UUID, 0, len(m.args[name]))
+	for _, args := range m.args[name] {
+		ids, _ := args[arg].([]uuid.UUID)
+		out = append(out, ids)
+	}
+	return out
+}
+
+func (m *matrixArgsTrace) reset() {
+	m.mu.Lock()
+	m.args = map[string][][]any{}
+	m.mu.Unlock()
 }
 
 func newMatrixFixture(t *testing.T, label string) matrixFixture {
@@ -45,7 +80,13 @@ func newMatrixFixture(t *testing.T, label string) matrixFixture {
 	 (create_user_graph(NULL,$2,$3,'Owner',$3||' owner')->>'user_id')::uuid,
 	 (SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1)`,
 		label+"-viewer-"+f.suffix+"@example.test", label+"-owner-"+f.suffix+"@example.test", label).Scan(&f.viewer, &f.owner, &f.system))
-	source := pgscope.New(f.pool)
+	f.trace = &matrixArgsTrace{args: map[string][][]any{}}
+	cfg := f.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = f.trace
+	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(traced.Close)
+	source := pgscope.New(traced)
 	store := postgres.NewStore(source, deploymentconfig.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistryDeclarations(t.Context(), source, kind.GeneratedMirror())
 	require.NoError(t, err)
@@ -390,11 +431,17 @@ func TestSlidingWindowsServeTheirRangeAndSpaceEdgesOverMatrix(t *testing.T) {
 		return out
 	}
 
+	f.trace.reset()
 	list, served := window("first-50", "[[0,49]]")
 	require.Equal(t, 620, list.Count, "the count is every eligible room; a named room the viewer cannot read is not one")
 	require.Len(t, list.Ops, 1)
 	require.Equal(t, wireOrder(0, 50), list.Ops[0].RoomIDs, "newest first; the unreadable rooms between them take no slot")
-	require.Equal(t, 50, served, "the details of the window's rooms alone")
+	require.Equal(t, 50, served)
+	projected, summarized := f.trace.ids("NativeProjectedNodes", 3), f.trace.ids("NativeSyncConversationRooms", 0)
+	require.Len(t, projected, 1)
+	require.ElementsMatch(t, order[:50], projected[0], "names and avatars for the window's rooms alone")
+	require.Len(t, summarized, 1)
+	require.ElementsMatch(t, order[:50], summarized[0], "heroes and summaries for the window's rooms alone")
 
 	list, served = window("by-500", "[[0,499],[500,999]]")
 	require.Equal(t, 620, list.Count)
@@ -430,6 +477,7 @@ func TestSlidingWindowsServeTheirRangeAndSpaceEdgesOverMatrix(t *testing.T) {
 	first, second, elsewhere := room(selected), room(selected), room(other)
 	edges, err := json.Marshal([]string{f.ids.Room(selected), f.ids.Room(first), f.ids.Room(second), f.ids.Room(elsewhere)})
 	require.NoError(t, err)
+	f.trace.reset()
 	body := matrixActorRequest(t, router, f.viewer, http.MethodPost, "/unstable/org.matrix.simplified_msc3575/sync",
 		fmt.Sprintf(`{"conn_id":"edges","room_subscriptions":{%q:{"timeline_limit":1,"required_state":[["m.space.child","*"]]}},"io.alkemio.rooms":%s}`,
 			f.ids.Room(selected), edges))
@@ -447,4 +495,8 @@ func TestSlidingWindowsServeTheirRangeAndSpaceEdgesOverMatrix(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, []string{f.ids.Room(first), f.ids.Room(second)}, children, "the space names the named rooms below it")
+	projected, summarized = f.trace.ids("NativeProjectedNodes", 3), f.trace.ids("NativeSyncConversationRooms", 0)
+	require.Len(t, projected, 1)
+	require.ElementsMatch(t, []uuid.UUID{selected, first, second}, projected[0], "the space and the rooms below it; never the other space's room")
+	require.Equal(t, [][]uuid.UUID{{selected}}, summarized, "the selected space alone is summarized")
 }

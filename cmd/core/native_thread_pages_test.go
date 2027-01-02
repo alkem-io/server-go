@@ -434,4 +434,18 @@ func testMatrixRedactionRemovesRelationsBelow(t *testing.T, pool *pgxpool.Pool, 
 	require.Equal(t, root, on)
 	require.Empty(t, stored(below...))
 	require.Equal(t, rows+1, count())
+
+	// A redacted edit or reaction takes the reactions on it itself, never a sibling's: the edit's original keeps its
+	// reaction, the root its other one, and the public walk agrees with the stored set.
+	second := send(memberCookie, "m.room.message", answer, root)
+	onSecond := send(peerCookie, "m.reaction", react, second, "👍")
+	secondEdit := send(memberCookie, "m.room.message", edit, second)
+	reaction := send(memberCookie, "m.reaction", react, root, "❤️")
+	for target, sibling := range map[uuid.UUID]uuid.UUID{secondEdit: onSecond, reaction: onRoot} {
+		onTarget := send(peerCookie, "m.reaction", react, target, "➕")
+		redaction := redact(memberCookie, target)
+		require.Empty(t, stored(onTarget))
+		require.ElementsMatch(t, []uuid.UUID{target, redaction, sibling}, stored(target, redaction, sibling))
+		walked(root)
+	}
 }

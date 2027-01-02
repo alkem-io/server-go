@@ -2227,7 +2227,7 @@ WITH RECURSIVE gate AS MATERIALIZED (
 )
 SELECT g.readable::boolean AS readable,ARRAY(SELECT b.id FROM buckets b)::uuid[] AS buckets,
  CASE WHEN $1::boolean THEN (SELECT count(*) FROM public.file_access_set(bound_actor(),
-  ARRAY(SELECT x.id FROM stored x WHERE x.id<>ALL(ARRAY(SELECT c.id FROM carried c)))) AS a(id,can_read,can_read_upload_metadata,can_admin)
+  ARRAY(SELECT id FROM stored EXCEPT SELECT id FROM carried)) AS a(id,can_read,can_read_upload_metadata,can_admin)
   WHERE a.can_read OR a.can_admin) ELSE 0 END::bigint AS total
 FROM gate g
 `
