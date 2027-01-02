@@ -42,6 +42,10 @@ type deliveredRoom struct {
 	TimelineDepth int            `json:"timeline_depth,omitempty"`
 	// Peers are a direct or group room's joined members when it was read: its presence peers while it is kept (#325).
 	Peers []uuid.UUID `json:"peers,omitempty"`
+	// A sliding room's activity and the digest of the config it was rendered with: its list place while it is kept,
+	// and whether a window may keep it (#22).
+	Activity int64  `json:"activity,omitempty"`
+	Config   string `json:"config,omitempty"`
 }
 
 // syncConnection is the client's opaque Sliding Sync connection label.
@@ -68,8 +72,9 @@ type syncDelivery struct {
 	previous  []byte
 	value     []byte
 	old       map[uuid.UUID][]deliveredKey
-	depth     map[uuid.UUID]int
+	rooms     map[uuid.UUID]deliveredRoom
 	peers     map[uuid.UUID][]uuid.UUID
+	activity  map[uuid.UUID]int64
 	next      deliveredConnection
 	oldHash   string
 	oldExpiry int64
@@ -114,12 +119,14 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 						d.baselineRooms, d.previousRooms = &old.Rooms, old.PreviousRooms
 					}
 					d.old = make(map[uuid.UUID][]deliveredKey, len(old.Rooms))
-					d.depth = make(map[uuid.UUID]int, len(old.Rooms))
+					d.rooms = make(map[uuid.UUID]deliveredRoom, len(old.Rooms))
 					d.peers = make(map[uuid.UUID][]uuid.UUID, len(old.Rooms))
+					d.activity = make(map[uuid.UUID]int64, len(old.Rooms))
 					for _, room := range old.Rooms {
-						d.old[room.ID] = room.Keys
-						d.depth[room.ID] = room.TimelineDepth
-						d.peers[room.ID] = room.Peers
+						d.old[room.ID], d.rooms[room.ID], d.peers[room.ID] = room.Keys, room, room.Peers
+						if room.Activity != 0 {
+							d.activity[room.ID] = room.Activity
+						}
 					}
 					return d, nil
 				}
@@ -223,7 +230,9 @@ func (d *syncDelivery) carry(room uuid.UUID, typing json.RawMessage) json.RawMes
 			return cmp.Or(strings.Compare(a.Type, b.Type), strings.Compare(a.StateKey, b.StateKey))
 		})
 	}
-	d.next.Rooms = append(d.next.Rooms, deliveredRoom{ID: room, Keys: keys, TimelineDepth: d.depth[room], Peers: d.peers[room]})
+	kept := d.rooms[room]
+	kept.ID, kept.Keys = room, keys
+	d.next.Rooms = append(d.next.Rooms, kept)
 	return typing
 }
 

@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -197,4 +199,105 @@ func TestConversationSyncKeepsDeliveredRooms(t *testing.T) {
 	_, err = store.ReadConversationSync(bound, app.ConversationSyncRead{Roster: true,
 		Since: &first.Next, KeepDelivered: true, DeliveredMembers: served, DeliveredPeers: peers})
 	require.ErrorIs(t, err, domain.ErrInvalid, "a continuing read that names no conversations is refused, as a full one is (#330)")
+}
+
+// A sliding sync continuing from its delivery record keeps, like classic, the direct and group rooms without a row or a
+// mark after its position, held ones included, with the activity they were delivered with: an idle poll reads no room
+// state, roster or unread count, and the kept rooms' recorded peers stay its presence peers (#22). It reads a room with
+// a new row, a kept room a window selects without Keep (keeping its room account data) and a room delivered without
+// its activity.
+func TestSlidingSyncKeepsDeliveredRooms(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	viewer, peer, _ := creationTestActors(t, pool)
+	formation := &app.ConversationService{Rooms: registeredStore(t, pgscope.New(pool))}
+	create := func() uuid.UUID {
+		t.Helper()
+		room, err := formation.CreateConversation(conversationCreateActor(ctx, peer),
+			app.CreateConversationInput{Invitees: []uuid.UUID{viewer}})
+		require.NoError(t, err)
+		return room
+	}
+	quiet, busy := create(), create()
+	bound := conversationCreateActor(ctx, viewer)
+	require.NoError(t, registeredStore(t, pgscope.New(pool)).SetMatrixRoomTag(bound, quiet, "u.kept", &app.MatrixRoomTag{}))
+
+	trace := &writeEntryTrace{}
+	config := pool.Config()
+	config.ConnConfig.Tracer = trace
+	traced, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	t.Cleanup(traced.Close)
+	store := registeredStore(t, pgscope.New(traced)).WithNativeRoster(ReadNativeRosterHolders)
+	var listed map[uuid.UUID]int64
+	read := func(since *app.ConversationSnapshot, windows map[uuid.UUID]app.ConversationSyncWindow, activity map[uuid.UUID]int64,
+	) (app.ConversationSyncPage, map[string]int) {
+		t.Helper()
+		trace.mu.Lock()
+		trace.queries = nil
+		trace.mu.Unlock()
+		req := app.ConversationSyncRead{ConversationRooms: []uuid.UUID{quiet, busy}, Roster: true, Lazy: true, RoomTags: true,
+			Since: since, KeepDelivered: true, DeliveredMembers: map[uuid.UUID][]uuid.UUID{quiet: nil, busy: nil},
+			DeliveredPeers: map[uuid.UUID][]uuid.UUID{quiet: {viewer, peer}, busy: {viewer, peer}}, DeliveredActivity: activity,
+			SelectRooms: func(rooms []app.ConversationSyncRoom) map[uuid.UUID]app.ConversationSyncWindow {
+				listed = make(map[uuid.UUID]int64, len(rooms))
+				for _, room := range rooms {
+					listed[room.ID] = room.Activity
+				}
+				return windows
+			}}
+		page, err := store.ReadConversationSync(bound, req)
+		require.NoError(t, err)
+		counts := make(map[string]int)
+		trace.mu.Lock()
+		defer trace.mu.Unlock()
+		for _, sql := range trace.queries {
+			if name, ok := strings.CutPrefix(sql, "-- name: "); ok {
+				counts[strings.Fields(name)[0]]++
+			}
+		}
+		return page, counts
+	}
+	reread := func(page app.ConversationSyncPage) []uuid.UUID { return slices.Collect(maps.Keys(page.Reread)) }
+	keep := map[uuid.UUID]app.ConversationSyncWindow{quiet: {Limit: 1, Keep: true}, busy: {Limit: 1, Keep: true}}
+
+	first, _ := read(nil, map[uuid.UUID]app.ConversationSyncWindow{quiet: {Limit: 1, Fresh: true}, busy: {Limit: 1, Fresh: true}}, nil)
+	require.Len(t, first.Rooms, 2)
+	delivered := maps.Clone(listed)
+
+	idle, counts := read(&first.Next, keep, delivered)
+	require.NotNil(t, idle.Reread)
+	require.Empty(t, idle.Reread, "nothing changed: no room is read")
+	require.Len(t, idle.Rooms, 2, "both rooms are kept")
+	require.Equal(t, delivered, listed, "a kept room is listed by its delivered activity")
+	for _, name := range []string{"NativeProjectedNodes", "NativeSyncConversationRooms", "NativeRosterRooms", "NativeRosterCandidates",
+		"NativeSyncUnread", "NativeSyncConversationTimeline"} {
+		require.Zero(t, counts[name], "an idle poll runs no %s", name)
+	}
+	require.ElementsMatch(t, []uuid.UUID{viewer, peer}, idle.RoomFacts.PresencePeers(viewer), "a kept room's peers are its recorded ones")
+
+	_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,kind_id,sender_id,origin_server_ts,payload)
+ SELECT $1,t.id,$2,$3,'{"body":"Kept rooms","refs":{"actors":[],"subjects":[]}}' FROM attribute_type t
+ WHERE t.namespace='native' AND t.name='text' AND t.kind='message'`, busy, peer, delivered[busy]+1000)
+	require.NoError(t, err)
+	changed, counts := read(&first.Next, keep, delivered)
+	require.Equal(t, []uuid.UUID{busy}, reread(changed), "the room with a new row is read")
+	require.Equal(t, delivered[busy]+1000, listed[busy], "the room read is listed by its new activity")
+	require.Equal(t, delivered[quiet], listed[quiet])
+	require.Equal(t, 1, counts["NativeSyncConversationRooms"])
+	require.Len(t, changed.Rooms[0].Timeline, 1, "the changed room delivers its new row")
+	require.NotNil(t, changed.Rooms[0].Unread)
+
+	unkept, _ := read(&first.Next, map[uuid.UUID]app.ConversationSyncWindow{quiet: {Limit: 1}, busy: {Limit: 1, Keep: true}}, delivered)
+	require.ElementsMatch(t, []uuid.UUID{quiet, busy}, reread(unkept), "a kept room a window does not keep is read")
+	for _, room := range unkept.Rooms {
+		require.NotNil(t, room.Unread, "every room read has its unread counts")
+		if room.ID == quiet {
+			require.True(t, room.Tags["u.kept"], "the room read keeps the room account data read with the list")
+		}
+	}
+
+	unlisted, _ := read(&first.Next, keep, map[uuid.UUID]int64{busy: delivered[busy]})
+	require.Contains(t, reread(unlisted), quiet, "a room delivered without its activity is read")
 }

@@ -249,7 +249,14 @@ A classic sync that continues from its delivery record (below) builds the state 
 - a guest's upgrade to a user, which marks the rooms where the user then holds a role;
 - the reader's own tags and `m.marked_unread` flag on a room.
 
-A membership change needs no mark, since it writes a member event. A mark wakes no sync. A full read runs for an initial sync, `full_state=true`, a reconnect, a position whose delivery record does not match, and every sliding sync.
+A membership change needs no mark, since it writes a member event. A mark wakes no sync. A full read runs for an initial sync, a classic `full_state=true`, a reconnect and a position whose delivery record does not match.
+
+A sliding sync that continues from its delivery record keeps rooms in the same way (#22), so an idle poll reads no room state, roster or unread counts. It differs from classic in four ways:
+
+- It keeps the direct and group rooms its connection already holds. Its request names them only so that a dropped subscription is not taken for lost access.
+- It lists a kept room by the activity (`bump_stamp`) the room was delivered with, which the delivery record holds beside its members. A room never sent on the connection, or recorded without its activity as records written before #22 are, is read.
+- It reads a kept room again when a window selects it and the connection does not hold it as that window renders it: a window that newly shows the room, a deeper timeline, other required state, or a change in whether the account data or typing extension covers it. The record keeps a digest of each room's timeline limit, required state and those two extensions for this.
+- A room that leaves every window keeps its activity in the record, not its depth or peers, so it is kept while it stays out and read again when a window shows it.
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 
@@ -394,7 +401,7 @@ The platform web client needs none of this. The GraphQL field `viewer.matrix` gi
 
 ### Live sync stream (decided, not built yet)
 
-[Issue #22](https://github.com/alkem-io/server-go/issues/22) decides how the platform's own clients will stop polling once they have caught up. None of it is built yet: the two stream routes below do not exist on develop, and `/versions` does not advertise the capability.
+[Issue #22](https://github.com/alkem-io/server-go/issues/22) decides how the platform's own clients will stop polling once they have caught up. The stream is not built yet: the two stream routes below do not exist on develop, and `/versions` does not advertise the capability.
 
 - **Transport:** server-sent events, one long-lived `text/event-stream` response from server to client. Sending, receipts, typing and presence stay ordinary requests.
 - **Format:** each event is one sliding-sync response batch, `event: sync` with `id: <pos>`, in exactly the shape a POST sliding sync answers.
@@ -402,7 +409,7 @@ The platform web client needs none of this. The GraphQL field `viewer.matrix` gi
 - **Capability:** `/_matrix/client/versions`, which exists today, will list `io.alkemio.sync_stream` in `unstable_features`. A client that does not see it keeps polling; stock clients keep classic and POST sliding sync unchanged, and those stay the catch-up and fallback path.
 - **Resume:** a reconnect sends `Last-Event-ID` (or `pos`). An unknown or expired position answers `400 M_UNKNOWN_POS` before the stream starts, or `event: reset` once it is open; the client then catches up afresh. The stream ends with `event: token_expired` when its access token expires and `event: signed_out` on sign-out, a revoked device or a parked actor, and sends a `: ping` comment every 20 to 25 seconds.
 - **Clients reconnect forever:** on any loss of the stream they reconnect from their last `pos` with an exponential, jittered delay capped at 10 seconds, and never stop trying; while it is down they keep catching up with ordinary sliding-sync requests. Only `signed_out` stops them.
-- **First server change:** a continuing sliding sync reads only the rooms that changed, as a continuing classic sync does, before the web client moves to sliding sync.
+- **First server change (built):** a continuing sliding sync reads only the rooms that changed, as a continuing classic sync does ([Sync](#sync)), before the web client moves to sliding sync.
 
 ## Outside the Matrix API
 
