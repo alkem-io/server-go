@@ -2,9 +2,12 @@ package wopi
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/adapter/outbound/collabora"
 	"github.com/alkem-io/server-go/internal/config"
 )
 
@@ -111,4 +115,57 @@ func TestStartDoesNotWaitForASilentCollabora(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Start waited for a Collabora that never answers")
 	}
+}
+
+// A Collabora render that never answers frees its renderer at the bound: the refresh fails, naming the bound, and the
+// renderer takes the next request (the bound here is the test's own; production uses app.BlobObjectTimeout).
+func TestARenderThatNeverAnswersFreesItsRendererAtTheBound(t *testing.T) {
+	var asked atomic.Int32
+	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body) // the server notices a closed connection only once it has read the request
+		<-r.Context().Done()               // Collabora accepts the render and never answers
+	}))
+	t.Cleanup(silent.Close)
+	renderer := collabora.NewThumbnailClient(silent.URL)
+	const bound = 100 * time.Millisecond
+	refresh := boundedRefresh(func(ctx context.Context, _ previewRequest) error {
+		png, err := renderer.Render(ctx, "docx", strings.NewReader("content"))
+		if err == nil {
+			_ = png.Close()
+		}
+		return err
+	}, bound)
+
+	ended := make(chan error, 1)
+	go func() { ended <- refresh(t.Context(), previewRequest{document: uuid.New()}) }()
+	var err error
+	select {
+	case err = <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a render that never answers was not ended at its bound")
+	}
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "bound of 100ms (app.BlobObjectTimeout)")
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NotContains(t, refresh(canceled, previewRequest{document: uuid.New()}).Error(), "bound", "a caller that ends the render is not the bound")
+
+	asked.Store(0)
+	work := make(chan previewRequest)
+	ctx, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	go renderPreviews(ctx, work, refresh, zap.NewNop()) // one renderer
+	sent := make(chan struct{})
+	go func() {
+		work <- previewRequest{document: uuid.New()}
+		work <- previewRequest{document: uuid.New()} // taken only once the first render has ended at the bound
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the renderer stayed with a render that never answers")
+	}
+	require.Eventually(t, func() bool { return asked.Load() == 2 }, 5*time.Second, 10*time.Millisecond, "both renders reached Collabora")
 }

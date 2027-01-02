@@ -3,8 +3,10 @@ package wopi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -86,6 +88,22 @@ func previewRefresher(previews *app.OfficePreviewService, renderer *collabora.Th
 	}
 	return func(ctx context.Context, request previewRequest) error {
 		return previews.Refresh(ctx, request.document, request.file, request.onlyMissing, render)
+	}
+}
+
+// boundedRefresh ends one refresh, its render included, at bound, and so frees the renderer a Collabora that never answers
+// would hold. bound is app.BlobObjectTimeout, the bound of one object's copy or fetch: the maintainer's decision
+// (2027-01-02) for the Office preview render. The refresh then fails like any failed render: the previous preview stays, and
+// the next save or the recovery sweep draws it again.
+func boundedRefresh(refresh func(context.Context, previewRequest) error, bound time.Duration) func(context.Context, previewRequest) error {
+	return func(ctx context.Context, request previewRequest) error {
+		bounded, cancel := context.WithTimeout(ctx, bound)
+		defer cancel()
+		err := refresh(bounded, request)
+		if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("the render ended at its bound of %s (app.BlobObjectTimeout): %w", bound, err)
+		}
+		return err
 	}
 }
 

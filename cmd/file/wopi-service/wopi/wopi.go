@@ -94,7 +94,7 @@ func New(d Deps) *Service {
 	svc.Router, svc.Token, svc.Health = router, wopihttp.StatedActorMiddleware(wopihttp.NewTokenHandler(token, logger)), health
 	if d.Previews != nil {
 		previews := &app.OfficePreviewService{Repository: d.Previews, Files: d.Download, Ingest: d.Ingest, System: d.System}
-		svc.refreshPreview = previewRefresher(previews, svc.collabora)
+		svc.refreshPreview = boundedRefresh(previewRefresher(previews, svc.collabora), app.BlobObjectTimeout)
 	} else {
 		close(svc.stopped) // no renderer: SchedulePreview returns at once
 	}
