@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
+	"github.com/alkem-io/server-go/internal/app"
 )
 
 // deadlines records how long each request's context had left when it was sent, by method and path.
@@ -29,7 +30,7 @@ func (d *deadlines) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // TestPreviewUsesCanonicalFileHTTP also checks the calls' deadlines: the metadata read, the create and the replace
-// each get their own 30 s, and content reads have none but their caller's.
+// each get their own 30 s, and content reads the File service's own bound on making a level.
 func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 	bucket, actor, preview := uuid.New(), uuid.New(), uuid.New()
 	hash := strings.Repeat("a", 64)
@@ -105,7 +106,8 @@ func TestPreviewUsesCanonicalFileHTTP(t *testing.T) {
 		"GET /internal/file/" + preview.String() + "/meta"} {
 		require.InDelta(t, float64(30*time.Second), float64(sent.left[call]), float64(5*time.Second), "%s has its own 30 s deadline", call)
 	}
-	require.NotContains(t, sent.left, "GET /internal/blob/"+hash+"/content", "content reads end only with their caller")
+	require.InDelta(t, float64(app.BlobObjectTimeout), float64(sent.left["GET /internal/blob/"+hash+"/content"]), float64(5*time.Second),
+		"content reads take the File service's own bound on making a level")
 }
 
 // TestPreviewReadEndsWithItsCallerNotATimer reads a level through a client whose fixed timer

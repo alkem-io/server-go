@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
@@ -41,7 +42,7 @@ func NewPreviewFiles(cfg Config) (port.PreviewFiles, error) {
 		client = *cfg.HTTPClient
 	}
 	// A cold size level is made while its reader waits, and a large photo takes longer than a
-	// fixed timer allows; content reads end with their caller's context instead.
+	// fixed timer allows; content reads take the File service's own bound on making a level instead.
 	client.Timeout = 0
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &previewFiles{base: base, client: &client, actor: cfg.Actor}, nil
@@ -76,6 +77,10 @@ func (f *previewFiles) ReadPreviewAsset(ctx context.Context, hash, mime, level s
 	}) >= 0 || maxBytes <= 0 || maxBytes > 32<<20 {
 		return "", nil, errors.New("invalid asset hash or read bound")
 	}
+	// File bounds the making of a missing level by BlobObjectTimeout, and the read takes that bound too: the preview worker
+	// has no caller to end a read that a File service accepted and never answers.
+	ctx, cancel := context.WithTimeout(ctx, app.BlobObjectTimeout)
+	defer cancel()
 	path := "/internal/blob/" + hash + "/content"
 	if level != "" {
 		path += "?" + url.Values{"size": {level}, "mime": {mime}}.Encode()
