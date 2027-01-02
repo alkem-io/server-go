@@ -37,15 +37,15 @@ WITH roots AS (
   SELECT DISTINCT ROW(p.subject_id,'READ')::public.authz_demand FROM page p
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 ), excerpts AS MATERIALIZED (
- -- the page rows' excerpt messages by their keys, only when excerpts are asked
- SELECT DISTINCT m.id,m.scope_id FROM page a
+ -- the readable page rows' excerpt messages by their keys, only when excerpts are asked
+ SELECT DISTINCT m.id,m.scope_id FROM page a JOIN readable v ON v.target=a.subject_id
  CROSS JOIN LATERAL (SELECT m.id,m.scope_id FROM message m
   WHERE $9::bool AND m.id=(a.payload->>'message_id')::uuid OFFSET 0) m
 )
 SELECT a.root_id::uuid AS root_id,a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.created_at,
        m.scope_id AS message_room_id,m.id AS message_id,(v.target IS NOT NULL)::boolean AS readable
-FROM page a LEFT JOIN excerpts m ON m.id=(a.payload->>'message_id')::uuid
-LEFT JOIN readable v ON v.target=a.subject_id
+FROM page a LEFT JOIN readable v ON v.target=a.subject_id
+LEFT JOIN excerpts m ON v.target IS NOT NULL AND m.id=(a.payload->>'message_id')::uuid
 ORDER BY a.root_id,a.created_at DESC,a.row_id DESC
 `
 
