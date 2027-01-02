@@ -44,35 +44,45 @@ Q`))
 	}
 }
 
-// fakeImaging stands in for libvips: the image's size from its header, and the chain's output or failure.
+// fakeImaging stands in for libvips: the image's size from its header, and the chain's output or failure; edges records the
+// edge each chain fits to.
 type fakeImaging struct {
 	width, height, out int
 	err                error
+	edges              *[]int
 }
 
 func (f fakeImaging) MeasureDims(context.Context, io.Reader, string) (int, int, error) {
 	return f.width, f.height, nil
 }
-func (f fakeImaging) FlattenedJPEG(context.Context, []byte, int, int) ([]byte, error) {
+func (f fakeImaging) FlattenedJPEG(_ context.Context, _ []byte, edge, _ int) ([]byte, error) {
+	if f.edges != nil {
+		*f.edges = append(*f.edges, edge)
+	}
 	return make([]byte, f.out), f.err
 }
 
-// TestMemoImagesKeepLegacysLimits: legacy's 16,777,216 source pixels from the header and its 16 MiB summed over the normalised JPEGs
-// (memo.pdf.image.resolver.ts:56-88); an image libvips cannot render is legacy's labelled link, and a build without libvips answers
-// UNAVAILABLE.
-func TestMemoImagesKeepLegacysLimits(t *testing.T) {
-	recorded := func(content string) func(context.Context, uuid.UUID) (app.FileDownload, app.BlobReader, error) {
-		return func(context.Context, uuid.UUID) (app.FileDownload, app.BlobReader, error) {
-			return app.FileDownload{Hash: sha256.Sum256([]byte(content)), Size: int64(len(content))}, struct {
-				*bytes.Reader
-				io.Closer
-			}{bytes.NewReader([]byte("stored")), io.NopCloser(nil)}, nil
-		}
+// memoRecorded opens content as a stored image's original bytes, its recorded hash and size those of recorded.
+func memoRecorded(recorded, content string) memoOpen {
+	return func(context.Context, uuid.UUID, func(int, int) (int, int)) (app.FileDownload, app.BlobReader, error) {
+		return app.FileDownload{Hash: sha256.Sum256([]byte(recorded)), Size: int64(len(recorded))}, struct {
+			*bytes.Reader
+			io.Closer
+		}{bytes.NewReader([]byte(content)), io.NopCloser(nil)}, nil
 	}
+}
+
+// TestMemoImagesKeepLegacysLimits: legacy's 16 MiB summed over the normalised JPEGs (memo.pdf.image.resolver.ts:56-88); an image
+// libvips cannot render is legacy's labelled link, and a build without libvips answers UNAVAILABLE. Legacy's 16,777,216 source
+// pixel refusal is gone (#245): a 50-megapixel photo is read at the size level its box needs.
+func TestMemoImagesKeepLegacysLimits(t *testing.T) {
+	recorded := func(content string) memoOpen { return memoRecorded(content, "stored") }
 	open := recorded("stored")
 	size := 0
-	_, err := memoImage(t.Context(), open, fakeImaging{width: 4097, height: 4097}, uuid.New(), &size)
-	require.ErrorContains(t, err, "Memo PDF image supports at most 16777216 source pixels")
+	photo, err := memoImage(t.Context(), open, fakeImaging{width: 8660, height: 5773, out: 1}, uuid.New(), &size)
+	require.NoError(t, err, "a large photo is no refusal")
+	require.Len(t, photo, 1)
+	size = 0
 	for range 2 {
 		normalised, err := memoImage(t.Context(), open, fakeImaging{width: 1536, height: 1536, out: 800_000}, uuid.New(), &size)
 		require.NoError(t, err)
@@ -109,4 +119,34 @@ func TestMemoPagesKeepTheirSize(t *testing.T) {
 	require.Equal(t, 1, printed.PageCount())
 	require.Equal(t, object.Array{object.Integer(0), object.Integer(0), object.Real(memoPageW), object.Real(memoPageH)},
 		printed.PageList()[0].Get("MediaBox"))
+}
+
+// TestMemoImagesAskTheSizeLevelTheirBoxNeeds: a memo image's box is at most the A4 text column, at 150 DPI 1074 × 1588 pixels; the
+// read asks that of the recorded size, and the chain fits the image to the box's larger side (#245).
+func TestMemoImagesAskTheSizeLevelTheirBoxNeeds(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		width, height         int
+		needWidth, needHeight int
+	}{
+		{"large landscape photo: the column's width", 8660, 5773, 1074, 716},
+		{"large portrait photo: the column's height", 4000, 6000, 1059, 1588},
+		{"small image: the same box, which no size level enlarges", 300, 200, 1074, 716},
+		{"unmeasured image", 0, 0, 0, 0},
+	} {
+		width, height := memoImageNeed(tc.width, tc.height)
+		require.Equal(t, [2]int{tc.needWidth, tc.needHeight}, [2]int{width, height}, tc.name)
+	}
+	asked, edges := [2]int{}, []int{}
+	cached := func(_ context.Context, _ uuid.UUID, need func(int, int) (int, int)) (app.FileDownload, app.BlobReader, error) {
+		asked[0], asked[1] = need(8660, 5773)
+		return app.FileDownload{Hash: sha256.Sum256([]byte("original")), Size: 22 << 20, SizeLevel: "screen"}, struct {
+			*bytes.Reader
+			io.Closer
+		}{bytes.NewReader([]byte("copy")), io.NopCloser(nil)}, nil
+	}
+	_, err := memoImage(t.Context(), cached, fakeImaging{width: 2160, height: 1440, out: 1, edges: &edges}, uuid.New(), new(int))
+	require.NoError(t, err, "a cached copy is not checked against the original's recorded hash")
+	require.Equal(t, [2]int{1074, 716}, asked)
+	require.Equal(t, []int{1074}, edges, "fitted to its box at 150 DPI, not a fixed edge")
 }

@@ -142,8 +142,10 @@ WITH input AS MATERIALIZED (
  UNION SELECT i.id,'READ'::public.authz_privilege FROM spaces_item i WHERE i.custom
  UNION SELECT c.id,'UPDATE'::public.authz_privilege FROM collection_selection c{{- end }}
 ), verdict AS MATERIALIZED (
- SELECT v.* FROM public.authz_evaluate(ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d
-  ORDER BY d.target,d.privilege),false) AS v(target,privilege,allowed,proofs)
+ -- a batch with nothing to decide (no response, transition, contributor or space to check) asks the evaluator nothing
+ SELECT v.* FROM (SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d
+  ORDER BY d.target,d.privilege) AS list) d,public.authz_evaluate(d.list,false) AS v(target,privilege,allowed,proofs)
+ WHERE cardinality(d.list)>0
 {{- if not . }}
 ), editable_selection AS MATERIALIZED (
  SELECT c.id,COALESCE(array_agg(x.id ORDER BY x.sort_order,x.id) FILTER(WHERE x.id IS NOT NULL),ARRAY[]::uuid[]) AS ids

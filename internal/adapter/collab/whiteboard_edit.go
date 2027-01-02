@@ -18,6 +18,7 @@ import (
 type WhiteboardEditor struct {
 	origin string
 	client *http.Client
+	reads  *http.Client // current-content reads end with their caller: a render waits while the File service makes a size level
 }
 
 func (c *WhiteboardEditor) ReadWhiteboardScene(ctx context.Context, id uuid.UUID) (app.WhiteboardScene, error) {
@@ -44,11 +45,13 @@ func (c *WhiteboardEditor) ReadWhiteboardScene(ctx context.Context, id uuid.UUID
 func NewWhiteboardEditor(origin string) *WhiteboardEditor {
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
-	return &WhiteboardEditor{origin: origin, client: &http.Client{
+	reads := &http.Client{
 		Transport:     &http.Transport{Protocols: protocols},
-		Timeout:       12 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	}
+	client := *reads
+	client.Timeout = 12 * time.Second
+	return &WhiteboardEditor{origin: origin, client: &client, reads: reads}
 }
 
 func (c *WhiteboardEditor) EditWhiteboard(ctx context.Context, id uuid.UUID, edit app.WhiteboardEdit) (app.WhiteboardEditResult, error) {

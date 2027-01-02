@@ -51,6 +51,23 @@ type legacyFixture struct {
 	bucket uuid.UUID
 }
 
+type legacyBytes struct {
+	*bytes.Reader
+	io.Closer
+}
+
+// legacyVariants answers the cached size levels as the vips build's cache does: a BMP's or an AVIF's card copy, and the stored
+// bytes of an image already within its level.
+func legacyVariants(cache *storage.Cache) func(context.Context, string, string, app.Blob, []app.BlobStorage) (app.BlobReader, bool, error) {
+	return func(ctx context.Context, level, mime string, blob app.Blob, sources []app.BlobStorage) (app.BlobReader, bool, error) {
+		if level == "card" && (mime == "image/bmp" || mime == "image/avif") {
+			return legacyBytes{bytes.NewReader([]byte("cached copy")), io.NopCloser(nil)}, true, nil
+		}
+		reader, err := cache.Open(ctx, blob, sources)
+		return reader, false, err
+	}
+}
+
 func (f legacyFixture) call(method, path, body string) (int, map[string]any) {
 	f.t.Helper()
 	response := httptest.NewRecorder()
@@ -129,7 +146,7 @@ func TestKeptLegacyInternalRoutes(t *testing.T) {
 	require.NoError(t, err)
 	router := chi.NewRouter()
 	legacyRoutes(router, &legacyHandler{store: store, deletes: &app.FileDeleteService{Repository: store},
-		download: &app.FileDownloadService{Repository: store, Cache: cache, Targets: map[string]app.BlobStorage{"upload": target}},
+		download: &app.FileDownloadService{Repository: store, Cache: cache, Targets: map[string]app.BlobStorage{"upload": target}, Variant: legacyVariants(cache)},
 		system:   system, logger: zap.NewNop()})
 	f := legacyFixture{t: t, router: router, bucket: bucket}
 
@@ -194,6 +211,26 @@ func TestKeptLegacyInternalRoutes(t *testing.T) {
 	status, body = f.call(http.MethodPatch, "/internal/file/"+other.String(), `{"displayName":"picture.txt"}`)
 	require.Equal(t, http.StatusOK, status, body)
 	require.Equal(t, []any{float64(640), float64(480)}, []any{body["imageWidth"], body["imageHeight"]}, "an image keeps its dimensions in the answer")
+	// A renderer reads an image's cached size level by the hash it verified, naming the image MIME it verified (#245).
+	var plainHash string
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT encode(content_hash,'hex') FROM file WHERE id=$1`, plain).Scan(&plainHash))
+	read := func(query string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/blob/"+plainHash+"/content"+query, nil))
+		return response
+	}
+	copied := read("?size=card&mime=image%2Fbmp")
+	require.Equal(t, []any{http.StatusOK, "image/jpeg", "cached copy"}, []any{copied.Code, copied.Header().Get("Content-Type"), copied.Body.String()},
+		"a BMP's cached copy is served as the JPEG it is")
+	copied = read("?size=card&mime=image%2Favif")
+	require.Equal(t, []any{http.StatusOK, "image/webp", "cached copy"}, []any{copied.Code, copied.Header().Get("Content-Type"), copied.Body.String()},
+		"an AVIF's cached copy is served as the WebP it is")
+	within := read("?size=small&mime=image%2Fpng")
+	require.Equal(t, []any{http.StatusOK, "image/png"}, []any{within.Code, within.Header().Get("Content-Type")})
+	require.True(t, strings.HasPrefix(within.Body.String(), "plain bytes "), "an image within the level: its verified stored bytes")
+	for _, refused := range []string{"?size=huge&mime=image%2Fpng", "?size=card", "?size=card&mime=text%2Fplain"} {
+		require.Equal(t, http.StatusBadRequest, read(refused).Code, refused)
+	}
 	lost := planted("lost "+uuid.NewString(), "attachment", false)
 	corrupt := planted("corrupt "+uuid.NewString(), "attachment", false)
 	require.NoError(t, os.Remove(paths[lost]))

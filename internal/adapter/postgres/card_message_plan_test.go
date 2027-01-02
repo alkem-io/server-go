@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"testing"
 
@@ -9,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -294,4 +297,57 @@ func (p *cardMessagePlan) assertMessageProbes(t *testing.T, wantReads, wantEdits
 	t.Logf("message probes %.0f, edit probes %.0f", messages, edits)
 	require.Equal(t, float64(wantReads), messages)
 	require.Equal(t, float64(wantEdits), edits)
+}
+
+// A post's content link carries its file only when a link's file is selected: a card selecting no link field reads the link
+// (its content still resolves) and asks no file read verdict, while a selection of Link.file reads the file as before.
+func TestContentLinksReadTheirFileOnlyWhenSelected(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	user := createTestUser(t, ctx, pool, "link-files", "link-files@example.test")
+	var space, post, file uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'link-files','Link files',$1,$2,$3)`,
+		activityFacts, user.AccountID, user.UserID).Scan(&space))
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) VALUES(
+ create_entity_with_profile('post',$1,NULL,'Link post',p_created_by=>$2),'link') RETURNING id`, space, user.UserID).Scan(&post))
+	hash := sha256.Sum256([]byte("link file " + post.String()))
+	_, err := pool.Exec(ctx, `INSERT INTO blob(content_hash,name,size,committed) VALUES($1,gen_random_uuid()::text,4,true)`, hash[:])
+	require.NoError(t, err)
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO file(bucket_id,content_hash,mime,size,name,created_by,owner_entity_id,content_metadata)
+	 VALUES(entity_bucket($1),$2,'application/pdf',4,'link.pdf',$3,$1,'{"format":"x","format_version":1}') RETURNING id`, post, hash[:], user.UserID).Scan(&file))
+	_, err = pool.Exec(ctx, `INSERT INTO link(owner_entity_id,role,uri,file_id,created_by)
+	 SELECT $1,t.id,'https://link.test/',$2,$3 FROM attribute_type t WHERE t.namespace='core.link_role' AND t.name='item'`, post, file, user.UserID)
+	require.NoError(t, err)
+	store := registeredStore(t, pgscope.New(pool))
+	card := app.SpaceSelection{Fields: []string{"id", "url", "about", "displayName", "can", "content", "contentKind"}, Can: []string{"read"},
+		ActorFields: []string{"id"}, PostFields: app.PostReadFields{Content: true, Selected: []string{"url", "about", "can", "content"}}}
+	contentLink := func(selection app.SpaceSelection) (*bool, *string, *uuid.UUID) {
+		t.Helper()
+		query := app.SubtreeQuery{IDs: []uuid.UUID{post}, Keyed: true, Selection: selection}
+		params, _ := store.fullPageParams(&query, nil, nil, 1)
+		require.True(t, cardFaces(params))
+		var uri *string
+		var linked *uuid.UUID
+		bound := app.WithActor(ctx, app.ActorContext{Requester: user.UserID, Effective: user.UserID})
+		require.NoError(t, store.WithReadTransaction(bound, func(ctx context.Context, b *BoundStore) error {
+			rows, err := b.q.ReadCardFaces(ctx, cardFacesParams(params))
+			for _, row := range rows {
+				if row.MetaCarrier == "link_role" && row.MetaOwner.Valid && uuid.UUID(row.MetaOwner.Bytes) == post {
+					uri, linked = row.MetaURI, row.MetaFileID
+				}
+			}
+			return err
+		}))
+		return params.MetaLinkFiles, uri, linked
+	}
+	files, uri, linked := contentLink(card)
+	require.Equal(t, new(bool), files, "a card selecting no link file asks for none")
+	require.Equal(t, "https://link.test/", *uri, "the content link is read, so its content resolves")
+	require.Nil(t, linked, "its file is not read")
+	card.PostFields.LinkFiles = true
+	files, uri, linked = contentLink(card)
+	require.Nil(t, files, "a selected Link.file keeps the read")
+	require.Equal(t, "https://link.test/", *uri)
+	require.Equal(t, &file, linked, "the content link carries its readable file")
 }
