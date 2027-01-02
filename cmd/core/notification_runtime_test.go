@@ -476,9 +476,10 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	require.NoError(t, worker.Drain(app.WithSQLStats(ctx, stats)))
 	require.NoError(t, worker.Drain(app.WithSQLStats(ctx, idle)))
 	require.Equal(t, 6, idle.Controls()) // a drain's recovery, due read and empty claim
-	// The push adds its claim, targets, grouped feedback and finish (the badge reads outside a transaction), and the due
-	// read and claim that follow as it settles.
-	require.Equal(t, idle.Controls()+8+4, stats.Controls())
+	// The push adds its claim, targets and finish (the badge reads outside a transaction), each of the 4 endpoints'
+	// reservation and answer of its call (two keyed writes of its progress), the feedback of the 3 gone or browser
+	// endpoints as each settles, and the due read and claim that follow as the push settles.
+	require.Equal(t, idle.Controls()+2*(3+2*4+3)+4, stats.Controls())
 	close(requests)
 	var paths []string
 	for path := range requests {
@@ -532,6 +533,19 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	require.Equal(t, "apns", targets[0].Adapter)
+	// Feedback applies to the registration as the send read it: one registered again meanwhile for another app stays.
+	renewed := targets[0]
+	_, err = pool.Exec(ctx, `UPDATE push_subscription SET app='renewed-app' WHERE id=$1`, renewed.ID)
+	require.NoError(t, err)
+	require.NoError(t, store.RecordNotificationPush(ctx, recipient, []app.NotificationPushFeedback{{ID: renewed.ID, TransportID: renewed.TransportID, Gone: true}}))
+	targets, err = store.NotificationPushTargets(ctx, recipient)
+	require.NoError(t, err)
+	require.Len(t, targets, 1, "a stale answer leaves the renewed registration")
+	require.NoError(t, store.RecordNotificationPush(ctx, recipient, []app.NotificationPushFeedback{{ID: renewed.ID, TransportID: renewed.TransportID,
+		Gone: true, App: targets[0].App}}))
+	targets, err = store.NotificationPushTargets(ctx, recipient)
+	require.NoError(t, err)
+	require.Empty(t, targets, "its own answer retires it")
 
 	_, err = pool.Exec(ctx, "DELETE FROM push_subscription WHERE user_id=$1", recipient)
 	require.NoError(t, err)

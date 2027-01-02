@@ -17,7 +17,6 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
-	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -59,13 +58,22 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 		}
 		write(room, sender, "text", payload)
 	}
-	count := func(room uuid.UUID) [2]int64 {
+	// unread counts the room as a sync does, reading the reader's state of it first.
+	unread := func(room uuid.UUID, byThread bool) map[[2]uuid.UUID]unreadCount {
 		t.Helper()
 		counts, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[[2]uuid.UUID]unreadCount, error) {
-			return bound.readUnread(ctx, viewer, []uuid.UUID{room}, sqlc.NativeSyncUnreadParams{CallTypes: app.MatrixCallTypes})
+			readers, err := bound.pushReaders(ctx, []uuid.UUID{viewer}, []uuid.UUID{room})
+			if err != nil {
+				return nil, err
+			}
+			return bound.countUnread(ctx, viewer, []uuid.UUID{room}, readers, byThread, false)
 		})
 		require.NoError(t, err)
-		total := counts[[2]uuid.UUID{room, uuid.Nil}]
+		return counts
+	}
+	count := func(room uuid.UUID) [2]int64 {
+		t.Helper()
+		total := unread(room, false)[[2]uuid.UUID{room, uuid.Nil}]
 		return [2]int64{total.Notifications, total.Highlights}
 	}
 	settings := func(change func(*kind.PushSettings)) {
@@ -143,6 +151,10 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 		text(fromMember, member, "@room standup", nil)
 		require.Equal(t, [2]int64{1, 1}, count(fromAdmin), "the room's admin may notify it")
 		require.Equal(t, [2]int64{1, 0}, count(fromMember), "a member may not")
+		// Only a joined member has a power level in a direct or group room: an admin whose membership lapsed no longer may.
+		_, err := pool.Exec(ctx, `UPDATE credential SET expires_at=now()-interval '1 second' WHERE actor_id=$1 AND resource_id=$2`, admin, fromAdmin)
+		require.NoError(t, err)
+		require.Equal(t, [2]int64{1, 0}, count(fromAdmin), "a sender who left the room notifies it no more")
 	})
 	t.Run("notices, edits, reactions and member events count once their rules notify", func(t *testing.T) {
 		room := create(viewer, member)
@@ -206,11 +218,7 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 		require.Equal(t, [2]int64{5, 0}, count(room))
 		inRoot := func() int64 {
 			t.Helper()
-			threads, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[[2]uuid.UUID]unreadCount, error) {
-				return bound.readUnread(ctx, viewer, []uuid.UUID{room}, sqlc.NativeSyncUnreadParams{ByThread: true, CallTypes: app.MatrixCallTypes})
-			})
-			require.NoError(t, err)
-			return threads[[2]uuid.UUID{room, root}].Notifications
+			return unread(room, true)[[2]uuid.UUID{room, root}].Notifications
 		}
 		require.Equal(t, int64(4), inRoot(), "the reply, its edit and both reactions")
 		inThread := fmt.Sprintf(`{"thread_id":%q}`, matrixclient.Event(root))
@@ -226,7 +234,68 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 		require.Equal(t, int64(1), inRoot(), "a parent the reader sent, before the room receipt, still places its reaction")
 		require.Equal(t, http.StatusOK, receipt(reaction, inThread))
 		require.Equal(t, [2]int64{0, 0}, count(room))
+		// The walk follows three parents: a reaction to an edit of an edit of the reply is in the thread; one hop further
+		// is in the main lane, with no terminal a thread's receipt could name.
+		first := event("replace", nil, &reply, `{"body":"reply, first"}`)
+		second := event("replace", nil, &first, `{"body":"reply, second"}`)
+		third := event("reaction", nil, &second, `{"key":"+1"}`)
+		fourth := event("reaction", nil, &third, `{"key":"+1"}`)
+		require.Equal(t, int64(3), inRoot(), "three hops reach the reply")
+		require.Equal(t, int64(1), unread(room, true)[[2]uuid.UUID{room, uuid.Nil}].Notifications, "a fourth hop is the main lane's")
+		require.Equal(t, http.StatusBadRequest, receipt(fourth, inThread))
+		require.Equal(t, http.StatusOK, receipt(fourth, `{"thread_id":"main"}`))
+		require.Equal(t, http.StatusOK, receipt(third, inThread))
+		require.Equal(t, [2]int64{0, 0}, count(room))
+		// A thread's receipt names a root only while the root has a reply: the reply index proves the thread.
+		lone := event("text", nil, nil, `{"body":"no thread yet"}`)
+		loneThread := fmt.Sprintf(`{"thread_id":%q}`, matrixclient.Event(lone))
+		require.Equal(t, http.StatusBadRequest, receipt(lone, loneThread), "a message without replies has no thread")
+		event("text", &lone, nil, `{"body":"the first reply"}`)
+		loneReaction := event("reaction", nil, ptr(event("replace", nil, &lone, `{"body":"edited root"}`)), `{"key":"+1"}`)
+		require.Equal(t, http.StatusOK, receipt(loneReaction, loneThread), "the root's edit's reaction ends its walk at the root")
 		settings(func(*kind.PushSettings) {})
+	})
+	t.Run("a group push digest leaves out a message its mention push covered", func(t *testing.T) {
+		room := create(viewer, member)
+		text(room, admin, "hello", nil)
+		var message uuid.UUID
+		at++
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,$2,id,$3,jsonb_build_object('body','hi Ada','mentions',jsonb_build_object('actors',jsonb_build_array($4::text)),
+  'refs','{"actors":[],"subjects":[]}'::jsonb) FROM attribute_type WHERE namespace='native' AND kind='message' AND name='text' RETURNING id`,
+			room, at, admin, viewer).Scan(&message))
+		digest := func(coverMentions bool) int64 {
+			t.Helper()
+			counts, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[[2]uuid.UUID]unreadCount, error) {
+				return bound.readUnread(ctx, viewer, []uuid.UUID{room}, coverMentions)
+			})
+			require.NoError(t, err)
+			return counts[[2]uuid.UUID{room, uuid.Nil}].Notifications
+		}
+		require.Equal(t, int64(2), digest(true))
+		for _, pushed := range []struct {
+			state, outcome, age string
+			covers              bool
+		}{
+			{"sending", "", "0", true}, {"sent", "", "0", true}, {"sent_unknown", "outcome_unknown", "0", true},
+			{"dead_letter", "outcome_unknown", "0", true}, {"dead_letter", "exhausted", "0", false},
+			{"suppressed", "endpoint_gone", "0", false}, {"sent", "", "8", false},
+		} {
+			_, err := pool.Exec(ctx, `WITH source AS (INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,
+			 jsonb_build_object('message_id',$2::text)) RETURNING id)
+			 INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,state,outcome,attempts,created_at)
+			 SELECT id,'mention',$3,'actor','push',$4,NULLIF($5,''),1,now()-make_interval(days=>$6::int) FROM source`,
+				room, message, viewer, pushed.state, pushed.outcome, pushed.age)
+			require.NoError(t, err)
+			want := int64(2)
+			if pushed.covers {
+				want = 1
+			}
+			require.Equal(t, want, digest(true), "%s %s %s days old", pushed.state, pushed.outcome, pushed.age)
+			require.Equal(t, int64(2), digest(false), "the e-mail digest, a sync and the gateway count it whatever its push")
+			_, err = pool.Exec(ctx, `DELETE FROM notification_delivery WHERE recipient_id=$1 AND purpose='mention'`, viewer)
+			require.NoError(t, err)
+		}
 	})
 	t.Run("a group of two matches the one-to-one rule", func(t *testing.T) {
 		pair, three := create(viewer), create(viewer, member)
@@ -239,7 +308,7 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 	})
 	t.Run("a ring counts once whatever its mentions", func(t *testing.T) {
 		room := create(viewer, member)
-		write(room, admin, "call_notify", map[string]any{"type": app.MatrixRTCNotification, "content": map[string]any{"notification_type": "ring"}})
+		write(room, admin, "call_notify", map[string]any{"type": kind.RingEventType, "content": map[string]any{"notification_type": "ring"}})
 		require.Equal(t, [2]int64{1, 0}, count(room))
 		level(room, app.MatrixRoomRuleTag, &app.MatrixRoomTag{Actions: json.RawMessage(`["notify",{"set_tweak":"highlight"}]`)})
 		settings(func(s *kind.PushSettings) {
@@ -251,8 +320,13 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 			s.Actions = map[string]json.RawMessage{"override/.org.matrix.msc4075.rule.rtc.invite_for_me": json.RawMessage(`[]`)}
 		})
 		require.Equal(t, [2]int64{1, 0}, count(room), "a silenced ring rule keeps the missed call")
+		settings(func(s *kind.PushSettings) { s.Enabled = map[string]bool{"underride/.m.rule.call": false} })
+		invite := create(viewer, member)
+		write(invite, admin, "call_notify", map[string]any{"type": kind.MatrixCallInvite, "content": map[string]any{}})
+		require.Equal(t, [2]int64{1, 0}, count(invite), "a legacy invite is a missed call as a ring is, whatever the call rule")
 		settings(func(s *kind.PushSettings) { s.Enabled = map[string]bool{"override/.m.rule.master": true} })
 		require.Equal(t, [2]int64{0, 0}, count(room), "a silent master rule stops it")
+		require.Equal(t, [2]int64{0, 0}, count(invite))
 		settings(func(*kind.PushSettings) {})
 		level(room, app.MatrixMutedTag, &app.MatrixRoomTag{})
 		require.Equal(t, [2]int64{0, 0}, count(room), "so does a mute")

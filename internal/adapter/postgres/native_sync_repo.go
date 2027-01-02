@@ -374,7 +374,7 @@ func readConversationUnread(ctx context.Context, bound *BoundStore, rooms []app.
 	if len(ids) == 0 {
 		return nil
 	}
-	counts, err := bound.countUnread(ctx, viewer, ids, readers, sqlc.NativeSyncUnreadParams{ByThread: byThread, CallTypes: app.MatrixCallTypes})
+	counts, err := bound.countUnread(ctx, viewer, ids, readers, byThread, false)
 	for key, count := range counts {
 		room := &rooms[index[key[0]]]
 		if key[1] == uuid.Nil {

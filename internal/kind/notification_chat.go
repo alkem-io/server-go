@@ -44,32 +44,27 @@ type ChatNotificationSource struct {
 	Kind, Body, AuthorType, ParentType, RoomName string
 	Parent, Author                               uuid.UUID
 	ReplyAuthor                                  *uuid.UUID
-	Notice                                       bool // an m.notice, which Matrix's suppress_notices rule keeps out of every notification
-	// The pushed event as sent (an edit's own, else the message's): its text and intentional mentions.
-	EventBody                string
-	HasMentions, RoomMention bool
+	// The pushed event as stored (an edit's own, else the message's), decoded as the unread counts decode it. A notice
+	// (Matrix's suppress_notices rule) raises no notification outside the push rules.
+	Event StoredEvent
 }
 
 // ChatPush is a chat event whose recipients the room's push rules decide, each by their own rules (#375).
 type ChatPush struct {
 	Room, Sender uuid.UUID
-	Messaging    bool      // a direct or group room
-	Event        PushEvent // MentionsMe is set per recipient, from Mentioned
-	Mentioned    []uuid.UUID
-	PushersOnly  bool // only recipients with a Matrix pusher take it
+	Messaging    bool        // a direct or group room
+	Event        StoredEvent // MentionsMe is set per recipient
+	PushersOnly  bool        // only recipients with a Matrix pusher take it
+	CountsOnly   bool        // a read receipt's counts, which no rule decides
 }
 
-// AsksRoom is whether the event asks to notify the whole room, so its sender's permission is read.
-func (p ChatPush) AsksRoom() bool {
-	return p.Event.RoomMention || !p.Event.HasMentions && strings.Contains(strings.ToLower(p.Event.Body), "@room")
-}
-
+// chatPush is the event the rules judge: the stored event, or a ring, which rings whom its m.mentions name, read at the
+// write as actors.
 func chatPush(fact ChatNotificationFact, room ChatNotificationSource) *ChatPush {
-	push := &ChatPush{Room: fact.Room, Sender: room.Author, Messaging: room.Kind == "direct" || room.Kind == "group", Mentioned: fact.Mentioned,
-		Event: PushEvent{Type: "m.room.message", Notice: room.Notice, Edit: fact.Edit != nil, Body: room.EventBody,
-			HasMentions: room.HasMentions, RoomMention: room.RoomMention}}
+	push := &ChatPush{Room: fact.Room, Sender: room.Author, Messaging: room.Kind == "direct" || room.Kind == "group", Event: room.Event}
 	if fact.Operation == "ring" {
-		push.Event = PushEvent{Type: RingEventType, HasMentions: true, RoomMention: fact.RoomMention}
+		push.Event = StoredEvent{PushEvent: PushEvent{Type: RingEventType, HasMentions: true, RoomMention: fact.RoomMention},
+			Mentioned: fact.Mentioned}
 	}
 	return push
 }
@@ -117,7 +112,13 @@ func init() {
 	RegisterNotification("space_communication_updates", NotificationHandler{Resolve: chatNoticeFor(updateRecipients, false, chatCopy("updates",
 		chatNotice{"Update in ", "shared a new update in", "New update posted in "}))})
 	RegisterNotification(ChatCallPurpose, NotificationHandler{Resolve: chatNoticeFor(ringRecipients, false, ringCopy)})
-	RegisterNotification(ChatPusherPurpose, NotificationHandler{Resolve: chatNoticeFor(pusherRecipients, false, pusherCopy)})
+	chatPusher := chatNoticeFor(pusherRecipients, false, pusherCopy)
+	RegisterNotification(ChatPusherPurpose, NotificationHandler{Resolve: func(ctx context.Context, event OutboxEvent, origin string, reads NotificationReads) (NotificationAudience, NotificationRenderer, error) {
+		if event.Kind == ChatReceiptSourceKind {
+			return receiptCounts(event)
+		}
+		return chatPusher(ctx, event, origin, reads)
+	}})
 	for _, roomKind := range []string{"direct", "group"} {
 		purpose := "user_conversation_message_" + roomKind
 		RegisterNotification(purpose, NotificationHandler{Resolve: chatNoticeFor(chatParticipants(roomKind), false, nil), Due: chatDigest(roomKind, purpose)})
@@ -141,7 +142,7 @@ func chatNoticeFor(recipients chatRecipients, needsPost bool, render chatRendere
 			}
 		}
 		audience := recipients(fact, room, post)
-		if room.Notice && audience.Push == nil { // outside the push rules a notice raises no notification of any kind
+		if room.Event.Notice && audience.Push == nil { // outside the push rules a notice raises no notification of any kind
 			return NotificationAudience{}, nil, nil
 		}
 		if render == nil || !audience.hasRecipients() {
@@ -188,6 +189,29 @@ func pusherRecipients(fact ChatNotificationFact, room ChatNotificationSource, _ 
 	audience.Push = chatPush(fact, room)
 	audience.Push.PushersOnly = true
 	return audience
+}
+
+// ChatReceiptSourceKind is a read receipt that moved its reader's position in a direct or group room.
+const ChatReceiptSourceKind = "chat.receipt.advanced.v1"
+
+// receiptCounts tells the reader's Matrix pushers their counts after their receipt moved, as a homeserver does: a
+// counts-only push, with no event, room or priority, which no push rule decides. The reader still reads the room.
+func receiptCounts(event OutboxEvent) (NotificationAudience, NotificationRenderer, error) {
+	var receipt struct {
+		Room   uuid.UUID `json:"room_id"`
+		Reader uuid.UUID `json:"reader_id"`
+	}
+	if err := json.Unmarshal(event.Payload, &receipt); err != nil {
+		return NotificationAudience{}, nil, err
+	}
+	audience := recipientsNamed(receipt.Reader).users()
+	audience.Push = &ChatPush{Room: receipt.Room, PushersOnly: true, CountsOnly: true}
+	return audience, func(_ context.Context, input NotificationRenderInput) (json.RawMessage, error) {
+		if input.Channel != "push" {
+			return nil, domain.ErrInvalid
+		}
+		return json.RawMessage(`{"title":"","body":"","url":""}`), nil
+	}, nil
 }
 
 // ringCopy is a ring's push: its room, event, caller, video intent and end, and no name (contract §3.3).

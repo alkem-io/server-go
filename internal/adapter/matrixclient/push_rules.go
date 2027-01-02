@@ -95,35 +95,41 @@ func (s *SyncRoutes) getPushRules(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeRoomMuteRule keeps a room's mute, the override rule Element writes; any other override has no stored form.
+// writeRoomMuteRule keeps a room's mute, the override rule Element writes: its room's condition and actions that do not
+// notify, read by the one action parser. Any other override has no stored form.
 func (s *SyncRoutes) writeRoomMuteRule(w http.ResponseWriter, r *http.Request) {
 	s.writeRoomLevel(w, r, app.MatrixMutedTag, func(raw []byte, id string) (*app.MatrixRoomTag, *Error) {
 		type condition struct {
 			Kind, Key, Pattern string
 		}
 		var rule struct {
-			Actions    []any       `json:"actions"`
-			Conditions []condition `json:"conditions"`
+			Actions    json.RawMessage `json:"actions"`
+			Conditions []condition     `json:"conditions"`
 		}
-		if _, err := app.DecodeStrictJSON(raw, &rule, "actions", "conditions"); err != nil || rule.Actions == nil || rule.Conditions == nil {
+		_, err := app.DecodeStrictJSON(raw, &rule, "actions", "conditions")
+		var actions kind.PushActions
+		if err == nil {
+			actions, err = kind.ParsePushActions(rule.Actions)
+		}
+		if err != nil || rule.Conditions == nil {
 			return nil, BadJSON("invalid push rule")
 		}
 		roomMatch := condition{Kind: "event_match", Key: "room_id", Pattern: id}
-		silent := len(rule.Actions) == 0 || len(rule.Actions) == 1 && rule.Actions[0] == "dont_notify"
-		if len(rule.Conditions) != 1 || rule.Conditions[0] != roomMatch || !silent {
+		if len(rule.Conditions) != 1 || rule.Conditions[0] != roomMatch || actions.Notify {
 			return nil, &Error{Status: http.StatusMethodNotAllowed, Code: "M_UNRECOGNIZED", Message: "unrecognized request"} // no stored form
 		}
 		return &app.MatrixRoomTag{}, nil
 	})
 }
 
-// writeRoomRule keeps a room's room rule with its actions as written (#375).
+// writeRoomRule keeps a room's room rule with its actions as written (#375). Its body holds its actions only: a room rule
+// that named conditions or a pattern would be refused rather than kept without them.
 func (s *SyncRoutes) writeRoomRule(w http.ResponseWriter, r *http.Request) {
 	s.writeRoomLevel(w, r, app.MatrixRoomRuleTag, func(raw []byte, _ string) (*app.MatrixRoomTag, *Error) {
 		var rule struct {
 			Actions json.RawMessage `json:"actions"`
 		}
-		_, err := app.DecodeStrictJSON(raw, &rule, "actions", "conditions", "pattern")
+		_, err := app.DecodeStrictJSON(raw, &rule, "actions") // a room rule's condition is its room, and it has no pattern
 		if err == nil {
 			_, err = kind.ParsePushActions(rule.Actions)
 		}

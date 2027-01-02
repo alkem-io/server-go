@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -351,7 +352,10 @@ func TestPushAppsShareOneAppleKeyEachOnItsOwnHostAndTopic(t *testing.T) {
 }
 
 // A call whose outcome is unknown is sent again over a fresh connection, 4 calls in all, after which the push is given up
-// for good (dead_letter, exhausted); a registration that took it is not sent it again (the user's limit of 2026-12-30).
+// for good, as unknown (dead_letter, outcome_unknown) apart from one that definitely failed (exhausted); a registration
+// that took it is not sent it again (the user's limit of 2026-12-30). An endpoint's calls are kept in the claimed row as
+// they are made: a failure leaves the rest to later claims, 4 calls in all, and a call reserved but never answered, as
+// when a pod stops mid-call, is spent and unknown.
 func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 	t.Parallel()
 	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
@@ -368,7 +372,7 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 		connections[token][r.RemoteAddr] = true
 		mu.Unlock()
 		switch {
-		case token == "late-failure-token" && call == 4:
+		case token == "late-failure-token" && call == 4 || token == "failing-token":
 			w.WriteHeader(http.StatusServiceUnavailable)
 		case token == "stuck-token" || token == "late-failure-token":
 			panic(http.ErrAbortHandler) // the stream ends without a reply: the outcome is unknown
@@ -399,7 +403,7 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 	deliver("given_up_alone")
 	require.Equal(t, 4, calls["stuck-token"], "a call of unknown outcome and its 3 resends")
 	require.Len(t, connections["stuck-token"], 4, "each resend on a connection of its own")
-	assertNotificationDeliveryState(t, ctx, pool, "given_up_alone", "dead_letter", "exhausted", 5)
+	assertNotificationDeliveryState(t, ctx, pool, "given_up_alone", "dead_letter", "outcome_unknown", 1)
 	register("accepting-token")
 	deliver("taken_beside")
 	require.Equal(t, 8, calls["stuck-token"])
@@ -414,5 +418,46 @@ func TestPushResendsOverFreshConnectionsThenGivesUp(t *testing.T) {
 	deliver("fails_on_last_call")
 	require.NoError(t, worker.Drain(ctx))
 	require.Equal(t, 4, calls["late-failure-token"], "a failure on the last resend is given up too, never claimed for a fifth call")
-	assertNotificationDeliveryState(t, ctx, pool, "fails_on_last_call", "dead_letter", "exhausted", 5)
+	assertNotificationDeliveryState(t, ctx, pool, "fails_on_last_call", "dead_letter", "outcome_unknown", 1)
+
+	_, err = pool.Exec(ctx, `DELETE FROM push_subscription WHERE user_id=$1`, recipient)
+	require.NoError(t, err)
+	register("failing-token")
+	deliver("fails_each_claim")
+	require.Equal(t, 4, calls["failing-token"], "each claim makes the next of the endpoint's 4 calls, never 4 more")
+	assertNotificationDeliveryState(t, ctx, pool, "fails_each_claim", "dead_letter", "exhausted", 4)
+
+	// A pod stopped after reserving the endpoint's first call: the next claim counts it spent and its answer unknown.
+	var outboxID int64
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id`,
+		recipient).Scan(&outboxID))
+	_, err = pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload,state,attempts,destination)
+	 SELECT $1,'interrupted',$2,'actor','push','{"title":"Update","body":"One push","url":"/"}','sent_unknown',1,jsonb_build_object(p.id::text,'{"calls":1,"answered":0}'::jsonb)
+	 FROM push_subscription p WHERE p.user_id=$2`, outboxID, recipient)
+	require.NoError(t, err)
+	require.NoError(t, worker.Drain(ctx))
+	require.Equal(t, 7, calls["failing-token"], "the reserved call is spent: 3 calls are left")
+	assertNotificationDeliveryState(t, ctx, pool, "interrupted", "dead_letter", "outcome_unknown", 4)
+}
+
+// A read receipt's counts-only push to a Matrix pusher is sent as such (outcome counts_only), so no app badge counts it;
+// an event's push is an ordinary sent push (D1, #450).
+func TestCountsOnlyPushIsNoBadgedAlert(t *testing.T) {
+	t.Parallel()
+	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
+	for purpose, payload := range map[string]string{"counts": `{"title":"","body":"","url":""}`,
+		"event": fmt.Sprintf(`{"title":"","body":"","url":"","room":%q,"event":%q}`, uuid.New(), uuid.New())} {
+		var outboxID int64
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,jsonb_build_object('p',$2::text)) RETURNING id`,
+			recipient, purpose).Scan(&outboxID))
+		_, err := pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,payload)
+		 VALUES($1,$2,$3,'actor','push',$4)`, outboxID, kind.ChatPusherPurpose, recipient, payload)
+		require.NoError(t, err)
+	}
+	worker := app.NotificationDeliveryWorker{Store: store, Policy: fixtureDeliveryPolicy,
+		Send: func(context.Context, app.NotificationDelivery) error { return nil }}
+	require.NoError(t, worker.Drain(ctx))
+	outcomes := textPairs(t, ctx, pool, `SELECT o.payload->>'p',d.state||' '||COALESCE(d.outcome,'') FROM notification_delivery d
+	 JOIN outbox o ON o.id=d.outbox_id WHERE d.recipient_id=$1`, recipient)
+	require.Equal(t, map[string]string{"counts": "sent counts_only", "event": "sent "}, outcomes)
 }

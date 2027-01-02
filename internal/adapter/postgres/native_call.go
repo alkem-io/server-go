@@ -82,14 +82,8 @@ func (s *BoundStore) writeCallEvent(ctx context.Context, event app.CallEvent) (u
 // recordCallRing commits a ringing signal's fact in its transaction, naming whom its m.mentions name; the ring purpose's
 // ring rules decide who rings (#265).
 func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, message uuid.UUID) error {
-	var ring struct {
-		NotifyType       string `json:"notify_type"`
-		NotificationType string `json:"notification_type"`
-		Intent           string `json:"m.call.intent"`
-		SentAt           int64  `json:"sender_ts"`
-		Lifetime         int64  `json:"lifetime"`
-	}
-	if event.StateKey != nil || json.Unmarshal(event.Content, &ring) != nil || !app.MatrixRings(event.Type, ring.NotifyType, ring.NotificationType) {
+	ring := kind.DecodeCallRing(event.Type, event.Content)
+	if event.StateKey != nil || !ring.Rings {
 		return nil
 	}
 	var mentions app.MessageMentions
@@ -97,11 +91,6 @@ func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, me
 		mentions = *event.Mentions
 	}
 	_, refs := chatFactActors(ctx, event.Room, mentions.ActorIDs)
-	// A ring that states when it was sent and how long it rings ends then (MSC4075 sender_ts and lifetime).
-	var expires *int64
-	if ring.SentAt > 0 && ring.Lifetime > 0 {
-		expires = new(ring.SentAt + ring.Lifetime)
-	}
 	payload, _ := json.Marshal(struct {
 		RoomID      uuid.UUID    `json:"room_id"`
 		MessageID   uuid.UUID    `json:"message_id"`
@@ -111,7 +100,7 @@ func (s *BoundStore) recordCallRing(ctx context.Context, event app.CallEvent, me
 		Refs        chatFactRefs `json:"refs"`
 		Video       bool         `json:"video"` // a native app rings a video call as one (CallKit, TelecomManager)
 		Expires     *int64       `json:"expires_ms,omitempty"`
-	}{event.Room, message, "ring", mentions.ActorIDs, mentions.Room != nil && *mentions.Room, refs, ring.Intent == "video", expires})
+	}{event.Room, message, "ring", mentions.ActorIDs, mentions.Room != nil && *mentions.Room, refs, ring.Video, ring.Expires})
 	tx := transaction{BoundStore: s}
 	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: chatCallRinging, AggregateID: event.Room, Payload: payload}}, nil, nil)
 }

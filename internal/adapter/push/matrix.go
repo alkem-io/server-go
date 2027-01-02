@@ -19,7 +19,7 @@ import (
 
 // MatrixGateway sends a Matrix pusher its notification (Matrix push gateway API, POST /_matrix/push/v1/notify) in the
 // event_id_only format (#375): the event and room ids, the priority, the owner's counts (unread rooms, missed calls) and
-// the pusher's app id, pushkey and data less its url. A pushkey the gateway rejects is gone, and the pusher is deleted.
+// the pusher's app id, pushkey and data less its url. After the owner's read receipt moves it sends the counts alone. A pushkey the gateway rejects is gone, and the pusher is deleted.
 type MatrixGateway struct {
 	Client *http.Client
 	Matrix matrixclient.MatrixIDs
@@ -30,7 +30,7 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys json.RawMessa
 	if err := json.Unmarshal(keys, &pusher); err != nil {
 		return fmt.Errorf("matrix pusher: %w", err)
 	}
-	if message.Room == nil || message.Event == nil || message.Counts == nil {
+	if message.Counts == nil || (message.Room == nil) != (message.Event == nil) {
 		return fmt.Errorf("matrix pusher notification: %w", domain.ErrInvalid)
 	}
 	if message.Expires != nil && time.Now().UnixMilli() >= *message.Expires {
@@ -43,10 +43,12 @@ func (g MatrixGateway) Send(ctx context.Context, _, _ string, keys json.RawMessa
 	gateway, _ := pusher.Data["url"].(string)
 	data := maps.Clone(pusher.Data)
 	delete(data, "url")
-	body, _ := json.Marshal(map[string]any{"notification": map[string]any{
-		"event_id": matrixclient.Event(*message.Event), "room_id": g.Matrix.Room(*message.Room), "prio": prio,
-		"counts": message.Counts, "devices": []map[string]any{{"app_id": pusher.AppID, "pushkey": pusher.PushKey, "data": data}},
-	}})
+	notification := map[string]any{"counts": message.Counts,
+		"devices": []map[string]any{{"app_id": pusher.AppID, "pushkey": pusher.PushKey, "data": data}}}
+	if message.Event != nil { // else a read receipt's counts only, as a homeserver sends them after a read
+		notification["event_id"], notification["room_id"], notification["prio"] = matrixclient.Event(*message.Event), g.Matrix.Room(*message.Room), prio
+	}
+	body, _ := json.Marshal(map[string]any{"notification": notification})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("matrix push gateway: %w", err)

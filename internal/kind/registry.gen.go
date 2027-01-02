@@ -84,6 +84,7 @@ var AttributeTypes = []AttributeType{
 	{Namespace: "chat", Name: "call.ringing.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "chat", Name: "message.changed.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "chat", Name: "message.text.changed.v1", Kind: "outbox", Governs: "payload"},
+	{Namespace: "chat", Name: "receipt.advanced.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "collab", Name: "reset.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "collab", Name: "seed.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "contact", Name: "message.v1", Kind: "outbox", Governs: "payload"},

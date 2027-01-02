@@ -16,11 +16,18 @@ SELECT requested.id::uuid AS user_id
 FROM (SELECT DISTINCT unnest($1::uuid[]) AS id) requested
 CROSS JOIN LATERAL (
     SELECT FROM push_subscription p JOIN attribute_type t ON t.id = p.transport_id
-    WHERE p.user_id = requested.id AND p.status = 'active' AND t.options->>'class' = 'pusher' LIMIT 1
+    WHERE p.user_id = requested.id AND p.status = 'active' AND t.options->>'class' = 'pusher'
+      AND (p.device_id IS NULL OR EXISTS (
+        SELECT FROM entity_actor_attribute a
+        WHERE a.entity_id = requested.id AND a.actor_id = requested.id AND a.state_key = p.device_id
+          AND a.attribute_type_id = (SELECT id FROM attribute_type WHERE namespace = 'core' AND name = 'matrix_device')
+          AND a.value->>'state' = 'live'))
+    LIMIT 1
 ) pusher
 `
 
-// The recipients with an active Matrix pusher: only they get the per-event Matrix push purpose. Each recipient's
+// The recipients with an active Matrix pusher the send would use: only they get the per-event Matrix push purpose. A
+// pusher bound to a device whose grant is no longer live is no pusher (NotificationPushTargets). Each recipient's
 // registrations are read by its key.
 func (q *Queries) ActorsWithPushers(ctx context.Context, actors []uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, ActorsWithPushers, actors)
@@ -328,29 +335,32 @@ func (q *Queries) OwnedPushSubscription(ctx context.Context, arg OwnedPushSubscr
 const RecordNotificationPush = `-- name: RecordNotificationPush :exec
 WITH feedback AS (
     SELECT (v->>'id')::uuid AS id, (v->>'transport_id')::uuid AS transport_id,
-           (v->>'browser')::boolean AS browser, (v->>'gone')::boolean AS gone, v->>'device_id' AS device_id
-    FROM jsonb_array_elements($2::jsonb) v
+           (v->>'browser')::boolean AS browser, (v->>'gone')::boolean AS gone, v->>'device_id' AS device_id,
+           v->>'app' AS app, v->'keys' AS keys
+    FROM jsonb_array_elements($1::jsonb) v
+), observed AS (
+    SELECT f.id, f.transport_id, f.browser, f.gone, f.device_id, f.app, f.keys FROM feedback f JOIN push_subscription d ON d.id=f.id
+    WHERE d.user_id=$2::uuid AND d.transport_id=f.transport_id AND d.device_id IS NOT DISTINCT FROM f.device_id
+      AND d.app IS NOT DISTINCT FROM f.app AND COALESCE(d.keys,'null'::jsonb)=f.keys
 ), retired AS (
-    DELETE FROM push_subscription d USING feedback f
-    WHERE d.id=f.id AND d.user_id=$1::uuid AND d.transport_id=f.transport_id AND NOT f.browser
-      AND d.device_id IS NOT DISTINCT FROM f.device_id
+    DELETE FROM push_subscription d USING observed f WHERE d.id=f.id AND NOT f.browser
 )
 UPDATE push_subscription d
 SET status=CASE WHEN f.gone THEN 'expired' ELSE d.status END,
     last_active_at=CASE WHEN f.gone THEN d.last_active_at ELSE statement_timestamp() END
-FROM feedback f
-WHERE d.id=f.id AND d.user_id=$1::uuid AND d.transport_id=f.transport_id
-  AND f.browser AND d.status='active'
+FROM observed f
+WHERE d.id=f.id AND f.browser AND d.status='active'
 `
 
 type RecordNotificationPushParams struct {
-	Actor    uuid.UUID
 	Feedback []byte
+	Actor    uuid.UUID
 }
 
-// A retirement deletes the registration as the send read it: one re-registered on another device meanwhile stays.
+// Feedback applies to the registration as the send read it, its binding, app and keys: one registered again meanwhile
+// (on another device, for another app, or with new keys) stays as it is.
 func (q *Queries) RecordNotificationPush(ctx context.Context, arg RecordNotificationPushParams) error {
-	_, err := q.db.Exec(ctx, RecordNotificationPush, arg.Actor, arg.Feedback)
+	_, err := q.db.Exec(ctx, RecordNotificationPush, arg.Feedback, arg.Actor)
 	return err
 }
 

@@ -214,5 +214,18 @@ func (s *BoundStore) writeMatrixReadMarker(ctx context.Context, mark sqlc.WriteM
 	if row.Written {
 		outcome = app.MessageInserted
 	}
+	if row.Written && row.Messaging && mark.Kind != "fully_read" {
+		// A receipt that moved the reader's position in a direct or group room tells their Matrix pushers their counts.
+		reader := app.ActorFrom(ctx).Effective
+		payload, _ := json.Marshal(struct {
+			Room   uuid.UUID    `json:"room_id"`
+			Reader uuid.UUID    `json:"reader_id"`
+			Refs   chatFactRefs `json:"refs"`
+		}{mark.Room, reader, chatFactRefs{Actors: []uuid.UUID{reader}, Subjects: []uuid.UUID{mark.Room}}})
+		tx := transaction{BoundStore: s}
+		if err := tx.enqueue(ctx, []kind.OutboxEvent{{Kind: kind.ChatReceiptSourceKind, AggregateID: mark.Room, Payload: payload}}, nil, nil); err != nil {
+			return app.MessageWriteResult{}, err
+		}
+	}
 	return app.MessageWriteResult{ScopeID: mark.Room, Outcome: outcome}, nil
 }

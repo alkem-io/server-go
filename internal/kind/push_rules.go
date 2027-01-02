@@ -40,9 +40,6 @@ func IsDefaultPushRule(kind, id string) bool {
 	return found
 }
 
-// RingEventType is the event type the ring rules test; a call.notify ring is decided as one.
-const RingEventType = "org.matrix.msc4075.rtc.notification"
-
 // PushRule is one Matrix push rule on the wire. Conditions stay as written, so a rule renders as it was declared.
 type PushRule struct {
 	ID         string          `json:"rule_id"`
@@ -118,6 +115,12 @@ type PushEvent struct {
 	// SenderNotifies: the sender's power level reaches the room's notifications.room level.
 	SenderNotifies bool
 	OneToOne       bool // the room has two joined members (room_member_count == 2)
+}
+
+// AsksRoom is whether the event asks to notify the whole room, so its sender's permission is read: an m.mentions room
+// mention, or @room in the body of an event without m.mentions (the legacy .m.rule.roomnotif).
+func (e PushEvent) AsksRoom() bool {
+	return e.RoomMention || !e.HasMentions && strings.Contains(strings.ToLower(e.Body), "@room")
 }
 
 // PushRoom is the reader's level of one room: muted, or the actions of their room rule.

@@ -229,22 +229,25 @@ func (s notificationTransports) send(ctx context.Context, row app.NotificationDe
 }
 
 // pushAttempt and pushCalls are the user's limit of 2026-12-30 (S15 consent): "30 seconds per attempt, 3 resends, then
-// give up."
+// give up." Each endpoint of a push has pushCalls calls in all, whatever the claims that make them.
 const (
 	pushAttempt = 30 * time.Second
 	pushCalls   = 4
 )
 
-// endpointResult is one registration's send and its outcome.
+// endpointResult is one registration's send and where its calls ended.
 type endpointResult struct {
-	target app.NotificationPushTarget
-	send   pushSender
-	err    error
+	target   app.NotificationPushTarget
+	send     pushSender
+	progress app.PushEndpointProgress
+	err      error // the last call's failure while the endpoint has calls left
 }
 
 // sendPush sends the push to each of the recipient's registrations on its own, so a hung endpoint holds only its own
-// send (the user: "(B) Send each push independently."). Any registration taking it is a sent push; when none did and an
-// endpoint used up its calls, the push is given up for good.
+// send (the user: "(B) Send each push independently."). Each endpoint's calls are kept in the claimed row as they are
+// made, so a later claim resumes them. Any registration taking it is a sent push; an endpoint with calls left after a
+// failure is tried again on a later claim; otherwise the push is given up, as unknown when a call's answer was never
+// known.
 func (s notificationTransports) sendPush(ctx context.Context, row app.NotificationDelivery) error {
 	targets, err := s.store.NotificationPushTargets(ctx, *row.Recipient)
 	if err != nil {
@@ -257,63 +260,196 @@ func (s notificationTransports) sendPush(ctx context.Context, row app.Notificati
 	if err := s.completeMessage(ctx, &message, *row.Recipient, badge, counts); err != nil {
 		return err
 	}
+	var stored map[uuid.UUID]app.PushEndpointProgress
+	_ = json.Unmarshal(row.Destination, &stored)
 	results := make(chan endpointResult, len(sends))
 	for _, send := range sends {
-		go sendTarget(ctx, send, row.ProviderKey(), message, row.Payload, results)
+		previous, found := stored[send.target.ID]
+		go s.sendTarget(ctx, row, send, previous, found, message, results)
 	}
 	var failures error
-	var feedback []app.NotificationPushFeedback
-	delivered, givenUp := false, false
+	delivered, exhausted, unknown, ended := false, false, false, false
 	for range sends {
 		result := <-results
-		gone, browser := errors.Is(result.err, app.ErrNotificationEndpointGone), result.target.Class == "browser"
-		if gone || browser && result.err == nil {
-			feedback = append(feedback, app.NotificationPushFeedback{ID: result.target.ID, TransportID: result.target.TransportID,
-				Browser: browser, Gone: gone, Device: result.target.Device})
-		} else {
-			failures = errors.Join(failures, result.err)
-		}
-		delivered, givenUp = delivered || result.err == nil, givenUp || errors.Is(result.err, app.ErrNotificationGivenUp)
+		failures = errors.Join(failures, result.err)
+		outcome := result.progress.Outcome
+		delivered, ended = delivered || outcome == "accepted", ended || outcome == "ended"
+		exhausted = exhausted || outcome == "" && result.progress.Calls >= pushCalls
+		unknown = unknown || result.progress.Unknown
 	}
-	s.recordFeedback(ctx, *row.Recipient, feedback)
 	switch {
 	case delivered:
 		return nil
-	case givenUp:
-		return errors.Join(app.ErrNotificationGivenUp, failures)
 	case failures != nil:
 		return failures
+	case unknown: // an earlier unknown call outlives a later end of the ring
+		return app.ErrNotificationPushUnknown
+	case exhausted:
+		return app.ErrNotificationGivenUp
+	case ended:
+		return app.ErrNotificationRingEnded
 	}
 	return app.ErrNotificationEndpointGone
 }
 
+// sendTarget makes the registration's remaining calls. A logged-out device's registration is retired unsent.
+func (s notificationTransports) sendTarget(ctx context.Context, row app.NotificationDelivery, send endpointResult, previous app.PushEndpointProgress, found bool,
+	message app.PushMessage, results chan<- endpointResult) {
+	progress := previous
+	progress.Unknown = progress.Unknown || progress.Answered < progress.Calls // a reserved call never answered
+	progress.Answered = progress.Calls
+	write := func(next app.PushEndpointProgress) error { // from the value last written: a stale claim writes nothing
+		var last *app.PushEndpointProgress
+		if found {
+			last = &previous
+		}
+		ok, err := s.store.UpdatePushEndpointProgress(ctx, row, send.target.ID, last, next)
+		if err == nil && !ok {
+			err = fmt.Errorf("push %s: the claim moved on: %w", send.target.ID, domain.ErrConflict)
+		}
+		previous, found = next, true
+		return err
+	}
+	switch {
+	case progress.Outcome != "" || progress.Calls >= pushCalls: // ended on an earlier claim
+	case !send.target.Live:
+		progress.Outcome = "retired"
+		s.recordFeedback(ctx, *row.Recipient, send.target, progress.Outcome)
+	case send.send.over == nil: // kept: a configuration gap is no dead token
+		send.err = fmt.Errorf("push %s %v: %w", send.target.Adapter, send.target.App, domain.ErrUnavailable)
+	default:
+		progress, send.err = s.callTarget(ctx, row, send, progress, message, write)
+	}
+	send.progress = progress
+	results <- send
+}
+
+// callTarget makes the calls, each reserved in the row before it is made and its answer kept after, each with its own
+// 30 seconds and over a fresh connection after the first, so a stuck pooled connection is never used again (the user:
+// "it might be not push service, but network connection, temporary whatever"). An unknown outcome is sent again while
+// a call is left; another failure leaves the rest to a later claim. A ring that has stopped is not sent again: its
+// sender checks the end before each call.
+func (s notificationTransports) callTarget(ctx context.Context, row app.NotificationDelivery, send endpointResult, progress app.PushEndpointProgress,
+	message app.PushMessage, write func(app.PushEndpointProgress) error) (app.PushEndpointProgress, error) {
+	client := send.send.client
+	for progress.Calls < pushCalls {
+		progress.Calls++
+		if err := write(progress); err != nil {
+			return progress, err
+		}
+		attempt, cancel := context.WithTimeout(ctx, pushAttempt)
+		err := send.send.over(client)(attempt, send.target.Endpoint, row.ProviderKey(), send.target.Keys, message, row.Payload)
+		cancel()
+		if client != send.send.client {
+			client.CloseIdleConnections()
+		}
+		unknown := errors.Is(err, app.ErrNotificationSendUnknown)
+		progress.Answered, progress.Unknown = progress.Calls, progress.Unknown || unknown
+		switch {
+		case err == nil:
+			progress.Outcome = "accepted"
+		case errors.Is(err, app.ErrNotificationEndpointGone):
+			progress.Outcome = "retired"
+		case errors.Is(err, app.ErrNotificationRingEnded):
+			progress.Outcome = "ended"
+		}
+		if werr := write(progress); werr != nil {
+			return progress, werr
+		}
+		s.recordFeedback(ctx, *row.Recipient, send.target, progress.Outcome)
+		switch {
+		case progress.Outcome != "":
+			return progress, nil
+		case !unknown && progress.Calls < pushCalls:
+			return progress, err
+		case !unknown:
+			return progress, nil // the last call failed: the endpoint's calls are used up
+		}
+		transport, _ := send.send.client.Transport.(*http.Transport)
+		if transport == nil {
+			transport = http.DefaultTransport.(*http.Transport)
+		}
+		fresh := *send.send.client
+		fresh.Transport = transport.Clone()
+		client = &fresh
+	}
+	return progress, nil
+}
+
 // choose is the registrations that take the push, each with its sender, and whether any reads the badge (an Alkemio
-// app on APNs, a messenger app other than VoIP, as its unread_count) or a pusher owner's counts. A logged-out device's
-// registration is chosen whatever the push, to be retired unsent.
+// app on APNs, a messenger app other than VoIP, as its unread_count) or a pusher owner's counts. Each registration's
+// route is resolved once; a phone app with declared push types takes only those, unless the push is a message or
+// activity that no live registration on its platform takes by its list: then it falls back to the platform's other
+// apps, so signing out of one app hands its pushes to the other (messaging-app, 2026-12-29, #455). A call never falls
+// back. A logged-out device's registration is chosen whatever the push, to be retired unsent.
 func (s notificationTransports) choose(targets []app.NotificationPushTarget, purpose, pushType string) ([]endpointResult, bool, bool) {
-	covered := s.covered(targets, purpose, pushType)
+	routes := make([]pushRoute, len(targets))
+	covered := map[string]bool{}
+	for i, target := range targets {
+		routes[i] = s.route(target, purpose, pushType)
+		covered[target.Adapter] = covered[target.Adapter] || routes[i].covers
+	}
 	var sends []endpointResult
 	badge, counts := false, false
-	for _, target := range targets {
-		configured, takes := s.takes(target, purpose, pushType, covered)
+	for _, route := range routes {
+		target := route.target
+		takes := route.fits && (route.listed || pushType != app.PushTypeCall && !covered[target.Adapter])
 		if !takes && target.Live {
 			continue
 		}
-		send := s.senders[target.Adapter]
-		if target.App != nil && target.Class != "pusher" {
-			send = configured.send
-		}
-		sends = append(sends, endpointResult{target: target, send: send})
-		badge = badge || target.Live && target.Class == "native" && (target.App == nil && target.Adapter == "apns" || target.App != nil && !configured.voip)
-		counts = counts || target.Live && target.Class == "pusher"
+		sends = append(sends, endpointResult{target: target, send: route.send})
+		badge, counts = badge || route.badge(), counts || target.Live && target.Class == "pusher"
 	}
 	return sends, badge, counts
 }
 
-func (s notificationTransports) recordFeedback(ctx context.Context, recipient uuid.UUID, feedback []app.NotificationPushFeedback) {
-	if len(feedback) == 0 {
+// pushRoute is one registration's configured app and sender, whether its kind takes the purpose, and whether its app
+// takes the push's type by its own list (#455).
+type pushRoute struct {
+	target       app.NotificationPushTarget
+	app          pushApp
+	send         pushSender
+	fits, listed bool
+	covers       bool // live and able to send, it takes the push by its own list: its platform needs no fallback
+}
+
+// badge is whether the live registration shows the badge: an Alkemio app on APNs, or a configured app other than VoIP.
+func (r pushRoute) badge() bool {
+	return r.target.Live && r.target.Class == "native" && (r.target.App == nil && r.target.Adapter == "apns" || r.target.App != nil && !r.app.voip)
+}
+
+// route resolves a registration once. A Matrix pusher takes the per-event Matrix push only, which nothing else takes
+// (#375). iOS ends an app whose VoIP push reports no call, and only a configured app knows what a call push is.
+func (s notificationTransports) route(target app.NotificationPushTarget, purpose, pushType string) pushRoute {
+	pusher := target.Class == "pusher"
+	r := pushRoute{target: target, send: s.senders[target.Adapter]}
+	switch {
+	case target.App != nil && !pusher: // a pusher's app is its Matrix app id
+		r.app = s.apps[*target.App]
+		r.send = r.app.send
+	case target.Class == "native":
+		r.app = s.alkemio
+	}
+	r.listed = r.app.types == nil || r.app.types[pushType]
+	switch {
+	case pusher != (purpose == kind.ChatPusherPurpose):
+	case purpose == kind.ChatCallPurpose:
+		r.fits = r.app.voip || r.app.fcm
+	default:
+		r.fits = !r.app.voip
+	}
+	r.covers = r.fits && r.listed && target.Live && r.send.over != nil
+	return r
+}
+
+// recordFeedback retires a gone registration, or notes a browser registration's accepted push, as the send read it.
+func (s notificationTransports) recordFeedback(ctx context.Context, recipient uuid.UUID, target app.NotificationPushTarget, outcome string) {
+	browser, gone := target.Class == "browser", outcome == "retired"
+	if !gone && (!browser || outcome != "accepted") {
 		return
 	}
+	feedback := []app.NotificationPushFeedback{{ID: target.ID, TransportID: target.TransportID, Browser: browser, Gone: gone,
+		Device: target.Device, App: target.App, Keys: target.Keys}}
 	if err := s.store.RecordNotificationPush(ctx, recipient, feedback); err != nil {
 		app.RequestLogger(ctx).Warn("push device update failed", zap.Stringer("recipientID", recipient), zap.Error(err))
 	}
@@ -340,51 +476,6 @@ func (s notificationTransports) completeMessage(ctx context.Context, message *ap
 	return nil
 }
 
-// sendTarget sends one registration its push and reports the outcome, unless the registration belongs to a logged-out
-// device, which is retired unsent.
-func sendTarget(ctx context.Context, send endpointResult, key string, message app.PushMessage, stored json.RawMessage, results chan<- endpointResult) {
-	switch {
-	case !send.target.Live:
-		send.err = app.ErrNotificationEndpointGone
-	case send.send.over == nil: // kept: a configuration gap is no dead token
-		send.err = fmt.Errorf("push %s %v: %w", send.target.Adapter, send.target.App, domain.ErrUnavailable)
-	default:
-		send.err = sendWithResends(ctx, send.send, send.target.Endpoint, key, send.target.Keys, message, stored)
-	}
-	results <- send
-}
-
-// sendWithResends gives each call its own 30 seconds and sends again, up to 3 times, a call whose outcome is unknown.
-// Each resend goes over a fresh connection, a client copy whose transport is cloned and closed after, so a stuck pooled
-// connection is never used again (the user: "it might be not push service, but network connection, temporary whatever").
-// A ring that has stopped is not sent again: its sender checks the end before each call.
-func sendWithResends(ctx context.Context, send pushSender, endpoint, key string, keys json.RawMessage, message app.PushMessage, stored json.RawMessage) error {
-	client := send.client
-	for call := 1; ; call++ {
-		attempt, cancel := context.WithTimeout(ctx, pushAttempt)
-		err := send.over(client)(attempt, endpoint, key, keys, message, stored)
-		cancel()
-		if client != send.client {
-			client.CloseIdleConnections()
-		}
-		switch {
-		case err == nil || errors.Is(err, app.ErrNotificationEndpointGone) || errors.Is(err, app.ErrNotificationRingEnded):
-			return err
-		case call == pushCalls: // the last resend failed, whatever the failure: a later claim would be a fifth call
-			return fmt.Errorf("%w: %w", app.ErrNotificationGivenUp, err)
-		case !errors.Is(err, app.ErrNotificationSendUnknown):
-			return err
-		}
-		transport, _ := send.client.Transport.(*http.Transport)
-		if transport == nil {
-			transport = http.DefaultTransport.(*http.Transport)
-		}
-		fresh := *send.client
-		fresh.Transport = transport.Clone()
-		client = &fresh
-	}
-}
-
 // native adapts a native or gateway sender, which reads the decoded message.
 func native(send func(context.Context, string, string, json.RawMessage, app.PushMessage) error) pushSend {
 	return func(ctx context.Context, endpoint, key string, keys json.RawMessage, message app.PushMessage, _ json.RawMessage) error {
@@ -403,43 +494,4 @@ func (s notificationTransports) sendMail(ctx context.Context, address, key strin
 		return fmt.Errorf("notification adapter %q: %w", "smtp", domain.ErrUnavailable)
 	}
 	return s.mail(ctx, address, key, nil, payload)
-}
-
-// covered is the platforms where a live registration of a configured app, or of the Alkemio app, takes the push by its
-// own list and has a sender to take it with (#455).
-func (s notificationTransports) covered(targets []app.NotificationPushTarget, purpose, pushType string) map[string]bool {
-	covered := map[string]bool{}
-	for _, target := range targets {
-		configured, takes := s.takes(target, purpose, pushType, nil)
-		sends := configured.send.over != nil || target.App == nil && s.senders[target.Adapter].over != nil
-		covered[target.Adapter] = covered[target.Adapter] || takes && target.Live && sends
-	}
-	return covered
-}
-
-// takes is whether a registration takes a push of the purpose and type, and its configured app. A Matrix pusher takes
-// the per-event Matrix push only, which nothing else takes (#375). iOS ends an app whose VoIP push reports no call, and
-// only a configured app knows what a call push is. A phone app with declared push types takes only those, unless the
-// push is a message or activity that no live registration on its platform takes by its list (covered, nil for none):
-// then it falls back to the platform's other apps, so signing out of one app hands its pushes to the other
-// (messaging-app, 2026-12-29, #455). A call never falls back.
-func (s notificationTransports) takes(target app.NotificationPushTarget, purpose, pushType string, covered map[string]bool) (pushApp, bool) {
-	pusher := target.Class == "pusher"
-	if pusher != (purpose == kind.ChatPusherPurpose) {
-		return pushApp{}, false
-	}
-	var configured pushApp
-	switch {
-	case target.App != nil && !pusher: // a pusher's app is its Matrix app id
-		configured = s.apps[*target.App]
-	case target.Class == "native":
-		configured = s.alkemio
-	}
-	if configured.types != nil && !configured.types[pushType] && (covered == nil || covered[target.Adapter] || pushType == app.PushTypeCall) {
-		return configured, false
-	}
-	if purpose == kind.ChatCallPurpose {
-		return configured, configured.voip || configured.fcm
-	}
-	return configured, !configured.voip
 }

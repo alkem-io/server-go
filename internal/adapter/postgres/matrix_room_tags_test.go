@@ -105,8 +105,17 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	elementX := strings.Replace(elementWeb, `"dont_notify"`, "", 1)
 	request(outsider, http.MethodPut, rulePath, elementWeb, http.StatusForbidden)
 	request(writer, http.MethodPut, rulePath, strings.Replace(elementWeb, "dont_notify", "notify", 1), http.StatusMethodNotAllowed)
+	// A mute's actions are read by the one action parser: an unknown action is no mute, a silent tweak is one.
+	request(writer, http.MethodPut, rulePath, strings.Replace(elementWeb, `"dont_notify"`, `"coalesce"`, 1), http.StatusBadRequest)
+	require.Empty(t, readRule())
+	request(writer, http.MethodPut, rulePath, strings.Replace(elementWeb, `"dont_notify"`, `{"set_tweak":"highlight","value":false}`, 1), http.StatusOK)
+	require.NotEmpty(t, readRule())
+	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
 	roomRule := "/v3/pushrules/global/room/" + url.PathEscape(roomID) // mentions only, beside the mute (#375)
 	request(writer, http.MethodPut, roomRule, `{"actions":["coalesce"]}`, http.StatusBadRequest)
+	// A room rule's body is its actions: conditions or a pattern it would not keep are refused, not dropped.
+	request(writer, http.MethodPut, roomRule, fmt.Sprintf(`{"actions":[],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID), http.StatusBadRequest)
+	request(writer, http.MethodPut, roomRule, `{"actions":[],"pattern":"launch"}`, http.StatusBadRequest)
 	request(writer, http.MethodGet, roomRule, "", http.StatusNotFound) // an unknown action stores nothing
 	request(writer, http.MethodPut, roomRule, `{"actions":[]}`, http.StatusOK)
 	require.JSONEq(t, `{"rule_id":"`+roomID+`","default":false,"enabled":true,"actions":[]}`, string(request(writer, http.MethodGet, roomRule, "", http.StatusOK)))

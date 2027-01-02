@@ -131,7 +131,8 @@ func TestNoticeRaisesNoChatNotification(t *testing.T) {
 	for _, roomKind := range []string{"comments", "group"} {
 		for _, notice := range []bool{false, true} {
 			reads := NotificationReads{Chat: func(context.Context, ChatNotificationFact) (ChatNotificationSource, error) {
-				return ChatNotificationSource{Kind: roomKind, Author: author, AuthorType: "user", Notice: notice}, nil
+				return ChatNotificationSource{Kind: roomKind, Author: author, AuthorType: "user",
+					Event: StoredEvent{PushEvent: PushEvent{Type: "m.room.message", Notice: notice}}}, nil
 			}}
 			audience, _, err := chatNoticeFor(mentionedUsers, false, nil)(t.Context(), OutboxEvent{Payload: payload}, "", reads)
 			require.NoError(t, err)
@@ -139,7 +140,7 @@ func TestNoticeRaisesNoChatNotification(t *testing.T) {
 				require.Equal(t, !notice, audience.hasRecipients(), "a mention raises a notification unless the message is a notice")
 				continue
 			}
-			event := audience.Push.Event
+			event := audience.Push.Event.PushEvent
 			event.MentionsMe = true
 			require.Equal(t, !notice, NewPushRules(PushSettings{}, mentioned, "").Outcome(event, PushRoom{}).Notify, "suppress_notices stops a notice")
 			off := PushSettings{Enabled: map[string]bool{"override/.m.rule.suppress_notices": false}}

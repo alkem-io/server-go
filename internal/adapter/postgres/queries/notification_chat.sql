@@ -2,14 +2,13 @@
 SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::text AS parent_type,
        author.id AS author_id, author.entity_type::text AS author_type,
        COALESCE(edit.body,m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
-       COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice,
        COALESCE(room_profile.display_name,'')::text AS room_name,
-       -- The pushed event as sent, which the push rules judge (#375): an edit's own, else the message's, never a later edit.
-       COALESCE(COALESCE(pushed.payload,m.payload)->>'body','')::text AS event_body,
-       (COALESCE(pushed.payload,m.payload) ? 'mentions')::boolean AS has_mentions,
-       COALESCE(COALESCE(pushed.payload,m.payload)#>'{mentions,room}'='true'::jsonb,false)::boolean AS room_mention
+       -- The pushed event as stored, which Core decodes as the unread counts do (#375): an edit's own row, else the
+       -- message's, never a later edit.
+       pushed_kind.name::text AS event_kind, COALESCE(pushed.payload,m.payload) AS event_payload
 FROM message m JOIN room r ON r.id=m.scope_id
 LEFT JOIN message pushed ON pushed.id=sqlc.narg(edit_id)::uuid AND pushed.relation_id=m.id
+JOIN attribute_type pushed_kind ON pushed_kind.id=COALESCE(pushed.kind_id,m.kind_id)
 LEFT JOIN profile room_profile ON room_profile.entity_id=r.id
 JOIN entity room_entity ON room_entity.id=r.id
 JOIN entity parent ON parent.id=room_entity.parent_id

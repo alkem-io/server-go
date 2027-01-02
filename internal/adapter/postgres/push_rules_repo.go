@@ -98,7 +98,7 @@ type unreadCount struct {
 
 // readUnread counts one reader's unread events in the rooms, reading their state of each room first: the digest's and
 // the gateway's count. A sync has that state already and counts with it.
-func (s *BoundStore) readUnread(ctx context.Context, reader uuid.UUID, rooms []uuid.UUID, params sqlc.NativeSyncUnreadParams) (map[[2]uuid.UUID]unreadCount, error) {
+func (s *BoundStore) readUnread(ctx context.Context, reader uuid.UUID, rooms []uuid.UUID, coverMentions bool) (map[[2]uuid.UUID]unreadCount, error) {
 	actors := make([]uuid.UUID, len(rooms))
 	for i := range actors {
 		actors[i] = reader
@@ -107,89 +107,122 @@ func (s *BoundStore) readUnread(ctx context.Context, reader uuid.UUID, rooms []u
 	if err != nil {
 		return nil, err
 	}
-	return s.countUnread(ctx, reader, rooms, readers, params)
+	return s.countUnread(ctx, reader, rooms, readers, false, coverMentions)
 }
 
-// countUnread counts the reader's unread events in the rooms under their push rules, by room and thread lane (#375).
-// The read groups the events by what the rules test, and each group is decided once.
+// countUnread counts the reader's unread events in the rooms under their push rules, by room and, byThread, by thread
+// lane (#375). Each unread row is decoded as the intake decodes a new event and judged once; a room without the reader's
+// state counts nothing. coverMentions leaves out the messages a mention push already told the reader of: only a group
+// chat's push digest asks for it.
 func (s *BoundStore) countUnread(ctx context.Context, reader uuid.UUID, rooms []uuid.UUID, readers map[[2]uuid.UUID]pushReader,
-	params sqlc.NativeSyncUnreadParams) (map[[2]uuid.UUID]unreadCount, error) {
-	if len(readers) == 0 {
-		return nil, nil
+	byThread, coverMentions bool) (map[[2]uuid.UUID]unreadCount, error) {
+	rows, err := s.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{Recipient: reader, Rooms: rooms, CallTypes: kind.MatrixCallTypes})
+	if err == nil && coverMentions {
+		rows, err = s.uncoveredRows(ctx, reader, rows)
 	}
-	params.Recipient, params.Rooms = reader, rooms
-	for _, r := range readers { // one reader's rules
-		params.Bodies = r.keywords
-		break
-	}
-	rows, err := s.q.NativeSyncUnread(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("read Matrix unread counts: %w", err)
 	}
-	var asking []NativeRosterRoom // the rooms where a counted event asks to notify the whole room
-	for _, row := range rows {
-		if row.Notifier != uuid.Nil && !slices.ContainsFunc(asking, func(r NativeRosterRoom) bool { return r.Room == row.RoomID }) {
-			asking = append(asking, NativeRosterRoom{Room: row.RoomID, Messaging: readers[[2]uuid.UUID{reader, row.RoomID}].messaging})
+	events := make([]kind.StoredEvent, len(rows))
+	asking, messaging := map[[2]uuid.UUID]bool{}, map[uuid.UUID]bool{} // the senders whose events ask to notify the room
+	for i, row := range rows {
+		if events[i], err = kind.DecodeStoredEvent(row.Kind, row.Payload); err != nil {
+			return nil, err
+		}
+		if events[i].AsksRoom() {
+			asking[[2]uuid.UUID{row.RoomID, row.SenderID}] = true
+			messaging[row.RoomID] = readers[[2]uuid.UUID{reader, row.RoomID}].messaging
 		}
 	}
-	notifies, err := s.notifiersOf(ctx, asking)
+	notifies, err := s.notifiersOf(ctx, asking, messaging)
 	if err != nil {
 		return nil, err
 	}
 	counts := make(map[[2]uuid.UUID]unreadCount)
-	for _, row := range rows {
+	for i, row := range rows {
 		r, read := readers[[2]uuid.UUID{reader, row.RoomID}]
-		actions := r.count(row, notifies[[2]uuid.UUID{row.RoomID, row.Notifier}])
+		actions := r.count(events[i], reader, notifies[[2]uuid.UUID{row.RoomID, row.SenderID}])
 		if !read || !actions.Notify {
 			continue
 		}
 		key := [2]uuid.UUID{row.RoomID, row.ThreadRoot}
+		if !byThread || row.Kind == "call_notify" {
+			key[1] = uuid.Nil
+		}
 		count := counts[key]
-		count.Notifications += row.Events
+		count.Notifications++
 		if actions.Highlight {
-			count.Highlights += row.Events
+			count.Highlights++
 		}
 		if row.Kind == "call_notify" {
-			count.calls += row.Events
+			count.calls++
 		}
 		counts[key] = count
 	}
 	return counts, nil
 }
 
-// count is what the reader's rules say of a counted group. An incoming ring counts once, whatever its m.mentions
-// (S29-PUSH-RINGS-COUNT-AS-USER-RULED).
-func (r pushReader) count(row sqlc.NativeSyncUnreadRow, senderNotifies bool) kind.PushActions {
-	switch {
-	case row.CallType == app.MatrixCallInvite:
-		return r.rules.Outcome(kind.PushEvent{Type: app.MatrixCallInvite}, r.room)
-	case row.Kind == "call_notify":
-		return kind.PushActions{Notify: app.MatrixRings(row.CallType, row.NotifyType, row.NotificationType) && r.rules.CountsRing(r.room)}
+// mentionCoverDays is how long a mention push keeps its message out of the push digest: "a mention unread for more than
+// 7 days counts in the push digest again" (S29-GROUP-MENTION-APP-PUSH, public server-go #367).
+const mentionCoverDays = 7
+
+// uncoveredRows drops the unread rows whose message a mention push reached the reader with, read as one set.
+func (s *BoundStore) uncoveredRows(ctx context.Context, reader uuid.UUID, rows []sqlc.NativeSyncUnreadRow) ([]sqlc.NativeSyncUnreadRow, error) {
+	if len(rows) == 0 {
+		return rows, nil
 	}
-	return r.rules.Outcome(kind.PushEvent{Type: unreadTypes[row.Kind], Notice: row.Notice, Edit: row.Kind == "replace", Body: row.Body,
-		HasMentions: row.HasMentions, MentionsMe: row.MentionsMe, RoomMention: row.RoomMention,
-		OneToOne: r.oneToOne, SenderNotifies: senderNotifies}, r.room)
+	messages := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		messages[i] = row.MessageID
+	}
+	covered, err := s.q.CoveredMentionPushes(ctx, sqlc.CoveredMentionPushesParams{Recipient: reader, WindowDays: mentionCoverDays, Messages: messages})
+	skip := make(map[uuid.UUID]bool, len(covered))
+	for _, id := range covered {
+		skip[id] = true
+	}
+	return slices.DeleteFunc(rows, func(row sqlc.NativeSyncUnreadRow) bool { return skip[row.MessageID] }), err
 }
 
-// unreadTypes is the Matrix event type of each counted row kind.
-var unreadTypes = map[string]string{"text": "m.room.message", "media": "m.room.message", "replace": "m.room.message",
-	"member": "m.room.member", "reaction": "m.reaction"}
+// count is what the reader's rules say of an unread event. A ringing call signal or a legacy invite counts once,
+// whatever its m.mentions and its end, unless the room is muted or an enabled master rule silences everything
+// (S29-PUSH-RINGS-COUNT-AS-USER-RULED); any other call signal does not count.
+func (r pushReader) count(event kind.StoredEvent, reader uuid.UUID, senderNotifies bool) kind.PushActions {
+	if slices.Contains(kind.MatrixCallTypes, event.Type) {
+		return kind.PushActions{Notify: (event.Type == kind.MatrixCallInvite || event.Ring.Rings) && r.rules.CountsRing(r.room)}
+	}
+	event.MentionsMe = slices.Contains(event.Mentioned, reader)
+	event.OneToOne, event.SenderNotifies = r.oneToOne, senderNotifies
+	return r.rules.Outcome(event.PushEvent, r.room)
+}
 
-// notifiersOf is who may notify each room as a whole: a member whose power level reaches the room's notifications.room
-// level, which DELETE_MESSAGE gives, and GRANT in a direct or group room (the power levels clients read).
-func (s *BoundStore) notifiersOf(ctx context.Context, rooms []NativeRosterRoom) (map[[2]uuid.UUID]bool, error) {
-	if len(rooms) == 0 {
+// notifiersOf is which (room, sender) pairs may notify the room as a whole: a sender whose power level reaches the
+// room's notifications.room level, by the rule that projects the power levels clients read from the room's holders. A
+// holder's credential on the room is live, so a member whose membership lapsed holds nothing there.
+func (s *BoundStore) notifiersOf(ctx context.Context, pairs map[[2]uuid.UUID]bool, messaging map[uuid.UUID]bool) (map[[2]uuid.UUID]bool, error) {
+	if len(pairs) == 0 {
 		return nil, nil
 	}
-	holders, err := ReadNativeRosterHolders(ctx, s, rooms)
-	notifies := make(map[[2]uuid.UUID]bool, len(holders))
-	for _, holder := range holders {
-		messaging := slices.ContainsFunc(rooms, func(r NativeRosterRoom) bool { return r.Room == holder.Room && r.Messaging })
-		if holder.Privilege == "DELETE_MESSAGE" || holder.Privilege == "GRANT" && messaging {
-			notifies[[2]uuid.UUID{holder.Room, holder.Actor}] = true
+	var rooms []NativeRosterRoom
+	for pair := range pairs {
+		if !slices.ContainsFunc(rooms, func(r NativeRosterRoom) bool { return r.Room == pair[0] }) {
+			rooms = append(rooms, NativeRosterRoom{Room: pair[0], Messaging: messaging[pair[0]]})
 		}
 	}
-	return notifies, err
+	holders, err := ReadNativeRosterHolders(ctx, s, rooms)
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[[2]uuid.UUID][]string)
+	for _, holder := range holders {
+		if key := [2]uuid.UUID{holder.Room, holder.Actor}; pairs[key] {
+			held[key] = append(held[key], holder.Privilege)
+		}
+	}
+	notifies := make(map[[2]uuid.UUID]bool, len(held))
+	for key, privileges := range held {
+		notifies[key] = app.NativeNotifiesRoom(privileges, messaging[key[0]])
+	}
+	return notifies, nil
 }
 
 // MatrixPushCounts is what a pusher's gateway is told at the send: the owner's direct and group rooms with unread
@@ -206,7 +239,7 @@ func (s *Store) MatrixPushCounts(ctx context.Context, owner uuid.UUID) (app.Matr
 		for i, room := range rooms {
 			ids[i] = room.ID
 		}
-		unread, err := bound.readUnread(ctx, owner, ids, sqlc.NativeSyncUnreadParams{CallTypes: app.MatrixCallTypes})
+		unread, err := bound.readUnread(ctx, owner, ids, false)
 		for _, count := range unread {
 			if count.Notifications > 0 {
 				counts.Unread++

@@ -56,10 +56,14 @@ VALUES (900000101,'recent',$1,'actor','push','sent',1,now()-interval '29 days',n
        (900000103,'email',$1,'actor','email','sent',1,now()-interval '8 days',now()),
        (900000104,'suppressed',$1,'actor','push','suppressed',1,now()-interval '8 days',now())`, f.member)
 	require.NoError(t, err)
+	// A read receipt's counts-only push to a Matrix pusher raised no alert: the badge does not count it.
+	_, err = f.pool.Exec(ctx, `INSERT INTO notification_delivery(outbox_id,purpose,recipient_id,destination_selector,channel,state,outcome,attempts,created_at,updated_at)
+VALUES (900000105,'counts',$1,'actor','push','sent','counts_only',1,now()-interval '1 day',now()-interval '1 day')`, f.member)
+	require.NoError(t, err)
 	require.NoError(t, f.store.SweepNotifications(ctx))
 	var surviving []string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT purpose FROM notification_delivery WHERE outbox_id>=900000101 ORDER BY purpose)`).Scan(&surviving))
-	require.Equal(t, []string{"recent"}, surviving)
+	require.Equal(t, []string{"counts", "recent"}, surviving)
 
 	type receivedPush struct {
 		path  string

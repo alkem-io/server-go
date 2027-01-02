@@ -9,14 +9,17 @@ CREATE INDEX idx_push_subscription_pusher ON public.push_subscription(app, (keys
 -- once, on push only and without a preference control (public server-go #265). A person's account push rules
 -- (keywords, changes to the default rules) are internal actor state; a stock Matrix client's HTTP pusher is a push
 -- registration of its own class; each event its owner's rules notify them of goes to its gateway through its own
--- purpose (public server-go #375).
+-- purpose (public server-go #375), and so does a receipt that moves its owner's read position, which tells the gateway
+-- the owner's counts only.
 INSERT INTO public.attribute_type (namespace, name, kind, allowed_entity_types, value_schema, governs, options, actor_only) VALUES
  ('chat', 'call.ringing.v1', 'outbox', '{room}', '{"type":"object","required":["room_id","message_id","operation","refs","authoring","video"],"properties":{"room_id":{"type":"string","format":"uuid"},"message_id":{"type":"string","format":"uuid"},"operation":{"const":"ring"},"mentioned_actor_ids":{"type":"array","items":{"type":"string","format":"uuid"},"uniqueItems":true},"room_mention":{"type":"boolean"},"refs":{"type":"object","required":["actors","subjects"],"properties":{"actors":{"type":"array","items":{"type":"string","format":"uuid"},"uniqueItems":true},"subjects":{"type":"array","items":{"type":"string","format":"uuid"},"uniqueItems":true}},"additionalProperties":false},"authoring":{"type":"boolean"},"video":{"type":"boolean"},"expires_ms":{"type":"integer"}},"additionalProperties":false}', 'payload',
+  '{"class":"fact","replay":{"enabled":false},"bindings":{"notifications":{"owner":"core","handler":"notifications.intake","class":"fact","template_scope":"product","replay":false}},"retention":{"published_max_age_seconds":604800}}', false),
+ ('chat', 'receipt.advanced.v1', 'outbox', '{room}', '{"type":"object","required":["room_id","reader_id","refs","authoring"],"properties":{"room_id":{"type":"string","format":"uuid"},"reader_id":{"type":"string","format":"uuid"},"refs":{"type":"object","required":["actors","subjects"],"properties":{"actors":{"type":"array","items":{"type":"string","format":"uuid"},"uniqueItems":true},"subjects":{"type":"array","items":{"type":"string","format":"uuid"},"uniqueItems":true}},"additionalProperties":false},"authoring":{"type":"boolean"}},"additionalProperties":false}', 'payload',
   '{"class":"fact","replay":{"enabled":false},"bindings":{"notifications":{"owner":"core","handler":"notifications.intake","class":"fact","template_scope":"product","replay":false}},"retention":{"published_max_age_seconds":604800}}', false),
  ('core', 'user_conversation_call', 'notification', '{}', NULL, 'value',
   '{"locked":["push"],"category":"messages","channels":["push"],"debounce":{"push":{"max":0,"mode":"immediate","quiet":0}},"defaults":{"push":true},"support_fallback":false,"channels_by_actor_kind":{"guest":[]},"source_kinds":["chat.call.ringing.v1"]}', false),
  ('core', 'user_conversation_event', 'notification', '{}', NULL, 'value',
-  '{"locked":["push"],"category":"messages","channels":["push"],"debounce":{"push":{"max":0,"mode":"immediate","quiet":0}},"defaults":{"push":true},"support_fallback":false,"channels_by_actor_kind":{"guest":[]},"source_kinds":["chat.message.changed.v1","chat.message.text.changed.v1","chat.call.ringing.v1"]}', false),
+  '{"locked":["push"],"category":"messages","channels":["push"],"debounce":{"push":{"max":0,"mode":"immediate","quiet":0}},"defaults":{"push":true},"support_fallback":false,"channels_by_actor_kind":{"guest":[]},"source_kinds":["chat.message.changed.v1","chat.message.text.changed.v1","chat.call.ringing.v1","chat.receipt.advanced.v1"]}', false),
  ('native', 'push_rules', 'actor_state', '{}', '{"type":"object","properties":{"content":{"type":"array","items":{"type":"object"}},"enabled":{"type":"object","additionalProperties":{"type":"boolean"}},"actions":{"type":"object","additionalProperties":{"type":"array"}}},"additionalProperties":false}', 'value', '{"clone":false,"internal":true,"self_keyed":true,"keyed":true}', true),
  ('push', 'transport.matrix', 'setting', '{}', '{"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string"}}}', 'value',
   '{"class":"pusher","adapter":"matrix","internal":true}', false);
@@ -31,3 +34,10 @@ WHERE namespace='chat' AND kind='outbox' AND name='message.text.changed.v1';
 UPDATE public.entity_type_config
 SET options=jsonb_set(options #- '{notifications,push,max_per_minute}','{notifications,push,max_subscriptions_per_user}','20')
 WHERE entity_type='platform';
+-- A push is exhausted by its endpoints' calls, which a later claim resumes, on any claim; an e-mail still by its five
+-- claims. A push given up after a call whose answer was never known keeps that apart from a definite failure: the group
+-- chat's push digest leaves out a message whose mention push may have been shown (public server-go #450).
+ALTER TABLE public.notification_delivery DROP CONSTRAINT notification_delivery_check4,
+  ADD CONSTRAINT notification_delivery_check4 CHECK (outcome IS DISTINCT FROM 'exhausted' OR attempts=5 OR channel='push'),
+  DROP CONSTRAINT notification_delivery_check5,
+  ADD CONSTRAINT notification_delivery_check5 CHECK (state<>'dead_letter' OR COALESCE(outcome IN ('expired','exhausted','outcome_unknown'),false));

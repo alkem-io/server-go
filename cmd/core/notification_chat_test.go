@@ -415,7 +415,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 	defer cancel()
 	worker := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: workerActor, Logger: zap.NewNop(), Origin: origin}
 	consumer, err := broker.Consumer(ctx, "chat-mute-"+uuid.NewString(), []kind.Binding{{Kind: source}, {Kind: "chat.call.ringing.v1"},
-		{Kind: app.NativeMessageTextChangedKind}}, worker, store,
+		{Kind: app.NativeMessageTextChangedKind}, {Kind: kind.ChatReceiptSourceKind}}, worker, store,
 		[]time.Duration{time.Second})
 	require.NoError(t, err)
 	done := make(chan error, 1)
@@ -430,8 +430,9 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			var pending int
-			err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind IN ($1,$3,$4) AND aggregate_id=$2
-				AND NOT notification_intake_complete`, source, room, "chat.call.ringing.v1", app.NativeMessageTextChangedKind).Scan(&pending)
+			err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind IN ($1,$3,$4,$5) AND aggregate_id=$2
+				AND NOT notification_intake_complete`, source, room, "chat.call.ringing.v1", app.NativeMessageTextChangedKind,
+				kind.ChatReceiptSourceKind).Scan(&pending)
 			return err == nil && pending == 0
 		}, 5*time.Second, 20*time.Millisecond)
 	}
@@ -776,9 +777,9 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 			t.Helper()
 			row := app.NotificationDelivery{Recipient: &actor, Purpose: kind.ChatPusherPurpose, Channel: "push"}
 			var n int
-			err := pool.QueryRow(ctx, `SELECT count(*) OVER (),d.outbox_id,d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			err := pool.QueryRow(ctx, `SELECT count(*) OVER (),d.outbox_id,d.destination_key,d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
 				WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 ORDER BY d.outbox_id DESC LIMIT 1`,
-				room, kind.ChatPusherPurpose, actor).Scan(&n, &row.OutboxID, &row.Payload)
+				room, kind.ChatPusherPurpose, actor).Scan(&n, &row.OutboxID, &row.DestinationKey, &row.Payload)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return row, 0
 			}
@@ -927,7 +928,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		keyworded := replace("pusher-edit-foo", "a foo")
 		replace("pusher-edit-plain", "nothing here")
 		intake(otherGroup)
-		row = app.NotificationDelivery{Recipient: &recipient, Purpose: kind.ChatPusherPurpose, Channel: "push"}
+		row = app.NotificationDelivery{Recipient: &recipient, DestinationKey: recipient.String(), Purpose: kind.ChatPusherPurpose, Channel: "push"}
 		require.NoError(t, pool.QueryRow(ctx, `SELECT d.outbox_id,d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
 			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND '$'||(d.payload->>'event')=$4`,
 			otherGroup, kind.ChatPusherPurpose, recipient, keyworded).Scan(&row.OutboxID, &row.Payload))
@@ -935,6 +936,15 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		got = <-received
 		require.Equal(t, keyworded, got.EventID)
 		require.Equal(t, "high", got.Prio, "the first edit's keyword highlights its push")
+		// An edit that is a notice is judged as one, whatever the message it changes, by the push and the count alike.
+		counted = groupUnread()
+		_, noticed := latest(otherGroup, recipient)
+		stack.send(t, otherGroup, "pusher-notice-edit", fmt.Appendf(nil, `{"msgtype":"m.notice","body":"* a foo","m.new_content":{
+			"msgtype":"m.notice","body":"a foo"},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, edited), http.StatusOK)
+		intake(otherGroup)
+		_, n = latest(otherGroup, recipient)
+		require.Equal(t, noticed, n, "suppress_notices keeps the notice edit from the pusher")
+		require.Equal(t, counted, groupUnread(), "and from the count")
 		// The message itself is judged by its own text, though an edit adding the keyword lands before the intake reads it.
 		original := stack.send(t, otherGroup, "pusher-original", plain, http.StatusOK)
 		stack.send(t, otherGroup, "pusher-original-foo", fmt.Appendf(nil, `{"msgtype":"m.text","body":"* a foo","m.new_content":{
@@ -1009,7 +1019,43 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		_, n = latest(group, recipient)
 		require.Equal(t, before, n, "a muted room pushes no event")
 
+		// A read receipt that moves the recipient's position tells their pusher their counts alone, as a homeserver does
+		// after a read (D1): no event, room or priority. The same receipt again moves nothing and tells nothing.
+		read := stack.send(t, otherGroup, "pusher-read", plain, http.StatusOK)
+		intake(otherGroup)
+		receipt := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(otherGroup)) + "/receipt/m.read/" + url.PathEscape(read)
+		stack.call(t, stack.core, http.MethodPost, receipt, "recipient", "application/json", []byte(`{}`), http.StatusOK)
+		intake(otherGroup)
+		countsOnly, told := latest(otherGroup, recipient)
+		require.JSONEq(t, `{"title":"","body":"","url":""}`, string(countsOnly.Payload), "the receipt's push names no event")
+		require.NoError(t, transports.send(ctx, countsOnly))
+		got = <-received
+		require.Empty(t, got.EventID+got.RoomID+got.Prio, "counts only")
+		require.Contains(t, got.Counts, "unread")
+		require.Len(t, got.Devices, 1)
+		stack.call(t, stack.core, http.MethodPost, receipt, "recipient", "application/json", []byte(`{}`), http.StatusOK)
+		intake(otherGroup)
+		_, n = latest(otherGroup, recipient)
+		require.Equal(t, told, n, "a receipt that moves nothing tells nothing")
+
+		// A pusher bound to a device that is no longer live is no pusher: its owner gets no per-event push.
+		setDevice := func(bound string) {
+			t.Helper()
+			_, err := pool.Exec(ctx, `UPDATE push_subscription SET device_id=$2 WHERE user_id=$1 AND app='io.element.fixture'`, recipient, bound)
+			require.NoError(t, err)
+		}
+		setDevice("LOGGED-OUT")
+		_, before = latest(otherGroup, recipient)
+		stack.send(t, otherGroup, "pusher-dead-device", plain, http.StatusOK)
+		intake(otherGroup)
+		_, n = latest(otherGroup, recipient)
+		require.Equal(t, before, n, "a pusher on a logged-out device takes no event")
+		setDevice(device)
+
 		rejecting.Store(true)
+		stack.send(t, otherGroup, "pusher-rejected", plain, http.StatusOK)
+		intake(otherGroup)
+		row, _ = latest(otherGroup, recipient)
 		require.ErrorIs(t, transports.send(ctx, row), app.ErrNotificationEndpointGone)
 		<-received
 		require.JSONEq(t, `{"pushers":[]}`, list("recipient"), "a pushkey the gateway rejects is deleted")

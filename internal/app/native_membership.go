@@ -82,7 +82,7 @@ func projectNativeMembership(room RoomMembership, query RoomMembershipQuery) Roo
 func (room RoomMembership) ProjectedPowerLevels(actorID uuid.UUID) RoomPowerLevels {
 	powers := RoomPowerLevels{
 		Users: map[uuid.UUID]int{}, Events: map[string]int{},
-		StateDefault: 100, Ban: 100, Kick: 100, Redact: 50, Invite: 100, NotifyRoom: 50,
+		StateDefault: 100, Ban: 100, Kick: 100, Redact: 50, Invite: 100, NotifyRoom: nativeNotifyRoomLevel,
 	}
 	if room.IsSpace {
 		powers.EventsDefault = 100
@@ -102,6 +102,15 @@ func (room RoomMembership) ProjectedPowerLevels(actorID uuid.UUID) RoomPowerLeve
 		}
 	}
 	return powers
+}
+
+// nativeNotifyRoomLevel is the power level a room's notifications.room level asks of a sender to notify the whole room.
+const nativeNotifyRoomLevel = 50
+
+// NativeNotifiesRoom is whether a member's privileges in a room reach its notifications.room level, by the rule that
+// projects the power levels clients read (the push rules' sender_notification_permission).
+func NativeNotifiesRoom(privileges []string, conversation bool) bool {
+	return nativePrivilegePower(privileges, conversation, false) >= nativeNotifyRoomLevel
 }
 
 func nativePrivilegePower(privileges []string, conversation, viewer bool) int {

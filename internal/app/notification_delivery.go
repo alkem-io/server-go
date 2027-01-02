@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 const NotificationReclaimAge = 600 * time.Second
@@ -64,9 +65,9 @@ type drain struct {
 	failures []error
 }
 
-// Drain delivers every due notification and returns once nothing is due and no push runs, with every failure. It is the
-// one owner of its deliveries: e-mail goes in turn, and each push delivery is started on its own and finished here as it
-// settles, so a hung endpoint holds only its own push (the user, 2026-12-30: "(B) Send each push independently.").
+// Drain delivers every due notification and returns once nothing is due and no push runs, with every failure. E-mail
+// goes in turn; each push delivery is started on its own and sends and finishes itself, so a hung endpoint or a slow
+// e-mail holds only its own delivery (the user, 2026-12-30: "(B) Send each push independently.").
 func (w NotificationDeliveryWorker) Drain(ctx context.Context) error {
 	d := &drain{settled: make(chan settledPush)}
 	var due, more bool
@@ -92,7 +93,7 @@ func (w NotificationDeliveryWorker) Drain(ctx context.Context) error {
 		}
 	}
 	for d.running > 0 {
-		w.settle(ctx, d, <-d.settled)
+		w.settle(d, <-d.settled)
 	}
 	return errors.Join(append(d.failures, ctx.Err())...)
 }
@@ -118,15 +119,16 @@ func (w NotificationDeliveryWorker) step(ctx context.Context, d *drain, due, mor
 	}
 	select {
 	case done := <-d.settled:
-		w.settle(ctx, d, done)
+		w.settle(d, done)
 		more = true // its row may be due again
 	default:
 	}
 	return due, more, errors.Join(dueErr, claimErr)
 }
 
+// sendPush sends and finishes one push on its own, so a slow e-mail or another push never holds its result.
 func (w NotificationDeliveryWorker) sendPush(ctx context.Context, delivery NotificationDelivery, settled chan<- settledPush) {
-	settled <- settledPush{delivery, w.send(ctx, delivery)}
+	settled <- settledPush{delivery, w.finish(ctx, delivery, w.send(ctx, delivery))}
 }
 
 // await waits for a push to settle, for the poll interval when it is set, or for ctx to end.
@@ -137,16 +139,16 @@ func (w NotificationDeliveryWorker) await(ctx context.Context, d *drain) {
 	}
 	select {
 	case done := <-d.settled:
-		w.settle(ctx, d, done)
+		w.settle(d, done)
 	case <-poll:
 	case <-ctx.Done():
 	}
 }
 
-func (w NotificationDeliveryWorker) settle(ctx context.Context, d *drain, done settledPush) {
+func (w NotificationDeliveryWorker) settle(d *drain, done settledPush) {
 	d.running--
-	if err := w.finish(ctx, done.delivery, done.err); err != nil {
-		d.failures = append(d.failures, err)
+	if done.err != nil {
+		d.failures = append(d.failures, done.err)
 	}
 }
 
@@ -166,6 +168,11 @@ func (w NotificationDeliveryWorker) send(ctx context.Context, delivery Notificat
 
 func (w NotificationDeliveryWorker) finish(ctx context.Context, delivery NotificationDelivery, sendErr error) error {
 	state, outcome := deliveryResult(delivery.Attempts, w.Policy.Attempts, sendErr)
+	var message PushMessage
+	if state == "sent" && delivery.Channel == "push" && json.Unmarshal(delivery.Payload, &message) == nil && message.Event == nil &&
+		delivery.Purpose == kind.ChatPusherPurpose {
+		outcome = new("counts_only") // a read receipt's counts, which no app badge counts
+	}
 	return w.Store.FinishNotificationDelivery(ctx, delivery, state, outcome)
 }
 
@@ -179,7 +186,9 @@ func deliveryResult(attempts, limit int16, err error) (string, *string) {
 		return "suppressed", new("endpoint_gone")
 	case errors.Is(err, ErrNotificationEmailBlocked):
 		return "suppressed", new("email_blacklisted")
-	case errors.Is(err, ErrNotificationGivenUp): // final, ahead of a sibling's ended ring; sent_unknown would be sent again
+	case errors.Is(err, ErrNotificationPushUnknown): // final; no endpoint took it for sure, one may have
+		return "dead_letter", new("outcome_unknown")
+	case errors.Is(err, ErrNotificationGivenUp): // final, ahead of a sibling's ended ring
 		return "dead_letter", new("exhausted")
 	case errors.Is(err, ErrNotificationRingEnded):
 		return "suppressed", new("ring_ended")
@@ -196,8 +205,23 @@ type NotificationSender func(ctx context.Context, endpoint, deliveryKey string, 
 
 var ErrNotificationSendUnknown = errors.New("notification provider outcome unknown")
 
-// ErrNotificationGivenUp is a push whose endpoint used up its calls without an answer, and no endpoint took it.
+// ErrNotificationGivenUp is a push whose endpoints used up their calls, or ended, and none took it.
 var ErrNotificationGivenUp = errors.New("notification push given up")
+
+// ErrNotificationPushUnknown is a push given up as ErrNotificationGivenUp when an endpoint's answer to a call was never
+// known: it may have been shown, so the terminal outcome keeps that apart from a definite failure.
+var ErrNotificationPushUnknown = errors.New("notification push given up, outcome unknown")
+
+// PushEndpointProgress is one registration's calls of one push delivery, kept in the claimed row (its destination,
+// under the registration's id) so that a later claim neither resends what the endpoint took nor grants it more calls:
+// the calls reserved before each was made, those answered, whether an answer was unknown, and the endpoint's end
+// (accepted, retired for a gone endpoint, ended for a stopped ring). A reserved call never answered was unknown.
+type PushEndpointProgress struct {
+	Calls    int    `json:"calls"`
+	Answered int    `json:"answered"`
+	Unknown  bool   `json:"unknown,omitempty"`
+	Outcome  string `json:"outcome,omitempty"`
+}
 
 // ErrNotificationRingEnded is a ring's push left unsent because the ring has stopped ringing.
 var ErrNotificationRingEnded = errors.New("notification ring ended")
@@ -263,9 +287,11 @@ type NotificationPushTarget struct {
 }
 
 type NotificationPushFeedback struct {
-	ID          uuid.UUID `json:"id"`
-	TransportID uuid.UUID `json:"transport_id"`
-	Browser     bool      `json:"browser"`
-	Gone        bool      `json:"gone"`
-	Device      *string   `json:"device_id"` // the binding the send read; a row bound again since is kept
+	ID          uuid.UUID       `json:"id"`
+	TransportID uuid.UUID       `json:"transport_id"`
+	Browser     bool            `json:"browser"`
+	Gone        bool            `json:"gone"`
+	Device      *string         `json:"device_id"` // the registration the send read: a row registered again since is kept
+	App         *string         `json:"app"`
+	Keys        json.RawMessage `json:"keys"`
 }
