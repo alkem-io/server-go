@@ -13,8 +13,16 @@ import (
 )
 
 func (s *Store) ReplicaCandidates(ctx context.Context, selection app.ReplicaSelection) ([]app.ReplicaCandidate, error) {
+	targets, err := unboundQueries(s.source).FileStorageTargets(ctx)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	enabled := make([]string, len(targets))
+	for i, target := range targets {
+		enabled[i] = target.Name
+	}
 	rows, err := unboundQueries(s.source).ClaimBlobReplicas(ctx, sqlc.ClaimBlobReplicasParams{
-		BatchSize: selection.Limit, Cooling: selection.Cooling, Probes: selection.Probes})
+		BatchSize: selection.Limit, Cooling: selection.Cooling, Probes: selection.Probes, Enabled: enabled})
 	if err != nil {
 		return nil, mapErr(err)
 	}

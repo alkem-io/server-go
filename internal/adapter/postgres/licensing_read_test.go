@@ -37,7 +37,7 @@ func TestLicensingReadsRefuseIncompleteIdentity(t *testing.T) {
 
 func TestLicensingReadsReuseRootTransaction(t *testing.T) {
 	t.Parallel()
-	base, _, actor, account, _ := licensingAdmissionFixture(t)
+	base, _, actor, account := licensingAdmissionFixture(t)
 	_, err := base.Exec(t.Context(), "ANALYZE public.license_plan, public.plan_entitlement")
 	require.NoError(t, err)
 	cfg := base.Config().Copy()
@@ -115,7 +115,7 @@ func TestLicensingReadsReuseRootTransaction(t *testing.T) {
 // through the space assignment read.
 func TestAccountPlanQuantitiesMatchSpaceAssignments(t *testing.T) {
 	t.Parallel()
-	base, store, actor, account, _ := licensingAdmissionFixture(t)
+	base, store, actor, account := licensingAdmissionFixture(t)
 	ctx := app.WithActor(context.Background(), app.ActorContext{Requester: actor, Effective: actor})
 	tx := beginFixtureView(t, ctx, base)
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })

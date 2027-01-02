@@ -61,8 +61,9 @@ WITH node AS MATERIALIZED (
     WHERE NOT sqlc.arg(space_retirement)::boolean OR v.p='DELETE'
   ),false) AS d(target,privilege,allowed,proofs) WHERE d.allowed AND NOT sqlc.arg(system_park)::boolean
 ), judged AS (
- SELECT m.*,EXISTS(SELECT FROM allowed a WHERE a.target=m.target AND a.privilege='DELETE') AS deletable,
-  EXISTS(SELECT FROM allowed a WHERE a.target=m.target AND a.privilege='READ_META') AS faceable,
+ -- each member's verdicts from the one evaluated set, hashed once rather than rescanned per member (#62)
+ SELECT m.*,(m.target IN (SELECT a.target FROM allowed a WHERE a.privilege='DELETE'))::boolean AS deletable,
+  (m.target IN (SELECT a.target FROM allowed a WHERE a.privilege='READ_META'))::boolean AS faceable,
   (c.is_actor AND (c.options->>'boot_node') IS DISTINCT FROM 'true') AS actor
  FROM members m JOIN entity_type_config c ON c.entity_type=m.target_type
 ), samples AS (

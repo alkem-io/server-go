@@ -47,7 +47,7 @@ Core listens on two ports:
   users, OIDC and session endpoints under `/api/auth/` and `/api/oidc/`, the Kratos login
   proxy that counts failed logins, the MCP endpoint at `/rest/mcp`, the calendar export,
   the Matrix discovery and login routes, and `/healthz`, which checks Redis only (Core checks the
-  database at startup and exits when it cannot reach it). An unknown path gets `501`;
+  database at startup and exits when it cannot reach it). An unknown path gets `404 not_found`;
 - an **internal listener** (`CORE_INTERNAL_ADDRESS`, default `:8443`) that speaks HTTP/1.1
   and cleartext HTTP/2. It carries the gateway admission endpoints, the forwarded GraphQL
   and Matrix routes, the internal Matrix media routes File calls (`/internal/matrix/media/read`, `admit`,

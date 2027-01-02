@@ -115,7 +115,7 @@ WITH accounts AS MATERIALIZED (
   array_agg(c.id ORDER BY c.id) FILTER (WHERE c.entity_type='innovation_pack') AS packs,
   array_agg(c.id ORDER BY c.id) FILTER (WHERE c.entity_type='innovation_hub') AS homepages
   FROM (SELECT id,entity_type FROM entity WHERE parent_id=x.id AND v.hosted OFFSET 0) c
-  LEFT JOIN LATERAL (SELECT a.id FROM agent a WHERE a.id=c.id OFFSET 0) a ON true) c ON true
+  LEFT JOIN agent a ON a.id=c.id) c ON true
 ), assignments AS MATERIALIZED (
  -- the accounts whose plans are selected and whose planAssignments verdict holds
  SELECT pa.*,x.plans_asked AS actors FROM allowed x

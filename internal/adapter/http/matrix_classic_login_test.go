@@ -246,6 +246,85 @@ func TestClassicLoginExchangesTheCodeForItsBoundDevice(t *testing.T) {
 	}
 }
 
+// Classic sign-in through the routes Routes mounts, with the provider core runs: the consent page, the provider
+// redirect built from the seeded Classic client, the callback and the login token's exchange end in the actor's own
+// Matrix identity on the device the sign-in bound, read from the provider's grant, the client row and the identity
+// binding in PostgreSQL. A callback without the browser's state, a grant of another device and a token the provider
+// no longer holds are refused (#91).
+func TestClassicSignInThroughTheMountedRoutes(t *testing.T) {
+	h := newMatrixAccountHarness(t)
+	actor, subject, _ := h.browserUser("classic-signin@example.test")
+	serve := func(method, path, body string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, c := range cookies {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.router.ServeHTTP(w, r)
+		return w
+	}
+	require.JSONEq(t, `{"flows":[{"type":"m.login.sso"},{"type":"m.login.token"}]}`, serve(http.MethodGet, classicLoginPath, "", nil).Body.String())
+	const client = "element://connect?transaction_id=T1"
+	begin := func() (scope, loginToken string) {
+		t.Helper()
+		page := serve(http.MethodGet, classicLoginPath+"/sso/redirect?redirectUrl="+url.QueryEscape(client), "", nil)
+		require.Equal(t, http.StatusOK, page.Code, page.Body.String())
+		csrf := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(page.Body.String())
+		require.Len(t, csrf, 2)
+		started := serve(http.MethodPost, classicLoginPath+"/sso/redirect",
+			url.Values{"redirectUrl": {client}, "csrf": {csrf[1]}, "decision": {"continue"}}.Encode(), page.Result().Cookies())
+		require.Equal(t, http.StatusFound, started.Code, started.Body.String())
+		provider, err := url.Parse(started.Header().Get("Location"))
+		require.NoError(t, err)
+		require.Equal(t, classicClient, provider.Query().Get("client_id"))
+		require.Equal(t, "http://core.test"+classicCallback, provider.Query().Get("redirect_uri"), "the seeded client's callback")
+		callback := classicCallback + "?" + url.Values{"state": {provider.Query().Get("state")}, "code": {"provider-code"}}.Encode()
+		require.Equal(t, http.StatusForbidden, serve(http.MethodGet, callback, "", nil).Code, "a callback without the browser's state")
+		returned := serve(http.MethodGet, callback, "", started.Result().Cookies())
+		require.Equal(t, http.StatusFound, returned.Code, returned.Body.String())
+		back, err := url.Parse(returned.Header().Get("Location"))
+		require.NoError(t, err)
+		require.Equal(t, "T1", back.Query().Get("transaction_id"))
+		return provider.Query().Get("scope"), back.Query().Get("loginToken")
+	}
+	// The stub provider mints stub-access-token-<n>-SECRET at its n-th exchange. Hydra introspects what core's consent
+	// granted for the request: the requested scopes and the declared extra offline_access.
+	granted := func(exchange int, scope string) string {
+		token := fmt.Sprintf("stub-access-token-%d-SECRET", exchange)
+		h.hydra.mu.Lock()
+		defer h.hydra.mu.Unlock()
+		h.hydra.tokens[token] = map[string]any{"active": true, "sub": subject.String(), "client_id": classicClient, "scope": scope + " offline_access",
+			"token_use": "access_token", "ext": map[string]any{"consent_request_id": uuid.NewString()}}
+		return token
+	}
+	login := func(loginToken string) *httptest.ResponseRecorder {
+		t.Helper()
+		return serve(http.MethodPost, classicLoginPath, fmt.Sprintf(`{"type":"m.login.token","token":%q}`, loginToken), nil)
+	}
+
+	scope, loginToken := begin()
+	token := granted(1, scope)
+	signedIn := login(loginToken)
+	require.Equal(t, http.StatusOK, signedIn.Code, signedIn.Body.String())
+	device := ""
+	for _, granted := range strings.Fields(scope) {
+		if strings.HasPrefix(granted, devPrefix) {
+			device = strings.TrimPrefix(granted, devPrefix)
+		}
+	}
+	require.NotEmpty(t, device, "the sign-in binds its device into the requested grant")
+	require.JSONEq(t, fmt.Sprintf(`{"user_id":%q,"device_id":%q,"access_token":%q}`,
+		matrixclient.MatrixIDs{Server: "matrix.test"}.User(actor), device, token), signedIn.Body.String())
+
+	_, other := begin()
+	granted(2, scope) // the first sign-in's device
+	require.Equal(t, http.StatusForbidden, login(other).Code, "a grant of another device")
+	_, lapsed := begin()
+	require.Equal(t, http.StatusForbidden, login(lapsed).Code, "a token the provider no longer holds")
+}
+
 type classicClients struct {
 	row *app.OIDCClientRow
 	err error

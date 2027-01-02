@@ -279,7 +279,8 @@ WITH input AS MATERIALIZED (
  SELECT cs.owner_entity_id,c.id,c.value,c.sort_order FROM choice_set cs
  JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='reaction'
  CROSS JOIN LATERAL (SELECT c.id,c.value,c.sort_order FROM choice c WHERE c.choice_set_id=cs.id OFFSET 0) c
- WHERE cs.owner_entity_id IS NOT NULL AND COALESCE(cs.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)
+ -- by the owner key of the unique index; no owner is the zero UUID, so a global set never matches
+ WHERE COALESCE(cs.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)
   =ANY(ARRAY(SELECT id FROM reaction_post UNION ALL SELECT id FROM reaction_platform))
 ), reaction_item AS MATERIALIZED (
  -- Join the two sets before discarding unmatched posts and choices.
@@ -695,7 +696,8 @@ WITH input AS MATERIALIZED (
  SELECT cs.owner_entity_id,c.id,c.value,c.sort_order FROM choice_set cs
  JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='reaction'
  CROSS JOIN LATERAL (SELECT c.id,c.value,c.sort_order FROM choice c WHERE c.choice_set_id=cs.id OFFSET 0) c
- WHERE cs.owner_entity_id IS NOT NULL AND COALESCE(cs.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)
+ -- by the owner key of the unique index; no owner is the zero UUID, so a global set never matches
+ WHERE COALESCE(cs.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)
   =ANY(ARRAY(SELECT id FROM reaction_post UNION ALL SELECT id FROM reaction_platform))
 ), reaction_item AS MATERIALIZED (
  -- Join the two sets before discarding unmatched posts and choices.
