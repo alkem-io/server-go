@@ -357,7 +357,7 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	require.Equal(t, metadata.Viewer.Matrix.SessionBaseURL, metadata.Config.Matrix.SessionBaseURL)
 	require.Nil(t, convMatrixMetadata(t, router, nil).Viewer.Matrix)
 	versions := request(t, "GET", "/versions", "", nil, http.StatusOK)
-	require.JSONEq(t, `{"org.matrix.simplified_msc3575":true,"org.continuwuity.presence_v2.msc4559":true}`, string(versions["unstable_features"]))
+	require.JSONEq(t, `{"org.matrix.simplified_msc3575":true,"org.continuwuity.presence_v2.msc4559":true,"io.alkemio.sync_stream":true}`, string(versions["unstable_features"]))
 	request(t, "GET", "/v3/sync", "", nil, 401)
 	request(t, "GET", "/v3/sync?timeout=-1", "", memberCookie, 400)
 	require.Equal(t, "M_INVALID_PARAM", convJSONString(t, request(t, "GET", "/v3/sync?filter=unknown", "", memberCookie, 400)["errcode"]))
