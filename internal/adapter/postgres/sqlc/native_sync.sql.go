@@ -846,10 +846,9 @@ WITH whole AS MATERIALIZED (
     WHERE mark.room_id=requested.id AND mark.reader_id=$2::uuid
       AND mark.kind IN ('receipt','private_receipt') AND mark.category='unthreaded'
   ) receipt
-), activity AS (
+), recent AS (
   -- Each requested room's rows after the reader's room-wide receipt.
-  SELECT m.id,m.scope_id,m.sender_id,m.relation_id,m.reply_root_id,m.payload,m.origin_server_ts,kind.name,
-    COALESCE(m.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid) AS lane,whole.ts AS whole
+  SELECT m.id,m.scope_id,m.sender_id,m.relation_id,m.reply_root_id,m.payload,m.origin_server_ts,kind.name,whole.ts AS whole
   FROM whole
   CROSS JOIN LATERAL (
     SELECT id,scope_id,kind_id,sender_id,owner_actor_id,relation_id,reply_root_id,payload,origin_server_ts
@@ -863,6 +862,14 @@ WITH whole AS MATERIALIZED (
     AND (kind.name='call_notify' AND m.payload->>'type'=ANY($5::text[])
       OR kind.name IN ('text','media','replace') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
       OR kind.name IN ('member','reaction'))
+), related AS MATERIALIZED (
+  -- An edit or a reaction is in the thread of the message it relates to, so a thread root's own stay in the main lane:
+  -- the Matrix spec's threaded receipts, as Synapse counts (bulk_push_rule_evaluator). The targets are read once by id.
+  SELECT t.id,t.reply_root_id FROM message t
+  WHERE t.id=ANY(ARRAY(SELECT r.relation_id FROM recent r WHERE r.name IN ('replace','reaction')))
+), activity AS (
+  SELECT r.id, r.scope_id, r.sender_id, r.relation_id, r.reply_root_id, r.payload, r.origin_server_ts, r.name, r.whole,COALESCE(r.reply_root_id,t.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid) AS lane
+  FROM recent r LEFT JOIN related t ON t.id=r.relation_id AND r.name IN ('replace','reaction')
 ), lane_receipts AS MATERIALIZED (
   -- The reader's receipt of each main or thread lane that has a row after the room-wide receipt.
   SELECT lanes.scope_id,lanes.lane,receipt.ts
@@ -875,7 +882,7 @@ WITH whole AS MATERIALIZED (
                              ELSE 'root:'||lanes.lane::text END
   ) receipt
 ), unread AS MATERIALIZED (
-  SELECT a.id, a.scope_id, a.sender_id, a.relation_id, a.reply_root_id, a.payload, a.origin_server_ts, a.name, a.lane, a.whole FROM activity a
+  SELECT a.id, a.scope_id, a.sender_id, a.relation_id, a.reply_root_id, a.payload, a.origin_server_ts, a.name, a.whole, a.lane FROM activity a
   LEFT JOIN (
     SELECT scope_id,lane,max(ts) AS ts FROM lane_receipts GROUP BY scope_id,lane
   ) l ON l.scope_id=a.scope_id AND l.lane=a.lane
@@ -888,7 +895,7 @@ WITH whole AS MATERIALIZED (
     AND d.channel=$6::text AND d.state IN ('sending','sent','sent_unknown')
 )
 SELECT scope_id AS room_id,
-  COALESCE(CASE WHEN $1::boolean AND name<>'call_notify' THEN reply_root_id END,
+  COALESCE(CASE WHEN $1::boolean AND name<>'call_notify' THEN lane END,
     '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS thread_root,
   name::text AS kind,
   count(*)::bigint AS events,

@@ -150,6 +150,41 @@ func TestUnreadCountsFollowTheReadersPushRules(t *testing.T) {
 		require.Equal(t, [2]int64{4, 0}, count(room))
 		settings(func(*kind.PushSettings) {})
 	})
+	t.Run("an edit or reaction of a thread reply is in its thread, of a thread root in the main lane", func(t *testing.T) {
+		room := create(viewer, member)
+		event := func(name string, root, relation *uuid.UUID, payload string) uuid.UUID {
+			t.Helper()
+			at++
+			var id uuid.UUID
+			require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,reply_root_id,relation_id,relation_kind,payload)
+ SELECT $1,$2,id,$3,$4,$5,CASE WHEN $5::uuid IS NOT NULL THEN name END,$6::jsonb || '{"refs":{"actors":[],"subjects":[]}}' FROM attribute_type
+ WHERE namespace='native' AND kind='message' AND name=$7 RETURNING id`, room, at, admin, root, relation, payload, name).Scan(&id))
+			return id
+		}
+		root := event("text", nil, nil, `{"body":"root"}`)
+		_, err := pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts) VALUES ($1,$2,'receipt','unthreaded',$3,$4)`,
+			room, viewer, root, at)
+		require.NoError(t, err)
+		reply := event("text", &root, nil, `{"body":"reply"}`)
+		event("replace", nil, &reply, `{"body":"reply, edited"}`)
+		reaction := event("reaction", nil, &reply, `{"key":"+1"}`)
+		event("reaction", nil, &root, `{"key":"+1"}`)
+		settings(func(s *kind.PushSettings) {
+			s.Enabled = map[string]bool{"override/.m.rule.suppress_edits": false}
+			s.Actions = map[string]json.RawMessage{"override/.m.rule.reaction": notify}
+		})
+		require.Equal(t, [2]int64{4, 0}, count(room))
+		threads, err := readValue(viewerCtx, store, func(ctx context.Context, bound *BoundStore) (map[[2]uuid.UUID]unreadCount, error) {
+			return bound.readUnread(ctx, viewer, []uuid.UUID{room}, sqlc.NativeSyncUnreadParams{ByThread: true, CallTypes: app.MatrixCallTypes})
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(3), threads[[2]uuid.UUID{room, root}].Notifications, "the reply, its edit and its reaction")
+		_, err = pool.Exec(ctx, `INSERT INTO read_marker(room_id,reader_id,kind,category,target_id,target_ts) VALUES ($1,$2,'receipt',$3,$4,$5)`,
+			room, viewer, "root:"+root.String(), reaction, at-1)
+		require.NoError(t, err)
+		require.Equal(t, [2]int64{1, 0}, count(room), "the thread receipt clears the thread; the root's reaction stays unread")
+		settings(func(*kind.PushSettings) {})
+	})
 	t.Run("a group of two matches the one-to-one rule", func(t *testing.T) {
 		pair, three := create(viewer), create(viewer, member)
 		text(pair, admin, "hello", nil)
